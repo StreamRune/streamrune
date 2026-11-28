@@ -193,12 +193,30 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
       return new OpenTelemetryScope(span, scope);
     } catch (Throwable t) {
       // The context is current and nothing owns it yet: restore the previous one, end the span.
-      try {
-        scope.close();
-      } finally {
-        span.end();
-      }
+      release(scope, span, t);
       throw t;
+    }
+  }
+
+  /**
+   * Restores the context {@code scope} replaced and ends {@code span}, after {@code failure}, which
+   * the caller then throws: what either throws is suppressed on {@code failure}, never thrown in
+   * its place, and the span ends although the scope fails to close.
+   */
+  static void release(Scope scope, Span span, Throwable failure) {
+    try {
+      scope.close();
+    } catch (Throwable closeFailure) {
+      if (closeFailure != failure) {
+        failure.addSuppressed(closeFailure);
+      }
+    }
+    try {
+      span.end();
+    } catch (Throwable endFailure) {
+      if (endFailure != failure) {
+        failure.addSuppressed(endFailure);
+      }
     }
   }
 

@@ -383,6 +383,37 @@ class OpenTelemetryTracingTest {
         .contains("enabled=false");
   }
 
+  @Test
+  void aScopeThatFailsToCloseAfterAFailureIsSuppressedOnIt_andTheSpanStillEnds() {
+    Span span = otelTesting.getOpenTelemetry().getTracer("test").spanBuilder("s").startSpan();
+    IllegalStateException closeFailure = new IllegalStateException("close failed");
+    Scope failingScope =
+        () -> {
+          throw closeFailure;
+        };
+    AssertionError failure = new AssertionError("wrapping the scope failed");
+
+    OpenTelemetryTracing.release(failingScope, span, failure);
+
+    assertThat(failure.getSuppressed()).containsExactly(closeFailure);
+    assertThat(onlySpan().hasEnded()).isTrue();
+  }
+
+  @Test
+  void theSameErrorFromClosingTheScopeIsNotSuppressedOnItself() {
+    Span span = otelTesting.getOpenTelemetry().getTracer("test").spanBuilder("s").startSpan();
+    AssertionError shared = new AssertionError("shared");
+    Scope failingScope =
+        () -> {
+          throw shared;
+        };
+
+    OpenTelemetryTracing.release(failingScope, span, shared);
+
+    assertThat(shared.getSuppressed()).isEmpty();
+    assertThat(onlySpan().hasEnded()).isTrue();
+  }
+
   private static SpanData onlySpan() {
     assertThat(otelTesting.getSpans()).hasSize(1);
     return otelTesting.getSpans().getFirst();
