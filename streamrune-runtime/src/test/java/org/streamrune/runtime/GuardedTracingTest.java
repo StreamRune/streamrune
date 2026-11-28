@@ -614,6 +614,43 @@ class GuardedTracingTest {
     }
   }
 
+  /** A metrics backend whose {@code recordTracingFailure} throws what {@code failure} supplies. */
+  private static org.streamrune.core.StreamRuneMetrics countingFails(
+      java.util.function.Supplier<RuntimeException> failure) {
+    return new org.streamrune.core.StreamRuneMetrics() {
+      @Override
+      public void recordTracingFailure(String operation) {
+        throw failure.get();
+      }
+    };
+  }
+
+  @Test
+  void aReusedTracingExceptionCarriesTheReusedMetricsFailureOnce() {
+    IllegalStateException tracingFailure = new IllegalStateException("the tracing failed");
+    IllegalStateException metricsFailure = new IllegalStateException("the metrics backend failed");
+    ThrowingTracing broken = ThrowingTracing.throwing(() -> tracingFailure, Fault.START);
+
+    // two guards, each logging its first failure: two reports of the same exception
+    start(GuardedTracing.of(broken, countingFails(() -> metricsFailure))).close();
+    start(GuardedTracing.of(broken, countingFails(() -> metricsFailure))).close();
+
+    assertThat(tracingFailure.getSuppressed()).containsExactly(metricsFailure);
+  }
+
+  @Test
+  void aReusedTracingExceptionCarriesOneMetricsFailureOfAClass() {
+    IllegalStateException tracingFailure = new IllegalStateException("the tracing failed");
+    ThrowingTracing broken = ThrowingTracing.throwing(() -> tracingFailure, Fault.START);
+    org.streamrune.core.StreamRuneMetrics failing =
+        countingFails(() -> new IllegalStateException("the metrics backend failed"));
+
+    start(GuardedTracing.of(broken, failing)).close();
+    start(GuardedTracing.of(broken, failing)).close();
+
+    assertThat(tracingFailure.getSuppressed()).hasSize(1);
+  }
+
   @Test
   void anInterruptedExceptionOfTheTracingSetsTheInterruptStatusAgain() {
     StreamRuneTracing guarded =
