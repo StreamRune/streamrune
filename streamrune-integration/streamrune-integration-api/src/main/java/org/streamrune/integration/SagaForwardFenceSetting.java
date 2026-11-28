@@ -43,7 +43,7 @@ public enum SagaForwardFenceSetting {
     }
     try {
       return RelaxedBoolean.parse(normalized, true) ? ON : OFF;
-    } catch (IllegalArgumentException notABoolean) {
+    } catch (IllegalArgumentException _) {
       throw new IllegalArgumentException(
           PROPERTY
               + " must be auto, on or off (case-insensitive; true/false and the other boolean"

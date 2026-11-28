@@ -1085,7 +1085,7 @@ public abstract class IntegrationWiringContract {
       assertStarted(application);
       io.opentelemetry.api.trace.Span caller =
           OpenTelemetryBean.view().getTracer("caller").spanBuilder("caller").startSpan();
-      try (io.opentelemetry.context.Scope ignored = caller.makeCurrent()) {
+      try (io.opentelemetry.context.Scope _ = caller.makeCurrent()) {
         application
             .bean(VirtualThreadCommandBus.class)
             .executeAsync(new ContractCommand("async-1"))
@@ -1523,7 +1523,7 @@ public abstract class IntegrationWiringContract {
     while (!ready.test(details(health)) && System.nanoTime() < deadline) {
       try {
         Thread.sleep(50);
-      } catch (InterruptedException e) {
+      } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
         break;
       }

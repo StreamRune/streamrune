@@ -148,7 +148,7 @@ public final class TracingProjectionDecorator implements Projection {
     SpanAttributes attributes =
         SpanAttributes.builder()
             .put(TraceAttributes.PROJECTION_NAME, projectionName.value())
-            .put(TraceAttributes.BATCH_SIZE, (long) batch.size())
+            .put(TraceAttributes.BATCH_SIZE, batch.size())
             .build();
     TraceScope scope =
         tracing.start(

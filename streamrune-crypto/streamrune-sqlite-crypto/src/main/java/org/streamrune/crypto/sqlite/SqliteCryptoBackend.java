@@ -34,7 +34,9 @@ import org.streamrune.sqlite.SqliteDatabase;
 public final class SqliteCryptoBackend implements CryptoBackend {
 
   /** Creates the backend; it holds no state. */
-  public SqliteCryptoBackend() {}
+  public SqliteCryptoBackend() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   @Override
   public String name() {

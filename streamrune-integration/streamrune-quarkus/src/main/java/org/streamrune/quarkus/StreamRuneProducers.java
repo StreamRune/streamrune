@@ -831,7 +831,7 @@ public class StreamRuneProducers {
   static StreamRuneTracing tracingOf(
       OpenTelemetry openTelemetry,
       TracingSettings settings,
-      java.util.function.Function<String, String> property) {
+      java.util.function.UnaryOperator<String> property) {
     if (!settings.enabled()) {
       return StreamRuneTracing.NOOP;
     }

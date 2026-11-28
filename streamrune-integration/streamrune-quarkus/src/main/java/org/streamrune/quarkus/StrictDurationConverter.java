@@ -21,7 +21,9 @@ public final class StrictDurationConverter implements Converter<Duration> {
   private static final DurationConverter QUARKUS = new DurationConverter();
 
   /** Creates the converter; SmallRye instantiates it for each property that names it. */
-  public StrictDurationConverter() {}
+  public StrictDurationConverter() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   @Override
   public Duration convert(String value) {

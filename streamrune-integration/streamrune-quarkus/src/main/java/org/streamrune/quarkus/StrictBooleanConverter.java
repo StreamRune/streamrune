@@ -18,7 +18,9 @@ import org.streamrune.integration.ConfigurationSpelling;
 public final class StrictBooleanConverter implements Converter<Boolean> {
 
   /** Creates the converter; SmallRye instantiates it for each property that names it. */
-  public StrictBooleanConverter() {}
+  public StrictBooleanConverter() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   @Override
   public Boolean convert(String value) {

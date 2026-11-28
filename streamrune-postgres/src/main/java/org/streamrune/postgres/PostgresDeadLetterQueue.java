@@ -75,6 +75,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  */
 public final class PostgresDeadLetterQueue implements DeadLetterQueue {
 
+  private static final String COMMAND_ID_ARGUMENT = "commandId";
+
   private static final String INSERT =
       "INSERT INTO dead_letter_queue "
           + "(command_id, command_type, payload, aggregate_type, aggregate_id, "
@@ -221,7 +223,7 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
    */
   @Override
   public Optional<DeadLetterEntry> find(CommandId commandId) {
-    requireArgument(commandId, "commandId");
+    requireArgument(commandId, COMMAND_ID_ARGUMENT);
     try (var conn = dataSource.getConnection();
         var ps = conn.prepareStatement(SELECT_BY_ID)) {
       ps.setString(1, commandId.value());
@@ -260,7 +262,7 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
 
   @Override
   public void discard(CommandId commandId) {
-    requireArgument(commandId, "commandId");
+    requireArgument(commandId, COMMAND_ID_ARGUMENT);
     try (var conn = dataSource.getConnection();
         var ps = conn.prepareStatement(DELETE)) {
       ps.setString(1, commandId.value());
@@ -275,7 +277,7 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
 
   @Override
   public void updateAttempts(CommandId commandId, int dlqAttempts, Instant lastAttemptAt) {
-    requireArgument(commandId, "commandId");
+    requireArgument(commandId, COMMAND_ID_ARGUMENT);
     requireArgument(lastAttemptAt, "lastAttemptAt");
     try (var conn = dataSource.getConnection();
         var ps = conn.prepareStatement(UPDATE_ATTEMPTS)) {

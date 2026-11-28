@@ -218,6 +218,8 @@ import org.streamrune.core.types.SagaType;
  */
 public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseable {
 
+  private static final String THREAD_NAME_PREFIX = "saga-timeout-";
+
   private static final Logger LOG = LoggerFactory.getLogger(SagaTimeoutRunner.class);
 
   /**
@@ -393,7 +395,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     this.claimWait = claimWait;
     this.slots = boundRunner != null ? boundRunner.slots() : null;
     this.claimPages =
-        new KeyedPageExecutor("saga-timeout-" + sagaType.value() + "-claim-", this.tracing);
+        new KeyedPageExecutor(THREAD_NAME_PREFIX + sagaType.value() + "-claim-", this.tracing);
     this.drainTicker = drainTicker;
     this.drainBudgetNanos = drainBudgetNanos(pollInterval);
     this.lease = boundRunner != null ? boundRunner.lease() : SubscriptionLease.ungated();
@@ -433,7 +435,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
         pollInterval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? pollInterval : MAX_FAILURE_BACKOFF;
     this.pollLoop =
         new ResilientPollLoop(
-            "saga-timeout-" + sagaType.value(),
+            THREAD_NAME_PREFIX + sagaType.value(),
             () -> running,
             () -> this.pollInterval,
             pollInterval,
@@ -456,7 +458,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     follower.started();
     pollThread =
         Thread.ofVirtual()
-            .name("saga-timeout-" + sagaType.value())
+            .name(THREAD_NAME_PREFIX + sagaType.value())
             .start(() -> pollLoop.run(this::pollOnce));
   }
 
@@ -1003,7 +1005,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       SagaSlots.Slot slot;
       try {
         slot = slots.tryAcquire(slotWait);
-      } catch (InterruptedException interrupted) {
+      } catch (InterruptedException _) {
         self.interrupt();
         return ClaimOutcome.NOT_RUN;
       }
@@ -1237,7 +1239,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     SagaStepLock.Hold claimHold;
     try {
       claimHold = stepLock.tryEnterClaim(sagaType, sagaId, wait);
-    } catch (SagaStepLockException interrupted) {
+    } catch (SagaStepLockException _) {
       // close() interrupts the poll thread; its interrupt status is set and the loop ends on it.
       LOG.debug(
           "The timeout claim of saga {} was interrupted while it waited for a step in flight",

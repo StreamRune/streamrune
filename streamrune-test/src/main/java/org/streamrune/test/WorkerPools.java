@@ -41,7 +41,7 @@ final class WorkerPools {
     pool.shutdownNow();
     try {
       return pool.awaitTermination(wait.toNanos(), TimeUnit.NANOSECONDS);
-    } catch (InterruptedException e) {
+    } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
       return pool.isTerminated();
     }

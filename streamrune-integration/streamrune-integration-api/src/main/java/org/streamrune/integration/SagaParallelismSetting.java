@@ -72,7 +72,7 @@ public final class SagaParallelismSetting {
     int value;
     try {
       value = Integer.parseInt(text.strip());
-    } catch (NumberFormatException notANumber) {
+    } catch (NumberFormatException _) {
       throw refusal(property, text);
     }
     if (value < MIN || value > MAX) {

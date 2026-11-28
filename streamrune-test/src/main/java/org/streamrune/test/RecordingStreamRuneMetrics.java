@@ -109,7 +109,9 @@ public class RecordingStreamRuneMetrics implements StreamRuneMetrics {
   private final List<Double> effectiveParallelisms = new CopyOnWriteArrayList<>();
 
   /** Creates a recorder with nothing recorded. */
-  public RecordingStreamRuneMetrics() {}
+  public RecordingStreamRuneMetrics() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   // ==================== Queries ====================
 

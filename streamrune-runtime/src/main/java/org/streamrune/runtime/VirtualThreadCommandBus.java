@@ -82,6 +82,8 @@ import org.streamrune.core.types.Version;
  */
 public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBus, AutoCloseable {
 
+  private static final String RECORD_COMMAND_FAILED = "recordCommandFailed";
+
   private static final Logger LOG = LoggerFactory.getLogger(VirtualThreadCommandBus.class);
 
   private static final String RECORD_INBOX_REPLAY_HIT = "recordInboxReplayHit";
@@ -510,7 +512,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
         }
         streamId = StreamId.of(reg.aggregateType(), aggregateId);
       } catch (RuntimeException e) {
-        recordMetric(metrics::recordCommandFailed, "recordCommandFailed");
+        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
         throw e;
       } catch (Error e) {
         throw e; // counted where every Error that leaves the command is, below
@@ -519,7 +521,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
         // other failure of user code. No stream is known yet, so it is not a
         // CommandExecutionException, which names one.
         restoreInterrupt(undeclared);
-        recordMetric(metrics::recordCommandFailed, "recordCommandFailed");
+        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
         throw new IllegalStateException(
             "The target of command "
                 + command.getClass().getSimpleName()
@@ -554,7 +556,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
         // before() threw: notify only interceptors whose before() completed, in reverse order.
         // Neither the thrower nor interceptors that never ran are notified.
         callbacks.failed(e);
-        recordMetric(metrics::recordCommandFailed, "recordCommandFailed");
+        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
         throw e;
       } catch (Error e) {
         throw e; // handled where every Error that leaves the command is, below
@@ -568,7 +570,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             new CommandExecutionException(
                 command, commandId, streamId, "Failed to execute command", undeclared);
         callbacks.failed(wrapped);
-        recordMetric(metrics::recordCommandFailed, "recordCommandFailed");
+        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
         throw wrapped;
       }
 
@@ -613,7 +615,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           // recorded — precisely during an infrastructure incident. Nothing executed, so
           // exactly-once semantics are unaffected.
           callbacks.failed(e);
-          recordMetric(metrics::recordCommandFailed, "recordCommandFailed");
+          recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
           throw e;
         }
         if (prior.isPresent()) {
@@ -628,7 +630,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             // leak the stored result to the wrong caller. Treated like any other pre-commit
             // failure — onError fires, nothing was executed or committed.
             callbacks.failed(e);
-            recordMetric(metrics::recordCommandFailed, "recordCommandFailed");
+            recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
             throw e;
           }
           callbacks.accept(replayResult);
@@ -660,7 +662,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
                 callbacks);
       } catch (RuntimeException e) {
         callbacks.failed(failureItself(e, command));
-        recordMetric(metrics::recordCommandFailed, "recordCommandFailed");
+        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
         throw e;
       }
 
@@ -707,7 +709,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // failure whose handler had not counted it yet. An Error of the metrics backend itself
       // does not replace the one that is propagating.
       try {
-        recordMetric(metrics::recordCommandFailed, "recordCommandFailed");
+        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
       } catch (Error metricsError) {
         suppressOn(e, metricsError);
       }

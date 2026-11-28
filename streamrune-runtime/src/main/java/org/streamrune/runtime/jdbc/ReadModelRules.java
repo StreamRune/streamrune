@@ -74,7 +74,7 @@ public final class ReadModelRules {
    * A sort, filter or index field: a top-level read-model field (or a repository column) of ASCII
    * letters, digits and underscores, so it is safe to splice into a statement. No nested path.
    */
-  private static final Pattern FIELD = Pattern.compile("[A-Za-z0-9_]+");
+  private static final Pattern FIELD = Pattern.compile("\\w+");
 
   private static final int INDEX_NAME_HASH_DIGITS = 10;
   private static final String INDEX_NAME_MARK = "_ix_";
@@ -178,7 +178,7 @@ public final class ReadModelRules {
     }
     try {
       return type.getDeclaredField(component.getName()).getAnnotation(JsonUnwrapped.class);
-    } catch (NoSuchFieldException e) {
+    } catch (NoSuchFieldException _) {
       return null;
     }
   }

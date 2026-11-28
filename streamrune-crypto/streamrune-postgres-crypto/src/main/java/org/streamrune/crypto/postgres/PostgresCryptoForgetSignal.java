@@ -99,6 +99,8 @@ import org.streamrune.crypto.CryptoForgetSignal;
  */
 public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
 
+  private static final String APPLICATION_NAME_PARAMETER = "ApplicationName=";
+
   private static final Logger log = LoggerFactory.getLogger(PostgresCryptoForgetSignal.class);
 
   /**
@@ -282,9 +284,7 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
         }
         listenDataSource = listenSource;
         listenerThread =
-            Thread.ofVirtual()
-                .name("streamrune-crypto-forget-listen")
-                .start(() -> listenLoop(listenSource));
+            Thread.ofVirtual().name(LISTEN_APPLICATION_NAME).start(() -> listenLoop(listenSource));
       }
     }
   }
@@ -593,12 +593,13 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
     List<String> parameters = new ArrayList<>();
     if (query >= 0) {
       for (String parameter : jdbcUrl.substring(query + 1).split("&")) {
-        if (!parameter.isEmpty() && !parameter.startsWith("ApplicationName=")) {
+        if (!parameter.isEmpty() && !parameter.startsWith(APPLICATION_NAME_PARAMETER)) {
           parameters.add(parameter);
         }
       }
     }
-    parameters.add("ApplicationName=" + URLEncoder.encode(applicationName, StandardCharsets.UTF_8));
+    parameters.add(
+        APPLICATION_NAME_PARAMETER + URLEncoder.encode(applicationName, StandardCharsets.UTF_8));
     return head + "?" + String.join("&", parameters);
   }
 
@@ -613,10 +614,10 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
     String name = null;
     // The last one wins, as in the driver.
     for (String parameter : jdbcUrl.substring(query + 1).split("&")) {
-      if (parameter.startsWith("ApplicationName=")) {
+      if (parameter.startsWith(APPLICATION_NAME_PARAMETER)) {
         name =
             URLDecoder.decode(
-                parameter.substring("ApplicationName=".length()), StandardCharsets.UTF_8);
+                parameter.substring(APPLICATION_NAME_PARAMETER.length()), StandardCharsets.UTF_8);
       }
     }
     return name;

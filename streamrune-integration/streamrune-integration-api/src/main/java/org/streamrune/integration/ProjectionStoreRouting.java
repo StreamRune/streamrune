@@ -109,6 +109,10 @@ public final class ProjectionStoreRouting {
           + " thread, no checkpoint; a failure is logged and the batch is not retried";
 
   /** The fix every routing refusal offers, as a clause. */
+  private static final String STORES_REQUIRED = "stores is required";
+
+  private static final String STORES_MUST_NOT_HOLD_NULL = "stores must not hold null";
+
   private static final String FIX =
       "declare readModelStore = \"<name>\" in its @ProjectionConfig naming the store it writes to,"
           + " or expose writeTarget() returning that store's repository";
@@ -144,9 +148,9 @@ public final class ProjectionStoreRouting {
    *     duplicate name or write-target identity, naming both stores
    */
   public static void validateStores(List<ReadModelStore> stores) {
-    Objects.requireNonNull(stores, "stores is required");
+    Objects.requireNonNull(stores, STORES_REQUIRED);
     for (ReadModelStore store : stores) {
-      Objects.requireNonNull(store, "stores must not hold null");
+      Objects.requireNonNull(store, STORES_MUST_NOT_HOLD_NULL);
       if (ReadModelStore.DEFAULT.equals(store.name())) {
         throw new IllegalStateException(RESERVED_NAME);
       }
@@ -183,7 +187,7 @@ public final class ProjectionStoreRouting {
    */
   private static void validateAgainst(ReadModelStore first, List<ReadModelStore> others) {
     for (ReadModelStore second : others) {
-      Objects.requireNonNull(second, "stores must not hold null");
+      Objects.requireNonNull(second, STORES_MUST_NOT_HOLD_NULL);
       if (first.name().equals(second.name())) {
         throw new IllegalStateException(
             "Two read-model stores are named '"
@@ -247,7 +251,7 @@ public final class ProjectionStoreRouting {
     Objects.requireNonNull(defaultStore, "defaultStore is required");
     Objects.requireNonNull(applicationStores, "applicationStores is required");
     for (ReadModelStore store : applicationStores) {
-      Objects.requireNonNull(store, "stores must not hold null");
+      Objects.requireNonNull(store, STORES_MUST_NOT_HOLD_NULL);
     }
     List<ReadModelStore> application = List.copyOf(applicationStores);
     validateStores(application);
@@ -287,10 +291,10 @@ public final class ProjectionStoreRouting {
    *     the default one without taking its name), naming the stores and the fix
    */
   public static ProjectionRepository defaultRepository(List<ReadModelStore> stores, String name) {
-    Objects.requireNonNull(stores, "stores is required");
+    Objects.requireNonNull(stores, STORES_REQUIRED);
     Objects.requireNonNull(name, "name is required");
     return stores.stream()
-        .map(store -> Objects.requireNonNull(store, "stores must not hold null"))
+        .map(store -> Objects.requireNonNull(store, STORES_MUST_NOT_HOLD_NULL))
         .filter(store -> name.equals(store.name()))
         .findFirst()
         .map(ReadModelStore::repository)
@@ -338,7 +342,7 @@ public final class ProjectionStoreRouting {
       CheckpointTarget subscriptionCheckpoint,
       SubscriptionLeadership leadership) {
     Objects.requireNonNull(registration, "registration is required");
-    Objects.requireNonNull(stores, "stores is required");
+    Objects.requireNonNull(stores, STORES_REQUIRED);
     requireDefaultStoreName(defaultStoreName);
     Objects.requireNonNull(subscriptionCheckpoint, "subscriptionCheckpoint is required");
     Objects.requireNonNull(leadership, "leadership is required");
@@ -367,7 +371,7 @@ public final class ProjectionStoreRouting {
       CheckpointTarget subscriptionCheckpoint,
       SubscriptionLeadership leadership) {
     Objects.requireNonNull(registration, "registration is required");
-    Objects.requireNonNull(stores, "stores is required");
+    Objects.requireNonNull(stores, STORES_REQUIRED);
     requireDefaultStoreName(defaultStoreName);
     Objects.requireNonNull(subscriptionCheckpoint, "subscriptionCheckpoint is required");
     Objects.requireNonNull(leadership, "leadership is required");

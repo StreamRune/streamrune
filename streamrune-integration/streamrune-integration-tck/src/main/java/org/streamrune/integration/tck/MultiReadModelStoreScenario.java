@@ -570,10 +570,14 @@ public abstract class MultiReadModelStoreScenario {
     public static final String NAME = "p4_ambiguous";
 
     @Override
-    public void process(List<EventEnvelope> batch) {}
+    public void process(List<EventEnvelope> batch) {
+      // No-op: this projection ignores events.
+    }
 
     @Override
-    public void process(List<EventEnvelope> batch, ProjectionRepository repository) {}
+    public void process(List<EventEnvelope> batch, ProjectionRepository repository) {
+      // No-op: this projection ignores events.
+    }
 
     @Override
     public boolean writesThroughRepository() {

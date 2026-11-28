@@ -80,6 +80,8 @@ import org.streamrune.runtime.TracingProjectionDecorator;
 @Requires(condition = ProjectionFactory.AutoDiscoveryEnabled.class)
 public class ProjectionFactory {
 
+  private static final String PROJECTION_PROPERTY_PREFIX = "streamrune.projections.";
+
   private static final Logger log = LoggerFactory.getLogger(ProjectionFactory.class);
 
   /**
@@ -611,7 +613,7 @@ public class ProjectionFactory {
         boolean enabled =
             org.streamrune.integration.RelaxedBoolean.parse(
                 applicationContext
-                    .getProperty("streamrune.projections." + pc.name() + ".enabled", String.class)
+                    .getProperty(PROJECTION_PROPERTY_PREFIX + pc.name() + ".enabled", String.class)
                     .orElse(null),
                 true);
         if (enabled) {
@@ -644,7 +646,7 @@ public class ProjectionFactory {
 
       boolean enabled =
           org.streamrune.integration.RelaxedBoolean.parse(
-              env.getProperty("streamrune.projections." + name + ".enabled", String.class)
+              env.getProperty(PROJECTION_PROPERTY_PREFIX + name + ".enabled", String.class)
                   .orElse(null),
               true);
       if (!enabled) {
@@ -657,7 +659,7 @@ public class ProjectionFactory {
 
       ProjectionErrorStrategy strategy =
           parseStrategy(
-              env.getProperty("streamrune.projections." + name + ".error-strategy", String.class)
+              env.getProperty(PROJECTION_PROPERTY_PREFIX + name + ".error-strategy", String.class)
                   .orElse(null),
               pc.errorStrategy(),
               name);

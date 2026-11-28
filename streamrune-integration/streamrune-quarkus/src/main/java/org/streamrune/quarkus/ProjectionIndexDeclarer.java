@@ -28,7 +28,9 @@ import org.streamrune.integration.ProjectionRoutes;
 public class ProjectionIndexDeclarer {
 
   /** For CDI. */
-  public ProjectionIndexDeclarer() {}
+  public ProjectionIndexDeclarer() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   /**
    * Declares the index beans. {@code @Priority} sits on the event parameter (Arc ignores a

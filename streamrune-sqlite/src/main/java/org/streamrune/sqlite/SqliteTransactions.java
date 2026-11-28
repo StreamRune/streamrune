@@ -553,7 +553,7 @@ public final class SqliteTransactions {
         MUTEX_BY_URL.putIfAbsent(url, mutex);
       }
       return mutex;
-    } catch (SQLException | IOException | RuntimeException unknownFile) {
+    } catch (SQLException | IOException | RuntimeException _) {
       return null;
     }
   }
@@ -579,7 +579,7 @@ public final class SqliteTransactions {
       while (true) {
         try {
           return lock.tryLock(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
           interrupted = true;
         }
       }

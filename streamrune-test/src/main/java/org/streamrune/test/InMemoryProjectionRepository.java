@@ -98,7 +98,7 @@ public final class InMemoryProjectionRepository
    * A sort, filter or index field, as the JDBC repository accepts it: ASCII letters, digits and
    * underscores, no nested path.
    */
-  private static final Pattern FIELD = Pattern.compile("[A-Za-z0-9_]+");
+  private static final Pattern FIELD = Pattern.compile("\\w+");
 
   /** The JDBC repository's own columns, which a sort or an index names as themselves. */
   private static final Set<String> COLUMNS = Set.of("id", "version", "updated_at");
@@ -475,7 +475,7 @@ public final class InMemoryProjectionRepository
     try {
       return type.getDeclaredField(component.getName())
           .getAnnotation(com.fasterxml.jackson.annotation.JsonUnwrapped.class);
-    } catch (NoSuchFieldException e) {
+    } catch (NoSuchFieldException _) {
       return null;
     }
   }

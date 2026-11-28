@@ -1099,7 +1099,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     long checkpoint;
     try {
       checkpoint = checkpointsOf(name).checkpoints().getLastOffset(name).value();
-    } catch (RuntimeException readFailed) {
+    } catch (RuntimeException _) {
       // Whether the checkpoint moved is unknown; the next rejection decides.
       return false;
     }

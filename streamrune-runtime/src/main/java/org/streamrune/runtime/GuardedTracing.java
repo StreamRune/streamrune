@@ -334,7 +334,7 @@ public final class GuardedTracing implements StreamRuneTracing {
   public String toString() {
     try {
       return delegate.toString();
-    } catch (Throwable t) {
+    } catch (Throwable _) {
       return "GuardedTracing";
     }
   }
@@ -373,7 +373,7 @@ public final class GuardedTracing implements StreamRuneTracing {
     }
     try {
       metrics.recordTracingFailure(operation);
-    } catch (Throwable ignored) {
+    } catch (Throwable _) {
       // A metrics backend that throws must not fail the traced work either.
     }
     try {
@@ -391,7 +391,7 @@ public final class GuardedTracing implements StreamRuneTracing {
           unlogged,
           LOG_INTERVAL_MINUTES,
           failure);
-    } catch (Throwable ignored) {
+    } catch (Throwable _) {
       // Reporting a tracing failure must not fail the traced work either.
     }
   }

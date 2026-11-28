@@ -94,7 +94,9 @@ public final class SqliteBackend implements StreamRuneBackend {
   private static final String PRODUCT_NAME = "SQLite";
 
   /** Creates the backend; it holds no state. */
-  public SqliteBackend() {}
+  public SqliteBackend() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   @Override
   public String name() {

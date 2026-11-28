@@ -46,7 +46,9 @@ public class ScriptedSubscriptionLeadership implements SubscriptionLeadership {
   private int resignations;
 
   /** Creates a leadership that denies every lease until {@link #grant()}. */
-  public ScriptedSubscriptionLeadership() {}
+  public ScriptedSubscriptionLeadership() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   /**
    * Creates a leadership that hands out a lease to every name from the start, as {@code new

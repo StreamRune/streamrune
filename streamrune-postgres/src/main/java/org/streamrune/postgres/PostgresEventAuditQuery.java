@@ -31,6 +31,9 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  */
 public final class PostgresEventAuditQuery implements EventAuditQuery {
 
+  private static final String FROM_REQUIRED = "from is required";
+  private static final String TO_REQUIRED = "to is required";
+
   private static final String COLUMNS =
       "event_id, event_type, aggregate_type, aggregate_id, version, command_id, correlation_id,"
           + " causation_id, user_id, occurred_at";
@@ -138,8 +141,8 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
   @Override
   public List<EventAuditEntry> findByStreamId(StreamId streamId, Instant from, Instant to) {
     Objects.requireNonNull(streamId, "streamId is required");
-    Objects.requireNonNull(from, "from is required");
-    Objects.requireNonNull(to, "to is required");
+    Objects.requireNonNull(from, FROM_REQUIRED);
+    Objects.requireNonNull(to, TO_REQUIRED);
     try (Connection conn = dataSource.getConnection();
         PreparedStatement ps = conn.prepareStatement(FIND_BY_STREAM)) {
       StreamKeys.bind(ps, 1, streamId);
@@ -154,8 +157,8 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
   @Override
   public List<EventAuditEntry> findByUserId(UserId userId, Instant from, Instant to) {
     Objects.requireNonNull(userId, "userId is required");
-    Objects.requireNonNull(from, "from is required");
-    Objects.requireNonNull(to, "to is required");
+    Objects.requireNonNull(from, FROM_REQUIRED);
+    Objects.requireNonNull(to, TO_REQUIRED);
     return queryWithTimeRange(FIND_BY_USER, userId.value(), from, to);
   }
 
@@ -185,8 +188,8 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
   public Page<EventAuditEntry> findByStreamId(
       StreamId streamId, Instant from, Instant to, PageRequest pageRequest) {
     Objects.requireNonNull(streamId, "streamId is required");
-    Objects.requireNonNull(from, "from is required");
-    Objects.requireNonNull(to, "to is required");
+    Objects.requireNonNull(from, FROM_REQUIRED);
+    Objects.requireNonNull(to, TO_REQUIRED);
     return queryPage(
         PAGE_BY_STREAM,
         4,
@@ -202,8 +205,8 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
   public Page<EventAuditEntry> findByUserId(
       UserId userId, Instant from, Instant to, PageRequest pageRequest) {
     Objects.requireNonNull(userId, "userId is required");
-    Objects.requireNonNull(from, "from is required");
-    Objects.requireNonNull(to, "to is required");
+    Objects.requireNonNull(from, FROM_REQUIRED);
+    Objects.requireNonNull(to, TO_REQUIRED);
     return queryPage(
         PAGE_BY_USER,
         3,

@@ -487,7 +487,7 @@ public final class InMemoryEventStore implements EventStore {
             SpanAttributes.builder()
                 .put(TraceAttributes.STREAM_ID, LogSanitizer.sanitizeForTrace(streamId.value()))
                 .put(TraceAttributes.AGGREGATE_TYPE, streamId.aggregateType().value())
-                .put(TraceAttributes.EVENT_COUNT, (long) eventCount)
+                .put(TraceAttributes.EVENT_COUNT, eventCount)
                 .put(TraceAttributes.EXPECTED_VERSION, expectedVersion.value())
                 .put(TraceAttributes.OUTBOX_ENTRY_COUNT, 0L)
                 .build());
@@ -526,7 +526,7 @@ public final class InMemoryEventStore implements EventStore {
     return inSpan(
         TraceAttributes.EVENT_STORE_LOAD_DESERIALIZE,
         SpanAttributes.builder()
-            .put(TraceAttributes.EVENT_COUNT, (long) stored.size())
+            .put(TraceAttributes.EVENT_COUNT, stored.size())
             .put(TraceAttributes.UPCAST_COUNT, upcasts)
             .build(),
         scope -> stored.stream().map(this::deserialized).toList());
@@ -551,7 +551,7 @@ public final class InMemoryEventStore implements EventStore {
             TraceAttributes.EVENT_STORE_READ,
             SpanKind.INTERNAL,
             SpanAttributes.builder()
-                .put(TraceAttributes.EVENT_COUNT, (long) stored.size())
+                .put(TraceAttributes.EVENT_COUNT, stored.size())
                 .put(TraceAttributes.READ_KIND, readKind)
                 .build(),
             started);
@@ -578,7 +578,7 @@ public final class InMemoryEventStore implements EventStore {
     }
     return inSpan(
         TraceAttributes.EVENT_STORE_APPEND_SERIALIZE,
-        SpanAttributes.builder().put(TraceAttributes.EVENT_COUNT, (long) events.size()).build(),
+        SpanAttributes.builder().put(TraceAttributes.EVENT_COUNT, events.size()).build(),
         scope -> prepareForAppend(streamId, events));
   }
 
@@ -620,7 +620,7 @@ public final class InMemoryEventStore implements EventStore {
         streamAttributes(streamId),
         scope -> {
           AggregateHistory history = loadHistory(streamId, expectedSnapshotVersion, true);
-          scope.setAttribute(TraceAttributes.EVENT_COUNT, (long) history.events().size());
+          scope.setAttribute(TraceAttributes.EVENT_COUNT, history.events().size());
           scope.setAttribute(TraceAttributes.SNAPSHOT_USED, history.snapshotState() != null);
           return history;
         });

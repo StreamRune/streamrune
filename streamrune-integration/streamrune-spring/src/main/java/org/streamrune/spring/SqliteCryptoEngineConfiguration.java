@@ -30,7 +30,9 @@ import org.streamrune.crypto.CryptoBackend;
 public class SqliteCryptoEngineConfiguration {
 
   /** Creates the configuration. */
-  public SqliteCryptoEngineConfiguration() {}
+  public SqliteCryptoEngineConfiguration() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   // Inferred destroy method, as for the Postgres engine: the cached engine is AutoCloseable, the
   // bare engine has no close().

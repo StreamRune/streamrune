@@ -64,6 +64,9 @@ import software.amazon.awssdk.services.kms.KmsClient;
  */
 public class StreamRuneCryptoProducers {
 
+  private static final String AWS_REGION_PROPERTY = "streamrune.crypto.aws.region";
+  private static final String AWS_REGION_DESCRIPTION = "an AWS region (e.g. eu-central-1)";
+
   private static final Logger log = LoggerFactory.getLogger(StreamRuneCryptoProducers.class);
 
   /** Creates the shared build logic holder. Not a bean — see the class javadoc. */
@@ -105,7 +108,9 @@ public class StreamRuneCryptoProducers {
   public static class CryptoBackendProducer {
 
     /** Creates the producer. */
-    public CryptoBackendProducer() {}
+    public CryptoBackendProducer() {
+      // Nothing to initialise: the instance holds no state.
+    }
 
     /**
      * The crypto backend of {@code backend}.
@@ -216,7 +221,9 @@ public class StreamRuneCryptoProducers {
     private final StreamRuneCryptoProducers build = new StreamRuneCryptoProducers();
 
     /** Creates the producer. */
-    public SqliteCryptoProducer() {}
+    public SqliteCryptoProducer() {
+      // Nothing to initialise: the instance holds no state.
+    }
 
     /** Creates a SQLite-backed {@link CryptoEngine}. */
     @Produces
@@ -327,10 +334,7 @@ public class StreamRuneCryptoProducers {
     @Singleton
     public StreamRuneKmsClient awsKmsClient(StreamRuneQuarkusCryptoProperties props) {
       String region =
-          requirePresent(
-              props.aws().region(),
-              "streamrune.crypto.aws.region",
-              "an AWS region (e.g. eu-central-1)");
+          requirePresent(props.aws().region(), AWS_REGION_PROPERTY, AWS_REGION_DESCRIPTION);
       return new StreamRuneKmsClient(KmsClient.builder().region(Region.of(region)).build());
     }
 
@@ -560,9 +564,7 @@ public class StreamRuneCryptoProducers {
       StreamRuneMetrics metrics) {
     var aws = props.aws();
     requireRuntimeEnabled(aws.enabled(), "streamrune.crypto.aws.enabled");
-    String region =
-        requirePresent(
-            aws.region(), "streamrune.crypto.aws.region", "an AWS region (e.g. eu-central-1)");
+    String region = requirePresent(aws.region(), AWS_REGION_PROPERTY, AWS_REGION_DESCRIPTION);
     requirePresent(
         aws.kmsKeyId(), "streamrune.crypto.aws.kms-key-id", "the ARN or id of a KMS symmetric key");
     return buildAwsKmsCryptoEngine(
@@ -586,8 +588,7 @@ public class StreamRuneCryptoProducers {
       StreamRuneMetrics metrics) {
     var aws = props.aws();
     requireRuntimeEnabled(aws.enabled(), "streamrune.crypto.aws.enabled");
-    requirePresent(
-        aws.region(), "streamrune.crypto.aws.region", "an AWS region (e.g. eu-central-1)");
+    requirePresent(aws.region(), AWS_REGION_PROPERTY, AWS_REGION_DESCRIPTION);
     String kmsKeyId =
         requirePresent(
             aws.kmsKeyId(),

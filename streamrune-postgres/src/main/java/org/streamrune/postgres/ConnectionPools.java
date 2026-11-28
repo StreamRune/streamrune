@@ -35,7 +35,7 @@ public final class ConnectionPools {
         if (dataSource.isWrapperFor(HikariDataSource.class)) {
           return OptionalInt.of(effective(dataSource.unwrap(HikariDataSource.class)));
         }
-      } catch (SQLException | RuntimeException cannotUnwrap) {
+      } catch (SQLException | RuntimeException _) {
         return OptionalInt.empty();
       }
     }

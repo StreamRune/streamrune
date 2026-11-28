@@ -411,7 +411,7 @@ public class StreamRuneMicronautModule {
           false,
           StreamRuneMicronautModule.class.getClassLoader());
       return true;
-    } catch (ClassNotFoundException | LinkageError e) {
+    } catch (ClassNotFoundException | LinkageError _) {
       return false;
     }
   }

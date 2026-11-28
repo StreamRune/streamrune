@@ -84,7 +84,7 @@ public abstract class EventAuditStoreContract {
     try {
       store.save(entry(eventId));
       return false;
-    } catch (EventStoreException duplicate) {
+    } catch (EventStoreException _) {
       return true;
     }
   }

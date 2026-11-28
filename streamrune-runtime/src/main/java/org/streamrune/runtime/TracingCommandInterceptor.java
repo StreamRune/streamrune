@@ -183,7 +183,7 @@ public final class TracingCommandInterceptor implements CommandInterceptor {
       }
       SpanLink link = top.link();
       return link != null && link.isW3c() ? link : SpanLink.NONE;
-    } catch (RuntimeException e) {
+    } catch (RuntimeException _) {
       // A tracing that throws from link() leaves the events without a span context; it never
       // fails the command.
       return SpanLink.NONE;

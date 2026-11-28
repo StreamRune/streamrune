@@ -168,7 +168,7 @@ public final class GraalJitGuard {
     Optional<String> jvmciCompiler;
     try {
       jvmciCompiler = vm.option("UseJVMCICompiler");
-    } catch (RuntimeException | LinkageError unreadable) {
+    } catch (RuntimeException | LinkageError _) {
       return identifiesAsJvmci(vm) ? Verdict.UNVERIFIED : Verdict.UNKNOWN;
     }
     return jvmciCompiler.isPresent() && Boolean.parseBoolean(jvmciCompiler.get().strip())
@@ -239,7 +239,7 @@ public final class GraalJitGuard {
         }
         try {
           return Optional.of(diagnostics.getVMOption(name).getValue());
-        } catch (IllegalArgumentException noSuchOption) {
+        } catch (IllegalArgumentException _) {
           return Optional.empty();
         }
       };

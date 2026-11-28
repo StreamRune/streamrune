@@ -290,7 +290,7 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
   private static boolean tryStripe(ReentrantLock lock) {
     try {
       return lock.tryLock(MISS_STRIPE_WAIT_MILLIS, TimeUnit.MILLISECONDS);
-    } catch (InterruptedException e) {
+    } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
       return false;
     }

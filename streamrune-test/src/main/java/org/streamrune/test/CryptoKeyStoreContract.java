@@ -386,7 +386,7 @@ public abstract class CryptoKeyStoreContract {
                         for (int n = 0; n < 50; n++) {
                           ciphertexts.add(engine.encrypt(subject, bytes("pii-" + n)));
                         }
-                      } catch (SubjectForgottenException expected) {
+                      } catch (SubjectForgottenException _) {
                         // the erasure won: the only failure an encrypt may report
                       } catch (Throwable t) {
                         failures.add(t);

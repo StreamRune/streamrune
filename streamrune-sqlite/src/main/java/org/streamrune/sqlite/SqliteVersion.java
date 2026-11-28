@@ -48,7 +48,7 @@ final class SqliteVersion {
     for (int i = 0; i < 3; i++) {
       try {
         parts[i] = Integer.parseInt(fields[i]);
-      } catch (NumberFormatException e) {
+      } catch (NumberFormatException _) {
         throw unreadable(version);
       }
     }

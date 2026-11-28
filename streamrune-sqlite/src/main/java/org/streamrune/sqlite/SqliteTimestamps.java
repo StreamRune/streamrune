@@ -72,7 +72,7 @@ public final class SqliteTimestamps {
       durationMicros =
           Math.addExact(
               Math.multiplyExact(seconds, MICROS_PER_SECOND), duration.getNano() / NANOS_PER_MICRO);
-    } catch (ArithmeticException e) {
+    } catch (ArithmeticException _) {
       return seconds < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
     }
     long sum = micros + durationMicros;

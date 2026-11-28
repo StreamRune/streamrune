@@ -180,6 +180,8 @@ import org.streamrune.crypto.CryptoShreddingModule;
  */
 public final class DeadLetterRetryRunner implements AutoCloseable {
 
+  private static final String METRICS_REQUIRED = "metrics is required";
+
   private static final Logger LOG = LoggerFactory.getLogger(DeadLetterRetryRunner.class);
   private static final int DEFAULT_BATCH_SIZE = 10;
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
@@ -348,7 +350,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     this.commandTypeRegistry = Map.copyOf(commandTypeRegistry);
     this.clock = clock;
     this.leadership = Objects.requireNonNull(leadership, "leadership is required");
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics = Objects.requireNonNull(metrics, METRICS_REQUIRED);
     // Zero or negative is the inbox retention sweeper's "pruning disabled": no key ever goes stale,
     // so the guard has nothing to protect and is inert — the same normalization as
     // SagaDeadLetterReplayer. Comparing ages against a zero-width window would refuse every keyed
@@ -1999,7 +2001,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    */
   public static ObjectMapper createObjectMapper(
       CryptoEngine cryptoEngine, StreamRuneMetrics metrics) {
-    Objects.requireNonNull(metrics, "metrics is required");
+    Objects.requireNonNull(metrics, METRICS_REQUIRED);
     var mapper = new ObjectMapper();
     mapper.registerModule(new JavaTimeModule());
     if (cryptoEngine != null) {
@@ -2131,7 +2133,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      * and is permanently dropped/abandoned — the terminal signal for a permanently-lost command.
      */
     public Builder metrics(StreamRuneMetrics metrics) {
-      this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+      this.metrics = Objects.requireNonNull(metrics, METRICS_REQUIRED);
       return this;
     }
 

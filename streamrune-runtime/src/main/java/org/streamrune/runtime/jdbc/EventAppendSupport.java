@@ -71,6 +71,8 @@ import org.streamrune.crypto.EncryptedTypeGuard;
 @Internal
 public final class EventAppendSupport {
 
+  private static final String STREAM_ID_REQUIRED = "streamId is required";
+
   private final ObjectMapper objectMapper;
   private final EventTypeRegistry typeRegistry;
   private final StreamRuneTracing tracing;
@@ -179,9 +181,9 @@ public final class EventAppendSupport {
             SpanAttributes.builder()
                 .put(TraceAttributes.STREAM_ID, LogSanitizer.sanitizeForTrace(streamId.value()))
                 .put(TraceAttributes.AGGREGATE_TYPE, streamId.aggregateType().value())
-                .put(TraceAttributes.EVENT_COUNT, (long) eventCount)
+                .put(TraceAttributes.EVENT_COUNT, eventCount)
                 .put(TraceAttributes.EXPECTED_VERSION, expectedVersion.value())
-                .put(TraceAttributes.OUTBOX_ENTRY_COUNT, (long) outboxEntryCount)
+                .put(TraceAttributes.OUTBOX_ENTRY_COUNT, outboxEntryCount)
                 .build());
     try {
       R result = append.get();
@@ -224,7 +226,7 @@ public final class EventAppendSupport {
             TracingArea.EVENT_STORE,
             TraceAttributes.EVENT_STORE_APPEND_SERIALIZE,
             SpanKind.INTERNAL,
-            SpanAttributes.builder().put(TraceAttributes.EVENT_COUNT, (long) eventCount).build());
+            SpanAttributes.builder().put(TraceAttributes.EVENT_COUNT, eventCount).build());
     try {
       List<EventRow> serialized = rows.serialize();
       scope.recordSuccess();
@@ -396,7 +398,7 @@ public final class EventAppendSupport {
       List<OutboxEntry> outboxEntries,
       boolean outboxStoreConfigured,
       String outboxNotConfiguredMessage) {
-    Objects.requireNonNull(streamId, "streamId is required");
+    Objects.requireNonNull(streamId, STREAM_ID_REQUIRED);
     Objects.requireNonNull(events, "events is required");
     Objects.requireNonNull(expectedVersion, "expectedVersion is required");
     Objects.requireNonNull(outboxEntries, "outboxEntries is required");
@@ -437,7 +439,7 @@ public final class EventAppendSupport {
       Version expectedVersion,
       IdempotencyKey idempotencyKey,
       String commandType) {
-    Objects.requireNonNull(streamId, "streamId is required");
+    Objects.requireNonNull(streamId, STREAM_ID_REQUIRED);
     Objects.requireNonNull(events, "events is required");
     Objects.requireNonNull(expectedVersion, "expectedVersion is required");
     Objects.requireNonNull(idempotencyKey, "idempotencyKey is required");
@@ -457,7 +459,7 @@ public final class EventAppendSupport {
    */
   public static void requireSnapshotArguments(
       StreamId streamId, AggregateState state, int snapshotVersion, long snapshotPurgeGeneration) {
-    Objects.requireNonNull(streamId, "streamId is required");
+    Objects.requireNonNull(streamId, STREAM_ID_REQUIRED);
     if (state == null) {
       throw new IllegalArgumentException("state must not be null");
     }

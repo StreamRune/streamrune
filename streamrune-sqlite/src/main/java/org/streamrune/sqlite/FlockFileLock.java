@@ -94,7 +94,7 @@ final class FlockFileLock implements ExclusiveFileLock {
         return new FlockFileLock(lockFile, descriptor);
       }
       int error = errno(state);
-      int ignored = (int) natives.close().invokeExact(state, descriptor);
+      int _ = (int) natives.close().invokeExact(state, descriptor);
       if (error == constants.eWouldBlock()) {
         return null;
       }

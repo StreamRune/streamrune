@@ -818,7 +818,7 @@ public abstract class EventStoreContract {
                   try {
                     racer.append(A, envelopes, Version.initial());
                     return true;
-                  } catch (OptimisticLockException e) {
+                  } catch (OptimisticLockException _) {
                     return false;
                   }
                 }));
@@ -2872,7 +2872,9 @@ public abstract class EventStoreContract {
     }
 
     @Override
-    public void deleteKey(SubjectId subjectId) {}
+    public void deleteKey(SubjectId subjectId) {
+      // No-op: there is no key material to delete.
+    }
 
     @Override
     public boolean isKeyAvailable(SubjectId subjectId) {
