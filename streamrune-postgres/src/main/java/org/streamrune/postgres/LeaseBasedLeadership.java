@@ -354,10 +354,10 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       // from getConnection(), a proxy after partial context teardown) must be treated as the same
       // per-cycle failure: log and retry next cycle. An Error (OOME, StackOverflowError,
       // LinkageError) is NOT retryable — retrying would spin — so the heartbeat stops terminally,
-      // but stands down LOUDLY first instead of leaving a silently flapping replica. This mirrors
-      // the catch-everything discipline of every other long-lived loop (PollingEventSubscription,
-      // ScheduledProjectionRunner, ContinuousProjectionRunner); like them
-      // we do not rethrow — stand-down-and-report IS the handling.
+      // but stands down LOUDLY first instead of leaving a silently flapping replica. Like every
+      // other long-lived loop (PollingEventSubscription, ScheduledProjectionRunner,
+      // ContinuousProjectionRunner), it catches every Exception and every Error, and like them
+      // it does not rethrow — stand-down-and-report IS the handling.
       try {
         renewHeldLeases();
       } catch (Error e) {
