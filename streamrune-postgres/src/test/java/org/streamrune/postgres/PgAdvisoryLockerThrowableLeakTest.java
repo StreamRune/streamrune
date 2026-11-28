@@ -1,5 +1,7 @@
 package org.streamrune.postgres;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -64,6 +66,42 @@ class PgAdvisoryLockerThrowableLeakTest {
         "an Error on the acquire path must close the checked-out connection (no leak)");
   }
 
+  @Test
+  void aRollbackAndACloseThatThrowAfterAFailureAreSuppressedOnIt_andTheConnectionIsClosed() {
+    var closed = new AtomicBoolean(false);
+    var primary = new IllegalStateException("connection is closed");
+    var rollbackFailure = new IllegalStateException("rollback failed");
+    var closeFailure = new IllegalStateException("close failed");
+    Connection connection =
+        (Connection)
+            Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (proxy, method, args) ->
+                    switch (method.getName()) {
+                      case "setAutoCommit" -> throw primary;
+                      case "rollback" -> throw rollbackFailure;
+                      case "close" -> {
+                        closed.set(true);
+                        throw closeFailure;
+                      }
+                      case "hashCode" -> System.identityHashCode(proxy);
+                      case "equals" -> proxy == args[0];
+                      case "toString" -> "FakeConnection";
+                      default -> defaultValue(method.getReturnType());
+                    });
+    var locker = new PgAdvisoryLocker(new SingleConnectionDataSource(() -> connection));
+
+    var thrown =
+        assertThrows(
+            IllegalStateException.class,
+            () -> locker.acquireLock(TestStreams.stream("victim"), Duration.ofSeconds(5)));
+
+    assertSame(primary, thrown, "the acquisition's own failure propagates");
+    assertArrayEquals(new Throwable[] {rollbackFailure, closeFailure}, thrown.getSuppressed());
+    assertTrue(closed.get(), "close() runs although rollback() threw");
+  }
+
   private static DataSource singleConnectionDataSource(AtomicBoolean closed, FailMode mode) {
     return new SingleConnectionDataSource(() -> fakeConnection(closed, mode));
   }
@@ -83,7 +121,8 @@ class PgAdvisoryLockerThrowableLeakTest {
                     closed.set(true);
                     yield null;
                   }
-                  case "rollback", "commit" -> null; // no-ops; closeQuietly calls rollback + close
+                  case "rollback", "commit" ->
+                      null; // no-ops; closeAfterFailure calls rollback + close
                   case "isClosed" -> closed.get();
                   case "hashCode" -> System.identityHashCode(proxy);
                   case "equals" -> proxy == args[0];

@@ -27,8 +27,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * Regression: a DB failover / connection blip <em>during</em> a lock acquisition must never leak
- * the pooled connection. {@link PgAdvisoryLocker}'s release paths ({@code closeQuietly} after a
- * failed acquire, and the getConnection/setAutoCommit try) must ALWAYS {@code close()} the
+ * the pooled connection. {@link PgAdvisoryLocker}'s release paths ({@code closeAfterFailure} after
+ * a failed acquire, and the getConnection/setAutoCommit try) must ALWAYS {@code close()} the
  * connection — even when {@code conn.rollback()} itself throws on a dead connection — or the pool
  * slot stays permanently checked out and, after {@code maxPoolSize} such events, the whole command
  * path deadlocks long after the database recovered.
@@ -76,7 +76,8 @@ class PgAdvisoryLockerConnectionLeakTest {
           "acquire on a backend killed mid-flight must fail");
 
       // The single pool slot must have been released (close() ran despite rollback throwing).
-      // Before the fix, closeQuietly's rollback() throws and close() is skipped, leaking the slot.
+      // Before the fix, closeAfterFailure's rollback() throws and close() is skipped, leaking the
+      // slot.
       assertEquals(
           1,
           pool.availableSlots(),
