@@ -1692,7 +1692,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       try {
         recordLockWait(startNanos);
       } catch (Error metricsError) {
-        notAcquired.addSuppressed(metricsError);
+        suppressOn(notAcquired, metricsError);
       }
       throw notAcquired;
     }
