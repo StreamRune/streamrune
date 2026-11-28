@@ -480,9 +480,10 @@ class QuarkusEpochFenceWiringTest {
                 .getData()
                 .orElseThrow();
         String prefix = "subscription." + RoutedTransactional.NAME;
-        assertThat(data.get(prefix + ".lag")).isEqualTo(0L);
-        assertThat(data.get(prefix + ".status")).isEqualTo("UP");
-        assertThat(data.get(prefix + ".store")).isEqualTo("postgres");
+        assertThat(data)
+            .containsEntry(prefix + ".lag", 0L)
+            .containsEntry(prefix + ".status", "UP")
+            .containsEntry(prefix + ".store", "postgres");
       } finally {
         runner.stop();
         closeLeadership(arc);

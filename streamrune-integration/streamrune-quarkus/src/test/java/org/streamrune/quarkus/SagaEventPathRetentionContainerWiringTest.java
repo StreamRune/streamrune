@@ -2,6 +2,7 @@ package org.streamrune.quarkus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -278,7 +279,7 @@ class SagaEventPathRetentionContainerWiringTest {
   private static List<Object> reportsWhileStarting(List<Class<?>> beans) throws Exception {
     List<Object> reports = new java.util.ArrayList<>();
     try (var arc = RealArcTestContainer.boot(beans);
-        var mocked =
+        var _ =
             mockStatic(
                 SagaLeaseWiring.class,
                 invocation -> {
@@ -592,7 +593,7 @@ class SagaEventPathRetentionContainerWiringTest {
         message = t.getMessage();
       }
     }
-    assertTrue(message != null, "the startup failure explains the two leaderships: " + failure);
+    assertNotNull(message, "the startup failure explains the two leaderships: " + failure);
     assertTrue(message.contains("leadershipA") && message.contains("leadershipB"), message);
   }
 
@@ -633,7 +634,7 @@ class SagaEventPathRetentionContainerWiringTest {
       }
       cause = cause.getCause();
     }
-    assertTrue(message != null, "the startup failure explains the two leaderships: " + failure);
+    assertNotNull(message, "the startup failure explains the two leaderships: " + failure);
     assertTrue(message.contains(LeadershipA.class.getName()), message);
     assertTrue(message.contains(LeadershipB.class.getName()), message);
   }

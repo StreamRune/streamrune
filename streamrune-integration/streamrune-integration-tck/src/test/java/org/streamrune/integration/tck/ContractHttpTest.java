@@ -56,7 +56,7 @@ class ContractHttpTest {
               out.flush();
               Thread.sleep(50);
             }
-          } catch (IOException | InterruptedException e) {
+          } catch (IOException | InterruptedException _) {
             streamDone.countDown();
           } finally {
             exchange.close();

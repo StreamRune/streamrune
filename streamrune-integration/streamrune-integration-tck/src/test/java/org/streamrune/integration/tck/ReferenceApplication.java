@@ -293,7 +293,7 @@ final class ReferenceApplication implements Application {
               } else if (INTEGER_KEYS.contains(key)) {
                 Integer.parseInt(value);
               }
-            } catch (RuntimeException e) {
+            } catch (RuntimeException _) {
               unreadable.add(key + "=" + value);
             }
           });
@@ -773,11 +773,11 @@ final class ReferenceApplication implements Application {
             .start(
                 () -> {
                   while (!Thread.currentThread().isInterrupted()) {
-                    try (var connection = dataSource.getConnection()) {
+                    try (var _ = dataSource.getConnection()) {
                       Thread.sleep(5);
-                    } catch (InterruptedException e) {
+                    } catch (InterruptedException _) {
                       return;
-                    } catch (Exception e) {
+                    } catch (Exception _) {
                       // a closed DataSource: the poll fails and the next one is tried
                     }
                   }
@@ -955,7 +955,7 @@ final class ReferenceApplication implements Application {
       runner.interrupt();
       try {
         runner.join();
-      } catch (InterruptedException e) {
+      } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
       }
     }
@@ -968,7 +968,7 @@ final class ReferenceApplication implements Application {
               () -> {
                 try {
                   Thread.sleep(200);
-                } catch (InterruptedException e) {
+                } catch (InterruptedException _) {
                   Thread.currentThread().interrupt();
                 }
                 stopRunner();

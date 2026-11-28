@@ -337,7 +337,7 @@ class MicronautReadModelStoreWiringTest {
   void theDefaultStoreIsCreatedWhileTheContextStarts_whenATransactionalProjectionIsDiscovered()
       throws Exception {
     applicationDataSource = freshDatabase();
-    try (var ctx = ApplicationContext.run(properties(ROUTED))) {
+    try (var _ = ApplicationContext.run(properties(ROUTED))) {
       assertThat(tableExists("flyway_schema_history_readmodel")).isTrue();
       assertThat(tableExists("readmodel_checkpoint")).isTrue();
     }
@@ -703,7 +703,7 @@ class MicronautReadModelStoreWiringTest {
   void indexIsDeclaredOnTheRoutedStore() throws Exception {
     applicationDataSource = freshDatabase();
     SearchStore.repository = new InMemoryProjectionRepository();
-    try (var ctx = ApplicationContext.run(storesProperties(INDEXED))) {
+    try (var _ = ApplicationContext.run(storesProperties(INDEXED))) {
       assertThat(SearchStore.repository.declaredIndexes()).containsExactly(ROUTED_INDEX);
       assertThat(indexCount("unregistered_view_model_view"))
           .as("the unregistered projection's index is on the default store")

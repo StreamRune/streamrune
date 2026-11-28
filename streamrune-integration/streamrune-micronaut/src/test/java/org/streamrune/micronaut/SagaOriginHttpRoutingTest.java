@@ -443,8 +443,9 @@ class SagaOriginHttpRoutingTest {
         fixture.stored(Confirmed.class).stream()
             .map(confirmed -> confirmed.metadata().correlationId().value())
             .toList();
-    assertThat(generated).hasSize(2).doesNotHaveDuplicates();
     assertThat(generated)
+        .hasSize(2)
+        .doesNotHaveDuplicates()
         .allSatisfy(
             id -> {
               assertThat(id).isNotBlank();

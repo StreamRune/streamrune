@@ -79,8 +79,12 @@ class SseClientDisconnectTest {
         try (Socket socket = new Socket("localhost", server.port())) {
           OutputStream out = socket.getOutputStream();
           out.write(
-              ("GET /api/sse/order/o-1 HTTP/1.1\r\nHost: localhost\r\n"
-                      + "Accept: text/event-stream\r\n\r\n")
+              """
+              GET /api/sse/order/o-1 HTTP/1.1\r
+              Host: localhost\r
+              Accept: text/event-stream\r
+              \r
+              """
                   .getBytes(StandardCharsets.US_ASCII));
           out.flush();
           var in =

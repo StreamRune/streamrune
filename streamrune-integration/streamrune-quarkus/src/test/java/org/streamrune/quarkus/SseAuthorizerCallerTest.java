@@ -13,10 +13,8 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.UserAuthority;
 import org.streamrune.core.UserRoleResolver;
-import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SseAuthorizer;
@@ -132,12 +130,9 @@ class SseAuthorizerCallerTest {
 
   /** Admits only a caller whose captured authority has the support role; records every call. */
   private SseAuthorizer roleGate() {
-    return new SseAuthorizer() {
-      @Override
-      public boolean isAuthorized(StreamRuneContext.RequestContext caller, StreamId streamId) {
-        asked.add(new Asked(caller.userId(), caller.authority(), caller == holder.context()));
-        return caller.authority() != null && caller.authority().hasRole(SUPPORT);
-      }
+    return (caller, streamId) -> {
+      asked.add(new Asked(caller.userId(), caller.authority(), caller == holder.context()));
+      return caller.authority() != null && caller.authority().hasRole(SUPPORT);
     };
   }
 

@@ -919,21 +919,17 @@ class StreamRuneMicronautModuleTest {
   private static io.micronaut.context.BeanContext storesContext(
       org.streamrune.core.projection.ReadModelStore... stores) {
     var context = mock(io.micronaut.context.BeanContext.class);
-    org.mockito.Mockito.when(
-            context.getBeansOfType(
-                org.mockito.ArgumentMatchers.eq(
-                    org.streamrune.core.projection.ReadModelStore.class),
-                org.mockito.ArgumentMatchers
-                    .<io.micronaut.context.Qualifier<org.streamrune.core.projection.ReadModelStore>>
-                        any()))
+    when(context.getBeansOfType(
+            org.mockito.ArgumentMatchers.eq(org.streamrune.core.projection.ReadModelStore.class),
+            org.mockito.ArgumentMatchers
+                .<io.micronaut.context.Qualifier<org.streamrune.core.projection.ReadModelStore>>
+                    any()))
         .thenReturn(List.of(stores));
-    org.mockito.Mockito.when(
-            context.findBean(
-                org.mockito.ArgumentMatchers.eq(
-                    org.streamrune.core.projection.ReadModelStore.class),
-                org.mockito.ArgumentMatchers
-                    .<io.micronaut.context.Qualifier<org.streamrune.core.projection.ReadModelStore>>
-                        any()))
+    when(context.findBean(
+            org.mockito.ArgumentMatchers.eq(org.streamrune.core.projection.ReadModelStore.class),
+            org.mockito.ArgumentMatchers
+                .<io.micronaut.context.Qualifier<org.streamrune.core.projection.ReadModelStore>>
+                    any()))
         .thenReturn(java.util.Optional.empty());
     return context;
   }
@@ -1918,7 +1914,7 @@ class StreamRuneMicronautModuleTest {
         var field = type.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(target);
-      } catch (NoSuchFieldException e) {
+      } catch (NoSuchFieldException _) {
         // up the hierarchy
       }
     }

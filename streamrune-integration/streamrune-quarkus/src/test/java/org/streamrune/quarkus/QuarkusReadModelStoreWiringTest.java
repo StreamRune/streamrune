@@ -2,6 +2,8 @@ package org.streamrune.quarkus;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -17,7 +19,6 @@ import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.ProjectionConfig;
@@ -90,18 +91,18 @@ class QuarkusReadModelStoreWiringTest {
 
   @SuppressWarnings("unchecked")
   private static <T> Instance<T> satisfied(T value) {
-    Instance<T> instance = Mockito.mock(Instance.class);
-    Mockito.when(instance.isUnsatisfied()).thenReturn(false);
-    Mockito.when(instance.isResolvable()).thenReturn(true);
-    Mockito.when(instance.get()).thenReturn(value);
+    Instance<T> instance = mock(Instance.class);
+    when(instance.isUnsatisfied()).thenReturn(false);
+    when(instance.isResolvable()).thenReturn(true);
+    when(instance.get()).thenReturn(value);
     return instance;
   }
 
   @SuppressWarnings("unchecked")
   private static <T> Instance<T> unsatisfied() {
-    Instance<T> instance = Mockito.mock(Instance.class);
-    Mockito.when(instance.isUnsatisfied()).thenReturn(true);
-    Mockito.when(instance.isResolvable()).thenReturn(false);
+    Instance<T> instance = mock(Instance.class);
+    when(instance.isUnsatisfied()).thenReturn(true);
+    when(instance.isResolvable()).thenReturn(false);
     return instance;
   }
 
@@ -609,8 +610,8 @@ class QuarkusReadModelStoreWiringTest {
    */
   @Test
   void withoutAUsableDatabase_theDefaultStoreSaysToProduceAStore() throws Exception {
-    DataSource unusable = Mockito.mock(DataSource.class);
-    Mockito.when(unusable.getConnection()).thenThrow(new java.sql.SQLException("no database"));
+    DataSource unusable = mock(DataSource.class);
+    when(unusable.getConnection()).thenThrow(new java.sql.SQLException("no database"));
 
     assertThatThrownBy(() -> defaultStore(unusable, TestProperties.defaults(), unsatisfied()))
         .isInstanceOf(IllegalStateException.class)
@@ -626,13 +627,13 @@ class QuarkusReadModelStoreWiringTest {
    */
   @Test
   void anOldServer_failsWithTheTypedVersionError_andNoNoDatabaseHint() throws Exception {
-    DataSource old = Mockito.mock(DataSource.class);
-    java.sql.Connection connection = Mockito.mock(java.sql.Connection.class);
-    java.sql.DatabaseMetaData meta = Mockito.mock(java.sql.DatabaseMetaData.class);
-    Mockito.when(old.getConnection()).thenReturn(connection);
-    Mockito.when(connection.getMetaData()).thenReturn(meta);
-    Mockito.when(meta.getDatabaseMajorVersion()).thenReturn(15);
-    Mockito.when(meta.getDatabaseProductVersion()).thenReturn("15.4");
+    DataSource old = mock(DataSource.class);
+    java.sql.Connection connection = mock(java.sql.Connection.class);
+    java.sql.DatabaseMetaData meta = mock(java.sql.DatabaseMetaData.class);
+    when(old.getConnection()).thenReturn(connection);
+    when(connection.getMetaData()).thenReturn(meta);
+    when(meta.getDatabaseMajorVersion()).thenReturn(15);
+    when(meta.getDatabaseProductVersion()).thenReturn("15.4");
 
     assertThatThrownBy(() -> defaultStore(old, TestProperties.defaults(), unsatisfied()))
         .isInstanceOf(org.streamrune.postgres.UnsupportedServerVersionException.class)

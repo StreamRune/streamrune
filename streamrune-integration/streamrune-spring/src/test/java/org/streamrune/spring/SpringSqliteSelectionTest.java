@@ -90,7 +90,7 @@ class SpringSqliteSelectionTest {
 
   @Test
   void anotherProcessHoldingTheFileFailsTheStart() throws Exception {
-    try (var holder = SqliteGuardHolder.hold(dir.resolve("app.db"))) {
+    try (var _ = SqliteGuardHolder.hold(dir.resolve("app.db"))) {
       sqlite()
           .run(
               ctx ->

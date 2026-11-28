@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Bean;
@@ -601,7 +602,7 @@ class StreamRuneCryptoFactoryTest {
     java.lang.reflect.Field field;
     try {
       field = holder.getClass().getDeclaredField("metrics");
-    } catch (NoSuchFieldException e) {
+    } catch (NoSuchFieldException _) {
       java.lang.reflect.Field verified = holder.getClass().getDeclaredField("verified");
       verified.setAccessible(true);
       holder = verified.get(holder);
@@ -641,7 +642,7 @@ class StreamRuneCryptoFactoryTest {
   @Test
   void theSqliteBackendGetsTheSqliteCryptoBackendLoadedByName() {
     var backend = mock(org.streamrune.core.backend.StreamRuneBackend.class);
-    org.mockito.Mockito.when(backend.name()).thenReturn("sqlite");
+    when(backend.name()).thenReturn("sqlite");
     assertEquals(
         org.streamrune.integration.BackendSelection.SQLITE_CRYPTO_BACKEND_CLASS,
         StreamRuneCryptoFactory.cryptoBackendOf(backend, false, true).getClass().getName());
@@ -650,7 +651,7 @@ class StreamRuneCryptoFactoryTest {
   @Test
   void thePostgresKeyStoreEngineIsRefusedOnSqlite() {
     var backend = mock(org.streamrune.core.backend.StreamRuneBackend.class);
-    org.mockito.Mockito.when(backend.name()).thenReturn("sqlite");
+    when(backend.name()).thenReturn("sqlite");
     var ex =
         assertThrows(
             IllegalStateException.class,
@@ -671,7 +672,7 @@ class StreamRuneCryptoFactoryTest {
     }
     assertFalse(condition.matches(conditionContext(Map.of())), "no engine enabled");
     var notAPropertyResolver = mock(io.micronaut.context.condition.ConditionContext.class);
-    org.mockito.Mockito.when(notAPropertyResolver.getBeanContext())
+    when(notAPropertyResolver.getBeanContext())
         .thenReturn(mock(io.micronaut.context.BeanContext.class));
     assertFalse(condition.matches(notAPropertyResolver), "no properties to read");
   }
@@ -679,15 +680,14 @@ class StreamRuneCryptoFactoryTest {
   private static io.micronaut.context.condition.ConditionContext conditionContext(
       Map<String, String> values) {
     var application = mock(io.micronaut.context.ApplicationContext.class);
-    org.mockito.Mockito.when(
-            application.getProperty(
-                org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.eq(String.class)))
+    when(application.getProperty(
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.eq(String.class)))
         .thenAnswer(
             invocation ->
                 java.util.Optional.ofNullable(values.get(invocation.<String>getArgument(0))));
     var context = mock(io.micronaut.context.condition.ConditionContext.class);
-    org.mockito.Mockito.when(context.getBeanContext()).thenReturn(application);
+    when(context.getBeanContext()).thenReturn(application);
     return context;
   }
 }
