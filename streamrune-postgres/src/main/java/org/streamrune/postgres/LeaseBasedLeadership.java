@@ -355,7 +355,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       // per-cycle failure: log and retry next cycle. An Error (OOME, StackOverflowError,
       // LinkageError) is NOT retryable — retrying would spin — so the heartbeat stops terminally,
       // but stands down LOUDLY first instead of leaving a silently flapping replica. This mirrors
-      // the catch-Throwable discipline of every other long-lived loop (PollingEventSubscription,
+      // the catch-everything discipline of every other long-lived loop (PollingEventSubscription,
       // ScheduledProjectionRunner, ContinuousProjectionRunner); like them
       // we do not rethrow — stand-down-and-report IS the handling.
       try {
@@ -363,7 +363,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       } catch (Error e) {
         standDownTerminally(e);
         return;
-      } catch (Throwable t) {
+      } catch (Exception t) {
         LOG.error("lease heartbeat cycle failed; retrying next cycle", t);
       }
     }
