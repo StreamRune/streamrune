@@ -771,54 +771,54 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
         deadLetterQueue.readRetryable(policy.maxRetries(), readLimit, includeUnkeyed, keyedCutoff);
     boolean queuedAfterThePage = read.size() > fetchLimit;
     var entries = queuedAfterThePage ? read.subList(0, fetchLimit) : read;
-    int processed = 0;
-    int replayed = 0;
-    int staleSkipped = 0;
     var readerBehind = new ReaderBehindTally();
-    // Whether the loop stopped before the end of the page: the batch is full, or leadership moved.
-    boolean stoppedEarly = false;
+    BatchTally tally = replayDueEntries(entries, includeUnkeyed, now, seen, readerBehind);
+    reportReaderBehind(readerBehind, tally, queuedAfterThePage, fetchLimit);
+    reportStaleSkipped(tally.staleSkipped);
+    boolean full = (tally.stoppedEarly && tally.processed >= batchSize) || queuedAfterThePage;
+    return full && tally.replayed > 0;
+  }
+
+  /** What one batch's walk of its page did, for the batch's summary lines and its verdict. */
+  private static final class BatchTally {
+    /** The entries that took a slot of the batch. */
+    private int processed;
+
+    /** The replays that succeeded. */
+    private int replayed;
+
+    /** The keyed entries skipped as past the inbox window. */
+    private int staleSkipped;
+
+    /**
+     * Whether the walk stopped before the end of the page: the batch is full, or leadership moved.
+     */
+    private boolean stoppedEarly;
+  }
+
+  /**
+   * Replays the due entries of a page, in order, until the batch is full or leadership moves.
+   *
+   * @param seen the entries replayed earlier in the cycle, skipped here; this batch adds its own
+   */
+  private BatchTally replayDueEntries(
+      List<DeadLetterQueue.DeadLetterEntry> entries,
+      boolean includeUnkeyed,
+      Instant now,
+      Set<CommandId> seen,
+      ReaderBehindTally readerBehind) {
+    var tally = new BatchTally();
     for (var entry : entries) {
-      if (processed >= batchSize) {
-        stoppedEarly = true;
+      if (tally.processed >= batchSize || lostLeadershipMidBatch()) {
+        tally.stoppedEarly = true;
         break;
       }
-      // The gate above checks leadership ONCE per batch and discards the acquired
-      // lease. A batch that outlives this replica's lease TTL (e.g. paused by GC between the
-      // acquire and here) must not keep processing entries oblivious to a fresh leader having
-      // already taken over — re-check before EACH entry (SubscriptionLeadership#current is a
-      // local check, not a re-acquisition round trip per its contract) and stop the moment this
-      // replica is not the leader, leaving the rest of the batch for whoever is.
-      if (leadership.current(CONSUMER_NAME).isEmpty()) {
-        LOG.warn(
-            "Lost leadership for '{}' mid-batch; stopping before processing the remaining entries"
-                + " this cycle",
-            CONSUMER_NAME);
-        stoppedEarly = true;
-        break;
-      }
-      if (!includeUnkeyed && !isDeduplicatedAgainstCaller(entry)) {
-        // The store was asked for keyed entries only; one that returns others anyway must not have
-        // them replayed on the schedule. Skipped without a write, so it stays for an operator.
-        continue;
-      }
-      if (isStaleKeyedReplay(entry, now)) {
-        // Past the inbox window: never replayed on the schedule, however long it waits. Skipped
-        // like a not-due entry — no write, no batch slot — so fresh keyed entries behind it are
-        // replayed; it is counted in streamrune.dlq.awaiting_operator and summarized once below.
-        staleSkipped++;
-        continue;
-      }
-      if (!isDue(entry, now)) {
-        continue;
-      }
-      if (!seen.add(entry.commandId())) {
-        // Replayed earlier in this cycle and due again at once (a zero or near-zero backoff): not
-        // twice in one cycle, so the drain never walks an entry up its retry ladder back to back.
+      if (!isReplayableInThisBatch(entry, includeUnkeyed, now, seen, tally)) {
         continue;
       }
       RetryOutcome outcome = processEntry(entry, false, false, null, readerBehind);
       if (outcome == RetryOutcome.REPLAYED) {
-        replayed++;
+        tally.replayed++;
       }
       if (outcome == RetryOutcome.READER_BEHIND) {
         // A replay that answers READER_BEHIND takes no slot of the batch: nothing was attempted
@@ -830,43 +830,109 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
         // refusal. Summarized once below, with what the replica lacks.
         continue;
       }
-      processed++;
+      tally.processed++;
     }
+    return tally;
+  }
+
+  /**
+   * Whether this replica stopped being the leader since the batch began, logged at {@code WARN}.
+   *
+   * <p>The cycle's gate checks leadership ONCE per batch and discards the acquired lease. A batch
+   * that outlives this replica's lease TTL (e.g. paused by GC between the acquire and here) must
+   * not keep processing entries oblivious to a fresh leader having already taken over — re-check
+   * before EACH entry (SubscriptionLeadership#current is a local check, not a re-acquisition round
+   * trip per its contract) and stop the moment this replica is not the leader, leaving the rest of
+   * the batch for whoever is.
+   */
+  private boolean lostLeadershipMidBatch() {
+    if (leadership.current(CONSUMER_NAME).isEmpty()) {
+      LOG.warn(
+          "Lost leadership for '{}' mid-batch; stopping before processing the remaining entries"
+              + " this cycle",
+          CONSUMER_NAME);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether the schedule replays {@code entry} in this batch; a stale keyed entry it skips is
+   * counted on {@code tally}, and an entry it replays is added to {@code seen}.
+   */
+  private boolean isReplayableInThisBatch(
+      DeadLetterQueue.DeadLetterEntry entry,
+      boolean includeUnkeyed,
+      Instant now,
+      Set<CommandId> seen,
+      BatchTally tally) {
+    if (!includeUnkeyed && !isDeduplicatedAgainstCaller(entry)) {
+      // The store was asked for keyed entries only; one that returns others anyway must not have
+      // them replayed on the schedule. Skipped without a write, so it stays for an operator.
+      return false;
+    }
+    if (isStaleKeyedReplay(entry, now)) {
+      // Past the inbox window: never replayed on the schedule, however long it waits. Skipped
+      // like a not-due entry — no write, no batch slot — so fresh keyed entries behind it are
+      // replayed; it is counted in streamrune.dlq.awaiting_operator and summarized once below.
+      tally.staleSkipped++;
+      return false;
+    }
+    if (!isDue(entry, now)) {
+      return false;
+    }
+    // Replayed earlier in this cycle and due again at once (a zero or near-zero backoff): not
+    // twice in one cycle, so the drain never walks an entry up its retry ladder back to back.
+    return seen.add(entry.commandId());
+  }
+
+  /** Summarizes, once per batch, the replays that answered that this replica is behind. */
+  private void reportReaderBehind(
+      ReaderBehindTally readerBehind,
+      BatchTally tally,
+      boolean queuedAfterThePage,
+      int fetchLimit) {
     int behind = readerBehind.replays();
-    if (behind > 0) {
-      // The poll reached the end of a full page with its batch not full while an entry is queued
-      // after the page: that entry may be due and was not reached. The entries behind the stored
-      // schema have moved behind it, so a later poll reaches it; until then it waits, which an
-      // operator sees. A full page with nothing after it held nothing back.
-      boolean pageExhausted = !stoppedEarly && queuedAfterThePage && processed < batchSize;
-      LOG.atLevel(pageExhausted ? Level.WARN : Level.INFO)
-          .log(
-              "{} DLQ entr{} of this cycle's page {} not replayed: this replica is behind the"
-                  + " stored schema of {} aggregate{} (a newer release stored an event at a schema"
-                  + " version this replica's upcaster chain does not reach: {}), command type{} {}."
-                  + " No attempt is counted; each is replayed again after its backoff, and the"
-                  + " replay succeeds on a replica that reads the stored version"
-                  + " (streamrune.dlq.reader_behind counts them; DEBUG names each).{}",
-              behind,
-              behind == 1 ? "y" : "ies",
-              behind == 1 ? "was" : "were",
-              behind == 1 ? "its" : "their",
-              behind == 1 ? "" : "s",
-              readerBehind.schemas(),
-              readerBehind.commandTypeCount() == 1 ? "" : "s",
-              readerBehind.commandTypes(),
-              pageExhausted
-                  ? " The poll reached the end of its full page of "
-                      + fetchLimit
-                      + " entries with "
-                      + processed
-                      + " of its batch of "
-                      + batchSize
-                      + " replayed, and at least one entry queued after the page was not reached"
-                      + " this poll; the entries behind the stored schema move behind the entries"
-                      + " queued after them, so a later poll reaches those."
-                  : "");
+    if (behind <= 0) {
+      return;
     }
+    // The poll reached the end of a full page with its batch not full while an entry is queued
+    // after the page: that entry may be due and was not reached. The entries behind the stored
+    // schema have moved behind it, so a later poll reaches it; until then it waits, which an
+    // operator sees. A full page with nothing after it held nothing back.
+    boolean pageExhausted =
+        !tally.stoppedEarly && queuedAfterThePage && tally.processed < batchSize;
+    LOG.atLevel(pageExhausted ? Level.WARN : Level.INFO)
+        .log(
+            "{} DLQ entr{} of this cycle's page {} not replayed: this replica is behind the"
+                + " stored schema of {} aggregate{} (a newer release stored an event at a schema"
+                + " version this replica's upcaster chain does not reach: {}), command type{} {}."
+                + " No attempt is counted; each is replayed again after its backoff, and the"
+                + " replay succeeds on a replica that reads the stored version"
+                + " (streamrune.dlq.reader_behind counts them; DEBUG names each).{}",
+            behind,
+            behind == 1 ? "y" : "ies",
+            behind == 1 ? "was" : "were",
+            behind == 1 ? "its" : "their",
+            behind == 1 ? "" : "s",
+            readerBehind.schemas(),
+            readerBehind.commandTypeCount() == 1 ? "" : "s",
+            readerBehind.commandTypes(),
+            pageExhausted
+                ? " The poll reached the end of its full page of "
+                    + fetchLimit
+                    + " entries with "
+                    + tally.processed
+                    + " of its batch of "
+                    + batchSize
+                    + " replayed, and at least one entry queued after the page was not reached"
+                    + " this poll; the entries behind the stored schema move behind the entries"
+                    + " queued after them, so a later poll reaches those."
+                : "");
+  }
+
+  /** Summarizes, once per batch, the keyed entries skipped as past the inbox window. */
+  private void reportStaleSkipped(int staleSkipped) {
     if (staleSkipped > 0) {
       LOG.warn(
           "{} keyed DLQ entr{} of this cycle's page {} first received longer ago than the"
@@ -880,8 +946,6 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           inboxRetentionMaxAge,
           staleSkipped == 1 ? "it" : "them");
     }
-    boolean full = (stoppedEarly && processed >= batchSize) || queuedAfterThePage;
-    return full && replayed > 0;
   }
 
   /**
