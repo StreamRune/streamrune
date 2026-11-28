@@ -108,11 +108,11 @@ public final class ProjectionStoreRouting {
       "Projection '{}' delivery mode AT_LEAST_ONCE_IDEMPOTENT inline — post-commit on the command"
           + " thread, no checkpoint; a failure is logged and the batch is not retried";
 
-  /** The fix every routing refusal offers, as a clause. */
   private static final String STORES_REQUIRED = "stores is required";
 
   private static final String STORES_MUST_NOT_HOLD_NULL = "stores must not hold null";
 
+  /** The fix every routing refusal offers, as a clause. */
   private static final String FIX =
       "declare readModelStore = \"<name>\" in its @ProjectionConfig naming the store it writes to,"
           + " or expose writeTarget() returning that store's repository";

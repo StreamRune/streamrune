@@ -110,7 +110,7 @@ public class RecordingStreamRuneMetrics implements StreamRuneMetrics {
 
   /** Creates a recorder with nothing recorded. */
   public RecordingStreamRuneMetrics() {
-    // Nothing to initialise: the instance holds no state.
+    // Nothing to initialise beyond the field initialisers.
   }
 
   // ==================== Queries ====================

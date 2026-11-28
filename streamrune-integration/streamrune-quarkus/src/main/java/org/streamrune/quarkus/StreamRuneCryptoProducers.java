@@ -109,7 +109,7 @@ public class StreamRuneCryptoProducers {
 
     /** Creates the producer. */
     public CryptoBackendProducer() {
-      // Nothing to initialise: the instance holds no state.
+      // Nothing to initialise beyond the field initialisers.
     }
 
     /**
@@ -222,7 +222,7 @@ public class StreamRuneCryptoProducers {
 
     /** Creates the producer. */
     public SqliteCryptoProducer() {
-      // Nothing to initialise: the instance holds no state.
+      // Nothing to initialise beyond the field initialisers.
     }
 
     /** Creates a SQLite-backed {@link CryptoEngine}. */
