@@ -1131,35 +1131,59 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // Before anything else: a stale keyed entry must not reach the bus, and the refusal leaves the
     // entry exactly as it was (no attempt bump — the entry has not failed, it cannot be replayed
     // safely), so a crash at any point here converges trivially: the rerun refuses again.
-    if (isStaleKeyedReplay(entry, clock.instant())) {
-      if (!force) {
-        LOG.warn(
-            "Refusing to replay DLQ entry {} ({}): its command ran under an idempotency key and"
-                + " was first received at {}, longer ago than the command-inbox retention window"
-                + " ({}). The inbox may already have pruned the row that deduplicates this replay"
-                + " against the caller's own retry, so replaying could execute the command a second"
-                + " time. Check whether its effect is present: if it is, discard the entry; if it"
-                + " is not, retry it with force.",
-            LogSanitizer.sanitizeForLog(entry.commandId().value()),
-            entry.commandType(),
-            entry.firstAttemptAt(),
-            inboxRetentionMaxAge);
-        recordMetric(
-            "recordDeadLetterStaleReplayBlocked",
-            () -> metrics.recordDeadLetterStaleReplayBlocked(simpleTypeName(entry.commandType())));
-        return RetryOutcome.STALE_REPLAY_BLOCKED;
-      }
+    RetryOutcome refused = refusalOf(entry, force, onDemand, forcedBy);
+    if (refused != null) {
+      return refused;
+    }
+    Command command = replayableCommand(entry);
+    if (command == null) {
+      return RetryOutcome.FAILED;
+    }
+    CommandBus.CommandResult result;
+    try {
+      result = replay(entry, command);
+    } catch (Exception e) {
+      return outcomeOfAFailedReplay(entry, e, onDemand, readerBehind);
+    }
+    // executeCounted RETURNS (never throws) a VETOED CommandResult when a
+    // user CommandInterceptor's before() returns false (maintenance mode / tenant-suspended /
+    // kill-switch / rate-limit — a supported feature). A veto is a REJECTION: the command never ran
+    // and produced no events. Discarding the entry here (discardAfterSuccess) would silently drop a
+    // legitimate business operation and log "DLQ retry succeeded". Treat it as a failed attempt so
+    // the entry is retained and ages toward discard-per-policy exactly like any other failure. A
+    // NONE (the command actually executed) or IDEMPOTENT_REPLAY (a success whose events were
+    // already persisted by the original keyed execution) result is a genuine success and still
+    // falls through to discardAfterSuccess.
+    if (result != null && result.vetoed()) {
       LOG.warn(
-          "Forced replay of DLQ entry {} ({}) by {}, first received at {}, older than the"
-              + " command-inbox retention window ({}): the inbox might not deduplicate it, so"
-              + " the command runs again even if its caller's own retry already produced its"
-              + " effect.",
+          "DLQ replay of {} ({}) was VETOED by interceptor '{}' — the command did not run and"
+              + " produced no events. Keeping the entry and bumping its attempt count instead of"
+              + " discarding it as a successful retry.",
           LogSanitizer.sanitizeForLog(entry.commandId().value()),
           entry.commandType(),
-          LogSanitizer.sanitizeForLog(forcedBy),
-          entry.firstAttemptAt(),
-          inboxRetentionMaxAge);
-    } else if (onDemand && leftToAnOperator(entry)) {
+          result.shortCircuitedBy());
+      recordFailedAttempt(
+          entry,
+          new IllegalStateException(
+              "DLQ replay vetoed by interceptor '"
+                  + result.shortCircuitedBy()
+                  + "' — command not executed"));
+      return RetryOutcome.FAILED;
+    }
+    discardAfterSuccess(entry);
+    return RetryOutcome.REPLAYED;
+  }
+
+  /**
+   * The refusal of a replay that needs a force it was not given, or {@code null} when the replay
+   * proceeds; a forced replay that would have been refused is logged. A refusal writes nothing.
+   */
+  private RetryOutcome refusalOf(
+      DeadLetterQueue.DeadLetterEntry entry, boolean force, boolean onDemand, String forcedBy) {
+    if (isStaleKeyedReplay(entry, clock.instant())) {
+      return staleReplayRefusal(entry, force, forcedBy);
+    }
+    if (onDemand && leftToAnOperator(entry)) {
       // Nothing pairs this replay with a retry its caller may already have made: no idempotency
       // key, or no command inbox to look it up in — and the policy keeps such entries off the
       // schedule for that reason. The operator cannot see from here whether that retry happened
@@ -1167,30 +1191,85 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       // AUTOMATIC the application has accepted that hazard and the schedule replays the entry
       // anyway, so an operator's retry of it is not refused. The refusal writes nothing (a rerun
       // refuses again).
-      if (!force) {
-        String why =
-            commandBus.supportsIdempotentExecution()
-                ? "the command ran without an idempotency key"
-                : "the command bus has no command inbox";
-        LOG.warn(
-            "Refusing to replay DLQ entry {} ({}) on demand without force: {}, so a replay cannot be"
-                + " deduplicated against a retry its caller may already have made — if that retry"
-                + " succeeded, the replay executes the command a second time. Check whether its"
-                + " effect is present: if it is, discard the entry; if it is not, retry it with"
-                + " force.",
-            LogSanitizer.sanitizeForLog(entry.commandId().value()),
-            entry.commandType(),
-            why);
-        return RetryOutcome.NOT_DEDUPLICATED;
-      }
+      return notDeduplicatedRefusal(entry, force, forcedBy);
+    }
+    return null;
+  }
+
+  /**
+   * The refusal of a stale keyed entry's replay without force, or {@code null} for a forced one,
+   * which is logged.
+   */
+  private RetryOutcome staleReplayRefusal(
+      DeadLetterQueue.DeadLetterEntry entry, boolean force, String forcedBy) {
+    if (!force) {
       LOG.warn(
-          "Forced replay of DLQ entry {} ({}) by {} that cannot be deduplicated against its"
-              + " caller's own retry: the command runs again even if that retry already produced"
-              + " its effect.",
+          "Refusing to replay DLQ entry {} ({}): its command ran under an idempotency key and"
+              + " was first received at {}, longer ago than the command-inbox retention window"
+              + " ({}). The inbox may already have pruned the row that deduplicates this replay"
+              + " against the caller's own retry, so replaying could execute the command a second"
+              + " time. Check whether its effect is present: if it is, discard the entry; if it"
+              + " is not, retry it with force.",
           LogSanitizer.sanitizeForLog(entry.commandId().value()),
           entry.commandType(),
-          LogSanitizer.sanitizeForLog(forcedBy));
+          entry.firstAttemptAt(),
+          inboxRetentionMaxAge);
+      recordMetric(
+          "recordDeadLetterStaleReplayBlocked",
+          () -> metrics.recordDeadLetterStaleReplayBlocked(simpleTypeName(entry.commandType())));
+      return RetryOutcome.STALE_REPLAY_BLOCKED;
     }
+    LOG.warn(
+        "Forced replay of DLQ entry {} ({}) by {}, first received at {}, older than the"
+            + " command-inbox retention window ({}): the inbox might not deduplicate it, so"
+            + " the command runs again even if its caller's own retry already produced its"
+            + " effect.",
+        LogSanitizer.sanitizeForLog(entry.commandId().value()),
+        entry.commandType(),
+        LogSanitizer.sanitizeForLog(forcedBy),
+        entry.firstAttemptAt(),
+        inboxRetentionMaxAge);
+    return null;
+  }
+
+  /**
+   * The refusal of an on-demand replay nothing deduplicates against its caller's retry, without
+   * force, or {@code null} for a forced one, which is logged.
+   */
+  private RetryOutcome notDeduplicatedRefusal(
+      DeadLetterQueue.DeadLetterEntry entry, boolean force, String forcedBy) {
+    if (!force) {
+      String why =
+          commandBus.supportsIdempotentExecution()
+              ? "the command ran without an idempotency key"
+              : "the command bus has no command inbox";
+      LOG.warn(
+          "Refusing to replay DLQ entry {} ({}) on demand without force: {}, so a replay cannot be"
+              + " deduplicated against a retry its caller may already have made — if that retry"
+              + " succeeded, the replay executes the command a second time. Check whether its"
+              + " effect is present: if it is, discard the entry; if it is not, retry it with"
+              + " force.",
+          LogSanitizer.sanitizeForLog(entry.commandId().value()),
+          entry.commandType(),
+          why);
+      return RetryOutcome.NOT_DEDUPLICATED;
+    }
+    LOG.warn(
+        "Forced replay of DLQ entry {} ({}) by {} that cannot be deduplicated against its"
+            + " caller's own retry: the command runs again even if that retry already produced"
+            + " its effect.",
+        LogSanitizer.sanitizeForLog(entry.commandId().value()),
+        entry.commandType(),
+        LogSanitizer.sanitizeForLog(forcedBy));
+    return null;
+  }
+
+  /**
+   * The command {@code entry} replays, or {@code null} when it cannot be replayed — its type is
+   * unknown, its payload does not deserialize or was not recorded, or it carries a crypto-shredded
+   * field or cannot be checked for one — with that failed attempt recorded.
+   */
+  private Command replayableCommand(DeadLetterQueue.DeadLetterEntry entry) {
     Class<?> commandClass = resolveCommandClass(entry.commandType());
     if (commandClass == null) {
       LOG.warn(
@@ -1203,14 +1282,14 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       // starvation). Nothing is executed for an unresolvable type either way.
       recordFailedAttempt(
           entry, new IllegalStateException("Unknown command type: " + entry.commandType()));
-      return RetryOutcome.FAILED;
+      return null;
     }
     Command command;
     try {
       command = (Command) objectMapper.readValue(entry.commandPayload(), commandClass);
     } catch (Exception e) {
       recordFailedAttempt(entry, e);
-      return RetryOutcome.FAILED;
+      return null;
     }
     if (command == null) {
       // The bus records a command it could not serialize as metadata only (a JSON null payload).
@@ -1223,8 +1302,16 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           entry.commandType());
       recordFailedAttempt(
           entry, new IllegalStateException("No payload recorded (metadata-only entry)"));
-      return RetryOutcome.FAILED;
+      return null;
     }
+    return carriesRedactedPii(entry, command) ? null : command;
+  }
+
+  /**
+   * Whether {@code command} carries a crypto-shredded field, or cannot be checked for one; either
+   * way that failed attempt is recorded and the command must not reach the bus.
+   */
+  private boolean carriesRedactedPii(DeadLetterQueue.DeadLetterEntry entry, Command command) {
     boolean redacted;
     try {
       redacted = isRedacted(command);
@@ -1244,7 +1331,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           entry.commandType(),
           LogSanitizer.sanitizeFreeText(e.getMessage()));
       recordFailedAttempt(entry, e);
-      return RetryOutcome.FAILED;
+      return true;
     }
     if (redacted) {
       // The subject was forgotten (crypto-shredded) while this entry sat in the DLQ:
@@ -1266,139 +1353,134 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
               "Command carries a crypto-shredded (forgotten-subject) field and cannot be"
                   + " faithfully replayed: "
                   + entry.commandType()));
-      return RetryOutcome.FAILED;
+      return true;
     }
+    return false;
+  }
+
+  /** Replays {@code command} on the bus under the entry's key and request context. */
+  private CommandBus.CommandResult replay(DeadLetterQueue.DeadLetterEntry entry, Command command) {
     // Holds the replay's CommandResult so processEntry can inspect the outcome (VETOED vs
     // NONE/IDEMPOTENT_REPLAY) after the scoped-value carrier.run() returns.
     CommandBus.CommandResult[] replayResult = new CommandBus.CommandResult[1];
-    try {
-      // Replay under the ORIGINAL client key when the entry carries one (a command that ran via
-      // execute(command, IdempotencyKey)). The original key is the single
-      // dedup identity that reconciles BOTH a cross-instance duplicate DLQ replay AND the client's
-      // own at-least-once redelivery of the same command — both short-circuit at the same
-      // CommandInbox row, so the events are produced exactly once. Replaying under a synthetic key
-      // instead would let the client's redelivery (under the original key) miss the inbox and
-      // re-execute the handler, duplicating the committed domain events.
-      //
-      // Fall back to a deterministic key derived from the commandId only when the command ran
-      // unkeyed (no original key persisted): the FOR UPDATE SKIP LOCKED claim on a DLQ entry is
-      // released before execute() runs, so two instances (or two poll cycles) can both pick up the
-      // same entry; presenting this key still lets the CommandInbox collapse a cross-instance
-      // duplicate replay into a no-op hit instead of a second real execution.
-      IdempotencyKey key =
-          entry.idempotencyKey() != null
-              ? entry.idempotencyKey()
-              // Derived from the STORED command id, so built through the decode door (the
-              // canonical constructor), not the ingress factory that refuses control characters.
-              : new IdempotencyKey("dlq-replay:" + entry.commandId());
-      // DLQ_REPLAY tells the bus this execution IS a DLQ retry — a failure must not be
-      // re-published as a fresh DLQ entry (retry storm); attempts are tracked on this entry.
-      ScopedValue.Carrier carrier =
-          ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, Boolean.TRUE);
-      // Rebind the original request context persisted on the entry. Without it the replay runs
-      // anonymous: events lose correlation and fail-closed authorization rejects @RequireRole
-      // commands that originally passed. A context is bound only when the entry carries a
-      // correlation id (RequestContext requires one); an entry for a command that ran without a
-      // bound context replays unbound. That holds for retry() too: it runs this method on a fresh
-      // thread, so the caller's own binding is never there to inherit.
-      RequestContext replayContext = replayContextFrom(entry);
-      if (replayContext != null) {
-        carrier = carrier.where(StreamRuneContext.CURRENT, replayContext);
-      }
-      // Capture the replay's CommandResult so a VETO (a rejection — see below) is not misread as a
-      // successful retry. run() cannot return a value out of the scoped-value scope, so a
-      // one-element holder carries it out.
-      carrier.run(() -> replayResult[0] = executeReplay(command, key));
-    } catch (Exception e) {
-      if (hasAdmissionRefusalCause(e)) {
-        // A CommandBusClosedException OR a
-        // CommandBusOverloadedException means the replay was REFUSED ADMISSION — nothing was
-        // attempted, nothing was decided, no infrastructure was touched (a pure "later"
-        // signal; both causes are the identical shape). Counting it as a failed
-        // attempt would let shutdown/overload windows age entries toward the terminal transition —
-        // under discardAfterMaxRetries a bouncing or saturated node could permanently DROP a
-        // command via refusals alone. Skip the count AND the terminal transition; the entry stays
-        // untouched for the next run (this node restarted or drained, or another node's runner).
-        LOG.info(
-            "Skipping DLQ replay of {} ({}) — the command bus refused admission (shutting down, or"
-                + " its in-flight async budget is exhausted); the entry stays untouched for the"
-                + " next run.",
-            LogSanitizer.sanitizeForLog(entry.commandId().value()),
-            entry.commandType());
-        return RetryOutcome.ADMISSION_REFUSED;
-      }
-      if (CommandFailureClassification.isReaderBehindStoredSchema(e)) {
-        // This replica is behind the stored schema: the command's aggregate holds an event a newer
-        // release stored at a schema_version this replica's upcaster chain does not reach. The
-        // store refused the load before anything was appended, so nothing was attempted against
-        // the command, and the same replay succeeds on a replica that reads that version. During a
-        // rolling deployment the lease can stay on a replica of the previous release for the whole
-        // window, so counting it would exhaust the entry — and, under discardAfterMaxRetries, drop
-        // the command — for a failure that is not the command's. No attempt is counted.
-        // Counted for every such replay; logged per entry at INFO for an operator's retry, and at
-        // DEBUG on the schedule, which meets the same entries on every poll of the rollout and
-        // states them in one line per batch (processBatch).
-        EventSchemaAheadException behind = schemaAheadCause(e);
-        recordMetric(
-            "recordDeadLetterReaderBehind",
-            () -> metrics.recordDeadLetterReaderBehind(simpleTypeName(entry.commandType())));
-        if (readerBehind != null) {
-          readerBehind.add(simpleTypeName(entry.commandType()), behind);
-        }
-        LOG.atLevel(onDemand ? Level.INFO : Level.DEBUG)
-            .log(
-                "Not counting the DLQ replay of {} ({}) as a failed attempt: this replica reads {}"
-                    + " only up to schema version {}, and the command's aggregate holds an event"
-                    + " stored at version {} by a newer release. The entry keeps its attempt"
-                    + " count and is replayed again after its backoff; a replay on a replica that"
-                    + " reads that version succeeds.",
-                LogSanitizer.sanitizeForLog(entry.commandId().value()),
-                entry.commandType(),
-                LogSanitizer.sanitizeForLog(behind.eventType().value()),
-                behind.readerVersion(),
-                behind.storedVersion());
-        // The replay's time, with the attempt count as it was: the entry leaves the head of the
-        // least-recently-active order to the entries queued after it, and is due again after
-        // delayForAttempt(dlqAttempts + 1) — a page of such entries otherwise stays at the head
-        // and holds every later entry back for the whole rollout, replayed in full on every poll.
-        // The count is unchanged, so neither exhaustion nor discardAfterMaxRetries is reachable.
-        // One single-row write, the last step: a crash before it leaves the entry as it was, at the
-        // head, replayed again on the next poll; a crash after it leaves it behind, replayed after
-        // its backoff. A failure of the write propagates like that of a counted attempt's.
-        deadLetterQueue.updateAttempts(entry.commandId(), entry.dlqAttempts(), clock.instant());
-        return RetryOutcome.READER_BEHIND;
-      }
-      recordFailedAttempt(entry, e);
-      return RetryOutcome.FAILED;
+    // Replay under the ORIGINAL client key when the entry carries one (a command that ran via
+    // execute(command, IdempotencyKey)). The original key is the single
+    // dedup identity that reconciles BOTH a cross-instance duplicate DLQ replay AND the client's
+    // own at-least-once redelivery of the same command — both short-circuit at the same
+    // CommandInbox row, so the events are produced exactly once. Replaying under a synthetic key
+    // instead would let the client's redelivery (under the original key) miss the inbox and
+    // re-execute the handler, duplicating the committed domain events.
+    //
+    // Fall back to a deterministic key derived from the commandId only when the command ran
+    // unkeyed (no original key persisted): the FOR UPDATE SKIP LOCKED claim on a DLQ entry is
+    // released before execute() runs, so two instances (or two poll cycles) can both pick up the
+    // same entry; presenting this key still lets the CommandInbox collapse a cross-instance
+    // duplicate replay into a no-op hit instead of a second real execution.
+    IdempotencyKey key =
+        entry.idempotencyKey() != null
+            ? entry.idempotencyKey()
+            // Derived from the STORED command id, so built through the decode door (the
+            // canonical constructor), not the ingress factory that refuses control characters.
+            : new IdempotencyKey("dlq-replay:" + entry.commandId());
+    // DLQ_REPLAY tells the bus this execution IS a DLQ retry — a failure must not be
+    // re-published as a fresh DLQ entry (retry storm); attempts are tracked on this entry.
+    ScopedValue.Carrier carrier =
+        ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, Boolean.TRUE);
+    // Rebind the original request context persisted on the entry. Without it the replay runs
+    // anonymous: events lose correlation and fail-closed authorization rejects @RequireRole
+    // commands that originally passed. A context is bound only when the entry carries a
+    // correlation id (RequestContext requires one); an entry for a command that ran without a
+    // bound context replays unbound. That holds for retry() too: it runs this method on a fresh
+    // thread, so the caller's own binding is never there to inherit.
+    RequestContext replayContext = replayContextFrom(entry);
+    if (replayContext != null) {
+      carrier = carrier.where(StreamRuneContext.CURRENT, replayContext);
     }
-    // executeCounted RETURNS (never throws) a VETOED CommandResult when a
-    // user CommandInterceptor's before() returns false (maintenance mode / tenant-suspended /
-    // kill-switch / rate-limit — a supported feature). A veto is a REJECTION: the command never ran
-    // and produced no events. Discarding the entry here (discardAfterSuccess) would silently drop a
-    // legitimate business operation and log "DLQ retry succeeded". Treat it as a failed attempt so
-    // the entry is retained and ages toward discard-per-policy exactly like any other failure. A
-    // NONE (the command actually executed) or IDEMPOTENT_REPLAY (a success whose events were
-    // already persisted by the original keyed execution) result is a genuine success and still
-    // falls through to discardAfterSuccess.
-    CommandBus.CommandResult result = replayResult[0];
-    if (result != null && result.vetoed()) {
-      LOG.warn(
-          "DLQ replay of {} ({}) was VETOED by interceptor '{}' — the command did not run and"
-              + " produced no events. Keeping the entry and bumping its attempt count instead of"
-              + " discarding it as a successful retry.",
+    // Capture the replay's CommandResult so a VETO (a rejection — see below) is not misread as a
+    // successful retry. run() cannot return a value out of the scoped-value scope, so a
+    // one-element holder carries it out.
+    carrier.run(() -> replayResult[0] = executeReplay(command, key));
+    return replayResult[0];
+  }
+
+  /** What a replay that threw {@code e} comes to: refused, behind the stored schema, or failed. */
+  private RetryOutcome outcomeOfAFailedReplay(
+      DeadLetterQueue.DeadLetterEntry entry,
+      Exception e,
+      boolean onDemand,
+      ReaderBehindTally readerBehind) {
+    if (hasAdmissionRefusalCause(e)) {
+      // A CommandBusClosedException OR a
+      // CommandBusOverloadedException means the replay was REFUSED ADMISSION — nothing was
+      // attempted, nothing was decided, no infrastructure was touched (a pure "later"
+      // signal; both causes are the identical shape). Counting it as a failed
+      // attempt would let shutdown/overload windows age entries toward the terminal transition —
+      // under discardAfterMaxRetries a bouncing or saturated node could permanently DROP a
+      // command via refusals alone. Skip the count AND the terminal transition; the entry stays
+      // untouched for the next run (this node restarted or drained, or another node's runner).
+      LOG.info(
+          "Skipping DLQ replay of {} ({}) — the command bus refused admission (shutting down, or"
+              + " its in-flight async budget is exhausted); the entry stays untouched for the"
+              + " next run.",
           LogSanitizer.sanitizeForLog(entry.commandId().value()),
-          entry.commandType(),
-          result.shortCircuitedBy());
-      recordFailedAttempt(
-          entry,
-          new IllegalStateException(
-              "DLQ replay vetoed by interceptor '"
-                  + result.shortCircuitedBy()
-                  + "' — command not executed"));
-      return RetryOutcome.FAILED;
+          entry.commandType());
+      return RetryOutcome.ADMISSION_REFUSED;
     }
-    discardAfterSuccess(entry);
-    return RetryOutcome.REPLAYED;
+    if (CommandFailureClassification.isReaderBehindStoredSchema(e)) {
+      return readerBehindOutcome(entry, e, onDemand, readerBehind);
+    }
+    recordFailedAttempt(entry, e);
+    return RetryOutcome.FAILED;
+  }
+
+  /**
+   * Records a replay that failed because this replica is behind the stored schema, without counting
+   * it as a failed attempt.
+   */
+  private RetryOutcome readerBehindOutcome(
+      DeadLetterQueue.DeadLetterEntry entry,
+      Exception e,
+      boolean onDemand,
+      ReaderBehindTally readerBehind) {
+    // This replica is behind the stored schema: the command's aggregate holds an event a newer
+    // release stored at a schema_version this replica's upcaster chain does not reach. The
+    // store refused the load before anything was appended, so nothing was attempted against
+    // the command, and the same replay succeeds on a replica that reads that version. During a
+    // rolling deployment the lease can stay on a replica of the previous release for the whole
+    // window, so counting it would exhaust the entry — and, under discardAfterMaxRetries, drop
+    // the command — for a failure that is not the command's. No attempt is counted.
+    // Counted for every such replay; logged per entry at INFO for an operator's retry, and at
+    // DEBUG on the schedule, which meets the same entries on every poll of the rollout and
+    // states them in one line per batch (processBatch).
+    EventSchemaAheadException behind = schemaAheadCause(e);
+    recordMetric(
+        "recordDeadLetterReaderBehind",
+        () -> metrics.recordDeadLetterReaderBehind(simpleTypeName(entry.commandType())));
+    if (readerBehind != null) {
+      readerBehind.add(simpleTypeName(entry.commandType()), behind);
+    }
+    LOG.atLevel(onDemand ? Level.INFO : Level.DEBUG)
+        .log(
+            "Not counting the DLQ replay of {} ({}) as a failed attempt: this replica reads {}"
+                + " only up to schema version {}, and the command's aggregate holds an event"
+                + " stored at version {} by a newer release. The entry keeps its attempt"
+                + " count and is replayed again after its backoff; a replay on a replica that"
+                + " reads that version succeeds.",
+            LogSanitizer.sanitizeForLog(entry.commandId().value()),
+            entry.commandType(),
+            LogSanitizer.sanitizeForLog(behind.eventType().value()),
+            behind.readerVersion(),
+            behind.storedVersion());
+    // The replay's time, with the attempt count as it was: the entry leaves the head of the
+    // least-recently-active order to the entries queued after it, and is due again after
+    // delayForAttempt(dlqAttempts + 1) — a page of such entries otherwise stays at the head
+    // and holds every later entry back for the whole rollout, replayed in full on every poll.
+    // The count is unchanged, so neither exhaustion nor discardAfterMaxRetries is reachable.
+    // One single-row write, the last step: a crash before it leaves the entry as it was, at the
+    // head, replayed again on the next poll; a crash after it leaves it behind, replayed after
+    // its backoff. A failure of the write propagates like that of a counted attempt's.
+    deadLetterQueue.updateAttempts(entry.commandId(), entry.dlqAttempts(), clock.instant());
+    return RetryOutcome.READER_BEHIND;
   }
 
   /**
