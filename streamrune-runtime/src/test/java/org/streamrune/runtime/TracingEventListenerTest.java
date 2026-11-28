@@ -239,7 +239,7 @@ class TracingEventListenerTest {
         .when(delegate)
         .onEvents(any());
 
-    try (var ambient =
+    try (var _ =
         io.opentelemetry.api.baggage.Baggage.builder()
             .put("role", "OPERATOR")
             .build()

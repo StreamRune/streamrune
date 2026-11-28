@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.TRANSACTIONAL_LOCAL;
 
@@ -480,7 +482,7 @@ class ContinuousProjectionRunnerTest {
           .atMost(Duration.ofSeconds(5))
           .until(() -> memory.committedOffset(name).equals(GlobalOffset.of(2)));
 
-      assertTrue(handed.get() == memory, "the factory must be handed the target's checkpoints");
+      assertSame(memory, handed.get(), "the factory must be handed the target's checkpoints");
       assertEquals(ProjectionState.LIVE, runner.state(), runner.lastError());
       assertEquals(List.of(), own.calls, "the runner's own offset store must stay untouched");
       SubscriptionHealth health = contributor.health().getFirst();
@@ -575,9 +577,7 @@ class ContinuousProjectionRunnerTest {
     var runner =
         ContinuousProjectionRunner.builder()
             .eventStore(eventStore)
-            .leadership(
-                org.mockito.Mockito.mock(
-                    org.streamrune.core.subscription.SubscriptionLeadership.class))
+            .leadership(mock(org.streamrune.core.subscription.SubscriptionLeadership.class))
             .build();
     var target = new InMemoryOffsetStore().subscriptionCheckpoint();
 

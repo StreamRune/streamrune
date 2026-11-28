@@ -188,7 +188,7 @@ class SagaParallelEquivalenceTest {
       }
       try {
         Thread.sleep(new Random(h).nextInt(3));
-      } catch (InterruptedException e) {
+      } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
       }
     }

@@ -102,7 +102,7 @@ class TracedLockerLeakTest {
     LocalStripedLocker plain = new LocalStripedLocker(16);
     LocalStripedLocker traced = plain.traced(broken);
 
-    try (AutoCloseable held = plain.acquireLock(LAMP_1, Duration.ofMillis(300))) {
+    try (var _ = plain.acquireLock(LAMP_1, Duration.ofMillis(300))) {
       Throwable refused = onItsOwnThread(() -> acquireAndRelease(traced, LAMP_1));
       assertThat(refused)
           .as("the true outcome: the lock was not acquired")

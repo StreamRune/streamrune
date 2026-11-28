@@ -39,7 +39,6 @@ import org.streamrune.core.saga.SagaDecider;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
-import org.streamrune.core.saga.SagaStore.AppliedEvent;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -194,8 +193,8 @@ final class SagaStepLockFixture implements AutoCloseable {
       SagaCommand reserve = SagaCommand.of(new Reserve(order), new AggregateId(order));
       SagaCommand ship = SagaCommand.of(new Ship(order), new AggregateId(order));
       return switch (event.event()) {
-        case Opened opened -> startAlsoShips ? List.of(reserve, ship) : List.of(reserve);
-        case Advanced advanced -> List.of(ship);
+        case Opened _ -> startAlsoShips ? List.of(reserve, ship) : List.of(reserve);
+        case Advanced _ -> List.of(ship);
         default -> List.of();
       };
     }

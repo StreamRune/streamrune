@@ -924,9 +924,9 @@ class SagaParallelCrashPointTest {
       for (int cycle = 0; cycle < MAX_CYCLES && !node.crashed(); cycle++) {
         try {
           node.cycle();
-        } catch (NodeCrashed crashed) {
+        } catch (NodeCrashed _) {
           break;
-        } catch (RuntimeException failedPage) {
+        } catch (RuntimeException _) {
           // delivered again on the next cycle
         }
       }
@@ -956,7 +956,7 @@ class SagaParallelCrashPointTest {
           if (node.cycle() == 0) {
             return;
           }
-        } catch (RuntimeException failedPage) {
+        } catch (RuntimeException _) {
           // delivered again on the next cycle
         }
       }
@@ -1038,7 +1038,7 @@ class SagaParallelCrashPointTest {
             () -> {
               try {
                 worker.join();
-              } catch (InterruptedException e) {
+              } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
               }
               release.countDown();

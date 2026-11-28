@@ -36,7 +36,6 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.saga.LoadedSaga;
-import org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;

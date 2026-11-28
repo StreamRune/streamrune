@@ -54,8 +54,10 @@ class TracingSettingsTest {
     TracingSettings one = TracingSettings.builder().area(TracingArea.OUTBOX, false).build();
     TracingSettings two = TracingSettings.builder().area(TracingArea.OUTBOX, false).build();
 
-    assertThat(one).isEqualTo(two).hasSameHashCodeAs(two);
-    assertThat(one).isNotEqualTo(TracingSettings.allEnabled());
+    assertThat(one)
+        .isEqualTo(two)
+        .hasSameHashCodeAs(two)
+        .isNotEqualTo(TracingSettings.allEnabled());
     assertThat(TracingSettings.disabled())
         .isNotEqualTo(TracingSettings.allEnabled())
         .isNotEqualTo("disabled");

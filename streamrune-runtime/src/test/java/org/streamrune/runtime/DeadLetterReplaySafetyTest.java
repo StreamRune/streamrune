@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
@@ -958,7 +959,7 @@ class DeadLetterReplaySafetyTest {
             () ->
                 DeadLetterRetryRunner.builder()
                     .deadLetterQueue(new InMemoryDeadLetterQueue())
-                    .commandBus(org.mockito.Mockito.mock(CommandBus.class))
+                    .commandBus(mock(CommandBus.class))
                     .objectMapper(MAPPER)
                     .policy(null)
                     .build());

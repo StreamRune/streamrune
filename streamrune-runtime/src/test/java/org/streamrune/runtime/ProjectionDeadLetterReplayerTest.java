@@ -501,7 +501,7 @@ class ProjectionDeadLetterReplayerTest {
           liveIsOpen.countDown();
           try {
             releaseLive.await(30, java.util.concurrent.TimeUnit.SECONDS);
-          } catch (InterruptedException e) {
+          } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
           }
         };

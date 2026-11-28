@@ -39,7 +39,7 @@ class SagaSlotsTest {
     Thread.ofVirtual()
         .start(
             () -> {
-              try (SagaSlots.Slot _ = slots.acquire()) {
+              try (var _ = slots.acquire()) {
                 order.add(name);
                 release.await();
                 done.complete(null);
@@ -62,7 +62,7 @@ class SagaSlotsTest {
               .start(
                   () -> {
                     for (int round = 0; round < 20; round++) {
-                      try (SagaSlots.Slot _ = slots.acquire()) {
+                      try (var _ = slots.acquire()) {
                         most.accumulateAndGet(holding.incrementAndGet(), Math::max);
                         Thread.sleep(1);
                         holding.decrementAndGet();
@@ -112,7 +112,7 @@ class SagaSlotsTest {
   void aLimitBelowOne_countsAsOne() throws Exception {
     var slots = new SagaSlots(() -> 0);
     assertThat(slots.currentLimit()).isEqualTo(1);
-    try (SagaSlots.Slot _ = slots.acquire()) {
+    try (var _ = slots.acquire()) {
       assertThat(slots.inUse()).isEqualTo(1);
     }
   }
@@ -149,12 +149,12 @@ class SagaSlotsTest {
               .start(
                   () -> {
                     while (!stop.get()) {
-                      try (SagaSlots.Slot _ = slots.acquire()) {
+                      try (var _ = slots.acquire()) {
                         if (claimAsked.get()) {
                           stepsAfterTheClaimAsked.incrementAndGet();
                         }
                         Thread.sleep(1);
-                      } catch (InterruptedException e) {
+                      } catch (InterruptedException _) {
                         return;
                       }
                     }
@@ -162,7 +162,7 @@ class SagaSlotsTest {
     }
     awaitUntil("the steps keep both slots busy", () -> slots.waiting() >= 1);
     claimAsked.set(true);
-    try (SagaSlots.Slot _ = slots.acquire()) {
+    try (var _ = slots.acquire()) {
       assertThat(stepsAfterTheClaimAsked.get())
           .as("only the steps queued before the claim go ahead of it")
           .isLessThanOrEqualTo(4 + 2);
@@ -197,7 +197,7 @@ class SagaSlotsTest {
                           claimsAfterTheStepAsked.incrementAndGet();
                         }
                         Thread.sleep(1);
-                      } catch (InterruptedException e) {
+                      } catch (InterruptedException _) {
                         return;
                       }
                     }
@@ -205,7 +205,7 @@ class SagaSlotsTest {
     }
     awaitUntil("the claims keep both slots busy", () -> slots.waiting() >= 1);
     stepAsked.set(true);
-    try (SagaSlots.Slot _ = slots.acquire()) {
+    try (var _ = slots.acquire()) {
       assertThat(claimsAfterTheStepAsked.get())
           .as("only the claims queued before the step go ahead of it")
           .isLessThanOrEqualTo(4 + 2);
@@ -320,7 +320,7 @@ class SagaSlotsTest {
   void anInterruptedThread_takesAFreeSlotNobodyWaitsFor_andKeepsItsStatus() throws Exception {
     var slots = new SagaSlots(() -> 1);
     Thread.currentThread().interrupt();
-    try (SagaSlots.Slot _ = slots.acquire()) {
+    try (var _ = slots.acquire()) {
       assertThat(Thread.currentThread().isInterrupted()).isTrue();
       assertThat(slots.inUse()).isEqualTo(1);
     } finally {

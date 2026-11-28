@@ -184,7 +184,7 @@ class ReleaseStatusTest {
           Matcher m = COORDINATE.matcher(text);
           Set<String> wrong = new java.util.LinkedHashSet<>();
           while (m.find()) {
-            String version = m.group(1) != null ? m.group(1) : m.group(2);
+            String version = m.group(m.group(1) != null ? 1 : 2);
             if (!version.endsWith("-SNAPSHOT") && !version.equals(installed)) {
               wrong.add(version);
             }

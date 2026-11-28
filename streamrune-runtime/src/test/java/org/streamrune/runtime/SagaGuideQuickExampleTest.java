@@ -105,7 +105,7 @@ class SagaGuideQuickExampleTest {
       return switch (event.event()) {
         case OrderPlaced e -> new State(SagaStatus.RUNNING, e.orderId());
         // The order id comes from the saga's state: this event is the reply to its command
-        case StockReserved e -> new State(SagaStatus.COMPLETED, state.orderId());
+        case StockReserved _ -> new State(SagaStatus.COMPLETED, state.orderId());
         case OrderCancelled e when e.orderId().equals(state.orderId()) ->
             new State(SagaStatus.FAILED, state.orderId());
         default -> state;

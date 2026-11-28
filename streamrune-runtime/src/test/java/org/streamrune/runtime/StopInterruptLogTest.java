@@ -84,7 +84,7 @@ class StopInterruptLogTest {
       inTheRead.countDown();
       try {
         Thread.sleep(Duration.ofSeconds(30));
-      } catch (InterruptedException interrupted) {
+      } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
         throw new EventStoreException(
             "Failed to read the global stream", new SocketException("Closed by interrupt"));

@@ -567,7 +567,7 @@ class InMemoryEventSubscriptionTest {
                   Thread worker = Thread.ofVirtual().start(() -> append(STREAM, 2, "second"));
                   try {
                     workerReturned.set(worker.join(Duration.ofSeconds(5)));
-                  } catch (InterruptedException interrupted) {
+                  } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                   }
                 }
@@ -594,7 +594,7 @@ class InMemoryEventSubscriptionTest {
                 Thread worker = Thread.ofVirtual().start(() -> append(STREAM, 2, "second"));
                 try {
                   workerReturned.set(worker.join(Duration.ofSeconds(5)));
-                } catch (InterruptedException interrupted) {
+                } catch (InterruptedException _) {
                   Thread.currentThread().interrupt();
                 }
                 throw new IllegalStateException("first batch fails");
@@ -622,7 +622,7 @@ class InMemoryEventSubscriptionTest {
               inListener.countDown();
               try {
                 release.await(5, TimeUnit.SECONDS);
-              } catch (InterruptedException interrupted) {
+              } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
               }
             });

@@ -86,9 +86,8 @@ class SagaRunnerRoutingTest {
 
     @Override
     public RouteState evolve(RouteState state, EventEnvelope event) {
-      return event.event() instanceof Replied
-          ? new RouteState(SagaStatus.RUNNING, state.replies() + 1)
-          : new RouteState(SagaStatus.RUNNING, state.replies());
+      return new RouteState(
+          SagaStatus.RUNNING, state.replies() + (event.event() instanceof Replied ? 1 : 0));
     }
 
     @Override
@@ -135,9 +134,8 @@ class SagaRunnerRoutingTest {
 
     @Override
     public RouteState evolve(RouteState state, EventEnvelope event) {
-      return event.event() instanceof Replied
-          ? new RouteState(SagaStatus.RUNNING, state.replies() + 1)
-          : new RouteState(SagaStatus.RUNNING, state.replies());
+      return new RouteState(
+          SagaStatus.RUNNING, state.replies() + (event.event() instanceof Replied ? 1 : 0));
     }
 
     @Override

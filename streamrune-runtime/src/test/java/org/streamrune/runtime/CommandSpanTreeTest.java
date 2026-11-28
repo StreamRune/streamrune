@@ -190,7 +190,7 @@ class CommandSpanTreeTest {
     LocalStripedLocker locker =
         new LocalStripedLocker(1).traced(tracing(TracingSettings.allEnabled()));
 
-    try (AutoCloseable lock = locker.acquireLock(STREAM, Duration.ofSeconds(1))) {
+    try (var _ = locker.acquireLock(STREAM, Duration.ofSeconds(1))) {
       SpanData acquired = span(TraceAttributes.LOCK_ACQUIRE);
       assertThat(acquired.getKind()).isEqualTo(SpanKind.INTERNAL);
       assertThat(EventStoreTracingTest.keys(acquired))
@@ -214,7 +214,7 @@ class CommandSpanTreeTest {
         Thread.ofVirtual()
             .start(
                 () -> {
-                  try (AutoCloseable lock = untraced.acquireLock(STREAM, Duration.ofSeconds(1))) {
+                  try (var _ = untraced.acquireLock(STREAM, Duration.ofSeconds(1))) {
                     held.countDown();
                     release.await();
                   } catch (Exception e) {

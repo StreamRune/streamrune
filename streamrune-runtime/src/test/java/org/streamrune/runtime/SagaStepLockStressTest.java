@@ -159,7 +159,7 @@ class SagaStepLockStressTest {
       try {
         p.deliver(event);
         return;
-      } catch (RetryLater redeliver) {
+      } catch (RetryLater _) {
         Thread.yield();
       }
     }

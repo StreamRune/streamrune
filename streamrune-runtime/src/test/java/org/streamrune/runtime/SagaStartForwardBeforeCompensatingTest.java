@@ -287,7 +287,7 @@ class SagaStartForwardBeforeCompensatingTest {
 
                         try {
                           h.deliver(opened[0]);
-                        } catch (OptimisticLockException lostTheEventWrite) {
+                        } catch (OptimisticLockException _) {
                           // The second delivery landed the event write first: the redelivery
                           // routes on the row it finds.
                           h.deliver(opened[0]);

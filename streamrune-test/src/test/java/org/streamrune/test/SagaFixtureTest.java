@@ -68,9 +68,9 @@ class SagaFixtureTest {
     public State evolve(State state, EventEnvelope event) {
       return switch (event.event()) {
         case OrderPlaced e -> new State(SagaStatus.RUNNING, e.orderId(), false);
-        case StockReserved e -> new State(SagaStatus.RUNNING, state.orderId(), true);
-        case PaymentCaptured e -> new State(SagaStatus.COMPLETED, state.orderId(), true);
-        case OrderCancelled e -> new State(SagaStatus.COMPENSATING, state.orderId(), true);
+        case StockReserved _ -> new State(SagaStatus.RUNNING, state.orderId(), true);
+        case PaymentCaptured _ -> new State(SagaStatus.COMPLETED, state.orderId(), true);
+        case OrderCancelled _ -> new State(SagaStatus.COMPENSATING, state.orderId(), true);
         case Poison e -> throw new IllegalStateException("cannot evolve " + e);
         default -> state;
       };

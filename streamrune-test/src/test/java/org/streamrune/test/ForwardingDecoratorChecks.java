@@ -82,7 +82,7 @@ final class ForwardingDecoratorChecks {
       try {
         Method declared = decorator.getDeclaredMethod(method.getName(), method.getParameterTypes());
         assertTrue(Modifier.isPublic(declared.getModifiers()), declared + " must be public");
-      } catch (NoSuchMethodException missing) {
+      } catch (NoSuchMethodException _) {
         inherited.add(method.toGenericString());
       }
     }
@@ -178,7 +178,7 @@ final class ForwardingDecoratorChecks {
   private static void assertInjected(Method method, Runnable call) {
     try {
       call.run();
-    } catch (InjectedFaultException expected) {
+    } catch (InjectedFaultException _) {
       return;
     }
     fail(method + " did not throw the injected fault");
