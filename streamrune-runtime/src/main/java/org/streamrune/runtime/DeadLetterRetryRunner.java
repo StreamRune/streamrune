@@ -874,7 +874,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     if (isStaleKeyedReplay(entry, now)) {
       // Past the inbox window: never replayed on the schedule, however long it waits. Skipped
       // like a not-due entry — no write, no batch slot — so fresh keyed entries behind it are
-      // replayed; it is counted in streamrune.dlq.awaiting_operator and summarized once below.
+      // replayed; it is counted in streamrune.dlq.awaiting_operator and summarized once by
+      // reportStaleSkipped.
       tally.staleSkipped++;
       return false;
     }
@@ -1396,7 +1397,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     if (replayContext != null) {
       carrier = carrier.where(StreamRuneContext.CURRENT, replayContext);
     }
-    // Capture the replay's CommandResult so a VETO (a rejection — see below) is not misread as a
+    // Capture the replay's CommandResult so a VETO (a rejection — handled in processEntry) is not
+    // misread as a
     // successful retry. run() cannot return a value out of the scoped-value scope, so a
     // one-element holder carries it out.
     carrier.run(() -> replayResult[0] = executeReplay(command, key));

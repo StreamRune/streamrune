@@ -161,6 +161,7 @@ public class StreamRuneHealthCheck implements HealthCheck {
     }
   }
 
+  /** One subscription's entries in the check's data. */
   private static void addSubscriptionData(
       HealthCheckResponseBuilder builder, SubscriptionHealth sub) {
     builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".state", sub.state().name());

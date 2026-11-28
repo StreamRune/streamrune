@@ -479,7 +479,8 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     boolean stopPublishing = false;
     for (OutboxEntry entry : entries) {
       // Bound the PUBLISH loop by the deadline (and honor a shutdown
-      // interrupt), symmetric with the confirm wait below and with the default publishSequentially.
+      // interrupt), symmetric with the confirm wait in awaitConfirms and with the default
+      // publishSequentially.
       // basicPublish blocks the calling thread while the broker is flow-controlled (a memory/disk
       // alarm); without this check the loop would keep attempting past the claim lease, so a second
       // relay would reclaim and re-publish the tail — a duplicate plus a same-aggregate reorder,
@@ -580,7 +581,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     } catch (InterruptedException e) {
       // Shutdown during the confirm wait: keep what the broker already settled (the poller must
       // record those acks before it stops) and report every unsettled published entry with the
-      // interruption, which the poller holds as in flight. The result is built below as usual.
+      // interruption, which the poller holds as in flight. The caller builds the result as usual.
       Thread.currentThread().interrupt();
       for (OutboxEntry entry : published) {
         if (isUnsettled(batch, entry.id())) {
