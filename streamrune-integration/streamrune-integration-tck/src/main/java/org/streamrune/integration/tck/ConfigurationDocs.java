@@ -529,45 +529,66 @@ public final class ConfigurationDocs {
   /** Every row of every table that has a {@code Default} column and names a key in a key cell. */
   List<DefaultRow> defaultRows() {
     List<DefaultRow> rows = new ArrayList<>();
-    files.forEach(
-        (file, lines) -> {
-          List<String> header = null;
-          for (int i = 0; i < lines.size(); i++) {
-            String line = lines.get(i).strip();
-            if (!line.startsWith("|")) {
-              header = null;
-              continue;
-            }
-            List<String> cells = cells(line);
-            if (header == null) {
-              header = cells;
-              continue;
-            }
-            if (cells.stream().allMatch(c -> c.matches(":?-+:?"))) {
-              continue;
-            }
-            int defaultColumn = header.indexOf("Default");
-            if (defaultColumn < 0 || defaultColumn >= cells.size()) {
-              continue;
-            }
-            List<String> keys = new ArrayList<>();
-            for (int c = 0; c < Math.min(header.size(), cells.size()); c++) {
-              if (KEY_COLUMNS.contains(header.get(c))) {
-                Matcher name = NAME.matcher(cells.get(c));
-                while (name.find()) {
-                  if (!keys.contains(name.group())) {
-                    keys.add(name.group());
-                  }
-                }
-              }
-            }
-            if (!keys.isEmpty()) {
-              String stated = cells.get(defaultColumn).replace("`", "").replace("**", "").strip();
-              rows.add(new DefaultRow(keys, stated, file + ":" + (i + 1)));
-            }
-          }
-        });
+    files.forEach((file, lines) -> addDefaultRows(file, lines, rows));
     return rows;
+  }
+
+  /** The {@linkplain #defaultRows default rows} of one file's tables, added to {@code rows}. */
+  private static void addDefaultRows(String file, List<String> lines, List<DefaultRow> rows) {
+    List<String> header = null;
+    for (int i = 0; i < lines.size(); i++) {
+      String line = lines.get(i).strip();
+      if (!line.startsWith("|")) {
+        header = null;
+        continue;
+      }
+      List<String> cells = cells(line);
+      if (header == null) {
+        header = cells;
+        continue;
+      }
+      DefaultRow row = defaultRow(header, cells, file, i + 1);
+      if (row != null) {
+        rows.add(row);
+      }
+    }
+  }
+
+  /**
+   * The default row a table row under {@code header} states, or {@code null} when it is the
+   * delimiter row, has no {@code Default} cell, or names no key in a key cell.
+   */
+  private static DefaultRow defaultRow(
+      List<String> header, List<String> cells, String file, int lineNumber) {
+    if (cells.stream().allMatch(c -> c.matches(":?-+:?"))) {
+      return null;
+    }
+    int defaultColumn = header.indexOf("Default");
+    if (defaultColumn < 0 || defaultColumn >= cells.size()) {
+      return null;
+    }
+    List<String> keys = keysInKeyCells(header, cells);
+    if (keys.isEmpty()) {
+      return null;
+    }
+    String stated = cells.get(defaultColumn).replace("`", "").replace("**", "").strip();
+    return new DefaultRow(keys, stated, file + ":" + lineNumber);
+  }
+
+  /** The distinct keys the key cells of a table row name, in the order they appear. */
+  private static List<String> keysInKeyCells(List<String> header, List<String> cells) {
+    List<String> keys = new ArrayList<>();
+    for (int c = 0; c < Math.min(header.size(), cells.size()); c++) {
+      if (KEY_COLUMNS.contains(header.get(c))) {
+        Matcher name = NAME.matcher(cells.get(c));
+        while (name.find()) {
+          if (!keys.contains(name.group())) {
+            keys.add(name.group());
+          }
+        }
+      }
+    }
+    return keys;
   }
 
   private static List<String> cells(String row) {
