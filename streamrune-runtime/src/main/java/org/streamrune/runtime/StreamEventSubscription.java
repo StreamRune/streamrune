@@ -86,19 +86,17 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
   private final StreamRuneMetrics metrics;
 
   /**
-   * Consecutive deterministic poison reads at the same checkpoint tolerated before this
-   * subscription stops itself terminally; {@code 0} disables the bound (unbounded retry).
+   * The consecutive deterministic poison reads at one checkpoint, against the bound of reads
+   * tolerated before this subscription stops itself terminally; a bound of {@code 0} disables it
+   * (unbounded retry). Touched only from pollOnce(), which runs on the single poll thread (start()
+   * refuses a second poller while the previous one is alive) or on a direct caller of a
+   * never-started subscription, and from start() before the poll thread starts, so its plain fields
+   * suffice.
    */
-  private final int readPoisonBound;
+  private final ReadPoisonStreak readPoisonStreak;
 
   /** The terminal read-poison error that stopped this subscription; {@code null} otherwise. */
   private final AtomicReference<ProjectionReadPoisonException> readPoison = new AtomicReference<>();
-
-  // Read-poison streak state. Touched only from pollOnce(), which runs on the single poll thread
-  // (start() refuses a second poller while the previous one is alive) or on a direct caller of a
-  // never-started subscription, so plain fields suffice — mirrors PostgresNotificationSubscription.
-  private GlobalOffset readPoisonCheckpoint;
-  private int readPoisonFailures;
 
   private final AtomicBoolean running = new AtomicBoolean(false);
 
@@ -251,7 +249,7 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     this.config = config;
     this.fetchSize = fetchSize;
     this.metrics = Objects.requireNonNull(metrics, "metrics is required");
-    this.readPoisonBound = Math.max(0, readPoisonBound);
+    this.readPoisonStreak = new ReadPoisonStreak(readPoisonBound);
     Duration maxBackoff =
         config.pollingInterval().compareTo(MAX_FAILURE_BACKOFF) > 0
             ? config.pollingInterval()
@@ -304,8 +302,7 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     // may be started again once the offending event is repaired. The previous poll thread is dead
     // (checked above) and Thread.start() below publishes these writes to the new one.
     readPoison.set(null);
-    readPoisonCheckpoint = null;
-    readPoisonFailures = 0;
+    readPoisonStreak.reset();
     Thread t =
         Thread.ofVirtual()
             .name("streamrune-stream-poll-" + subscriptionName.value())
@@ -485,20 +482,10 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
    * is left to the resilient loop's unbounded retry. No-op when {@code readPoisonBound == 0}.
    */
   private void onReadFailure(GlobalOffset checkpoint, RuntimeException readError) {
-    if (readPoisonBound <= 0 || !ReadPoisonClassifier.isDeterministicReadPoison(readError)) {
-      resetReadPoison();
+    var poison = readPoisonStreak.record(subscriptionName.value(), checkpoint, readError);
+    if (poison == null) {
       return;
     }
-    if (!checkpoint.equals(readPoisonCheckpoint)) {
-      readPoisonCheckpoint = checkpoint;
-      readPoisonFailures = 0;
-    }
-    readPoisonFailures++;
-    if (readPoisonFailures < readPoisonBound) {
-      return;
-    }
-    var poison =
-        new ProjectionReadPoisonException(subscriptionName.value(), readPoisonFailures, readError);
     readPoison.set(poison);
     // Stop the poll loop: `running` is its keepRunning condition, so it exits after this cycle's
     // backoff and isRunning() reports false. set() (not CAS) — this terminal stop must win, and it
@@ -511,17 +498,14 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
             + " to ANOTHER stream: this subscription reads the global stream and filters"
             + " afterwards), then start() the subscription again",
         subscriptionName.value(),
-        readPoisonFailures,
+        readPoisonStreak.failures(),
         checkpoint.value(),
         poison);
     throw poison;
   }
 
   private void resetReadPoison() {
-    if (readPoisonBound > 0) {
-      readPoisonCheckpoint = null;
-      readPoisonFailures = 0;
-    }
+    readPoisonStreak.reset();
   }
 
   /**
