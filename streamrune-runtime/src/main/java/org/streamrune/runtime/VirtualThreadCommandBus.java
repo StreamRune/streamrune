@@ -471,7 +471,6 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
         .call(() -> executeCountedUnderItsCorrelationId(command, key, dispatched));
   }
 
-  @SuppressWarnings("unchecked")
   private <C extends Command> CommandResult executeCountedUnderItsCorrelationId(
       C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
     // Guarded like every other meter on this method. This is the FIRST statement of the
@@ -492,42 +491,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // happen before any interceptor's before() ran, so no interceptor is notified. The refusal
       // of a reserved correlation id that is not the bound saga origin's is the first of them:
       // nothing of such a command is looked up, audited, retried, stored or dead-lettered.
-      DeciderRegistration<C, ?, ?> reg;
-      AggregateId aggregateId;
-      StreamId streamId;
-      try {
-        // A reserved correlation id is the framework's own: saga dispatch binds it together with
-        // the saga's origin, and StreamRuneContext.continuing binds both for a saga-caused event.
-        // Bound without that origin it came from something else, and executing the command would
-        // store events, and an audit row, under a saga's correlation id that no saga caused.
-        BoundCorrelationId.refuseForeignReserved(LOG, "command", command.getClass());
-        if (dispatched != null) {
-          refuseUnlessTheSagaDispatchsBindings(dispatched, command.getClass(), key);
-        }
-        reg = (DeciderRegistration<C, ?, ?>) findRegistration(command);
-        aggregateId = reg.idExtractor().apply(command);
-        if (aggregateId == null) {
-          throw new IllegalArgumentException(
-              "idExtractor returned null for command: " + command.getClass().getSimpleName());
-        }
-        streamId = StreamId.of(reg.aggregateType(), aggregateId);
-      } catch (RuntimeException e) {
-        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
-        throw e;
-      } catch (Error e) {
-        throw e; // counted where every Error that leaves the command is, below
-      } catch (Throwable undeclared) {
-        // A checked exception the id extractor does not declare: counted and wrapped like any
-        // other failure of user code. No stream is known yet, so it is not a
-        // CommandExecutionException, which names one.
-        restoreInterrupt(undeclared);
-        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
-        throw new IllegalStateException(
-            "The target of command "
-                + command.getClass().getSimpleName()
-                + " could not be resolved",
-            undeclared);
-      }
+      CommandTarget<C> target = resolveTarget(command, key, dispatched);
+      DeciderRegistration<C, ?, ?> reg = target.reg();
+      StreamId streamId = target.streamId();
       CommandId commandId = IdGenerator.generateCommandId();
       Instant commandTimestamp = Instant.now();
       CommandContext beforeCtx =
@@ -536,62 +502,17 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
               command.getClass().getSimpleName(),
               commandId,
               reg.aggregateType(),
-              aggregateId,
+              target.aggregateId(),
               null,
               commandTimestamp);
 
       // Phase 1: before() in registration order. Track how many completed so callbacks are
       // only ever delivered to interceptors whose before() actually ran to completion.
       callbacks = new InterceptorCallbacks(beforeCtx);
-      String shortCircuitedBy = null;
-      try {
-        for (CommandInterceptor interceptor : interceptors) {
-          if (!interceptor.before(beforeCtx)) {
-            shortCircuitedBy = interceptorName(interceptor);
-            break;
-          }
-          callbacks.completedBefores++;
-        }
-      } catch (RuntimeException e) {
-        // before() threw: notify only interceptors whose before() completed, in reverse order.
-        // Neither the thrower nor interceptors that never ran are notified.
-        callbacks.failed(e);
-        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
-        throw e;
-      } catch (Error e) {
-        throw e; // handled where every Error that leaves the command is, below
-      } catch (Throwable undeclared) {
-        // A checked exception before() does not declare (code compiled from another language, a
-        // generic rethrow). It is a failure like any other: the interceptors whose before()
-        // completed get their onError(), and the caller gets it wrapped, as it gets the decider's
-        // — the same exception for both, as for the decider's.
-        restoreInterrupt(undeclared);
-        CommandExecutionException wrapped =
-            new CommandExecutionException(
-                command, commandId, streamId, "Failed to execute command", undeclared);
-        callbacks.failed(wrapped);
-        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
-        throw wrapped;
-      }
+      String shortCircuitedBy = runBefores(callbacks, beforeCtx, command, commandId, streamId);
 
       if (shortCircuitedBy != null) {
-        // Short-circuit: the command is NOT executed. Interceptors whose before() returned
-        // true receive after() with a distinguishable, never-null result; onError is not
-        // invoked (nothing failed), and the short-circuiting interceptor gets no callback.
-        recordMetric(
-            () -> metrics.recordCommandShortCircuited(command.getClass().getSimpleName()),
-            "recordCommandShortCircuited");
-        CommandResult shortCircuitResult =
-            new CommandResult(
-                List.of(),
-                streamId,
-                Version.initial(),
-                List.of(),
-                List.of(),
-                shortCircuitedBy,
-                CommandBus.ShortCircuitReason.VETOED);
-        callbacks.accept(shortCircuitResult);
-        return shortCircuitResult;
+        return shortCircuit(command, streamId, shortCircuitedBy, callbacks);
       }
 
       // Idempotency pre-check: runs AFTER the interceptors' before() chain (so authorization,
@@ -602,43 +523,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // outside the aggregate lock, so a duplicate that OVERLAPS the original misses it — those are
       // caught by the second lookup under the lock in executeWithRetry.
       if (key != null) {
-        java.util.Optional<CommandInbox.InboxResult> prior;
-        try {
-          prior = commandInbox.find(key);
-        } catch (RuntimeException e) {
-          // The inbox pre-check is the only step between the before() chain and
-          // executeInternal() that was NOT guarded — a find() failure (e.g. an EventStoreException
-          // on a transient DB outage) must route through the SAME error path as a handler failure.
-          // Otherwise every interceptor whose before() completed leaks its resource (the OTel Scope
-          // is never closed, the ThreadLocal-backed audit user is never cleaned, the circuit
-          // breaker never counts), no FAILURE audit row is written, and the failure metric is never
-          // recorded — precisely during an infrastructure incident. Nothing executed, so
-          // exactly-once semantics are unaffected.
-          callbacks.failed(e);
-          recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
-          throw e;
-        }
-        if (prior.isPresent()) {
-          recordMetric(
-              () -> metrics.recordInboxReplayHit(command.getClass().getSimpleName()),
-              RECORD_INBOX_REPLAY_HIT);
-          CommandResult replayResult;
-          try {
-            replayResult = buildReplayResult(command, key, streamId, prior.get());
-          } catch (RuntimeException e) {
-            // Key reused across commands (different type, or a different target stream): never
-            // leak the stored result to the wrong caller. Treated like any other pre-commit
-            // failure — onError fires, nothing was executed or committed.
-            callbacks.failed(e);
-            recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
-            throw e;
-          }
-          callbacks.accept(replayResult);
-          try {
-            metrics.recordCommandSucceeded();
-          } catch (RuntimeException e) {
-            LOG.error("Metrics recordCommandSucceeded failed after idempotent replay", e);
-          }
+        CommandResult replayResult = replayIfAlreadyRecorded(command, key, streamId, callbacks);
+        if (replayResult != null) {
           return replayResult;
         }
       }
@@ -672,68 +558,250 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // locked section (it must not run here, AFTER the aggregate lock is released: that
       // would let a second command's after() phase on the same aggregate interleave with — and
       // outrun — this one's; see executeWithRetry).
-      try {
-        metrics.recordCommandSucceeded();
-      } catch (RuntimeException e) {
-        LOG.error("Metrics recordCommandSucceeded failed after command was committed", e);
-      }
+      recordCommandSucceeded("Metrics recordCommandSucceeded failed after command was committed");
       return result;
     } catch (Error e) {
-      // An Error (a LinkageError after a bad deployment, a StackOverflowError, an AssertionError)
-      // is not a failure the bus handles, and it propagates as it is. The interceptors whose
-      // before() completed are still owed their callback: each holds what its before() opened —
-      // the command's span and the trace context it made current on this thread, the audit
-      // user, a circuit breaker's in-flight count — until after() or onError() releases it. Once
-      // a callback phase ran, on any path, it is not run a second time.
       propagating = e;
-      if (callbacks != null && callbacks.afterDelivered) {
-        // The command committed and its after phase ran: the Error is an after() callback's (or
-        // of what follows the commit). The command is counted neither failed nor succeeded.
-        throw e;
-      }
-      if (callbacks != null && !callbacks.delivered) {
-        try {
-          callbacks.failed(e);
-        } catch (Throwable callbackFailure) {
-          // notifyOnError keeps an Error it was delivering primary; this is the last line of
-          // defence so that the work's own Error is the one the caller sees.
-          suppressOn(e, callbackFailure);
-        }
-      } else if (callbacks != null && !(callbacks.failure instanceof Error)) {
-        // onError() ran for an exception of the work and this Error came after it — from a
-        // callback, or from the metrics backend. The Error propagates and carries the exception.
-        suppressOn(e, callbacks.failure);
-      }
-      // Every Error that leaves a command which did not commit counts as a failed command:
-      // before the interceptor chain, inside it, in the work, or in an onError() callback of a
-      // failure whose handler had not counted it yet. An Error of the metrics backend itself
-      // does not replace the one that is propagating.
-      try {
-        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
-      } catch (Error metricsError) {
-        suppressOn(e, metricsError);
-      }
+      settleErrorLeavingTheCommand(e, callbacks);
       throw e;
     } catch (RuntimeException e) {
       propagating = e;
       throw e;
     } finally {
+      recordCommandDuration(start, propagating);
+    }
+  }
+
+  /** The registration, aggregate id and stream id a command targets. */
+  private record CommandTarget<C extends Command>(
+      DeciderRegistration<C, ?, ?> reg, AggregateId aggregateId, StreamId streamId) {}
+
+  /**
+   * Refuses a command whose bindings are not its own, then resolves its registration, aggregate id
+   * and stream id. Nothing here notifies an interceptor: none has run yet. An exception is counted
+   * as a failed command; an {@link Error} is counted by the caller, where every {@code Error} that
+   * leaves the command is.
+   */
+  @SuppressWarnings("unchecked")
+  private <C extends Command> CommandTarget<C> resolveTarget(
+      C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
+    try {
+      // A reserved correlation id is the framework's own: saga dispatch binds it together with
+      // the saga's origin, and StreamRuneContext.continuing binds both for a saga-caused event.
+      // Bound without that origin it came from something else, and executing the command would
+      // store events, and an audit row, under a saga's correlation id that no saga caused.
+      BoundCorrelationId.refuseForeignReserved(LOG, "command", command.getClass());
+      if (dispatched != null) {
+        refuseUnlessTheSagaDispatchsBindings(dispatched, command.getClass(), key);
+      }
+      DeciderRegistration<C, ?, ?> reg = (DeciderRegistration<C, ?, ?>) findRegistration(command);
+      AggregateId aggregateId = reg.idExtractor().apply(command);
+      if (aggregateId == null) {
+        throw new IllegalArgumentException(
+            "idExtractor returned null for command: " + command.getClass().getSimpleName());
+      }
+      return new CommandTarget<>(reg, aggregateId, StreamId.of(reg.aggregateType(), aggregateId));
+    } catch (RuntimeException e) {
+      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      throw e;
+    } catch (Error e) {
+      throw e; // counted where every Error that leaves the command is, by the caller
+    } catch (Throwable undeclared) {
+      // A checked exception the id extractor does not declare: counted and wrapped like any
+      // other failure of user code. No stream is known yet, so it is not a
+      // CommandExecutionException, which names one.
+      restoreInterrupt(undeclared);
+      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      throw new IllegalStateException(
+          "The target of command " + command.getClass().getSimpleName() + " could not be resolved",
+          undeclared);
+    }
+  }
+
+  /**
+   * Runs every interceptor's {@code before()} in registration order, counting on {@code callbacks}
+   * each one that completed.
+   *
+   * @return the name of the interceptor whose {@code before()} vetoed the command, or {@code null}
+   *     when none did
+   */
+  private String runBefores(
+      InterceptorCallbacks callbacks,
+      CommandContext beforeCtx,
+      Command command,
+      CommandId commandId,
+      StreamId streamId) {
+    try {
+      for (CommandInterceptor interceptor : interceptors) {
+        if (!interceptor.before(beforeCtx)) {
+          return interceptorName(interceptor);
+        }
+        callbacks.completedBefores++;
+      }
+      return null;
+    } catch (RuntimeException e) {
+      // before() threw: notify only interceptors whose before() completed, in reverse order.
+      // Neither the thrower nor interceptors that never ran are notified.
+      callbacks.failed(e);
+      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      throw e;
+    } catch (Error e) {
+      throw e; // handled where every Error that leaves the command is, by the caller
+    } catch (Throwable undeclared) {
+      // A checked exception before() does not declare (code compiled from another language, a
+      // generic rethrow). It is a failure like any other: the interceptors whose before()
+      // completed get their onError(), and the caller gets it wrapped, as it gets the decider's
+      // — the same exception for both, as for the decider's.
+      restoreInterrupt(undeclared);
+      CommandExecutionException wrapped =
+          new CommandExecutionException(
+              command, commandId, streamId, "Failed to execute command", undeclared);
+      callbacks.failed(wrapped);
+      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      throw wrapped;
+    }
+  }
+
+  /**
+   * Short-circuit: the command is NOT executed. Interceptors whose before() returned true receive
+   * after() with a distinguishable, never-null result; onError is not invoked (nothing failed), and
+   * the short-circuiting interceptor gets no callback.
+   */
+  private CommandResult shortCircuit(
+      Command command, StreamId streamId, String shortCircuitedBy, InterceptorCallbacks callbacks) {
+    recordMetric(
+        () -> metrics.recordCommandShortCircuited(command.getClass().getSimpleName()),
+        "recordCommandShortCircuited");
+    CommandResult shortCircuitResult =
+        new CommandResult(
+            List.of(),
+            streamId,
+            Version.initial(),
+            List.of(),
+            List.of(),
+            shortCircuitedBy,
+            CommandBus.ShortCircuitReason.VETOED);
+    callbacks.accept(shortCircuitResult);
+    return shortCircuitResult;
+  }
+
+  /**
+   * The idempotency pre-check of a keyed command: the replay of the outcome recorded under {@code
+   * key}, with its interceptors' after() delivered, or {@code null} when nothing is recorded.
+   */
+  private <C extends Command> CommandResult replayIfAlreadyRecorded(
+      C command, IdempotencyKey key, StreamId streamId, InterceptorCallbacks callbacks) {
+    java.util.Optional<CommandInbox.InboxResult> prior;
+    try {
+      prior = commandInbox.find(key);
+    } catch (RuntimeException e) {
+      // The inbox pre-check is the only step between the before() chain and
+      // executeInternal() that was NOT guarded — a find() failure (e.g. an EventStoreException
+      // on a transient DB outage) must route through the SAME error path as a handler failure.
+      // Otherwise every interceptor whose before() completed leaks its resource (the OTel Scope
+      // is never closed, the ThreadLocal-backed audit user is never cleaned, the circuit
+      // breaker never counts), no FAILURE audit row is written, and the failure metric is never
+      // recorded — precisely during an infrastructure incident. Nothing executed, so
+      // exactly-once semantics are unaffected.
+      callbacks.failed(e);
+      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      throw e;
+    }
+    if (prior.isEmpty()) {
+      return null;
+    }
+    recordMetric(
+        () -> metrics.recordInboxReplayHit(command.getClass().getSimpleName()),
+        RECORD_INBOX_REPLAY_HIT);
+    CommandResult replayResult;
+    try {
+      replayResult = buildReplayResult(command, key, streamId, prior.get());
+    } catch (RuntimeException e) {
+      // Key reused across commands (different type, or a different target stream): never
+      // leak the stored result to the wrong caller. Treated like any other pre-commit
+      // failure — onError fires, nothing was executed or committed.
+      callbacks.failed(e);
+      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      throw e;
+    }
+    callbacks.accept(replayResult);
+    recordCommandSucceeded("Metrics recordCommandSucceeded failed after idempotent replay");
+    return replayResult;
+  }
+
+  /**
+   * Counts a succeeded command; a failure of the metrics backend is logged with {@code logLine}.
+   */
+  private void recordCommandSucceeded(String logLine) {
+    try {
+      metrics.recordCommandSucceeded();
+    } catch (RuntimeException e) {
+      LOG.error(logLine, e);
+    }
+  }
+
+  /**
+   * What an {@link Error} leaving a command owes before it propagates. An Error (a LinkageError
+   * after a bad deployment, a StackOverflowError, an AssertionError) is not a failure the bus
+   * handles, and it propagates as it is. The interceptors whose before() completed are still owed
+   * their callback: each holds what its before() opened — the command's span and the trace context
+   * it made current on this thread, the audit user, a circuit breaker's in-flight count — until
+   * after() or onError() releases it. Once a callback phase ran, on any path, it is not run a
+   * second time.
+   *
+   * @param callbacks the callbacks of the command, or {@code null} when the chain had not started
+   */
+  private void settleErrorLeavingTheCommand(Error e, InterceptorCallbacks callbacks) {
+    if (callbacks != null && callbacks.afterDelivered) {
+      // The command committed and its after phase ran: the Error is an after() callback's (or
+      // of what follows the commit). The command is counted neither failed nor succeeded.
+      return;
+    }
+    if (callbacks != null && !callbacks.delivered) {
       try {
-        metrics.recordCommandDuration(System.nanoTime() - start);
-      } catch (RuntimeException e) {
-        LOG.error("Metrics recordCommandDuration failed", e);
-      } catch (Error metricsError) {
-        // An Error of the metrics backend on the way out: it is the outcome only when nothing
-        // else is. The work's own Error stays primary; the work's exception rides on the Error.
-        if (propagating == null) {
-          throw metricsError;
-        }
-        if (propagating instanceof Error) {
-          suppressOn(propagating, metricsError);
-        } else {
-          suppressOn(metricsError, propagating);
-          throw metricsError;
-        }
+        callbacks.failed(e);
+      } catch (Throwable callbackFailure) {
+        // notifyOnError keeps an Error it was delivering primary; this is the last line of
+        // defence so that the work's own Error is the one the caller sees.
+        suppressOn(e, callbackFailure);
+      }
+    } else if (callbacks != null && !(callbacks.failure instanceof Error)) {
+      // onError() ran for an exception of the work and this Error came after it — from a
+      // callback, or from the metrics backend. The Error propagates and carries the exception.
+      suppressOn(e, callbacks.failure);
+    }
+    // Every Error that leaves a command which did not commit counts as a failed command:
+    // before the interceptor chain, inside it, in the work, or in an onError() callback of a
+    // failure whose handler had not counted it yet. An Error of the metrics backend itself
+    // does not replace the one that is propagating.
+    try {
+      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+    } catch (Error metricsError) {
+      suppressOn(e, metricsError);
+    }
+  }
+
+  /**
+   * Records the command's duration on its way out. An Error of the metrics backend is the outcome
+   * only when nothing else is: the work's own Error stays primary, and the work's exception rides
+   * on the metrics backend's Error.
+   *
+   * @param propagating what the command is about to throw, or {@code null}
+   */
+  private void recordCommandDuration(long start, Throwable propagating) {
+    try {
+      metrics.recordCommandDuration(System.nanoTime() - start);
+    } catch (RuntimeException e) {
+      LOG.error("Metrics recordCommandDuration failed", e);
+    } catch (Error metricsError) {
+      if (propagating == null) {
+        throw metricsError;
+      }
+      if (propagating instanceof Error) {
+        suppressOn(propagating, metricsError);
+      } else {
+        suppressOn(metricsError, propagating);
+        throw metricsError;
       }
     }
   }
