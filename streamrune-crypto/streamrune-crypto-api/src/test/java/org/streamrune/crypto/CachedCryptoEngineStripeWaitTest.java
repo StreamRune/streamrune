@@ -45,7 +45,7 @@ class CachedCryptoEngineStripeWaitTest {
       insideDeleteKey.countDown();
       try {
         releaseDeleteKey.await(30, TimeUnit.SECONDS);
-      } catch (InterruptedException e) {
+      } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
       }
     }

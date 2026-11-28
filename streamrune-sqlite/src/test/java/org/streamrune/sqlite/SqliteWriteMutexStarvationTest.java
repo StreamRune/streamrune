@@ -62,8 +62,9 @@ class SqliteWriteMutexStarvationTest {
                     line.startsWith(WriteStarvationChild.BATCH)
                         || line.startsWith(WriteStarvationChild.WRITER))
             .toList();
-    assertThat(outcomes).as("the batch and every writer reported: %s", lines).hasSize(writers + 1);
     assertThat(outcomes)
+        .as("the batch and every writer reported: %s", lines)
+        .hasSize(writers + 1)
         .as("nothing failed: %s", lines)
         .noneMatch(line -> line.contains(WriteStarvationChild.FAILED));
     for (String outcome : outcomes) {

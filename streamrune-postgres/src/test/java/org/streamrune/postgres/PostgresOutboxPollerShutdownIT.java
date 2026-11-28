@@ -222,12 +222,7 @@ class PostgresOutboxPollerShutdownIT {
 
   /** A publisher that confirms every entry at once and records the order it saw them in. */
   private static OutboxPublisher recordingPublisher(List<String> published) {
-    return new OutboxPublisher() {
-      @Override
-      public void publish(OutboxEntry entry) {
-        published.add(entry.id().value());
-      }
-    };
+    return entry -> published.add(entry.id().value());
   }
 
   /**

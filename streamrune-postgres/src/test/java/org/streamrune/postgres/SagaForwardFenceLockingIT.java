@@ -179,7 +179,7 @@ class SagaForwardFenceLockingIT {
         if (!conn.getAutoCommit()) {
           conn.rollback();
         }
-      } catch (SQLException ignored) {
+      } catch (SQLException _) {
         // closing below is what matters
       }
       conn.close();

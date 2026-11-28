@@ -285,7 +285,7 @@ final class SqliteCrashPoints {
     void closePhysical() {
       try {
         physical.close();
-      } catch (SQLException ignored) {
+      } catch (SQLException _) {
         // the connection is gone, which is the point
       }
     }

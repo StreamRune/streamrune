@@ -223,7 +223,7 @@ class SqliteProjectionRepositoryConcurrencyTest {
     try {
       task.get(500, TimeUnit.MILLISECONDS);
       return false;
-    } catch (TimeoutException stillWaiting) {
+    } catch (TimeoutException _) {
       return true;
     }
   }

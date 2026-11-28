@@ -150,7 +150,7 @@ class AppendIdleTransactionBoundIT {
     for (Connection conn : opened) {
       try {
         conn.close();
-      } catch (SQLException ignored) {
+      } catch (SQLException _) {
         // a connection the server ended
       }
     }

@@ -311,9 +311,9 @@ class PostgresSagaParallelCrashPointIT {
     for (int cycle = 0; cycle < MAX_CYCLES && !node.crash.crashed(); cycle++) {
       try {
         node.cycle();
-      } catch (NodeCrashed crashed) {
+      } catch (NodeCrashed _) {
         break;
-      } catch (RuntimeException failedPage) {
+      } catch (RuntimeException _) {
         // delivered again on the next cycle
       }
     }
@@ -413,7 +413,7 @@ class PostgresSagaParallelCrashPointIT {
         if ((withTimeouts ? node.cycle() : node.pollOnce()) == 0) {
           return;
         }
-      } catch (RuntimeException failedPage) {
+      } catch (RuntimeException _) {
         // delivered again on the next cycle
       }
     }

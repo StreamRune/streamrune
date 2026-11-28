@@ -415,7 +415,7 @@ class SagaParallelExecutionIT {
   private static void sleep(Duration pause) {
     try {
       Thread.sleep(pause);
-    } catch (InterruptedException e) {
+    } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
     }
   }

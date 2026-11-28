@@ -9,7 +9,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -88,7 +87,6 @@ class SqliteOutboxStoreTest {
   @Test
   void refusesBadConstructorArguments() {
     SqliteDatabase database = migrated("ctor.db");
-    Clock clock = Clock.systemUTC();
     var strict = OutboxOrderingMode.STRICT_PER_AGGREGATE;
 
     assertThatThrownBy(() -> new SqliteOutboxStore(null))

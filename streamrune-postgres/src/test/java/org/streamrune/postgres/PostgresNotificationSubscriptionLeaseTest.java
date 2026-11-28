@@ -3,7 +3,6 @@ package org.streamrune.postgres;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -220,7 +219,7 @@ class PostgresNotificationSubscriptionLeaseTest {
     closing.join();
     assertThat(leadership.resigns(NAME)).isEqualTo(1);
     InOrder order = inOrder(offsets, leadership);
-    order.verify(offsets).saveOffset(eq(ProjectionName.of(NAME)), eq(GlobalOffset.of(1)));
+    order.verify(offsets).saveOffset(ProjectionName.of(NAME), GlobalOffset.of(1));
     order.verify(leadership).resign(SubscriptionName.of(NAME));
   }
 
@@ -256,7 +255,7 @@ class PostgresNotificationSubscriptionLeaseTest {
     await().atMost(10, TimeUnit.SECONDS).until(() -> leadership.resigns(NAME) == 1);
     assertThat(self[0].isRunning()).isFalse();
     InOrder order = inOrder(offsets, leadership);
-    order.verify(offsets).saveOffset(eq(ProjectionName.of(NAME)), eq(GlobalOffset.of(1)));
+    order.verify(offsets).saveOffset(ProjectionName.of(NAME), GlobalOffset.of(1));
     order.verify(leadership).resign(SubscriptionName.of(NAME));
     assertThat(leadership.resigns(NAME)).isEqualTo(1);
   }
