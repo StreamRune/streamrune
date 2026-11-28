@@ -182,6 +182,51 @@ class GuardedTracingTest {
     assertThat(GuardedTracing.of(named)).hasToString("MyTracing");
   }
 
+  /** A tracing whose {@code toString} throws {@code exception}, or {@code error} without one. */
+  private static StreamRuneTracing toStringThrowing(RuntimeException exception, Error error) {
+    return new StreamRuneTracing() {
+      @Override
+      public boolean enabled(TracingArea area) {
+        return true;
+      }
+
+      @Override
+      public TraceScope start(
+          TracingArea area,
+          String spanName,
+          SpanKind kind,
+          SpanAttributes attributes,
+          SpanLink link,
+          SpanBaggage baggage) {
+        return TraceScope.NOOP;
+      }
+
+      @Override
+      public String toString() {
+        if (exception != null) {
+          throw exception;
+        }
+        throw error;
+      }
+    };
+  }
+
+  @Test
+  void aToStringThatThrowsAnExceptionGivesTheGuardsName() {
+    StreamRuneTracing guarded =
+        GuardedTracing.of(toStringThrowing(new IllegalStateException("no name"), null));
+
+    assertThat(guarded).hasToString("GuardedTracing");
+  }
+
+  @Test
+  void anErrorOfToStringPropagates() {
+    AssertionError error = new AssertionError("toString error");
+    StreamRuneTracing guarded = GuardedTracing.of(toStringThrowing(null, error));
+
+    assertThatThrownBy(guarded::toString).isSameAs(error);
+  }
+
   // ── propagating ────────────────────────────────────────────────────────────────────────────
 
   /** A tracing whose {@code propagating} wraps the task in {@code around}. */

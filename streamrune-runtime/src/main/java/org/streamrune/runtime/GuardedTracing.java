@@ -334,7 +334,7 @@ public final class GuardedTracing implements StreamRuneTracing {
   public String toString() {
     try {
       return delegate.toString();
-    } catch (Throwable _) {
+    } catch (RuntimeException _) {
       return "GuardedTracing";
     }
   }
