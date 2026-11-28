@@ -343,9 +343,13 @@ class ProjectionAutoConfigTest {
         .run(
             ctx -> {
               var spr = ctx.getBean(ScheduledProjectionRunner.class);
-              var field = ScheduledProjectionRunner.class.getDeclaredField("metrics");
+              // The runner records through its ProjectionRunnerMetrics, which holds the sink.
+              var holderField = ScheduledProjectionRunner.class.getDeclaredField("runnerMetrics");
+              holderField.setAccessible(true);
+              var holder = holderField.get(spr);
+              var field = holder.getClass().getDeclaredField("metrics");
               field.setAccessible(true);
-              assertThat(field.get(spr)).isSameAs(metrics);
+              assertThat(field.get(holder)).isSameAs(metrics);
             });
   }
 
