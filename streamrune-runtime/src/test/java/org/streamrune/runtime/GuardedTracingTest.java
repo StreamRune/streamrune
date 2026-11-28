@@ -536,6 +536,40 @@ class GuardedTracingTest {
   }
 
   @Test
+  void aMetricsBackendThatThrowsIsReportedInTheWarnOfTheTracingFailure() {
+    org.streamrune.core.StreamRuneMetrics throwing =
+        new org.streamrune.core.StreamRuneMetrics() {
+          @Override
+          public void recordTracingFailure(String operation) {
+            throw new IllegalStateException("the metrics backend failed");
+          }
+        };
+    StreamRuneTracing guarded = GuardedTracing.of(ThrowingTracing.on(Fault.START), throwing);
+    Logger logger = (Logger) LoggerFactory.getLogger(GuardedTracing.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      assertThatCode(() -> start(guarded).close()).doesNotThrowAnyException();
+
+      assertThat(appender.list)
+          .singleElement()
+          .satisfies(
+              event -> {
+                assertThat(event.getThrowableProxy().getMessage()).isEqualTo("the tracing failed");
+                assertThat(event.getThrowableProxy().getSuppressed())
+                    .singleElement()
+                    .satisfies(
+                        suppressed ->
+                            assertThat(suppressed.getMessage())
+                                .isEqualTo("the metrics backend failed"));
+              });
+    } finally {
+      logger.detachAppender(appender);
+    }
+  }
+
+  @Test
   void anInterruptedExceptionOfTheTracingSetsTheInterruptStatusAgain() {
     StreamRuneTracing guarded =
         GuardedTracing.of(

@@ -371,16 +371,22 @@ public final class GuardedTracing implements StreamRuneTracing {
       // Thrown past a signature that does not declare it; the JVM cleared the flag with it.
       Thread.currentThread().interrupt();
     }
+    Throwable metricsFailure = null;
     try {
       metrics.recordTracingFailure(operation);
-    } catch (Throwable _) {
-      // A metrics backend that throws must not fail the traced work either.
+    } catch (Throwable t) {
+      // A metrics backend that throws must not fail the traced work either: the WARN of the
+      // tracing failure carries it.
+      metricsFailure = t;
     }
     try {
       reporting.count();
       long unlogged = reporting.claim();
       if (unlogged == 0) {
         return; // logged within the interval, or by another thread
+      }
+      if (metricsFailure != null && metricsFailure != failure) {
+        failure.addSuppressed(metricsFailure);
       }
       LOG.warn(
           "Tracing failed in {} ({} failure(s) since the last report); the traced work continues"
