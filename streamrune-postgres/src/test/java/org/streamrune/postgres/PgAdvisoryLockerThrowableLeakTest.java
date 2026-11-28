@@ -8,6 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.PrintWriter;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
@@ -100,6 +103,76 @@ class PgAdvisoryLockerThrowableLeakTest {
     assertSame(primary, thrown, "the acquisition's own failure propagates");
     assertArrayEquals(new Throwable[] {rollbackFailure, closeFailure}, thrown.getSuppressed());
     assertTrue(closed.get(), "close() runs although rollback() threw");
+  }
+
+  @Test
+  void aCloseThatThrowsAfterAFailedCommitIsSuppressedOnTheCommitFailure() throws Exception {
+    var rolledBack = new AtomicBoolean(false);
+    var closed = new AtomicBoolean(false);
+    var commitFailure = new SQLException("commit failed");
+    var closeFailure = new SQLException("close failed");
+    ResultSet granted =
+        stub(
+            ResultSet.class,
+            (method, args) ->
+                switch (method) {
+                  case "next", "getBoolean" -> true;
+                  default -> null;
+                });
+    PreparedStatement attempt =
+        stub(
+            PreparedStatement.class,
+            (method, args) -> "executeQuery".equals(method) ? granted : null);
+    Connection connection =
+        stub(
+            Connection.class,
+            (method, args) ->
+                switch (method) {
+                  case "prepareStatement" -> attempt;
+                  case "commit" -> throw commitFailure;
+                  case "rollback" -> {
+                    rolledBack.set(true);
+                    yield null;
+                  }
+                  case "close" -> {
+                    closed.set(true);
+                    throw closeFailure;
+                  }
+                  default -> null;
+                });
+    var locker = new PgAdvisoryLocker(new SingleConnectionDataSource(() -> connection));
+    AutoCloseable lock = locker.acquireLock(TestStreams.stream("held"), Duration.ZERO);
+
+    var thrown = assertThrows(SQLException.class, lock::close);
+
+    assertSame(commitFailure, thrown, "the commit failure propagates");
+    assertArrayEquals(new Throwable[] {closeFailure}, thrown.getSuppressed());
+    assertTrue(rolledBack.get(), "the failed commit is rolled back");
+    assertTrue(closed.get(), "the connection is closed");
+  }
+
+  /** The answers of a stubbed JDBC object, by method name; {@code null} for the default value. */
+  @FunctionalInterface
+  private interface Answers {
+    Object answer(String method, Object[] args) throws Throwable;
+  }
+
+  /** {@code type} answered by {@code answers}, with the default value where it gives none. */
+  private static <T> T stub(Class<T> type, Answers answers) {
+    return type.cast(
+        Proxy.newProxyInstance(
+            type.getClassLoader(),
+            new Class<?>[] {type},
+            (proxy, method, args) ->
+                switch (method.getName()) {
+                  case "hashCode" -> System.identityHashCode(proxy);
+                  case "equals" -> proxy == args[0];
+                  case "toString" -> type.getSimpleName();
+                  default -> {
+                    Object answer = answers.answer(method.getName(), args);
+                    yield answer != null ? answer : defaultValue(method.getReturnType());
+                  }
+                }));
   }
 
   private static DataSource singleConnectionDataSource(AtomicBoolean closed, FailMode mode) {

@@ -426,9 +426,11 @@ Unreleased fixes to failure reporting (Fixed):
 - **A cleanup failure does not hide the original failure.** When `PgAdvisoryLocker` fails to take
   a lock and the connection's `rollback()` or `close()` throws a `RuntimeException` (a proxying or
   instrumented pool), the acquisition's own failure propagates with the cleanup failure suppressed
-  on it, and the connection is closed. When `OpenTelemetryTracing` cannot hand a started span's
-  scope to the caller, a failure to close that scope or end the span is suppressed on the original
-  failure, and the span ends although the scope fails to close.
+  on it, and the connection is closed. When releasing a held lock fails to commit and the
+  connection's `close()` throws too, the commit failure propagates with the close failure
+  suppressed on it. When `OpenTelemetryTracing` cannot hand a started span's scope to the caller, a
+  failure to close that scope or end the span is suppressed on the original failure, and the span
+  ends although the scope fails to close.
 
 ### Modules
 

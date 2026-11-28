@@ -476,10 +476,18 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
                   commitFailure.addSuppressed(rollbackFailure);
                 }
               }
+              // The connection goes back to the pool however the rollback fared, and a close that
+              // fails is suppressed on the commit failure, which stays the one thrown.
+              try {
+                conn.close();
+              } catch (SQLException | RuntimeException closeFailure) {
+                if (closeFailure != commitFailure) {
+                  commitFailure.addSuppressed(closeFailure);
+                }
+              }
               throw commitFailure;
-            } finally {
-              conn.close();
             }
+            conn.close();
           };
       try {
         conn.setAutoCommit(false);
