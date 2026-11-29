@@ -166,8 +166,9 @@ public final class LocalStripedLocker implements AggregateLocker {
       throw notAcquired;
     }
     // The lock is held from here on, and the caller does not have it yet: nothing below may leave
-    // this method without either handing the lock over or releasing it. The tracing is guarded
-    // and does not throw; if anything is thrown here all the same, the lock is released first.
+    // this method without either handing the lock over or releasing it. The tracing is guarded:
+    // it throws nothing but a VirtualMachineError, which reaches the caller; when anything is
+    // thrown here, the lock is released first.
     try {
       try {
         scope.setAttribute(TraceAttributes.LOCK_OUTCOME, "ACQUIRED");

@@ -75,7 +75,8 @@ class GuardedTracingTest {
   @EnumSource(Fault.class)
   void anErrorOfTheTracingIsCaughtToo(Fault fault) {
     ThrowingTracing broken =
-        ThrowingTracing.throwing(() -> new StackOverflowError("in the tracing"), fault);
+        ThrowingTracing.throwing(
+            () -> new LinkageError("a class of the tracing is missing"), fault);
 
     assertThatCode(() -> exerciseEverything(GuardedTracing.of(broken))).doesNotThrowAnyException();
     assertThat(broken.thrown.get()).isPositive();
@@ -693,5 +694,464 @@ class GuardedTracingTest {
     } finally {
       logger.detachAppender(appender);
     }
+  }
+
+  // ── a VirtualMachineError propagates ───────────────────────────────────────────────────────
+
+  /** One operation of the seam or of a scope, and the fault that makes exactly it throw. */
+  private record Operation(
+      String name, Fault fault, java.util.function.Consumer<StreamRuneTracing> call) {
+    @Override
+    public String toString() {
+      return name;
+    }
+  }
+
+  /** A scope from {@code tracing}, whose own {@code start} works. */
+  private static TraceScope scopeOf(StreamRuneTracing tracing) {
+    return start(tracing);
+  }
+
+  static java.util.stream.Stream<Operation> operations() {
+    return java.util.stream.Stream.of(
+        new Operation("enabled", Fault.ENABLED, t -> t.enabled(TracingArea.COMMAND)),
+        new Operation("start", Fault.START, GuardedTracingTest::start),
+        new Operation(
+            "start at",
+            Fault.START,
+            t -> t.start(TracingArea.COMMAND, "s", SpanKind.INTERNAL, NONE, Instant.now())),
+        new Operation(
+            "start linked",
+            Fault.START,
+            t ->
+                t.start(
+                    TracingArea.COMMAND,
+                    "s",
+                    SpanKind.INTERNAL,
+                    NONE,
+                    SpanLink.NONE,
+                    SpanBaggage.KEEP)),
+        new Operation(
+            "startChild",
+            Fault.START,
+            t -> t.startChild(TracingArea.COMMAND, "s", SpanKind.INTERNAL, NONE, Instant.now())),
+        new Operation("propagating", Fault.PROPAGATING, t -> t.propagating(() -> {})),
+        new Operation(
+            "setAttribute string", Fault.SET_ATTRIBUTE, t -> scopeOf(t).setAttribute("a", "b")),
+        new Operation(
+            "setAttribute long", Fault.SET_ATTRIBUTE, t -> scopeOf(t).setAttribute("a", 1L)),
+        new Operation(
+            "setAttribute boolean", Fault.SET_ATTRIBUTE, t -> scopeOf(t).setAttribute("a", true)),
+        new Operation("recordSuccess", Fault.RECORD_SUCCESS, t -> scopeOf(t).recordSuccess()),
+        new Operation(
+            "recordError",
+            Fault.RECORD_ERROR,
+            t -> scopeOf(t).recordError(new IllegalStateException("work failed"))),
+        new Operation("link", Fault.LINK, t -> scopeOf(t).link()),
+        new Operation("close", Fault.CLOSE, t -> scopeOf(t).close()));
+  }
+
+  /** A metrics backend that counts the tracing failures it is told of. */
+  private static org.streamrune.core.StreamRuneMetrics countingInto(AtomicInteger counted) {
+    return new org.streamrune.core.StreamRuneMetrics() {
+      @Override
+      public void recordTracingFailure(String operation) {
+        counted.incrementAndGet();
+      }
+    };
+  }
+
+  private static final StackOverflowError SHARED_STACK_OVERFLOW =
+      new StackOverflowError("the tracing ran out of stack");
+  private static final OutOfMemoryError SHARED_OUT_OF_MEMORY =
+      new OutOfMemoryError("the tracing ran out of memory");
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.MethodSource("operations")
+  void aVirtualMachineErrorOfTheTracingPropagatesUncountedAndUnlogged(Operation operation) {
+    for (VirtualMachineError fatal :
+        new VirtualMachineError[] {SHARED_STACK_OVERFLOW, SHARED_OUT_OF_MEMORY}) {
+      AtomicInteger counted = new AtomicInteger();
+      StreamRuneTracing guarded =
+          GuardedTracing.of(
+              ThrowingTracing.throwing(() -> fatal, operation.fault()), countingInto(counted));
+
+      assertThatThrownBy(() -> operation.call().accept(guarded)).isSameAs(fatal);
+
+      assertThat(((GuardedTracing) guarded).failureCount()).isZero();
+      assertThat(counted.get()).as("no metrics call").isZero();
+      assertThat(fatal.getSuppressed()).isEmpty();
+    }
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.MethodSource("operations")
+  void anErrorThatIsNotAVirtualMachineErrorIsStillCaughtAndCounted(Operation operation) {
+    AtomicInteger counted = new AtomicInteger();
+    StreamRuneTracing guarded =
+        GuardedTracing.of(
+            ThrowingTracing.throwing(
+                () -> new LinkageError("a class of the tracing is missing"), operation.fault()),
+            countingInto(counted));
+
+    assertThatCode(() -> operation.call().accept(guarded)).doesNotThrowAnyException();
+
+    assertThat(((GuardedTracing) guarded).failureCount()).isEqualTo(1);
+    assertThat(counted.get()).isEqualTo(1);
+  }
+
+  @Test
+  void aVirtualMachineErrorOfTheMetricsBackendPropagates() {
+    OutOfMemoryError fatal = new OutOfMemoryError("the metrics backend ran out of memory");
+    org.streamrune.core.StreamRuneMetrics failing =
+        new org.streamrune.core.StreamRuneMetrics() {
+          @Override
+          public void recordTracingFailure(String operation) {
+            throw fatal;
+          }
+        };
+    StreamRuneTracing guarded = GuardedTracing.of(ThrowingTracing.on(Fault.START), failing);
+
+    assertThatThrownBy(() -> start(guarded)).isSameAs(fatal);
+    assertThat(((GuardedTracing) guarded).failureCount()).isZero();
+  }
+
+  @Test
+  void aVirtualMachineErrorOfTheLoggingPropagates_anyOtherFailureThereIsSwallowed() {
+    StackOverflowError fatal = new StackOverflowError("the appender ran out of stack");
+    AtomicInteger appended = new AtomicInteger();
+    Logger logger = (Logger) LoggerFactory.getLogger(GuardedTracing.class);
+    ch.qos.logback.core.AppenderBase<ILoggingEvent> failing =
+        new ch.qos.logback.core.AppenderBase<>() {
+          @Override
+          protected void append(ILoggingEvent event) {
+            if (appended.incrementAndGet() == 1) {
+              throw fatal;
+            }
+            throw new LinkageError("the appender is broken");
+          }
+        };
+    failing.setContext(logger.getLoggerContext());
+    failing.start();
+    logger.addAppender(failing);
+    try {
+      assertThatThrownBy(() -> start(GuardedTracing.of(ThrowingTracing.on(Fault.START))))
+          .isSameAs(fatal);
+      assertThatCode(() -> start(GuardedTracing.of(ThrowingTracing.on(Fault.START))))
+          .doesNotThrowAnyException();
+      assertThat(appended.get()).isEqualTo(2);
+    } finally {
+      logger.detachAppender(failing);
+    }
+  }
+
+  /** A scope whose {@code close} throws {@code failure}. */
+  private static TraceScope closingWith(Throwable failure) {
+    return new TraceScope() {
+      @Override
+      public void setAttribute(String key, String value) {}
+
+      @Override
+      public void setAttribute(String key, long value) {}
+
+      @Override
+      public void setAttribute(String key, boolean value) {}
+
+      @Override
+      public void recordSuccess() {}
+
+      @Override
+      public void recordError(Throwable error) {}
+
+      @Override
+      public SpanLink link() {
+        return SpanLink.NONE;
+      }
+
+      @Override
+      public void close() {
+        if (failure instanceof Error error) {
+          throw error;
+        }
+        throw (RuntimeException) failure;
+      }
+    };
+  }
+
+  @Test
+  void aScopeThatCannotBeWrappedIsClosed_aVirtualMachineErrorOfTheCloseWins() {
+    IllegalStateException wrapFailure = new IllegalStateException("the scope cannot be wrapped");
+    StackOverflowError closeFatal = new StackOverflowError("in the span's end");
+
+    assertThat(GuardedTracing.closedAfter(wrapFailure, closingWith(closeFatal)))
+        .isSameAs(closeFatal);
+    assertThat(closeFatal.getSuppressed()).containsExactly(wrapFailure);
+  }
+
+  @Test
+  void aScopeThatCannotBeWrappedIsClosed_theWrapFailureOtherwiseGoesOn() {
+    IllegalStateException closeFailure = new IllegalStateException("in the span's end");
+    OutOfMemoryError wrapFatal = new OutOfMemoryError("the scope cannot be wrapped");
+    assertThat(GuardedTracing.closedAfter(wrapFatal, closingWith(closeFailure)))
+        .isSameAs(wrapFatal);
+    assertThat(wrapFatal.getSuppressed()).containsExactly(closeFailure);
+
+    StackOverflowError bothFatal = new StackOverflowError("in the span's end");
+    OutOfMemoryError wrapFatalToo = new OutOfMemoryError("the scope cannot be wrapped");
+    assertThat(GuardedTracing.closedAfter(wrapFatalToo, closingWith(bothFatal)))
+        .isSameAs(wrapFatalToo);
+    assertThat(wrapFatalToo.getSuppressed()).containsExactly(bothFatal);
+
+    IllegalStateException wrapFailure = new IllegalStateException("the scope cannot be wrapped");
+    assertThat(GuardedTracing.closedAfter(wrapFailure, closingWith(wrapFailure)))
+        .as("one failure from both places is not suppressed on itself")
+        .isSameAs(wrapFailure);
+    assertThat(wrapFailure.getSuppressed()).isEmpty();
+    assertThat(GuardedTracing.closedAfter(wrapFailure, TraceScope.NOOP)).isSameAs(wrapFailure);
+  }
+
+  @Test
+  void aWrapperVirtualMachineErrorBeforeTheTaskRunsTheTaskOnce_thenPropagates() {
+    AtomicInteger runs = new AtomicInteger();
+    StackOverflowError fatal = new StackOverflowError("the context cannot be made current");
+    StreamRuneTracing guarded =
+        GuardedTracing.of(
+            propagatingThrough(
+                task ->
+                    () -> {
+                      throw fatal;
+                    }));
+
+    assertThatThrownBy(guarded.propagating(runs::incrementAndGet)::run).isSameAs(fatal);
+
+    assertThat(runs.get()).isEqualTo(1);
+    assertThat(fatal.getSuppressed()).isEmpty();
+    assertThat(((GuardedTracing) guarded).failureCount()).isZero();
+  }
+
+  @Test
+  void aWrapperVirtualMachineErrorBeforeAFailingTask_carriesTheTasksFailure() {
+    AtomicInteger runs = new AtomicInteger();
+    StackOverflowError fatal = new StackOverflowError("the context cannot be made current");
+    IllegalArgumentException own = new IllegalArgumentException("the task's own");
+    StreamRuneTracing guarded =
+        GuardedTracing.of(
+            propagatingThrough(
+                task ->
+                    () -> {
+                      throw fatal;
+                    }));
+
+    assertThatThrownBy(
+            guarded.propagating(
+                    () -> {
+                      runs.incrementAndGet();
+                      throw own;
+                    })
+                ::run)
+        .isSameAs(fatal);
+
+    assertThat(runs.get()).isEqualTo(1);
+    assertThat(fatal.getSuppressed()).containsExactly(own);
+  }
+
+  @Test
+  void aWrapperVirtualMachineErrorThatTheFallbackTaskThrowsToo_isNotSuppressedOnItself() {
+    OutOfMemoryError fatal = new OutOfMemoryError("the JVM's one preallocated instance");
+    StreamRuneTracing guarded =
+        GuardedTracing.of(
+            propagatingThrough(
+                task ->
+                    () -> {
+                      throw fatal;
+                    }));
+
+    assertThatThrownBy(
+            guarded.propagating(
+                    () -> {
+                      throw fatal;
+                    })
+                ::run)
+        .isSameAs(fatal);
+    assertThat(fatal.getSuppressed()).isEmpty();
+  }
+
+  @Test
+  void aWrapperVirtualMachineErrorAfterTheTaskReturned_propagates_andTheTaskRanOnce() {
+    AtomicInteger runs = new AtomicInteger();
+    StackOverflowError fatal = new StackOverflowError("the scope could not be closed");
+    StreamRuneTracing guarded =
+        GuardedTracing.of(
+            propagatingThrough(
+                task ->
+                    () -> {
+                      task.run();
+                      throw fatal;
+                    }));
+
+    assertThatThrownBy(guarded.propagating(runs::incrementAndGet)::run).isSameAs(fatal);
+
+    assertThat(runs.get()).isEqualTo(1);
+    assertThat(fatal.getSuppressed()).isEmpty();
+  }
+
+  @Test
+  void aWrapperVirtualMachineErrorInPlaceOfTheTasksFailure_carriesTheTasksFailure() {
+    StackOverflowError fatal = new StackOverflowError("the scope could not be closed");
+    IllegalArgumentException own = new IllegalArgumentException("the task's own");
+    StreamRuneTracing guarded =
+        GuardedTracing.of(
+            propagatingThrough(
+                task ->
+                    () -> {
+                      try {
+                        task.run();
+                      } finally {
+                        throw fatal;
+                      }
+                    }));
+
+    assertThatThrownBy(
+            guarded.propagating(
+                    () -> {
+                      throw own;
+                    })
+                ::run)
+        .isSameAs(fatal);
+    assertThat(fatal.getSuppressed()).containsExactly(own);
+  }
+
+  @Test
+  void theTasksOwnVirtualMachineErrorPassesThroughUnchanged() {
+    StackOverflowError own = new StackOverflowError("the task's own");
+    StreamRuneTracing guarded = GuardedTracing.of(propagatingThrough(task -> task::run));
+
+    assertThatThrownBy(
+            guarded.propagating(
+                    () -> {
+                      throw own;
+                    })
+                ::run)
+        .isSameAs(own);
+    assertThat(own.getSuppressed()).isEmpty();
+  }
+
+  @Test
+  void aWrapperVirtualMachineErrorAfterAHandOff_propagatesWithoutASecondRun() {
+    AtomicInteger runs = new AtomicInteger();
+    StackOverflowError fatal = new StackOverflowError("the scope could not be closed");
+    StreamRuneTracing guarded =
+        GuardedTracing.of(
+            propagatingThrough(
+                task ->
+                    () -> {
+                      Thread thread = Thread.ofVirtual().start(task);
+                      try {
+                        thread.join();
+                      } catch (InterruptedException _) {
+                        Thread.currentThread().interrupt();
+                      }
+                      throw fatal;
+                    }));
+
+    assertThatThrownBy(guarded.propagating(runs::incrementAndGet)::run).isSameAs(fatal);
+
+    assertThat(runs.get()).isEqualTo(1);
+  }
+
+  /** Where reporting a failure of the tracing throws. */
+  enum Reporting {
+    METRICS,
+    LOGGING
+  }
+
+  /**
+   * Runs {@code task} through a guard over {@code wrapper} whose reporting throws {@code fatal}
+   * where {@code where} says, and gives what the run threw.
+   */
+  private static Throwable runReportingFatally(
+      Reporting where,
+      VirtualMachineError fatal,
+      java.util.function.UnaryOperator<Runnable> wrapper,
+      Runnable task) {
+    org.streamrune.core.StreamRuneMetrics metrics =
+        where == Reporting.METRICS
+            ? new org.streamrune.core.StreamRuneMetrics() {
+              @Override
+              public void recordTracingFailure(String operation) {
+                throw fatal;
+              }
+            }
+            : org.streamrune.core.StreamRuneMetrics.NOOP;
+    Logger logger = (Logger) LoggerFactory.getLogger(GuardedTracing.class);
+    ch.qos.logback.core.AppenderBase<ILoggingEvent> failing =
+        new ch.qos.logback.core.AppenderBase<>() {
+          @Override
+          protected void append(ILoggingEvent event) {
+            throw fatal;
+          }
+        };
+    failing.setContext(logger.getLoggerContext());
+    failing.start();
+    if (where == Reporting.LOGGING) {
+      logger.addAppender(failing);
+    }
+    try {
+      GuardedTracing.of(propagatingThrough(wrapper), metrics).propagating(task).run();
+      return null;
+    } catch (Throwable t) {
+      return t;
+    } finally {
+      logger.detachAppender(failing);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Reporting.class)
+  void aVirtualMachineErrorReportingAWrapperFailureBeforeTheTask_runsTheTaskOnce_thenPropagates(
+      Reporting where) {
+    AtomicInteger runs = new AtomicInteger();
+    OutOfMemoryError fatal = new OutOfMemoryError("reporting ran out of memory");
+
+    Throwable thrown =
+        runReportingFatally(
+            where,
+            fatal,
+            task ->
+                () -> {
+                  throw new IllegalStateException("the context cannot be made current");
+                },
+            runs::incrementAndGet);
+
+    assertThat(thrown).isSameAs(fatal);
+    assertThat(runs.get()).as("the task is not dropped").isEqualTo(1);
+    assertThat(fatal.getSuppressed()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Reporting.class)
+  void aVirtualMachineErrorReportingAWrapperThatReplacedTheTasksFailure_carriesTheTasksFailure(
+      Reporting where) {
+    StackOverflowError fatal = new StackOverflowError("reporting ran out of stack");
+    IllegalArgumentException own = new IllegalArgumentException("the task's own");
+
+    Throwable thrown =
+        runReportingFatally(
+            where,
+            fatal,
+            task ->
+                () -> {
+                  try {
+                    task.run();
+                  } finally {
+                    throw new IllegalStateException("the scope could not be closed");
+                  }
+                },
+            () -> {
+              throw own;
+            });
+
+    assertThat(thrown).isSameAs(fatal);
+    assertThat(fatal.getSuppressed()).containsExactly(own);
   }
 }

@@ -45,7 +45,9 @@ class TracedLockerLeakTest {
             Fault.CLOSE),
         ThrowingTracing.onEveryScopeMethod(),
         ThrowingTracing.throwing(
-            () -> new OutOfMemoryError("in the span's end"), Fault.RECORD_SUCCESS, Fault.CLOSE));
+            () -> new LinkageError("a class of the span processor is missing"),
+            Fault.RECORD_SUCCESS,
+            Fault.CLOSE));
   }
 
   /** Runs {@code work} on a thread of its own, so a lock it leaves held is another thread's. */
@@ -93,6 +95,19 @@ class TracedLockerLeakTest {
     assertThat(broken.thrown.get()).as("the tracing did throw").isPositive();
     assertThat(onItsOwnThread(() -> acquireAndRelease(plain, LAMP_1)))
         .as("the untraced locker on the same stripes")
+        .isNull();
+  }
+
+  @org.junit.jupiter.api.Test
+  void aVirtualMachineErrorOfTheTracingAfterTheAcquisitionReachesTheCaller_andTheLockIsReleased()
+      throws Exception {
+    StackOverflowError fatal = new StackOverflowError("in the span's end");
+    LocalStripedLocker plain = new LocalStripedLocker(16);
+    LocalStripedLocker traced = plain.traced(ThrowingTracing.throwing(() -> fatal, Fault.CLOSE));
+
+    assertThat(onItsOwnThread(() -> acquireAndRelease(traced, LAMP_1))).isSameAs(fatal);
+    assertThat(onItsOwnThread(() -> acquireAndRelease(plain, LAMP_1)))
+        .as("the lock the caller never received was released")
         .isNull();
   }
 

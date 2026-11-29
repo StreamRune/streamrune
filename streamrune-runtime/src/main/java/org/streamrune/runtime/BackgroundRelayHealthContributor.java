@@ -12,8 +12,9 @@ import org.streamrune.runtime.health.RelayComponentNames;
  * Aggregates the liveness/degradation of the background relay threads — the outbox relay ({@link
  * OutboxPoller}), the command dead-letter retry runner ({@link DeadLetterRetryRunner}), the saga
  * drivers, the four retention sweepers ({@link RetentionSweeper}), the feed of the Server-Sent
- * Events endpoint ({@link SseEventFeed}) and the listening side of the crypto-shredding forget
- * channel ({@link CryptoForgetSignal}) — into a single health signal.
+ * Events endpoint ({@link SseEventFeed}), the listening side of the crypto-shredding forget channel
+ * ({@link CryptoForgetSignal}) and the plaintext cache that channel evicts ({@link
+ * CachedCryptoEngine}) — into a single health signal.
  *
  * <p>Each relay keeps its own thread alive, logs a failed cycle at ERROR and exposes {@code
  * consecutiveFailures()}/{@code isRunning()}; this contributor is what reads them. The framework
@@ -26,7 +27,9 @@ import org.streamrune.runtime.health.RelayComponentNames;
  * <p>Status per component:
  *
  * <ul>
- *   <li><b>DOWN</b> — started but the poll thread is not alive/running (died unexpectedly).
+ *   <li><b>DOWN</b> — started but the poll thread is not alive/running (died unexpectedly); or, for
+ *       the crypto forget channel, its listening side ended on an {@link Error}; or, for a crypto
+ *       plaintext cache, the engine stopped using it because it could not evict.
  *   <li><b>DEGRADED</b> — running but with one or more consecutive poll-cycle failures (in
  *       backoff-retry: store/broker unreachable); or, for a saga timeout runner, running while a
  *       saga's deadline is not enforced because a step of that saga has not returned; or, for a
@@ -94,6 +97,9 @@ public class BackgroundRelayHealthContributor {
 
   /** The forget channels registered so far, in order; guarded by itself. */
   private final List<CryptoForgetSignal> cryptoForgetSignals = new ArrayList<>();
+
+  /** The engines whose plaintext cache is registered so far, in order; guarded by itself. */
+  private final List<CachedCryptoEngine> cachedCryptoEngines = new ArrayList<>();
 
   /** Registers the outbox relay to be reported on. A {@code null} is ignored. */
   public void registerOutboxPoller(OutboxPoller outboxPoller) {
@@ -326,15 +332,68 @@ public class BackgroundRelayHealthContributor {
   }
 
   /**
-   * Registers the forget channel of {@code engine} to be reported on, when {@code engine} is a
-   * {@link CachedCryptoEngine} whose channel has a listening side that was started ({@link
-   * CryptoForgetSignal#isSubscribed()}); otherwise — a {@code null}, an engine without a plaintext
-   * cache, a channel without a listening side such as {@link CryptoForgetSignal#NOOP} — nothing is
-   * registered. See {@link #registerCryptoForgetSignal(CryptoForgetSignal)}.
+   * Registers what a forget reaches of {@code engine}, when {@code engine} is a {@link
+   * CachedCryptoEngine}: its forget channel, as {@link
+   * #registerCryptoForgetSignal(CryptoForgetSignal)} does when the channel has a listening side
+   * that was started ({@link CryptoForgetSignal#isSubscribed()}), and its plaintext cache, when the
+   * engine has a forget channel at all. Otherwise — a {@code null}, an engine without a plaintext
+   * cache, a cache on {@link CryptoForgetSignal#NOOP}, which nothing ever asks to evict — nothing
+   * is registered.
+   *
+   * <p>The cache is reported as {@code crypto-plaintext-cache}: {@code UP} while the engine uses
+   * it, and {@code DOWN} once {@link CachedCryptoEngine#isCacheDisabled()} — the eviction of one
+   * subject that a forget required threw, and so did the eviction of everything in its place, or
+   * the eviction of everything as the channel started hearing threw — so the engine reads every
+   * plaintext from the key store and serves nothing from the cache. It stays {@code DOWN} until the
+   * replica is restarted. {@code alive} reads whether the cache is in use; {@code
+   * consecutiveFailures} is always {@code 0}. An engine is reported once however often it is
+   * registered; the cache of a second engine is reported as {@code crypto-plaintext-cache-2}, a
+   * third as {@code crypto-plaintext-cache-3}, and so on.
    */
   public void registerCryptoEngine(CryptoEngine engine) {
     if (engine instanceof CachedCryptoEngine cached) {
       registerCryptoForgetSignal(cached.forgetSignal());
+      registerCryptoPlaintextCache(cached);
+    }
+  }
+
+  private void registerCryptoPlaintextCache(CachedCryptoEngine engine) {
+    if (engine.forgetSignal() == CryptoForgetSignal.NOOP) {
+      return;
+    }
+    synchronized (cachedCryptoEngines) {
+      for (CachedCryptoEngine registered : cachedCryptoEngines) {
+        if (registered == engine) {
+          return;
+        }
+      }
+      cachedCryptoEngines.add(engine);
+      String name =
+          cachedCryptoEngines.size() == 1
+              ? RelayComponentNames.CRYPTO_PLAINTEXT_CACHE
+              : RelayComponentNames.CRYPTO_PLAINTEXT_CACHE + "-" + cachedCryptoEngines.size();
+      register(
+          new RelayStatusSource() {
+            @Override
+            public String name() {
+              return name;
+            }
+
+            @Override
+            public boolean started() {
+              return true;
+            }
+
+            @Override
+            public boolean alive() {
+              return !engine.isCacheDisabled();
+            }
+
+            @Override
+            public int consecutiveFailures() {
+              return 0;
+            }
+          });
     }
   }
 
@@ -345,9 +404,14 @@ public class BackgroundRelayHealthContributor {
    * subscribed and does not hear peers' forgets ({@link CryptoForgetSignal#isListening()} is {@code
    * false}): before its listening side first takes effect, while it reconnects, or when it cannot
    * be opened at all. Meanwhile the replica serves cached plaintext of subjects a peer may have
-   * forgotten; once it hears again the engine drops that cache. It is never {@code DOWN}: the
-   * replica keeps serving, bounded by the cache's write-TTL. {@code alive} reads whether it
+   * forgotten; once it hears again the engine drops that cache. It reads {@code DOWN} once the
+   * listening side has stopped for good ({@link CryptoForgetSignal#isListeningTerminated()}): an
+   * {@link Error} ended it, it does not reconnect, and the replica stays deaf to peers' forgets,
+   * its cache bounded by the write-TTL alone, until it is restarted. {@code alive} reads whether it
    * listens; {@code consecutiveFailures} is always {@code 0}.
+   *
+   * <p>This method reports the channel alone. The plaintext cache of the engine that hears it is
+   * reported by {@link #registerCryptoEngine(CryptoEngine)}, which registers both.
    *
    * <p>A channel is reported once: registering the same instance again — the integration's
    * registrar for an engine and the application's own call for its channel — changes nothing. A
@@ -400,7 +464,10 @@ public class BackgroundRelayHealthContributor {
 
           @Override
           public Status status(boolean started, boolean alive, int consecutiveFailures) {
-            return started && !alive ? Status.DEGRADED : Status.UP;
+            if (!started || alive) {
+              return Status.UP;
+            }
+            return signal.isListeningTerminated() ? Status.DOWN : Status.DEGRADED;
           }
         });
   }

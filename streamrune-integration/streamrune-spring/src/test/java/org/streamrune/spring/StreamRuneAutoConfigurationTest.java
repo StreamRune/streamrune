@@ -296,6 +296,15 @@ class StreamRuneAutoConfigurationTest {
                               .isEqualTo(
                                   org.streamrune.runtime.BackgroundRelayHealthContributor.Status
                                       .DEGRADED));
+              assertThat(relayHealth.components())
+                  .filteredOn(component -> "crypto-plaintext-cache".equals(component.name()))
+                  .singleElement()
+                  .satisfies(
+                      cache ->
+                          assertThat(cache.status())
+                              .isEqualTo(
+                                  org.streamrune.runtime.BackgroundRelayHealthContributor.Status
+                                      .UP));
               signal.listening = true;
               assertThat(relayHealth.components())
                   .filteredOn(component -> "crypto-forget-listen".equals(component.name()))

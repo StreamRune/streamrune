@@ -1107,7 +1107,12 @@ license.
   evicts its whole plaintext cache, so a subject a peer forgot while that replica could not hear is
   read from the key store again; a decrypt in flight across an eviction does not stay cached.
   `CryptoForgetSignal.isListening()` says whether the replica hears, and the `crypto-forget-listen`
-  health component reads `DEGRADED` while it does not. A LISTEN connection that stops answering
+  health component reads `DEGRADED` while it does not, and `DOWN` once a JVM `Error` has ended the
+  listen thread (`CryptoForgetSignal.isListeningTerminated()`); a subscriber's `RuntimeException`
+  is logged and the thread keeps listening. The cache fails closed: when the eviction a forget
+  requires throws, the engine evicts everything, and when that throws too it stops using its cache
+  (`CachedCryptoEngine.isCacheDisabled()`; every decrypt goes to the key store) and the
+  `crypto-plaintext-cache` health component reads `DOWN` until the replica is restarted. A LISTEN connection that stops answering
   (its server vanished without closing it) is found by a liveness probe after 30 s of silence and
   replaced. The LISTEN session is named `<application name>-streamrune-crypto-forget-listen` (or
   `streamrune-crypto-forget-listen`) in `pg_stat_activity`, and several forget channels are
@@ -1118,6 +1123,7 @@ license.
   before any token heard from then on, and the one-argument `subscribe(onForget)` is a default that
   passes a no-op. `isSubscribed()` and `isListening()` report the listening side (both default to
   `false`); a custom channel is reported by `crypto-forget-listen` only when it implements them.
+  `isListeningTerminated()` (default `false`) reports a listening side that an `Error` ended.
 - `ForgetSubjectService.forget(subjectId, requestedBy)` deletes the key first, then runs every
   registered `SubjectDataPurger` (a failing purger is audited and counted on
   `streamrune.gdpr.purge_failed`, the rest still run), then evicts the query cache (a failed
@@ -1394,7 +1400,7 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   (`StreamRuneHealthIndicator`): `DOWN` when the database refuses a connection, when any subscription
   is `DOWN`, or when a started background relay's thread died; `subscription.<name>` and
   `relay.<component>` details (`relay.crypto-forget-listen` where a cached crypto engine listens on
-  the PostgreSQL forget channel). Each `subscription.<name>` detail carries the subscription's lease
+  the PostgreSQL forget channel, `relay.crypto-plaintext-cache` for the cache it evicts). Each `subscription.<name>` detail carries the subscription's lease
   `role` (`UNGATED`, `LEADING`, `STANDBY` or `NOT_REPORTED`) beside its `state`, `lag`, `errorCount`
   and `status`. At startup each integration logs one WARN per `SagaRunner` that carries no lease
   while the application has a real `SubscriptionLeadership` bean: its saga type is delivered on every

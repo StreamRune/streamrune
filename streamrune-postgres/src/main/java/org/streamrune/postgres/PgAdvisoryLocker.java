@@ -403,8 +403,9 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
     // transaction, and the caller does not have the handle yet: nothing below may leave this
     // method without either handing the handle over or closing it. A handle dropped here would
     // keep the stream locked for every replica and the connection out of the pool until this
-    // process ends. The tracing is guarded and does not throw; if anything is thrown here all the
-    // same, the lock is released and the connection returned first.
+    // process ends. The tracing is guarded: it throws nothing but a VirtualMachineError, which
+    // reaches the caller; when anything is thrown here, the lock is released and the connection
+    // returned first.
     try {
       try {
         scope.setAttribute(TraceAttributes.LOCK_OUTCOME, "ACQUIRED");

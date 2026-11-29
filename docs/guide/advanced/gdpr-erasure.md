@@ -290,6 +290,17 @@ connection that does not answer is closed and replaced like a lost one: the repl
 about 35 seconds after the last thing it heard — the replica still reports that it listens and
 serves what it cached; the eviction when it listens again ends that.
 
+**When an eviction fails.** The cache fails closed. If evicting a forgotten subject throws, the
+engine evicts its whole cache instead. If that throws too — or the eviction of the whole cache when
+the `LISTEN` takes effect throws — the engine stops using its cache: every decrypt goes to the key
+store, nothing is read from or stored in the cache, `CachedCryptoEngine.isCacheDisabled()` is
+`true`, an `ERROR` is logged once and the `crypto-plaintext-cache` health component reads `DOWN`
+until the replica is restarted. A replica never serves from a cache it could not evict. The failure
+then reaches the channel: a `RuntimeException` is logged and the replica keeps listening; a JVM
+`Error` (an `OutOfMemoryError`, for one) ends the listen thread for good, which
+`CryptoForgetSignal.isListeningTerminated()` reports and `crypto-forget-listen` shows as `DOWN`. That
+replica hears no forget until it is restarted, and the write TTL alone bounds what it cached.
+
 Every time the LISTEN connection comes back, the whole plaintext cache goes. A connection that keeps
 dropping and reconnecting (it retries every second) therefore also keeps the cache cold: every
 decrypt goes to the key store. A `crypto-forget-listen` component that keeps switching between

@@ -16,7 +16,8 @@ import org.streamrune.core.tracing.TracingArea;
 
 /**
  * A {@link StreamRuneTracing} that keeps the seam's promise for the tracing it wraps: nothing it or
- * its scopes do can fail, or change the outcome of, the work being traced.
+ * its scopes do can fail, or change the outcome of, the work being traced, short of a {@link
+ * VirtualMachineError} (see below).
  *
  * <p>A {@link StreamRuneTracing} must not throw, but one can: a hand-written implementation with a
  * defect, or {@link OpenTelemetryTracing} over an OpenTelemetry SDK whose sampler or span processor
@@ -46,11 +47,17 @@ import org.streamrune.core.tracing.TracingArea;
  * remembered per wrapped task, not per run: a wrapped task that is run again after it was once
  * handed off is never rescued by a run of the guard's own.
  *
- * <p>Whatever is thrown is caught, an {@link Error} included: a span that cannot be recorded is
- * never a reason to fail a command, lose a lock or stall a subscription. An {@link
- * InterruptedException} the tracing lets out is caught too, and the thread's interrupt status is
- * set again. The {@code NullPointerException} of a {@code null} argument the seam's contract
- * rejects is the caller's own and is still thrown.
+ * <p>Whatever is thrown is caught, an {@link Error} included, except a {@link VirtualMachineError}
+ * ({@link OutOfMemoryError}, {@link StackOverflowError}, {@link InternalError}, {@link
+ * UnknownError}): a span that cannot be recorded is never a reason to fail a command, lose a lock
+ * or stall a subscription, but a JVM in that state is not one in which the traced work can be said
+ * to continue. A {@code VirtualMachineError} the tracing throws propagates to the caller as it is,
+ * neither counted nor logged, and so does one that counting or logging a failure of the tracing
+ * throws; a wrapped task the guard has to run itself is still run first (see {@link #propagating}).
+ * Every other {@code Error}, a {@link LinkageError} or an {@link AssertionError} say, is caught. An
+ * {@link InterruptedException} the tracing lets out is caught too, and the thread's interrupt
+ * status is set again. The {@code NullPointerException} of a {@code null} argument the seam's
+ * contract rejects is the caller's own and is still thrown.
  *
  * <p>A failure is logged with one WARN, and after that at most once per {@value
  * #LOG_INTERVAL_MINUTES} minutes with the number of failures since, per guard; {@link
@@ -203,6 +210,7 @@ public final class GuardedTracing implements StreamRuneTracing {
     try {
       return delegate.enabled(area);
     } catch (Throwable t) {
+      rethrowIfFatal(t);
       failed(OP_ENABLED, t);
       return false;
     }
@@ -214,6 +222,7 @@ public final class GuardedTracing implements StreamRuneTracing {
     try {
       return guarded(delegate.start(area, spanName, kind, attributes));
     } catch (Throwable t) {
+      rethrowIfFatal(t);
       failed(OP_START, t);
       return TraceScope.NOOP;
     }
@@ -230,6 +239,7 @@ public final class GuardedTracing implements StreamRuneTracing {
     try {
       return guarded(delegate.start(area, spanName, kind, attributes, startTime));
     } catch (Throwable t) {
+      rethrowIfFatal(t);
       failed(OP_START, t);
       return TraceScope.NOOP;
     }
@@ -246,6 +256,7 @@ public final class GuardedTracing implements StreamRuneTracing {
     try {
       return guarded(delegate.startChild(area, spanName, kind, attributes, startTime));
     } catch (Throwable t) {
+      rethrowIfFatal(t);
       failed(OP_START_CHILD, t);
       return TraceScope.NOOP;
     }
@@ -264,6 +275,7 @@ public final class GuardedTracing implements StreamRuneTracing {
     try {
       return guarded(delegate.start(area, spanName, kind, attributes, link, baggage));
     } catch (Throwable t) {
+      rethrowIfFatal(t);
       failed(OP_START, t);
       return TraceScope.NOOP;
     }
@@ -277,6 +289,7 @@ public final class GuardedTracing implements StreamRuneTracing {
     try {
       wrapped = delegate.propagating(tracked);
     } catch (Throwable t) {
+      rethrowIfFatal(t);
       failed(OP_PROPAGATING, t);
       return task;
     }
@@ -292,6 +305,12 @@ public final class GuardedTracing implements StreamRuneTracing {
    * is replaced by the task itself, and one that throws after the task returned is dropped. A
    * throwable of the task itself passes through. A wrapper that returns normally is taken at its
    * word, whether the task ran on this thread or not: the guard never runs a task a second time.
+   *
+   * <p>A {@link VirtualMachineError} the wrapper throws, not the task's own, propagates, and so
+   * does one that counting or logging the wrapper's other failure throws: after the task has run,
+   * as the fallback above runs it, when the wrapper threw before reaching it, with the task's
+   * failure, if any, suppressed on it; after a task that returned normally, as it is; and in place
+   * of a task failure the wrapper replaced, with that failure suppressed on it.
    */
   private void runPropagated(PropagatedTask tracked, Runnable wrapped) {
     PropagatedRun outer = CURRENT_RUN.get();
@@ -303,7 +322,16 @@ public final class GuardedTracing implements StreamRuneTracing {
       if (run.taskFailure == t) {
         throw t; // the task's own outcome
       }
-      failed(OP_PROPAGATING, t);
+      if (t instanceof VirtualMachineError fatal) {
+        throw wrapperFailedFatally(tracked, run, outer, fatal);
+      }
+      try {
+        failed(OP_PROPAGATING, t);
+      } catch (VirtualMachineError fatal) {
+        // Counting or logging the wrapper's failure hit a fatal error: it goes on as one the
+        // wrapper threw would, and the task is still neither dropped nor its failure lost.
+        throw wrapperFailedFatally(tracked, run, outer, fatal);
+      }
       if (run.taskFailure != null) {
         // The wrapper replaced the task's failure with its own: the task's is the outcome.
         throw sneaky(run.taskFailure);
@@ -314,6 +342,45 @@ public final class GuardedTracing implements StreamRuneTracing {
       }
     } finally {
       restore(outer);
+    }
+  }
+
+  /**
+   * What {@link #runPropagated} throws when the wrapper threw {@code fatal}, a {@link
+   * VirtualMachineError} that is not the task's own, or when reporting the wrapper's failure threw
+   * it: {@code fatal}, with the task's failure, if any, suppressed on it. A task the wrapper never
+   * started is run first.
+   */
+  private static VirtualMachineError wrapperFailedFatally(
+      PropagatedTask tracked, PropagatedRun run, PropagatedRun outer, VirtualMachineError fatal) {
+    if (run.taskFailure != null) {
+      // The wrapper replaced the task's failure with its own fatal one: the fatal one goes on.
+      suppress(fatal, run.taskFailure);
+    } else if (!run.started && !tracked.startedElsewhere) {
+      // The task is run anyway, once: whoever handed it over may wait for it (an executeAsync
+      // future the task completes), and a task that never runs leaves that caller waiting
+      // forever. The JVM's state is still reported: the wrapper's error is thrown afterwards.
+      restore(outer);
+      try {
+        tracked.task.run();
+      } catch (Throwable taskFailure) {
+        suppress(fatal, taskFailure);
+      }
+    }
+    return fatal;
+  }
+
+  /** Rethrows {@code t} if it is a {@link VirtualMachineError}: the guard never swallows one. */
+  private static void rethrowIfFatal(Throwable t) {
+    if (t instanceof VirtualMachineError fatal) {
+      throw fatal;
+    }
+  }
+
+  /** Suppresses {@code secondary} on {@code primary}, unless the two are one instance. */
+  private static void suppress(Throwable primary, Throwable secondary) {
+    if (secondary != primary) {
+      primary.addSuppressed(secondary);
     }
   }
 
@@ -351,20 +418,34 @@ public final class GuardedTracing implements StreamRuneTracing {
     try {
       return new GuardedScope(scope);
     } catch (Throwable wrapFailure) {
-      try {
-        scope.close();
-      } catch (Throwable closeFailure) {
-        if (closeFailure != wrapFailure) {
-          wrapFailure.addSuppressed(closeFailure);
-        }
-      }
-      throw wrapFailure;
+      throw sneaky(closedAfter(wrapFailure, scope));
     }
   }
 
   /**
+   * Closes {@code scope}, which could not be wrapped, and gives what goes on: {@code wrapFailure},
+   * with a failure to close suppressed on it; but a {@link VirtualMachineError} from {@code close}
+   * after a {@code wrapFailure} that is not one goes on itself, with {@code wrapFailure} suppressed
+   * on it.
+   */
+  static Throwable closedAfter(Throwable wrapFailure, TraceScope scope) {
+    try {
+      scope.close();
+    } catch (Throwable closeFailure) {
+      if (closeFailure instanceof VirtualMachineError fatal
+          && !(wrapFailure instanceof VirtualMachineError)) {
+        suppress(fatal, wrapFailure);
+        return fatal;
+      }
+      suppress(wrapFailure, closeFailure);
+    }
+    return wrapFailure;
+  }
+
+  /**
    * Counts a failure of the guarded tracing and logs it: the first one, then at most one per
-   * interval. The log line names the operation and the exception; it never fails the caller.
+   * interval. The log line names the operation and the exception; it never fails the caller, except
+   * with a {@link VirtualMachineError} that counting or logging throws, which propagates.
    */
   private void failed(String operation, Throwable failure) {
     if (failure instanceof InterruptedException) {
@@ -377,6 +458,7 @@ public final class GuardedTracing implements StreamRuneTracing {
     } catch (Throwable t) {
       // A metrics backend that throws must not fail the traced work either: the WARN of the
       // tracing failure carries it.
+      rethrowIfFatal(t);
       metricsFailure = t;
     }
     try {
@@ -395,8 +477,9 @@ public final class GuardedTracing implements StreamRuneTracing {
           unlogged,
           LOG_INTERVAL_MINUTES,
           failure);
-    } catch (Throwable _) {
+    } catch (Throwable t) {
       // Reporting a tracing failure must not fail the traced work either.
+      rethrowIfFatal(t);
     }
   }
 
@@ -472,6 +555,7 @@ public final class GuardedTracing implements StreamRuneTracing {
       try {
         scope.setAttribute(key, value);
       } catch (Throwable t) {
+        rethrowIfFatal(t);
         failed(OP_SET_ATTRIBUTE, t);
       }
     }
@@ -481,6 +565,7 @@ public final class GuardedTracing implements StreamRuneTracing {
       try {
         scope.setAttribute(key, value);
       } catch (Throwable t) {
+        rethrowIfFatal(t);
         failed(OP_SET_ATTRIBUTE, t);
       }
     }
@@ -490,6 +575,7 @@ public final class GuardedTracing implements StreamRuneTracing {
       try {
         scope.setAttribute(key, value);
       } catch (Throwable t) {
+        rethrowIfFatal(t);
         failed(OP_SET_ATTRIBUTE, t);
       }
     }
@@ -499,6 +585,7 @@ public final class GuardedTracing implements StreamRuneTracing {
       try {
         scope.recordSuccess();
       } catch (Throwable t) {
+        rethrowIfFatal(t);
         failed(OP_RECORD_SUCCESS, t);
       }
     }
@@ -508,6 +595,7 @@ public final class GuardedTracing implements StreamRuneTracing {
       try {
         scope.recordError(error);
       } catch (Throwable t) {
+        rethrowIfFatal(t);
         failed(OP_RECORD_ERROR, t);
       }
     }
@@ -518,6 +606,7 @@ public final class GuardedTracing implements StreamRuneTracing {
         SpanLink link = scope.link();
         return link == null ? SpanLink.NONE : link;
       } catch (Throwable t) {
+        rethrowIfFatal(t);
         failed(OP_LINK, t);
         return SpanLink.NONE;
       }
@@ -528,6 +617,7 @@ public final class GuardedTracing implements StreamRuneTracing {
       try {
         scope.close();
       } catch (Throwable t) {
+        rethrowIfFatal(t);
         failed(OP_CLOSE, t);
       }
     }

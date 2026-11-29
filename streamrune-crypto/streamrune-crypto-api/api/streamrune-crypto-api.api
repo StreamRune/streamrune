@@ -1,6 +1,7 @@
 # The public API of :streamrune-crypto:streamrune-crypto-api. verifyApiSurface (part of check) compares the build with this file;
 # after a deliberate change to the public API, ./gradlew apiDump rewrites it.
 public final class org.streamrune.crypto.CachedCryptoEngine implements org.streamrune.core.crypto.CryptoEngine, java.lang.AutoCloseable
+  public boolean isCacheDisabled()
   public boolean isKeyAvailable(org.streamrune.core.types.SubjectId)
   public byte[] decrypt(org.streamrune.core.types.SubjectId, byte[])
   public byte[] encrypt(org.streamrune.core.types.SubjectId, byte[])
@@ -41,6 +42,7 @@ public interface org.streamrune.crypto.CryptoForgetSignal extends java.lang.Auto
   public abstract void publish(java.lang.String)
   public abstract void subscribe(java.util.function.Consumer<java.lang.String>, java.lang.Runnable)
   public default boolean isListening()
+  public default boolean isListeningTerminated()
   public default boolean isSubscribed()
   public default void close()
   public default void subscribe(java.util.function.Consumer<java.lang.String>)

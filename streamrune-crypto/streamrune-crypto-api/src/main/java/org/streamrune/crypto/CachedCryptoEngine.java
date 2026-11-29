@@ -10,6 +10,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -91,6 +92,18 @@ import org.streamrune.core.types.SubjectId;
  * {@code SERIALIZABLE} that began before the forget, can still find the key after the eviction and
  * cache the plaintext again; the write-TTL ceiling then bounds it.
  *
+ * <p><b>An eviction that fails closes the cache, never the erasure.</b> When the eviction a peer's
+ * forget asks for throws, the engine evicts its whole cache instead; when that throws too, or when
+ * the eviction of everything that a channel asks for as it starts hearing throws, the engine stops
+ * using its cache for the rest of its life: every decrypt goes to the delegate, nothing is read
+ * from or stored in the cache, {@link #isKeyAvailable(SubjectId)} asks the delegate alone, and
+ * {@link #isCacheDisabled()} is {@code true}, which the framework health indicators report as
+ * {@code DOWN}. A cache that cannot evict may hold a forgotten subject's plaintext, so it is not
+ * served from; restarting the replica gives it a cache again. Either way the eviction's own failure
+ * is thrown to the channel that delivered the signal, once the engine has dealt with it: after the
+ * whole cache was evicted in place of one subject, the cache staying in use, or after the cache was
+ * closed.
+ *
  * <p><b>Decrypt/deleteKey race (crypto-shredding must not resurrect plaintext).</b> The cache-miss
  * path in {@link #decrypt} is check-cache -&gt; call delegate -&gt; populate cache; without
  * coordination, a {@link #deleteKey(SubjectId)} racing between the delegate call and the cache
@@ -170,6 +183,12 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
    */
   private final ReentrantReadWriteLock evictionGate = new ReentrantReadWriteLock();
 
+  /**
+   * Set, and never cleared, once an eviction a forget channel asked for could not be carried out
+   * even by evicting everything (see the class javadoc). Every read of the cache checks it first.
+   */
+  private final AtomicBoolean cacheDisabled = new AtomicBoolean();
+
   /** Cache key: subject id plus SHA-256 hex of the ciphertext being decrypted. */
   private record CacheKey(SubjectId subjectId, String ciphertextHash) {}
 
@@ -211,8 +230,8 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     // evict that subject's cached plaintext here too, promptly (rather than waiting out the
     // write-TTL), and each time the channel starts hearing, evict everything cached while it could
     // not. The NOOP channel never invokes either, so a default engine starts no background
-    // listener.
-    this.forgetSignal.subscribe(this::invalidateByToken, this::invalidateAllCached);
+    // listener. An eviction that fails closes the cache before the failure reaches the channel.
+    this.forgetSignal.subscribe(this::evictForgotten, this::evictAllOnListening);
   }
 
   public static Builder builder() {
@@ -236,6 +255,11 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     if (ciphertext == null) {
       throw new IllegalArgumentException("ciphertext must not be null");
     }
+    if (cacheDisabled.get()) {
+      // The cache could not evict what a forget required: it may hold a forgotten subject's
+      // plaintext, so it is neither read nor written.
+      return delegate.decrypt(subjectId, ciphertext);
+    }
     CacheKey key = new CacheKey(subjectId, sha256Hex(ciphertext));
     byte[] cached = cache.getIfPresent(key);
     if (cached != null) {
@@ -254,7 +278,8 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     }
     try {
       // Double-check: another thread may have populated the cache while we waited for the lock.
-      byte[] recheck = cache.getIfPresent(key);
+      // The cache may also have been closed meanwhile, and a closed cache is not read.
+      byte[] recheck = cacheDisabled.get() ? null : cache.getIfPresent(key);
       if (recheck != null) {
         return recheck.clone();
       }
@@ -270,7 +295,8 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
       // should have removed (see the class javadoc).
       evictionGate.readLock().lock();
       try {
-        if (stripeEvictionCounter.get() == stripeEvictionsBefore
+        if (!cacheDisabled.get()
+            && stripeEvictionCounter.get() == stripeEvictionsBefore
             && allEvictions.get() == allEvictionsBefore) {
           cache.put(key, stored);
         }
@@ -307,8 +333,12 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     ReentrantLock lock = stripeFor(subjectId);
     lock.lock();
     try {
-      // Invalidate every cached plaintext for this subject, regardless of ciphertext.
-      cache.asMap().keySet().removeIf(key -> key.subjectId().equals(subjectId));
+      // Invalidate every cached plaintext for this subject, regardless of ciphertext. A closed
+      // cache serves nothing, so there is nothing to invalidate and the erasure does not depend on
+      // a cache that cannot evict.
+      if (!cacheDisabled.get()) {
+        cache.asMap().keySet().removeIf(key -> key.subjectId().equals(subjectId));
+      }
       delegate.deleteKey(subjectId);
     } finally {
       lock.unlock();
@@ -333,6 +363,107 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
               + " erasure succeeded and peer replicas will still converge within the cache write-TTL"
               + " ceiling, but prompt cross-replica eviction did not fire",
           e);
+    }
+  }
+
+  /**
+   * What the forget channel calls with a peer's forgotten subject: evicts that subject, and when
+   * the eviction throws, evicts everything or closes the cache before the failure goes back to the
+   * channel (see the class javadoc).
+   */
+  private void evictForgotten(String token) {
+    if (cacheDisabled.get()) {
+      releaseClosedCache();
+      return;
+    }
+    try {
+      invalidateByToken(token);
+    } catch (Throwable failure) {
+      try {
+        invalidateAllCached();
+      } catch (Throwable fallbackFailure) {
+        // Closed before anything else is attempted, the bookkeeping of the failure included.
+        disableCache(failure);
+        suppress(failure, fallbackFailure);
+      }
+      throw failure;
+    }
+  }
+
+  /**
+   * What the forget channel calls each time it starts hearing: evicts everything, and when that
+   * throws, closes the cache before the failure goes back to the channel.
+   */
+  private void evictAllOnListening() {
+    if (cacheDisabled.get()) {
+      releaseClosedCache();
+      return;
+    }
+    try {
+      invalidateAllCached();
+    } catch (Throwable failure) {
+      disableCache(failure);
+      throw failure;
+    }
+  }
+
+  /**
+   * Closes the cache for the rest of this engine's life. The flag is set before anything else, so
+   * that no later step — the log call, the release of what the cache holds — has to succeed for
+   * decrypts to stop reading the cache. The closing is logged before the release is tried, so that
+   * a release that fails does not keep it out of the log.
+   *
+   * @param cause the eviction failure, which the caller throws; a failure of the log call or of the
+   *     release is suppressed on it
+   */
+  private void disableCache(Throwable cause) {
+    boolean first = !cacheDisabled.getAndSet(true);
+    if (first) {
+      try {
+        log.error(
+            "The crypto plaintext cache could not evict what a forget required, so this engine has"
+                + " stopped using it: every decrypt goes to the key store, nothing is served from"
+                + " or stored in the cache, and health reports DOWN. Restart this replica to cache"
+                + " again",
+            cause);
+      } catch (Throwable logFailure) {
+        suppress(cause, logFailure);
+      }
+    }
+    try {
+      // Frees the plaintexts; nothing reads them either way.
+      cache.invalidateAll();
+    } catch (Throwable releaseFailure) {
+      suppress(cause, releaseFailure);
+    }
+  }
+
+  /**
+   * Frees what a closed cache still holds, when it can. Nothing reads a closed cache, so a failure
+   * here leaves no plaintext served and is not reported again.
+   */
+  private void releaseClosedCache() {
+    try {
+      cache.invalidateAll();
+    } catch (RuntimeException e) {
+      log.debug("The closed crypto plaintext cache could not release its entries", e);
+    }
+  }
+
+  /**
+   * Records {@code secondary} on {@code primary}. The same instance can come from both places — the
+   * JVM throws one preallocated {@link OutOfMemoryError} — and an exception cannot suppress itself.
+   * Recording allocates and can itself fail where memory ran out: the caller throws {@code primary}
+   * either way, so a record that cannot be kept is given up and no step after it is skipped.
+   */
+  private static void suppress(Throwable primary, Throwable secondary) {
+    if (secondary == primary) {
+      return;
+    }
+    try {
+      primary.addSuppressed(secondary);
+    } catch (Throwable _) {
+      // The primary failure is what the caller throws; only the note of the secondary is lost.
     }
   }
 
@@ -402,6 +533,21 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
   }
 
   /**
+   * Whether this engine has stopped using its plaintext cache. Two failures close it: the eviction
+   * of one subject that a peer's forget asked for threw and so did the eviction of everything in
+   * its place, or the eviction of everything that the forget channel asked for as it started
+   * hearing threw — there one failure is enough, since nothing wider is left to evict (see the
+   * class javadoc). Once {@code true} it stays {@code true}: every decrypt goes to the delegate and
+   * nothing is served from or stored in the cache until the replica is restarted. Health reporting
+   * reads it.
+   *
+   * @return whether the cache is closed for the rest of this engine's life
+   */
+  public boolean isCacheDisabled() {
+    return cacheDisabled.get();
+  }
+
+  /**
    * Closes the underlying {@link CryptoForgetSignal} (e.g. stops the Postgres {@code LISTEN}
    * listener and releases its dedicated connection). Idempotent for the NOOP channel. The delegate
    * engine is not closed here — its lifecycle is owned by whoever built it.
@@ -428,6 +574,10 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
   public boolean isKeyAvailable(SubjectId subjectId) {
     if (subjectId == null) {
       throw new IllegalArgumentException("subjectId must not be null");
+    }
+    if (cacheDisabled.get()) {
+      // A closed cache may hold a forgotten subject's entry: it proves nothing.
+      return delegate.isKeyAvailable(subjectId);
     }
     // A cached decrypt result proves the key existed; the scan is bounded by maximumSize.
     for (CacheKey key : cache.asMap().keySet()) {

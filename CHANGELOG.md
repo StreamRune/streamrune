@@ -430,11 +430,36 @@ Unreleased fixes to failure reporting (Fixed):
   thread cannot start while its gauges fail, and a command whose aggregate lock and lock-wait meter
   both fail, propagate that `Error`, not an `IllegalArgumentException("Self-suppression not
   permitted")` in its place.
+- **A `VirtualMachineError` of the tracing reaches the caller.** `GuardedTracing` catches,
+  counts and logs every failure of the tracing it wraps, other `Error`s included, except a
+  `VirtualMachineError` (`OutOfMemoryError`, `StackOverflowError`, `InternalError`,
+  `UnknownError`): one thrown by the tracing, its scopes, the metrics backend counting the failure
+  or the logging propagates to the caller as it is, neither counted nor logged. A propagated task
+  is run once before such an error propagates when its wrapper failed before running it, whether
+  the error came from the wrapper or from reporting the wrapper's failure, and a task failure the
+  wrapper replaced is suppressed on the error. An `executeAsync` refused at submission — by such
+  an error, by an `Error` of the `asyncTaskWrapper`, or by a command thread that cannot be started
+  — frees its admission slot and is not waited for by `close()`; an `Error` there is thrown from
+  `executeAsync` itself.
 - **A failing metrics backend is reported with the tracing failure.** When `GuardedTracing`
   catches a failure of the tracing and `recordTracingFailure` throws as well, the WARN that reports
   the tracing failure carries the metrics failure as suppressed; the traced work goes on
   either way. An `Error` thrown by the tracing's `toString()` propagates; a `RuntimeException`
   there still gives `GuardedTracing`.
+- **A plaintext cache that cannot evict is not served from.** When the eviction a peer's forget
+  requires throws, `CachedCryptoEngine` evicts its whole cache; when that throws too, or the
+  eviction of everything when its forget channel starts listening throws, the engine stops using
+  its cache for the rest of its life: every decrypt goes to the key store, nothing is read from or
+  stored in the cache, `CachedCryptoEngine.isCacheDisabled()` is `true` and the new
+  `crypto-plaintext-cache` health component (`RelayComponentNames.CRYPTO_PLAINTEXT_CACHE`,
+  registered by `BackgroundRelayHealthContributor.registerCryptoEngine`) reads `DOWN` until the
+  replica is restarted. The eviction's failure is thrown to the channel afterwards.
+- **An `Error` ends the crypto-forget listen thread, and health says so.**
+  `PostgresCryptoForgetSignal` logs a subscriber's `RuntimeException` and keeps listening; an
+  `Error` from a subscriber or from the listen loop ends the thread for good, with an `ERROR` in
+  the log. `CryptoForgetSignal.isListeningTerminated()` (a default method, `false` unless
+  overridden) reports it, and the `crypto-forget-listen` health component reads `DOWN`, not
+  `DEGRADED`, until the replica is restarted.
 - **A cleanup failure does not hide the original failure.** When `PgAdvisoryLocker` fails to take
   a lock and the connection's `rollback()` or `close()` throws a `RuntimeException` (a proxying or
   instrumented pool), the acquisition's own failure propagates with the cleanup failure suppressed

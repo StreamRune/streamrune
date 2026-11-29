@@ -1023,6 +1023,7 @@ public final class org.streamrune.runtime.gdpr.GdprExportException extends java.
 
 public final class org.streamrune.runtime.health.RelayComponentNames
   public static final java.lang.String CRYPTO_FORGET_LISTEN = "crypto-forget-listen"
+  public static final java.lang.String CRYPTO_PLAINTEXT_CACHE = "crypto-plaintext-cache"
   public static final java.lang.String DEAD_LETTER_RETENTION_SWEEPER = "dead-letter-retention-sweeper"
   public static final java.lang.String DEAD_LETTER_RETRY = "dead-letter-retry"
   public static final java.lang.String INBOX_RETENTION_SWEEPER = "inbox-retention-sweeper"

@@ -55,6 +55,13 @@ public final class RelayComponentNames {
    */
   public static final String CRYPTO_FORGET_LISTEN = "crypto-forget-listen";
 
+  /**
+   * The plaintext cache of the first {@link org.streamrune.crypto.CachedCryptoEngine} that hears a
+   * forget channel; the cache of a second such engine is reported with {@code -2} appended, a third
+   * with {@code -3}, and so on.
+   */
+  public static final String CRYPTO_PLAINTEXT_CACHE = "crypto-plaintext-cache";
+
   /** The feed of the Server-Sent Events endpoint, {@link org.streamrune.runtime.SseEventFeed}. */
   public static final String SSE_EVENT_FEED = "sse-event-feed";
 

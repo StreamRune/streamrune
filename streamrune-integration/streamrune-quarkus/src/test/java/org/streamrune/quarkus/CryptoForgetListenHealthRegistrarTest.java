@@ -180,8 +180,11 @@ class CryptoForgetListenHealthRegistrarTest {
       arc.container().beanManager().getEvent().select(StartupEvent.class).fire(new StartupEvent());
 
       var components = ListeningEngineBeans.CONTRIBUTOR.components();
-      assertEquals(1, components.size());
-      assertEquals("crypto-forget-listen", components.getFirst().name());
+      assertEquals(
+          List.of("crypto-forget-listen", "crypto-plaintext-cache"),
+          components.stream().map(BackgroundRelayHealthContributor.ComponentHealth::name).toList(),
+          "the channel and the engine's cache");
+      assertEquals(Status.UP, components.getLast().status(), "the engine uses its cache");
       assertEquals(Status.DEGRADED, components.getFirst().status());
       ListeningEngineBeans.SIGNAL.listening = true;
       assertEquals(Status.UP, ListeningEngineBeans.CONTRIBUTOR.components().getFirst().status());
