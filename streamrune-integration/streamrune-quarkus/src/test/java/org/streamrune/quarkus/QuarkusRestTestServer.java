@@ -5,6 +5,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -80,7 +81,7 @@ final class QuarkusRestTestServer implements AutoCloseable {
   }
 
   /**
-   * Deploys {@code resource} and starts the HTTP server on a free port.
+   * Deploys {@code resource} and starts the HTTP server on a free port of {@code localhost}.
    *
    * @param resource the resource instance that serves the requests
    * @param providers the {@code @Provider} classes of the application (each with a no-argument
@@ -182,7 +183,9 @@ final class QuarkusRestTestServer implements AutoCloseable {
           vertx
               .createHttpServer()
               .requestHandler(router)
-              .listen(0)
+              // localhost, which the tests call, not the wildcard address: see LoopbackBinding.
+              // The JDK resolves the name, as it does for the clients.
+              .listen(0, InetAddress.getByName("localhost").getHostAddress())
               .toCompletionStage()
               .toCompletableFuture()
               .get(10, TimeUnit.SECONDS);

@@ -3,7 +3,6 @@ package org.streamrune.core.release;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,7 +13,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -342,28 +340,18 @@ class ReleaseStatusTest {
   }
 
   /** The markdown pages and issue templates of the repository, build output and tooling aside. */
-  private static List<Path> pages(Path root) throws IOException {
-    Set<String> pruned = Set.of("build", "out", "node_modules");
-    try (Stream<Path> walk = Files.walk(root)) {
-      return walk.filter(Files::isRegularFile)
-          .filter(
-              p -> {
-                Path relative = root.relativize(p);
-                for (Path part :
-                    relative.getParent() == null ? List.<Path>of() : relative.getParent()) {
-                  String name = part.toString();
-                  if (pruned.contains(name) || (name.startsWith(".") && !name.equals(".github"))) {
-                    return false;
-                  }
-                }
-                String name = p.getFileName().toString();
-                return name.endsWith(".md")
-                    || relative.toString().replace('\\', '/').startsWith(".github/ISSUE_TEMPLATE/");
-              })
-          .sorted()
-          .toList();
-    } catch (UncheckedIOException e) {
-      throw e.getCause();
-    }
+  private static List<Path> pages(Path root) {
+    List<Path> pages =
+        RepositoryWalk.regularFiles(root).stream()
+            .filter(
+                file ->
+                    file.getFileName().toString().endsWith(".md")
+                        || root.relativize(file)
+                            .toString()
+                            .replace('\\', '/')
+                            .startsWith(".github/ISSUE_TEMPLATE/"))
+            .toList();
+    assertThat(pages).as("the pages of the repository").contains(root.resolve("README.md"));
+    return pages;
   }
 }

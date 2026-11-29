@@ -46,7 +46,9 @@ class VaultCryptoEngineWireMockTest {
 
   @BeforeAll
   static void startWireMock() {
-    wireMock = new WireMockServer(WireMockConfiguration.wireMockConfig().dynamicPort());
+    wireMock =
+        new WireMockServer(
+            WireMockConfiguration.wireMockConfig().bindAddress("localhost").dynamicPort());
     wireMock.start();
   }
 

@@ -353,6 +353,88 @@ the two-argument `process` to what they wrap.
 (`@ConditionalOnWebApplication(SERVLET)`), so a headless worker
 (`WebApplicationType.NONE`) boots without a servlet API on the classpath.
 
+## Lifecycle
+
+The framework's runners, its retention and compensation-retry sweepers and the subscription
+leadership it creates are started and stopped by `SmartLifecycle` beans in the phase
+`RunnerLifecycle.PHASE`. When the context closes, Spring stops lifecycle beans from the highest phase
+down, and all of them before it destroys any singleton, so the command bus and the `DataSource` are
+still there while they stop.
+
+**Stop what you start.** A subscription, a `SagaTimeoutRunner` or a runner your application builds
+is yours: the integration does not stop it. Stop it from `stop()` of a `SmartLifecycle` bean in a
+phase above `RunnerLifecycle.PHASE`. It then stops before the framework does, so a saga's
+subscription, or any subscription built with the leadership, still holds its lease and can still
+dispatch commands until its last batch ends. `RunnerLifecycle.PHASE + 1` also stops it after the web
+server's graceful shutdown, which is in a higher phase; in the default phase of `SmartLifecycle` it
+stops while requests are still being served. A `SagaTimeoutRunner` follows the lease of its saga's
+subscription: close it first, in the same `stop()`. A timeout runner closed while the subscription
+still leads logs a `WARN` naming the saga type; during a shutdown that line is expected.
+
+The framework's runners are still running while your `stop()` runs: the outbox poller still publishes,
+and the projection runners still read and write. Do not close there what they use, such as the
+`OutboxPublisher`'s client, a `DataSource` or the client of a crypto engine.
+
+The framework's compensation-retry sweepers stop with the framework, after your subscription. A
+sweeper that is working through a batch when your subscription gives up the lease goes on with that
+batch without it until the framework closes the sweeper, while another replica may already hold the
+lease. The idempotency keys the two share and the saga's terminal compare-and-swap make that safe.
+
+```java
+@Component
+class OrderSagaSubscription implements SmartLifecycle {
+
+  private final EventStore eventStore;
+  private final OffsetStore offsetStore;
+  private final SagaRunner<OrderState> runner;
+  private PollingEventSubscription subscription;
+
+  OrderSagaSubscription(
+      EventStore eventStore, OffsetStore offsetStore, SagaRunner<OrderState> runner) {
+    this.eventStore = eventStore;
+    this.offsetStore = offsetStore;
+    this.runner = runner;
+  }
+
+  @Override
+  public synchronized void start() {
+    // Built here: a closed subscription cannot be started again.
+    subscription =
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("order-saga"))
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .sagaRunner(runner)
+            .build();
+    subscription.start();
+  }
+
+  @Override
+  public synchronized void stop() {
+    if (subscription != null) {
+      subscription.close();
+      subscription = null;
+    }
+  }
+
+  @Override
+  public synchronized boolean isRunning() {
+    return subscription != null;
+  }
+
+  @Override
+  public int getPhase() {
+    return RunnerLifecycle.PHASE + 1;
+  }
+}
+```
+
+Do not stop it from a JVM shutdown hook: Spring Boot closes the context from a shutdown hook of its
+own, and the JVM runs hooks at the same time, in no order. A `@PreDestroy` method or a
+`destroyMethod` is too late: they run after every lifecycle bean has stopped, the subscription
+leadership included. So is the destroy method Spring infers, which calls `close()` on an
+`AutoCloseable` `@Bean`: a subscription declared as such a bean still needs the `stop()` above.
+
 ## Best Practices
 
 - **Consider virtual request threads** — `CommandBus.execute(...)` runs synchronously on the calling thread and blocks it on aggregate locks and JDBC; with `spring.threads.virtual.enabled=true` that blocking is cheap. `executeAsync(...)` always runs the command on its own virtual thread.

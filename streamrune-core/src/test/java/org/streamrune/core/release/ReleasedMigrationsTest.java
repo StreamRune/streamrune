@@ -3,7 +3,6 @@ package org.streamrune.core.release;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -15,7 +14,6 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -162,22 +160,12 @@ class ReleasedMigrationsTest {
   /** Every Flyway migration under a {@code src/main/resources/db} tree, with its SHA-256. */
   static Map<String, String> migrations(Path root) throws IOException {
     Map<String, String> files = new TreeMap<>();
-    try (Stream<Path> walk = Files.walk(root)) {
-      for (Path file :
-          walk.filter(Files::isRegularFile)
-              .filter(p -> p.getFileName().toString().matches("V[0-9]+__.*\\.sql"))
-              .filter(
-                  p -> {
-                    String path = root.relativize(p).toString().replace('\\', '/');
-                    return path.contains("/src/main/resources/db/") && !path.contains("/build/");
-                  })
-              .toList()) {
-        files.put(
-            root.relativize(file).toString().replace('\\', '/'),
-            checksum(Files.readAllBytes(file)));
+    for (Path file : RepositoryWalk.regularFiles(root)) {
+      String path = root.relativize(file).toString().replace('\\', '/');
+      if (file.getFileName().toString().matches("V[0-9]+__.*\\.sql")
+          && path.contains("/src/main/resources/db/")) {
+        files.put(path, checksum(Files.readAllBytes(file)));
       }
-    } catch (UncheckedIOException e) {
-      throw e.getCause();
     }
     assertThat(files).as("the repository's Flyway migrations").isNotEmpty();
     return files;

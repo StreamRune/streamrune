@@ -159,7 +159,7 @@ streamrune:
   backend: sqlite
 ```
 
-### Plain Java
+### Plain Java: the connection pool
 
 ```java
 HikariConfig config = new HikariConfig();
@@ -542,11 +542,12 @@ What the wiring has to get right:
   then close the bundle (which releases the guard), then the pool. A store still in use after
   `stores.close()` keeps writing the file without the guard. Wrap the start in `try`/`finally` (or
   try-with-resources) so a failure half-way through closes what was already opened: an open bundle
-  keeps holding the guard until the process ends.
+  keeps holding the guard until the process ends. The order for every component is in
+  [Stopping on shutdown](advanced/subscription-lifecycle.md#stopping-on-shutdown).
 
   ```java
-  projections.close();
   sagas.close();
+  projections.close();
   commandBus.close();
   stores.close();
   pool.close();
