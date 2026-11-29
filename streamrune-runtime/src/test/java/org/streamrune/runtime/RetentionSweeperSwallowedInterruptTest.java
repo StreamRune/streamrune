@@ -160,7 +160,7 @@ class RetentionSweeperSwallowedInterruptTest {
                       entered.countDown();
                       try {
                         new CountDownLatch(1).await();
-                      } catch (InterruptedException swallowed) {
+                      } catch (InterruptedException _) {
                         // The interrupt status stays clear, as a store that swallows it leaves it.
                       }
                       return 0;

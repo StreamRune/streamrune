@@ -6,7 +6,6 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -172,7 +171,7 @@ class PollingEventSubscriptionLeaseTest {
     release.countDown();
     await().atMost(5, TimeUnit.SECONDS).until(() -> leadership.resigns(NAME) == 1);
     InOrder order = inOrder(offsetStore, leadership);
-    order.verify(offsetStore).saveOffset(eq(CHECKPOINT), eq(GlobalOffset.of(1)));
+    order.verify(offsetStore).saveOffset(CHECKPOINT, GlobalOffset.of(1));
     order.verify(leadership).resign(SubscriptionName.of(NAME));
 
     subscription.resume();
@@ -202,7 +201,7 @@ class PollingEventSubscriptionLeaseTest {
     assertThat(SagaStepLockFixture.outcomeOf(closing)).isNull();
     assertThat(leadership.resigns(NAME)).isEqualTo(1);
     InOrder order = inOrder(offsetStore, leadership);
-    order.verify(offsetStore).saveOffset(eq(CHECKPOINT), eq(GlobalOffset.of(1)));
+    order.verify(offsetStore).saveOffset(CHECKPOINT, GlobalOffset.of(1));
     order.verify(leadership).resign(SubscriptionName.of(NAME));
     assertThat(subscription.lease().isLeadingHere()).isFalse();
   }
@@ -484,7 +483,7 @@ class PollingEventSubscriptionLeaseTest {
     assertThat(SagaStepLockFixture.outcomeOf(wakeUp)).isNull();
     await().atMost(5, TimeUnit.SECONDS).until(() -> leadership.resigns(NAME) == 1);
     InOrder order = inOrder(offsetStore, leadership);
-    order.verify(offsetStore).saveOffset(eq(CHECKPOINT), eq(GlobalOffset.of(1)));
+    order.verify(offsetStore).saveOffset(CHECKPOINT, GlobalOffset.of(1));
     order.verify(leadership).resign(SubscriptionName.of(NAME));
   }
 
@@ -548,7 +547,7 @@ class PollingEventSubscriptionLeaseTest {
 
     assertThat(self[0].state()).isEqualTo(SubscriptionLifecycleState.STOPPED);
     InOrder order = inOrder(offsetStore, leadership);
-    order.verify(offsetStore).saveOffset(eq(CHECKPOINT), eq(GlobalOffset.of(2)));
+    order.verify(offsetStore).saveOffset(CHECKPOINT, GlobalOffset.of(2));
     order.verify(leadership).resign(SubscriptionName.of(NAME));
     assertThat(leadership.resigns(NAME)).isEqualTo(1);
   }
@@ -610,7 +609,7 @@ class PollingEventSubscriptionLeaseTest {
 
     assertThat(self[0].state()).isEqualTo(SubscriptionLifecycleState.STOPPED);
     InOrder order = inOrder(offsetStore, leadership);
-    order.verify(offsetStore).saveOffset(eq(CHECKPOINT), eq(GlobalOffset.of(1)));
+    order.verify(offsetStore).saveOffset(CHECKPOINT, GlobalOffset.of(1));
     order.verify(leadership).resign(SubscriptionName.of(NAME));
     assertThat(leadership.resigns(NAME)).isEqualTo(1);
   }

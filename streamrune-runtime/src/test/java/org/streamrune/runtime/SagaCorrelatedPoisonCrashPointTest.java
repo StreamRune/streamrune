@@ -11,7 +11,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.saga.LoadedSaga;
-import org.streamrune.core.saga.SagaDeadLetterStore.HoldResult;
 import org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaStatus;
@@ -211,7 +210,7 @@ class SagaCorrelatedPoisonCrashPointTest {
       try {
         world.deliver(page());
         break;
-      } catch (ForwardingSagaStore.SimulatedCrash crash) {
+      } catch (ForwardingSagaStore.SimulatedCrash _) {
         crashes++;
         assertThat(crashes).as("an armed crash point fires once").isEqualTo(1);
       }

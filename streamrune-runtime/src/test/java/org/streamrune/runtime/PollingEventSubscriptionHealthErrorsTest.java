@@ -210,7 +210,7 @@ class PollingEventSubscriptionHealthErrorsTest {
   private static void poll(PollingEventSubscription subscription) {
     try {
       subscription.pollOnce();
-    } catch (RuntimeException expected) {
+    } catch (RuntimeException _) {
       // the page failed; the checkpoint stays and the health contributor was told
     }
   }

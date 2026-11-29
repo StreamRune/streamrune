@@ -7,7 +7,6 @@ import io.opentelemetry.api.baggage.Baggage;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
-import io.opentelemetry.context.Scope;
 import io.opentelemetry.sdk.testing.junit5.OpenTelemetryExtension;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import java.util.Map;
@@ -38,7 +37,7 @@ class OpenTelemetryTracingTest {
   void anEnabledArea_recordsTheSpanWithItsNameKindAndAttributes() {
     StreamRuneTracing tracing = tracing(TracingSettings.allEnabled());
 
-    try (TraceScope _ =
+    try (var _ =
         tracing.start(
             TracingArea.COMMAND,
             "command/PlaceOrder",
@@ -114,7 +113,7 @@ class OpenTelemetryTracingTest {
   void theSpanIsCurrentUntilTheScopeCloses() {
     StreamRuneTracing tracing = tracing(TracingSettings.allEnabled());
     String inside;
-    try (TraceScope _ =
+    try (var _ =
         tracing.start(
             TracingArea.COMMAND, "command/X", SpanKind.INTERNAL, SpanAttributes.empty())) {
       inside = Span.current().getSpanContext().getSpanId();
@@ -249,7 +248,7 @@ class OpenTelemetryTracingTest {
     assertThat(otelTesting.getSpans()).isEmpty();
 
     Span parent = otelTesting.getOpenTelemetry().getTracer("t").spanBuilder("parent").startSpan();
-    try (Scope _ = parent.makeCurrent()) {
+    try (var _ = parent.makeCurrent()) {
       tracing(TracingSettings.builder().area(TracingArea.EVENT_STORE, false).build())
           .startChild(
               TracingArea.EVENT_STORE,
@@ -292,8 +291,8 @@ class OpenTelemetryTracingTest {
   @Test
   void baggage_replacesTheCurrentBaggage_andKeepKeepsIt() {
     StreamRuneTracing tracing = tracing(TracingSettings.allEnabled());
-    try (Scope _ = Baggage.builder().put("outer", "kept").build().makeCurrent()) {
-      try (TraceScope _ =
+    try (var _ = Baggage.builder().put("outer", "kept").build().makeCurrent()) {
+      try (var _ =
           tracing.start(
               TracingArea.SUBSCRIPTION,
               "s",
@@ -304,7 +303,7 @@ class OpenTelemetryTracingTest {
         assertThat(Baggage.current().getEntryValue("tenant")).isEqualTo("acme");
         assertThat(Baggage.current().getEntryValue("outer")).isNull();
       }
-      try (TraceScope _ =
+      try (var _ =
           tracing.start(
               TracingArea.SUBSCRIPTION,
               "s",
@@ -314,11 +313,11 @@ class OpenTelemetryTracingTest {
               SpanBaggage.replace(Map.of()))) {
         assertThat(Baggage.current().isEmpty()).isTrue();
       }
-      try (TraceScope _ =
+      try (var _ =
           tracing.start(TracingArea.SUBSCRIPTION, "s", SpanKind.CONSUMER, SpanAttributes.empty())) {
         assertThat(Baggage.current().getEntryValue("outer")).isEqualTo("kept");
       }
-      try (TraceScope _ =
+      try (var _ =
           tracing.start(
               TracingArea.SUBSCRIPTION,
               "s",

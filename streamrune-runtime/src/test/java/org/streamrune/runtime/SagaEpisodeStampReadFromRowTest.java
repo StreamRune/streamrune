@@ -42,7 +42,6 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStateSerializationException;
 import org.streamrune.core.saga.SagaStatus;
-import org.streamrune.core.saga.SagaStore.AppliedEvent;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -211,9 +210,9 @@ class SagaEpisodeStampReadFromRowTest {
     @Override
     public List<SagaCommand> handle(State state, EventEnvelope event) {
       return switch (event.event()) {
-        case Opened opened -> commandsOfTheStartEvent();
-        case Advanced advanced -> List.of(SagaCommand.of(new Ship(ORDER), AggregateId.of(ORDER)));
-        case Cancelled cancelled -> List.of(SagaCommand.of(new Ship(ORDER), AggregateId.of(ORDER)));
+        case Opened _ -> commandsOfTheStartEvent();
+        case Advanced _ -> List.of(SagaCommand.of(new Ship(ORDER), AggregateId.of(ORDER)));
+        case Cancelled _ -> List.of(SagaCommand.of(new Ship(ORDER), AggregateId.of(ORDER)));
         default -> List.of();
       };
     }

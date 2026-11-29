@@ -437,7 +437,7 @@ class PollingEventSubscriptionTest {
               // thread, and an Error thrown at once could do so before that first look.
               try {
                 seenRunning.await();
-              } catch (InterruptedException e) {
+              } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
               }
               throw new AssertionError("boom — an unrecoverable Error, not a RuntimeException");

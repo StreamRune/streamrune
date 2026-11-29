@@ -134,7 +134,7 @@ class CommandSpanErrorTest {
     try (VirtualThreadCommandBus bus = bus()) {
       Span request1 =
           otelTesting.getOpenTelemetry().getTracer("http").spanBuilder("r1").startSpan();
-      try (io.opentelemetry.context.Scope ignored = request1.makeCurrent()) {
+      try (var _ = request1.makeCurrent()) {
         assertThatThrownBy(() -> bus.execute(new Switch("l-1", true)))
             .isInstanceOf(NoClassDefFoundError.class);
         assertThat(Span.current()).as("the request's span is current again").isSameAs(request1);

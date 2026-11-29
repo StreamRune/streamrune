@@ -50,15 +50,6 @@ import org.streamrune.crypto.CryptoShreddingModule;
 
 class EventStreamFixturesTest {
 
-  private static final EventTypeRegistry TYPES =
-      SimpleEventTypeRegistry.builder()
-          .registerEvent(OrderPlaced.class)
-          .registerEvent(OrderShipped.class)
-          .registerEvent(OrderCancelled.class)
-          .registerEvent(OrderPriced.class)
-          .registerEvent(CustomerRegistered.class)
-          .build();
-
   record OrderPlaced(String orderId, int quantity) implements DomainEvent {}
 
   record OrderShipped(String orderId) implements DomainEvent {}

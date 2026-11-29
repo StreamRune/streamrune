@@ -130,7 +130,7 @@ class StreamRuneContextVirtualThreadReadTest {
   private static boolean theSagasBindingsAreRead(SagaOrigin origin, IdempotencyKey key) {
     try {
       StreamRuneContext.requireNoForeignReservedCorrelationId();
-    } catch (ReservedCorrelationIdException refused) {
+    } catch (ReservedCorrelationIdException _) {
       return false;
     }
     StreamRuneContext.RequestContext context = StreamRuneContext.capture();

@@ -2026,7 +2026,7 @@ class ScheduledProjectionRunnerTest {
       entered.countDown();
       try {
         release.await();
-      } catch (InterruptedException e) {
+      } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
       }
       delegate.reset(projectionName);

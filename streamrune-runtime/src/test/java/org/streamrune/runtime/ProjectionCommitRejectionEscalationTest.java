@@ -214,7 +214,7 @@ class ProjectionCommitRejectionEscalationTest {
                         batch -> {},
                         ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT,
                         new CheckpointTarget("x", xCheckpoints, alwaysRejects));
-                  } catch (Throwable ignored) {
+                  } catch (Throwable _) {
                     // the halt is what this run is for
                   }
                 });

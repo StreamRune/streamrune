@@ -23,7 +23,6 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreException;
-import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.saga.SagaForwardFencedException;
@@ -57,14 +56,6 @@ import org.streamrune.test.InMemorySagaStore;
  * area or for NOOP.
  */
 class EventStoreTracingTest {
-
-  private static final EventTypeRegistry TYPES =
-      SimpleEventTypeRegistry.builder()
-          .registerEvent(Switched.class)
-          .registerEvent(Renamed.class)
-          .registerEvent(Unwritable.class)
-          .registerState("LampState", LampState.class)
-          .build();
 
   private static final AggregateType LAMP = AggregateType.of("lamp");
   private static final StreamId STREAM = StreamId.of(LAMP, AggregateId.of("l-1"));
@@ -128,7 +119,7 @@ class EventStoreTracingTest {
   private static SpanData underARequest(Runnable read) {
     io.opentelemetry.api.trace.Span request =
         otelTesting.getOpenTelemetry().getTracer("http").spanBuilder("GET /lamps").startSpan();
-    try (io.opentelemetry.context.Scope ignored = request.makeCurrent()) {
+    try (var _ = request.makeCurrent()) {
       read.run();
     } finally {
       request.end();

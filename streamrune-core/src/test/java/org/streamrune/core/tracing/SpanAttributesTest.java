@@ -94,8 +94,12 @@ class SpanAttributesTest {
     SpanAttributes otherKey =
         SpanAttributes.builder().put("streamrune.b", "1").put("k", 2L).build();
 
-    assertThat(one).isEqualTo(two).hasSameHashCodeAs(two).isNotEqualTo(other);
-    assertThat(one).isNotEqualTo(otherKey).isNotEqualTo("streamrune.a");
+    assertThat(one)
+        .isEqualTo(two)
+        .hasSameHashCodeAs(two)
+        .isNotEqualTo(other)
+        .isNotEqualTo(otherKey)
+        .isNotEqualTo("streamrune.a");
     assertThat(one.toString()).contains("streamrune.a=1", "k=2");
   }
 

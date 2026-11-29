@@ -181,7 +181,7 @@ class SagaCompensationRetrySweeperFollowerTest {
 
   @Test
   void anAnchorGraceIsRequired() {
-    try (var p = new SagaStepLockFixture()) {
+    try (var _ = new SagaStepLockFixture()) {
       org.assertj.core.api.Assertions.assertThatThrownBy(
               () -> SagaCompensationRetrySweeper.<State>builder().anchorGrace(null))
           .isInstanceOf(NullPointerException.class)

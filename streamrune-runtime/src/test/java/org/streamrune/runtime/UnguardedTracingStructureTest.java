@@ -107,7 +107,7 @@ class UnguardedTracingStructureTest {
     LocalStripedLocker traced = plain.traced(raw);
     bypassTheGuard(traced, raw);
 
-    try (AutoCloseable held = plain.acquireLock(LAMP_1, Duration.ofMillis(300))) {
+    try (var _ = plain.acquireLock(LAMP_1, Duration.ofMillis(300))) {
       Throwable refused = onItsOwnThread(() -> acquireAndRelease(traced));
       assertThat(refused).isInstanceOf(LockAcquisitionException.class);
       assertThat(refused.getSuppressed()).singleElement().isInstanceOf(IllegalStateException.class);
@@ -242,7 +242,7 @@ class UnguardedTracingStructureTest {
                   }
                   try {
                     done.await();
-                  } catch (InterruptedException e) {
+                  } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                   }
                 });

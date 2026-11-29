@@ -30,8 +30,9 @@ class ProjectionRunnerBenchmarkSmokeTest {
 
     var afterSecond =
         state.repository.findAll(ProjectionRunnerBenchmark.NAME, CustomerOrders.class);
-    assertThat(afterSecond).hasSize(ProjectionRunnerBenchmark.CUSTOMERS);
-    assertThat(afterSecond).containsExactlyInAnyOrderElementsOf(afterFirst);
+    assertThat(afterSecond)
+        .hasSize(ProjectionRunnerBenchmark.CUSTOMERS)
+        .containsExactlyInAnyOrderElementsOf(afterFirst);
     assertThat(afterSecond)
         .extracting(CustomerOrders::orders)
         .containsOnly((long) batchSize / ProjectionRunnerBenchmark.CUSTOMERS);

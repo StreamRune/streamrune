@@ -3,7 +3,6 @@ package org.streamrune.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.opentelemetry.api.trace.Span;
-import io.opentelemetry.context.Scope;
 import io.opentelemetry.sdk.testing.junit5.OpenTelemetryExtension;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import java.util.List;
@@ -78,7 +77,7 @@ class AsyncCommandTracingTest {
   private static SpanData runUnderARequest(VirtualThreadCommandBus bus) throws Exception {
     Span request =
         otelTesting.getOpenTelemetry().getTracer("http").spanBuilder("POST /lamps").startSpan();
-    try (Scope ignored = request.makeCurrent()) {
+    try (var _ = request.makeCurrent()) {
       bus.executeAsync(new Switch("l-async")).get();
     } finally {
       request.end();
@@ -133,7 +132,7 @@ class AsyncCommandTracingTest {
                 task ->
                     () -> {
                       Span dispatch = wrapperTracer.spanBuilder("async dispatch").startSpan();
-                      try (Scope ignored = dispatch.makeCurrent()) {
+                      try (var _ = dispatch.makeCurrent()) {
                         task.run();
                       } finally {
                         dispatch.end();

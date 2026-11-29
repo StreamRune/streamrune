@@ -862,7 +862,7 @@ class OutboxPollerDrainTest {
     OutboxEntry poisoned = store.findById(OutboxEntryId.of("e0")).orElseThrow();
     assertThat(poisoned.attempts()).isBetween(1, 2);
     assertThat(poisoned.status()).isNotEqualTo(OutboxStatus.FAILED);
-    assertThat(publisher.batches.size()).isLessThan(6);
+    assertThat(publisher.batches).hasSizeLessThan(6);
   }
 
   @Test

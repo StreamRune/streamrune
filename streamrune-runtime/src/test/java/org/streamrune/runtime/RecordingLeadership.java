@@ -80,7 +80,7 @@ class RecordingLeadership implements SubscriptionLeadership {
         if (!blocked.release().await(20, TimeUnit.SECONDS)) {
           throw new AssertionError("the test never released the blocked tryAcquire");
         }
-      } catch (InterruptedException interrupted) {
+      } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
         return Optional.empty();
       }

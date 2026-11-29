@@ -100,7 +100,7 @@ class SagaTracingTest {
     public OrderState evolve(OrderState state, EventEnvelope event) {
       return switch (event.event()) {
         case OrderPlaced e -> new OrderState(SagaStatus.RUNNING, e.orderId());
-        case StockReserved e -> new OrderState(SagaStatus.COMPLETED, state.orderId());
+        case StockReserved _ -> new OrderState(SagaStatus.COMPLETED, state.orderId());
         default -> state;
       };
     }
@@ -358,10 +358,10 @@ class SagaTracingTest {
         Thread.ofVirtual()
             .start(
                 () -> {
-                  try (SagaStepLock.Hold _ = lock.enterStep(TYPE, sagaId)) {
+                  try (var _ = lock.enterStep(TYPE, sagaId)) {
                     held.countDown();
                     release.await();
-                  } catch (InterruptedException e) {
+                  } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                   }
                 });

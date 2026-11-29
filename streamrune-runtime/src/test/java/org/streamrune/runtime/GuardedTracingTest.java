@@ -349,7 +349,7 @@ class GuardedTracingTest {
                       Thread thread = Thread.ofVirtual().start(task);
                       try {
                         thread.join();
-                      } catch (InterruptedException e) {
+                      } catch (InterruptedException _) {
                         Thread.currentThread().interrupt();
                       }
                       throw new IllegalStateException("the scope could not be closed");

@@ -45,7 +45,7 @@ class RetentionSweeperCloseTest {
             if (release.await(10, TimeUnit.SECONDS)) {
               break;
             }
-          } catch (InterruptedException interruptedByClose) {
+          } catch (InterruptedException _) {
             // A JDBC call does not stop on an interrupt either: keep going until released, and
             // leave the interrupt pending, as a native call does.
             interrupted = true;
@@ -70,7 +70,7 @@ class RetentionSweeperCloseTest {
                 () -> {
                   try {
                     Thread.sleep(200);
-                  } catch (InterruptedException e) {
+                  } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                   }
                   delete.release.countDown();

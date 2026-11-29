@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
-import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.CircuitBreakerOpenException;
 import org.streamrune.core.ConnectionFailureClassifier;
@@ -99,19 +98,17 @@ class SagaPageStopRuleTest {
 
   @Test
   void anErrorRecordsNoTag() {
-    assertThat(RULE.stopTag(result(1, new AssertionError(), null, false)))
-        .isEqualTo(Optional.empty());
+    assertThat(RULE.stopTag(result(1, new AssertionError(), null, false))).isEmpty();
   }
 
   @Test
   void aCallerInterruptRecordsNoTag() {
-    assertThat(RULE.stopTag(result(0, new IllegalStateException(), null, true)))
-        .isEqualTo(Optional.empty());
+    assertThat(RULE.stopTag(result(0, new IllegalStateException(), null, true))).isEmpty();
   }
 
   @Test
   void aPageWithoutAFailureRecordsNoTag() {
-    assertThat(RULE.stopTag(result(0, null, null, false))).isEqualTo(Optional.empty());
+    assertThat(RULE.stopTag(result(0, null, null, false))).isEmpty();
   }
 
   @Test

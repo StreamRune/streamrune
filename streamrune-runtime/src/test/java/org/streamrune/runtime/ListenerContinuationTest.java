@@ -292,19 +292,19 @@ class ListenerContinuationTest {
         if (parkFailuresOutsideTheContinuation) {
           try {
             dispatchOutsideTheContinuation(event, initiated);
-          } catch (RuntimeException leftToTheDeadLetterQueue) {
+          } catch (RuntimeException _) {
             parked.incrementAndGet();
           }
         } else if (swallowFailures) {
           try {
             dispatch(event, initiated);
-          } catch (RuntimeException lost) {
+          } catch (RuntimeException _) {
             swallowed.incrementAndGet();
           }
         } else if (takeRejectionsAsTheAnswer) {
           try {
             dispatch(event, initiated);
-          } catch (DomainException answer) {
+          } catch (DomainException _) {
             rejections.incrementAndGet();
           }
         } else {
@@ -400,7 +400,7 @@ class ListenerContinuationTest {
       public void cycle() {
         try {
           subscription.pollOnce();
-        } catch (RuntimeException listenerFailure) {
+        } catch (RuntimeException _) {
           // The poll loop logs the failure, backs off and polls again; the checkpoint stays.
         }
       }

@@ -41,7 +41,7 @@ class SagaStepLockTest {
       thread =
           onAnotherThread(
               () -> {
-                try (SagaStepLock.Hold _ = lock.enterStep(type, saga)) {
+                try (var _ = lock.enterStep(type, saga)) {
                   entered.countDown();
                   park(mayLeave);
                 }
@@ -102,7 +102,7 @@ class SagaStepLockTest {
   @Test
   void aClaimOnAThreadThatIsInsideAStepOfTheSagaIsRefused_withAndWithoutAWait() {
     var lock = new SagaStepLock();
-    try (SagaStepLock.Hold _ = lock.enterStep(ORDERS, SAGA)) {
+    try (var _ = lock.enterStep(ORDERS, SAGA)) {
       assertThat(lock.tryEnterClaim(ORDERS, SAGA, Duration.ZERO)).isNull();
       // A thread cannot wait for itself: the wait is not started.
       assertThat(lock.tryEnterClaim(ORDERS, SAGA, LONG)).isNull();
@@ -145,7 +145,7 @@ class SagaStepLockTest {
     CompletableFuture<Void> laterStep =
         onAnotherThread(
             () -> {
-              try (SagaStepLock.Hold _ = lock.enterStep(ORDERS, SAGA)) {
+              try (var _ = lock.enterStep(ORDERS, SAGA)) {
                 order.add("later step");
               }
             });
@@ -179,7 +179,7 @@ class SagaStepLockTest {
                 inTheFirstStep.countDown();
                 park(leaveTheFirstStep);
                 first.close();
-                try (SagaStepLock.Hold _ = lock.enterStep(ORDERS, SAGA)) {
+                try (var _ = lock.enterStep(ORDERS, SAGA)) {
                   order.add("next step");
                 }
               });
@@ -211,7 +211,7 @@ class SagaStepLockTest {
         onAnotherThread(
             () -> {
               Thread.currentThread().interrupt();
-              try (SagaStepLock.Hold _ = lock.enterStep(ORDERS, SAGA)) {
+              try (var _ = lock.enterStep(ORDERS, SAGA)) {
                 entered.set(true);
               }
               interruptStatusKept.set(Thread.currentThread().isInterrupted());
@@ -249,7 +249,7 @@ class SagaStepLockTest {
     CompletableFuture<Void> step =
         onAnotherThread(
             () -> {
-              try (SagaStepLock.Hold _ = lock.enterStep(ORDERS, SAGA)) {
+              try (var _ = lock.enterStep(ORDERS, SAGA)) {
                 entered.set(true);
               }
             });
@@ -344,8 +344,8 @@ class SagaStepLockTest {
     var step = new StepInFlight(lock, ORDERS, SAGA);
 
     // Neither waits: a one-millisecond bound would fail them if they shared the lock.
-    try (SagaStepLock.Hold _ = lock.enterStep(ORDERS, SagaId.of("saga-2"));
-        SagaStepLock.Hold _ = lock.enterStep(PAYMENTS, SAGA);
+    try (var _ = lock.enterStep(ORDERS, SagaId.of("saga-2"));
+        var _ = lock.enterStep(PAYMENTS, SAGA);
         SagaStepLock.Hold claim =
             lock.tryEnterClaim(PAYMENTS, SagaId.of("saga-2"), Duration.ZERO)) {
       assertThat(claim).isNotNull();
