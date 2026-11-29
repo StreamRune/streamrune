@@ -186,7 +186,7 @@ final class KeyedPageExecutor {
         try {
           thread.join();
           break;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
           interrupted = true;
           run.stopPage();
         }

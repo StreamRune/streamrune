@@ -114,7 +114,9 @@ public interface CryptoForgetSignal extends AutoCloseable {
         public void publish(String token) {}
 
         @Override
-        public void subscribe(Consumer<String> onForget, Runnable onListening) {}
+        public void subscribe(Consumer<String> onForget, Runnable onListening) {
+          // No-op: this signal never delivers a forget notification.
+        }
 
         @Override
         public String toString() {

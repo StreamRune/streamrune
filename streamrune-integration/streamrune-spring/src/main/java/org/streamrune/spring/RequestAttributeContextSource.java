@@ -44,7 +44,9 @@ public final class RequestAttributeContextSource
       "org.streamrune.spring.RequestAttributeContextSource.context";
 
   /** Creates the source. */
-  public RequestAttributeContextSource() {}
+  public RequestAttributeContextSource() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   /**
    * The context {@link ScopedValueFilter} stored on the request the calling thread serves.
@@ -61,7 +63,7 @@ public final class RequestAttributeContextSource
     Object context;
     try {
       context = attributes.getAttribute(ATTRIBUTE, RequestAttributes.SCOPE_REQUEST);
-    } catch (IllegalStateException requestCompleted) {
+    } catch (IllegalStateException _) {
       // Attributes a thread still holds after the request completed (inherited, or kept by a task
       // decorator) refuse a request-scope read: no request is served here any more.
       return null;

@@ -43,7 +43,7 @@ final class SnapshotPurgerReferences {
     Object instance;
     try {
       instance = proxy.arc_contextualInstance();
-    } catch (ContextNotActiveException notActive) {
+    } catch (ContextNotActiveException _) {
       return purger;
     }
     return instance instanceof SnapshotPurger ? new ProxiedSnapshotPurger(purger) : purger;

@@ -76,7 +76,7 @@ public final class SingleActiveConsumerSetting {
   private static boolean parse(String value, boolean defaultValue) {
     try {
       return RelaxedBoolean.parse(value, defaultValue);
-    } catch (IllegalArgumentException notABoolean) {
+    } catch (IllegalArgumentException _) {
       throw new IllegalArgumentException(
           PROPERTY
               + " must be true or false (case-insensitive; on/off, yes/no, y/n, t/f and 1/0 are"

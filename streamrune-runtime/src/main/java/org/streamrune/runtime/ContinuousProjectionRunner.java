@@ -748,7 +748,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     long checkpoint;
     try {
       checkpoint = pair.checkpoints().getLastOffset(projectionName).value();
-    } catch (RuntimeException readFailed) {
+    } catch (RuntimeException _) {
       // Whether the checkpoint moved is unknown; the next rejection decides.
       return null;
     }

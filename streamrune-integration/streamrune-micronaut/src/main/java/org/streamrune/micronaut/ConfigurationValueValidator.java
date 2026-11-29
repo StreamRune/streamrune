@@ -163,7 +163,7 @@ final class ConfigurationValueValidator implements ApplicationEventListener<Star
       BeanDefinition<?> definition;
       try {
         definition = reference.load(context);
-      } catch (RuntimeException | LinkageError e) {
+      } catch (RuntimeException | LinkageError _) {
         // A definition whose optional dependency is not on the classpath (the AWS SDK, Vault):
         // its bean cannot exist, so nothing binds its properties.
         continue;

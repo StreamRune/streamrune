@@ -69,6 +69,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  */
 public final class SqliteDeadLetterQueue implements DeadLetterQueue {
 
+  private static final String COMMAND_ID_ARGUMENT = "commandId";
+
   private static final String COLUMNS =
       "command_id, command_type, payload, aggregate_type, aggregate_id, "
           + "error_type, error_message, attempts, first_attempt_at, published_at, "
@@ -212,7 +214,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
   /** Indexed point lookup by {@code command_id}, the table's primary key. */
   @Override
   public Optional<DeadLetterEntry> find(CommandId commandId) {
-    requireArgument(commandId, "commandId");
+    requireArgument(commandId, COMMAND_ID_ARGUMENT);
     return query(
             SELECT_BY_ID,
             "Failed to find dead letter queue entry: "
@@ -245,7 +247,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    */
   @Override
   public void discard(CommandId commandId) {
-    requireArgument(commandId, "commandId");
+    requireArgument(commandId, COMMAND_ID_ARGUMENT);
     write(
         "dead letter discard",
         "Failed to discard from dead letter queue: "
@@ -268,7 +270,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    */
   @Override
   public void updateAttempts(CommandId commandId, int dlqAttempts, Instant lastAttemptAt) {
-    requireArgument(commandId, "commandId");
+    requireArgument(commandId, COMMAND_ID_ARGUMENT);
     requireArgument(lastAttemptAt, "lastAttemptAt");
     long lastAttemptMicros = SqliteTimestamps.toMicros(lastAttemptAt);
     write(

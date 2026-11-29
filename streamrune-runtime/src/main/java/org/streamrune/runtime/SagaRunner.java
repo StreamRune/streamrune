@@ -1091,7 +1091,7 @@ public final class SagaRunner<S extends SagaState> {
       case COMPENSATING_LEFT, COMPENSATING_REFUSED -> "COMPENSATING";
       case COMPENSATED -> "COMPENSATED";
       case FAILED -> "FAILED";
-      case FAULTED -> "FAULTED";
+      case FAULTED -> FAULTED;
       case CLAIM_LOST,
           CLAIM_DEFERRED,
           SKIPPED_HALTED,
@@ -1099,7 +1099,7 @@ public final class SagaRunner<S extends SagaState> {
           SKIPPED_NO_ROW,
           SKIPPED_GENESIS_PENDING,
           NOT_COMPENSATING ->
-          "SKIPPED";
+          SKIPPED;
     };
   }
 
@@ -1121,7 +1121,7 @@ public final class SagaRunner<S extends SagaState> {
    *     leaves the listener so the event is delivered again
    */
   private String deliver(ReplayTarget target, EventEnvelope event) {
-    try (SagaStepLock.Hold _ = stepLock.enterStep(sagaType, target.sagaId())) {
+    try (var _ = stepLock.enterStep(sagaType, target.sagaId())) {
       for (int attempt = 1; ; attempt++) {
         try {
           return target.startPath()
@@ -1179,7 +1179,7 @@ public final class SagaRunner<S extends SagaState> {
 
   private StepOutcome feedReplayStep(
       SagaId sagaId, EventEnvelope event, boolean startPath, boolean operatorForced) {
-    try (SagaStepLock.Hold _ = stepLock.enterStep(sagaType, sagaId)) {
+    try (var _ = stepLock.enterStep(sagaType, sagaId)) {
       for (int attempt = 1; ; attempt++) {
         try {
           // a deterministic conversion poison on the load lands in the catch below

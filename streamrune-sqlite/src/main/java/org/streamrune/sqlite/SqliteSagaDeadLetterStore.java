@@ -74,6 +74,8 @@ import org.streamrune.core.types.SagaType;
  */
 public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
 
+  private static final String PUBLISH_OPERATION = "saga dead-letter publish";
+
   private static final String COLUMNS =
       "saga_id, saga_type, event_offset, event_type, error_type, error_message, faulted_at, "
           + "first_faulted_at, first_replay_started_at, target_saga_id";
@@ -253,7 +255,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
     }
     if (entry.sagaId() == null) {
       write(
-          "saga dead-letter publish",
+          PUBLISH_OPERATION,
           "Failed to publish saga dead letter entry",
           conn -> {
             insertNullSaga(conn, entry);
@@ -261,7 +263,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
           });
     } else {
       write(
-          "saga dead-letter publish",
+          PUBLISH_OPERATION,
           "Failed to publish saga dead letter entry",
           conn -> writeNamed(conn, UPSERT, entry));
     }
@@ -282,7 +284,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
   public void publishShielded(SagaDeadLetterEntry entry) {
     requireNamed(entry);
     write(
-        "saga dead-letter publish",
+        PUBLISH_OPERATION,
         "Failed to publish and shield saga dead letter entry: " + forLog(entry.sagaId()),
         conn -> {
           writeNamed(conn, UPSERT, entry);

@@ -718,12 +718,12 @@ public final class OutboxPoller implements AutoCloseable {
         guardedStart(
             TraceAttributes.OUTBOX_RELAY,
             SpanKind.INTERNAL,
-            SpanAttributes.builder().put(TraceAttributes.BATCH_SIZE, (long) pending.size()).build(),
+            SpanAttributes.builder().put(TraceAttributes.BATCH_SIZE, pending.size()).build(),
             SpanLink.NONE);
     try {
       BatchOutcome outcome = publishAndRecord(pending, claimBase, lease, interrupts);
-      scope.setAttribute(TraceAttributes.OUTBOX_PUBLISHED, (long) outcome.confirmed());
-      scope.setAttribute(TraceAttributes.OUTBOX_FAILED, (long) outcome.failed().size());
+      scope.setAttribute(TraceAttributes.OUTBOX_PUBLISHED, outcome.confirmed());
+      scope.setAttribute(TraceAttributes.OUTBOX_FAILED, outcome.failed().size());
       scope.recordSuccess();
       return outcome;
     } catch (Throwable t) {

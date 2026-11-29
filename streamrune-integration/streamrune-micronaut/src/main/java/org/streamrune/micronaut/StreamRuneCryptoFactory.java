@@ -152,7 +152,9 @@ public class StreamRuneCryptoFactory {
             "streamrune.crypto.aws.enabled");
 
     /** Creates the condition; Micronaut instantiates it. */
-    public AnyCryptoEngineEnabled() {}
+    public AnyCryptoEngineEnabled() {
+      // Nothing to initialise: the instance holds no state.
+    }
 
     @Override
     public boolean matches(io.micronaut.context.condition.ConditionContext context) {

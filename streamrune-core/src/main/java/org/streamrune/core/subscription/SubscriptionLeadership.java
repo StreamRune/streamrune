@@ -101,7 +101,9 @@ public interface SubscriptionLeadership extends AutoCloseable {
         }
 
         @Override
-        public void resign(SubscriptionName consumerName) {}
+        public void resign(SubscriptionName consumerName) {
+          // No-op: this leadership holds no lease to release.
+        }
 
         @Override
         public void close() {}

@@ -19,6 +19,8 @@ import org.streamrune.core.types.StreamId;
  */
 public class CommandExecutionException extends RuntimeException {
 
+  private static final String UNKNOWN = "unknown";
+
   private final transient Command command;
   private final transient CommandId commandId;
   private final transient StreamId streamId;
@@ -83,11 +85,11 @@ public class CommandExecutionException extends RuntimeException {
         + ": "
         + getMessage()
         + " [command "
-        + (command == null ? "unknown" : command.getClass().getSimpleName())
+        + (command == null ? UNKNOWN : command.getClass().getSimpleName())
         + ", id "
-        + (commandId == null ? "unknown" : LogSanitizer.sanitizeForLog(commandId.value()))
+        + (commandId == null ? UNKNOWN : LogSanitizer.sanitizeForLog(commandId.value()))
         + ", stream "
-        + (streamId == null ? "unknown" : LogSanitizer.sanitizeForLog(streamId.value()))
+        + (streamId == null ? UNKNOWN : LogSanitizer.sanitizeForLog(streamId.value()))
         + (cause == null ? "" : ", cause " + cause.getClass().getName())
         + "]";
   }

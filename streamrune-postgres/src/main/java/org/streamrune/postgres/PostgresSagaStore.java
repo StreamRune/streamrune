@@ -925,7 +925,7 @@ public final class PostgresSagaStore implements SagaStore {
   private static void restoreAutoCommitQuietly(Connection conn, boolean autoCommit) {
     try {
       conn.setAutoCommit(autoCommit);
-    } catch (SQLException | RuntimeException restoreFailure) {
+    } catch (SQLException | RuntimeException _) {
       // the pool resets autoCommit on return; the exception in flight is what matters
     }
   }

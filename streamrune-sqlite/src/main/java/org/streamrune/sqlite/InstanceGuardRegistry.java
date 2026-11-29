@@ -218,7 +218,7 @@ final class InstanceGuardRegistry {
       try {
         Files.createFile(lockFile);
         created = true;
-      } catch (FileAlreadyExistsException alreadyThere) {
+      } catch (FileAlreadyExistsException _) {
         // A lock file is never deleted: one left by an earlier run, or by another process, is the
         // file to lock.
         created = false;

@@ -330,7 +330,7 @@ public final class EventReadPath {
             streamAttributes(streamId));
     try {
       AggregateHistory history = loadHistory.get();
-      scope.setAttribute(TraceAttributes.EVENT_COUNT, (long) history.events().size());
+      scope.setAttribute(TraceAttributes.EVENT_COUNT, history.events().size());
       scope.setAttribute(TraceAttributes.SNAPSHOT_USED, history.snapshotState() != null);
       scope.recordSuccess();
       return history;
@@ -539,7 +539,7 @@ public final class EventReadPath {
             TraceAttributes.EVENT_STORE_LOAD_DESERIALIZE,
             SpanKind.INTERNAL,
             SpanAttributes.builder()
-                .put(TraceAttributes.EVENT_COUNT, (long) rows.size())
+                .put(TraceAttributes.EVENT_COUNT, rows.size())
                 .put(TraceAttributes.UPCAST_COUNT, upcastCount(rows))
                 .build());
     try {
@@ -630,7 +630,7 @@ public final class EventReadPath {
             TraceAttributes.EVENT_STORE_READ,
             SpanKind.INTERNAL,
             SpanAttributes.builder()
-                .put(TraceAttributes.EVENT_COUNT, (long) rows.size())
+                .put(TraceAttributes.EVENT_COUNT, rows.size())
                 .put(TraceAttributes.READ_KIND, readKind)
                 .build(),
             started);

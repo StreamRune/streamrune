@@ -29,7 +29,9 @@ import org.streamrune.crypto.ForgottenSubjectStore;
 public final class PostgresCryptoBackend implements CryptoBackend {
 
   /** Creates the backend; it holds no state. */
-  public PostgresCryptoBackend() {}
+  public PostgresCryptoBackend() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   @Override
   public String name() {

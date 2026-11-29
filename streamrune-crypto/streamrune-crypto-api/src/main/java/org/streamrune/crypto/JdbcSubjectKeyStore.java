@@ -58,7 +58,7 @@ import org.streamrune.core.types.SubjectId;
 @Internal
 public final class JdbcSubjectKeyStore {
 
-  private static final Pattern SAFE_IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+  private static final Pattern SAFE_IDENTIFIER = Pattern.compile("[A-Za-z_]\\w*");
 
   private final String keyTable;
   private final JdbcCryptoDialect dialect;

@@ -52,6 +52,8 @@ import org.streamrune.core.types.SubscriptionName;
  */
 public final class TraceAttributes {
 
+  private static final String SAGA_PREFIX = "saga/";
+
   private TraceAttributes() {}
 
   // ==================== Command span (TracingCommandInterceptor) ====================
@@ -272,7 +274,7 @@ public final class TraceAttributes {
    * @return {@code saga/{sagaType}/step}
    */
   public static String sagaStepSpanName(SagaType sagaType) {
-    return "saga/" + sagaType.value() + "/step";
+    return SAGA_PREFIX + sagaType.value() + "/step";
   }
 
   /**
@@ -282,7 +284,7 @@ public final class TraceAttributes {
    * @return {@code saga/{sagaType}/compensate}
    */
   public static String sagaCompensateSpanName(SagaType sagaType) {
-    return "saga/" + sagaType.value() + "/compensate";
+    return SAGA_PREFIX + sagaType.value() + "/compensate";
   }
 
   /**
@@ -292,6 +294,6 @@ public final class TraceAttributes {
    * @return {@code saga/{sagaType}/timeout}
    */
   public static String sagaTimeoutSpanName(SagaType sagaType) {
-    return "saga/" + sagaType.value() + "/timeout";
+    return SAGA_PREFIX + sagaType.value() + "/timeout";
   }
 }

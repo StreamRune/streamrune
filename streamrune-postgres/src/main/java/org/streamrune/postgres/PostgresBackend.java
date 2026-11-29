@@ -62,7 +62,9 @@ public final class PostgresBackend implements StreamRuneBackend {
   static final String NAME = "postgres";
 
   /** Creates the backend; it holds no state. */
-  public PostgresBackend() {}
+  public PostgresBackend() {
+    // Nothing to initialise: the instance holds no state.
+  }
 
   @Override
   public String name() {

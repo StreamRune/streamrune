@@ -102,6 +102,11 @@ import org.streamrune.crypto.InMemoryForgottenSubjectStore;
  */
 public final class VaultCryptoEngine implements CryptoEngine {
 
+  private static final String VAULT_TOKEN_HEADER = "X-Vault-Token";
+  private static final String JSON_CONTENT_TYPE = "application/json";
+  private static final String CONTENT_TYPE_HEADER = "Content-Type";
+  private static final String KEYS_PATH = "/keys/";
+
   private static final Logger log = LoggerFactory.getLogger(VaultCryptoEngine.class);
 
   /** The only ciphertext shape Vault's transit engine produces: {@code vault:v<N>:<base64>}. */
@@ -158,8 +163,8 @@ public final class VaultCryptoEngine implements CryptoEngine {
       HttpRequest request =
           HttpRequest.newBuilder()
               .uri(URI.create(url))
-              .header("X-Vault-Token", token)
-              .header("Content-Type", "application/json")
+              .header(VAULT_TOKEN_HEADER, token)
+              .header(CONTENT_TYPE_HEADER, JSON_CONTENT_TYPE)
               .timeout(requestTimeout)
               .POST(HttpRequest.BodyPublishers.ofString(body))
               .build();
@@ -217,7 +222,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
    * Vault path so an operator can also delete the key manually.
    */
   private void bestEffortDeleteResurrectedKey(SubjectId subjectId) {
-    String keyPath = "/v1/" + engineMount + "/keys/" + keyName(subjectId.value());
+    String keyPath = "/v1/" + engineMount + KEYS_PATH + keyName(subjectId.value());
     try {
       // The config POST's outcome is not checked on its own: the DELETE below is the decider (the
       // config may legitimately 403 under a restrictive policy while the key is still deletable).
@@ -288,8 +293,8 @@ public final class VaultCryptoEngine implements CryptoEngine {
       HttpRequest request =
           HttpRequest.newBuilder()
               .uri(URI.create(url))
-              .header("X-Vault-Token", token)
-              .header("Content-Type", "application/json")
+              .header(VAULT_TOKEN_HEADER, token)
+              .header(CONTENT_TYPE_HEADER, JSON_CONTENT_TYPE)
               .timeout(requestTimeout)
               .POST(HttpRequest.BodyPublishers.ofString(body))
               .build();
@@ -399,7 +404,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
     // not touch that invariant: it only widens the window in which an encrypt may still legally
     // run, and any key such an encrypt creates is destroyed by the DELETE that follows.
     forgottenSubjects.forget(subjectId, readErasureIdentityEvidence(subjectId));
-    String keyPath = "/v1/" + engineMount + "/keys/" + keyName(subjectId.value());
+    String keyPath = "/v1/" + engineMount + KEYS_PATH + keyName(subjectId.value());
     try {
       int configStatus = enableDeletion(keyPath);
       HttpResponse<String> response = deleteTransitKey(keyPath);
@@ -432,8 +437,8 @@ public final class VaultCryptoEngine implements CryptoEngine {
     HttpRequest request =
         HttpRequest.newBuilder()
             .uri(URI.create(vaultAddress + keyPath + "/config"))
-            .header("X-Vault-Token", token)
-            .header("Content-Type", "application/json")
+            .header(VAULT_TOKEN_HEADER, token)
+            .header(CONTENT_TYPE_HEADER, JSON_CONTENT_TYPE)
             .timeout(requestTimeout)
             .POST(HttpRequest.BodyPublishers.ofString("{\"deletion_allowed\":true}"))
             .build();
@@ -445,7 +450,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
     HttpRequest request =
         HttpRequest.newBuilder()
             .uri(URI.create(vaultAddress + keyPath))
-            .header("X-Vault-Token", token)
+            .header(VAULT_TOKEN_HEADER, token)
             .timeout(requestTimeout)
             .DELETE()
             .build();
@@ -503,7 +508,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
               + ": the transit key has deletion_allowed=false and this engine could not enable"
               + " deletion on it ("
               + engineMount
-              + "/keys/"
+              + KEYS_PATH
               + keyName(subjectId.value())
               + "/config answered HTTP "
               + configStatus
@@ -898,12 +903,12 @@ public final class VaultCryptoEngine implements CryptoEngine {
    * VaultCryptoEngineIntegrationTest}.
    */
   private TransitKeyProbe probeTransitKey(SubjectId subjectId) {
-    String url = vaultAddress + "/v1/" + engineMount + "/keys/" + keyName(subjectId.value());
+    String url = vaultAddress + "/v1/" + engineMount + KEYS_PATH + keyName(subjectId.value());
     try {
       HttpRequest request =
           HttpRequest.newBuilder()
               .uri(URI.create(url))
-              .header("X-Vault-Token", token)
+              .header(VAULT_TOKEN_HEADER, token)
               .timeout(requestTimeout)
               .GET()
               .build();

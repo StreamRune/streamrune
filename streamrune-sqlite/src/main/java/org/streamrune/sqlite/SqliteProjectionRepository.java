@@ -155,6 +155,12 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
 public final class SqliteProjectionRepository
     implements ProjectionRepository, AtomicBatchProcessor {
 
+  private static final String SAVE_FAILED_PREFIX = "Failed to save projection: ";
+  private static final String FIND_FAILED_PREFIX = "Failed to find projection: ";
+  private static final String FIND_ALL_FAILED_PREFIX = "Failed to find all projections: ";
+  private static final String SAVE_CHECKED_FAILED_PREFIX =
+      "Failed to save projection with version check: ";
+
   private static final Logger log = LoggerFactory.getLogger(SqliteProjectionRepository.class);
 
   /**
@@ -369,13 +375,13 @@ public final class SqliteProjectionRepository
       throw new IllegalArgumentException("readModel cannot be null");
     }
     ensureTableExists(projectionName);
-    String json = toJson(readModel, "Failed to save projection: ", projectionName, id);
+    String json = toJson(readModel, SAVE_FAILED_PREFIX, projectionName, id);
     long now = now();
     SqliteTransactions.write(
         dataSource,
         "projection save",
         "save of projection " + ReadModelRules.shown(projectionName, id),
-        "Failed to save projection: " + ReadModelRules.shown(projectionName, id),
+        SAVE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id),
         conn -> {
           upsert(conn, projectionName, id, json, now);
           return null;
@@ -410,10 +416,9 @@ public final class SqliteProjectionRepository
       json = findJsonById(conn, projectionName, id);
     } catch (SQLException e) {
       throw new EventStoreException(
-          "Failed to find projection: " + ReadModelRules.shown(projectionName, id), e);
+          FIND_FAILED_PREFIX + ReadModelRules.shown(projectionName, id), e);
     }
-    return json.map(
-        j -> rules.fromJson(j, type, "Failed to find projection: ", projectionName, id));
+    return json.map(j -> rules.fromJson(j, type, FIND_FAILED_PREFIX, projectionName, id));
   }
 
   private static Optional<String> findJsonById(
@@ -443,9 +448,9 @@ public final class SqliteProjectionRepository
       rows = findAllJson(conn, projectionName);
     } catch (SQLException e) {
       throw new EventStoreException(
-          "Failed to find all projections: " + ReadModelRules.shown(projectionName), e);
+          FIND_ALL_FAILED_PREFIX + ReadModelRules.shown(projectionName), e);
     }
-    return rules.fromJson(rows, type, "Failed to find all projections: ", projectionName);
+    return rules.fromJson(rows, type, FIND_ALL_FAILED_PREFIX, projectionName);
   }
 
   private static List<String> findAllJson(Connection conn, ProjectionName projectionName)
@@ -855,16 +860,14 @@ public final class SqliteProjectionRepository
       throw new IllegalArgumentException("expectedVersion must be >= 0");
     }
     ensureTableExists(projectionName);
-    String json =
-        toJson(readModel, "Failed to save projection with version check: ", projectionName, id);
+    String json = toJson(readModel, SAVE_CHECKED_FAILED_PREFIX, projectionName, id);
     long now = now();
     int updated =
         SqliteTransactions.write(
             dataSource,
             "projection versioned save",
             "versioned save of projection " + ReadModelRules.shown(projectionName, id),
-            "Failed to save projection with version check: "
-                + ReadModelRules.shown(projectionName, id),
+            SAVE_CHECKED_FAILED_PREFIX + ReadModelRules.shown(projectionName, id),
             conn -> versionedUpdate(conn, projectionName, id, json, expectedVersion, now));
     requireUpdated(updated, projectionName, id, expectedVersion);
   }
@@ -1627,13 +1630,13 @@ public final class SqliteProjectionRepository
       }
       requireNotAborted();
       ensureTable(projectionName);
-      String json = storedJson(readModel, "Failed to save projection: ", projectionName, id);
+      String json = storedJson(readModel, SAVE_FAILED_PREFIX, projectionName, id);
       try {
         upsert(conn, projectionName, id, json, now);
       } catch (SQLException e) {
         throw abort(
             new EventStoreException(
-                "Failed to save projection: " + ReadModelRules.shown(projectionName, id), e));
+                SAVE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id), e));
       }
     }
 
@@ -1651,10 +1654,9 @@ public final class SqliteProjectionRepository
       } catch (SQLException e) {
         throw abort(
             new EventStoreException(
-                "Failed to find projection: " + ReadModelRules.shown(projectionName, id), e));
+                FIND_FAILED_PREFIX + ReadModelRules.shown(projectionName, id), e));
       }
-      return json.map(
-          j -> rules.fromJson(j, type, "Failed to find projection: ", projectionName, id));
+      return json.map(j -> rules.fromJson(j, type, FIND_FAILED_PREFIX, projectionName, id));
     }
 
     @Override
@@ -1671,9 +1673,9 @@ public final class SqliteProjectionRepository
       } catch (SQLException e) {
         throw abort(
             new EventStoreException(
-                "Failed to find all projections: " + ReadModelRules.shown(projectionName), e));
+                FIND_ALL_FAILED_PREFIX + ReadModelRules.shown(projectionName), e));
       }
-      return rules.fromJson(rows, type, "Failed to find all projections: ", projectionName);
+      return rules.fromJson(rows, type, FIND_ALL_FAILED_PREFIX, projectionName);
     }
 
     @Override
@@ -1773,18 +1775,14 @@ public final class SqliteProjectionRepository
       }
       requireNotAborted();
       ensureTable(projectionName);
-      String json =
-          storedJson(
-              readModel, "Failed to save projection with version check: ", projectionName, id);
+      String json = storedJson(readModel, SAVE_CHECKED_FAILED_PREFIX, projectionName, id);
       int updated;
       try {
         updated = versionedUpdate(conn, projectionName, id, json, expectedVersion, now);
       } catch (SQLException e) {
         throw abort(
             new EventStoreException(
-                "Failed to save projection with version check: "
-                    + ReadModelRules.shown(projectionName, id),
-                e));
+                SAVE_CHECKED_FAILED_PREFIX + ReadModelRules.shown(projectionName, id), e));
       }
       requireUpdated(updated, projectionName, id, expectedVersion);
     }

@@ -226,7 +226,7 @@ final class SagaParallelismProperties {
       environment
           .getProperties(path, StringConvention.RAW)
           .forEach((key, value) -> keys.put(path + "." + key, value));
-    } catch (ConfigurationException unresolvable) {
+    } catch (ConfigurationException _) {
       for (String element : environment.getPropertyEntries(path, PropertyCatalog.RAW)) {
         String child = path + "." + element;
         Map<String, Object> below = writtenUnder(environment, child);
@@ -243,7 +243,7 @@ final class SagaParallelismProperties {
   private static Object valueOrNull(Environment environment, String key) {
     try {
       return environment.getProperty(key, Object.class).orElse(null);
-    } catch (ConfigurationException unresolvable) {
+    } catch (ConfigurationException _) {
       return null;
     }
   }

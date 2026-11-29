@@ -112,7 +112,7 @@ public final class SqliteCryptoEngine implements CryptoEngine {
 
   // Table names are concatenated into SQL (an identifier cannot be a bind parameter), so a
   // configured name must be a plain identifier; names starting with sqlite_ are SQLite's own.
-  private static final Pattern SAFE_IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+  private static final Pattern SAFE_IDENTIFIER = Pattern.compile("[A-Za-z_]\\w*");
 
   private static final Logger log = LoggerFactory.getLogger(SqliteCryptoEngine.class);
 

@@ -701,7 +701,7 @@ final class SagaCommandDispatch {
         SpanAttributes.builder()
             .put(TraceAttributes.SAGA_TYPE, origin.sagaType().value())
             .put(TraceAttributes.SAGA_ID, LogSanitizer.sanitizeForTrace(origin.sagaId().value()))
-            .put(TraceAttributes.SAGA_COMPENSATION_INDEX, (long) index)
+            .put(TraceAttributes.SAGA_COMPENSATION_INDEX, index)
             .build());
   }
 

@@ -437,7 +437,7 @@ public final class ConfigurationDocs {
     }
     try {
       return Duration.parse(text);
-    } catch (DateTimeParseException notIso) {
+    } catch (DateTimeParseException _) {
       return null;
     }
   }

@@ -44,6 +44,9 @@ import org.streamrune.runtime.SubscriptionHealthContributor;
 @ApplicationScoped
 public class StreamRuneHealthCheck implements HealthCheck {
 
+  private static final String SUBSCRIPTION_DATA_PREFIX = "subscription.";
+  private static final String RELAY_DATA_PREFIX = "relay.";
+
   private static final int VALIDATION_TIMEOUT_SECONDS = 3;
 
   private final DataSource dataSource;
@@ -128,13 +131,17 @@ public class StreamRuneHealthCheck implements HealthCheck {
         builder.up();
       }
       for (var sub : subscriptions) {
-        builder.withData("subscription." + sub.name().value() + ".state", sub.state().name());
-        builder.withData("subscription." + sub.name().value() + ".lag", sub.lag());
-        builder.withData("subscription." + sub.name().value() + ".errorCount", sub.errorCount());
-        builder.withData("subscription." + sub.name().value() + ".status", sub.status().name());
-        builder.withData("subscription." + sub.name().value() + ".role", sub.role().name());
+        builder.withData(
+            SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".state", sub.state().name());
+        builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".lag", sub.lag());
+        builder.withData(
+            SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".errorCount", sub.errorCount());
+        builder.withData(
+            SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".status", sub.status().name());
+        builder.withData(
+            SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".role", sub.role().name());
         if (sub.store() != null) {
-          builder.withData("subscription." + sub.name().value() + ".store", sub.store());
+          builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".store", sub.store());
         }
       }
     } else {
@@ -151,11 +158,13 @@ public class StreamRuneHealthCheck implements HealthCheck {
         builder.down();
       }
       for (var component : components) {
-        builder.withData("relay." + component.name() + ".status", component.status().name());
-        builder.withData("relay." + component.name() + ".started", component.started());
-        builder.withData("relay." + component.name() + ".alive", component.alive());
         builder.withData(
-            "relay." + component.name() + ".consecutiveFailures", component.consecutiveFailures());
+            RELAY_DATA_PREFIX + component.name() + ".status", component.status().name());
+        builder.withData(RELAY_DATA_PREFIX + component.name() + ".started", component.started());
+        builder.withData(RELAY_DATA_PREFIX + component.name() + ".alive", component.alive());
+        builder.withData(
+            RELAY_DATA_PREFIX + component.name() + ".consecutiveFailures",
+            component.consecutiveFailures());
       }
     }
     return builder.build();

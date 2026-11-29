@@ -46,7 +46,7 @@ final class RetentionSweeperThreads {
     }
     try {
       thread.join(joinTimeoutMs);
-    } catch (InterruptedException e) {
+    } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
     }
     if (thread.isAlive()) {

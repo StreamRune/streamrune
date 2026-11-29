@@ -677,7 +677,7 @@ public abstract class SingleInstanceMultiReadModelStoreScenario {
       config.setJdbcUrl(SqliteTestDatabases.url(Path.of(args[0])));
       config.setMaximumPoolSize(1);
       try (HikariDataSource pool = new HikariDataSource(config)) {
-        try (SqliteDatabase database = SqliteDatabase.open(pool)) {
+        try (SqliteDatabase _ = SqliteDatabase.open(pool)) {
           System.out.println(OPENED);
         } catch (SqliteGuardException refused) {
           String message = String.valueOf(refused.getMessage());

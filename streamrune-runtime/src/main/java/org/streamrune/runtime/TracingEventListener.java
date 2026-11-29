@@ -108,7 +108,7 @@ public final class TracingEventListener implements EventListener {
     SpanAttributes attributes =
         SpanAttributes.builder()
             .put(TraceAttributes.SUBSCRIPTION_NAME, subscriptionName.value())
-            .put(TraceAttributes.BATCH_SIZE, (long) events.size())
+            .put(TraceAttributes.BATCH_SIZE, events.size())
             .build();
     SpanLink link = events.isEmpty() ? SpanLink.NONE : SpanLink.of(events.getFirst().metadata());
     TraceScope scope =
