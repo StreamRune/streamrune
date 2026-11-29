@@ -710,7 +710,8 @@ public final class SqliteEventStore implements EventStore {
                   transaction.commit();
                   return committed;
                 }
-              });
+              },
+              Objects::nonNull);
     } catch (SQLException e) {
       throw EventAppendSupport.keyedAppendFailure(e, SqliteAppendFailures.INSTANCE, shownStream);
     }

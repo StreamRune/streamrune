@@ -112,4 +112,19 @@ class CommittedWritesTest {
 
     assertThat(error.getSuppressed()).isEmpty();
   }
+
+  @Test
+  void aCloseFailureAfterARollbackIsOneWarnSayingNothingWasWritten() {
+    CommittedWrites.closeFailedAfterRollback(
+        LoggerFactory.getLogger(STORE_CATEGORY), "keyed append", new SQLException("close failed"));
+
+    assertThat(appender.list)
+        .extracting(ILoggingEvent::getLevel, ILoggingEvent::getFormattedMessage)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(
+                Level.WARN,
+                "The keyed append transaction wrote nothing and rolled back, then closing its"
+                    + " connection failed; its result is returned: java.sql.SQLException: close"
+                    + " failed"));
+  }
 }

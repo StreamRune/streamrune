@@ -361,7 +361,7 @@ final class RecordingDataSource implements DataSource {
             // A prepared write outside BEGIN ... COMMIT runs in autocommit: it is a transaction of
             // its own, committed when it returns.
             Object result = invokeOn(real, method, args);
-            if (!connection.inTransaction.get()) {
+            if (!connection.inTransaction.get() && connection.real.getAutoCommit()) {
               connection.committed.set(true);
             }
             return result;

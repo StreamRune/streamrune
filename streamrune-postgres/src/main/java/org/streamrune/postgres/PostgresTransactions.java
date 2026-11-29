@@ -2,6 +2,7 @@ package org.streamrune.postgres;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.function.Predicate;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -136,6 +137,32 @@ final class PostgresTransactions {
   static <T> T runAndClose(
       DataSource dataSource, Logger storeLog, String transaction, ConnectionWork<T> work)
       throws SQLException {
+    return runAndClose(dataSource, storeLog, transaction, work, result -> true);
+  }
+
+  /**
+   * As {@link #runAndClose(DataSource, Logger, String, ConnectionWork)}, for a work that can also
+   * return without writing anything, after rolling back: {@code committed} tells from the work's
+   * result which way it returned, so that the WARN of a failing close says what happened ({@link
+   * CommittedWrites#closeFailedAfterRollback} when it is {@code false}).
+   *
+   * @param dataSource the pool to borrow from
+   * @param storeLog the store's logger, for the WARN of a close that fails after the work
+   * @param transaction what the work is, for the log record of a failed close (a constant, never an
+   *     id)
+   * @param work the work, which commits its writes, or rolls back, before it returns
+   * @param committed whether a result of the work means that it committed
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws SQLException if borrowing the connection or the work fails
+   */
+  static <T> T runAndClose(
+      DataSource dataSource,
+      Logger storeLog,
+      String transaction,
+      ConnectionWork<T> work,
+      Predicate<? super T> committed)
+      throws SQLException {
     Connection conn = dataSource.getConnection();
     T result;
     try {
@@ -151,8 +178,12 @@ final class PostgresTransactions {
     try {
       conn.close();
     } catch (SQLException | RuntimeException closeFailure) {
-      CommittedWrites.cleanupFailed(
-          storeLog, transaction, CommittedWrites.Cleanup.CLOSE, closeFailure);
+      if (committed.test(result)) {
+        CommittedWrites.cleanupFailed(
+            storeLog, transaction, CommittedWrites.Cleanup.CLOSE, closeFailure);
+      } else {
+        CommittedWrites.closeFailedAfterRollback(storeLog, transaction, closeFailure);
+      }
     }
     return result;
   }

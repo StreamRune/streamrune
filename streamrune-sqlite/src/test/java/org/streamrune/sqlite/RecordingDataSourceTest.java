@@ -2,6 +2,7 @@ package org.streamrune.sqlite;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -340,5 +341,35 @@ class RecordingDataSourceTest {
       }
     }
     assertThat(runs).containsExactly("specific", "general");
+  }
+
+  @Test
+  void aPreparedWriteInAutocommitCountsAsCommitted_aReadOrAWriteInsideBeginDoesNot()
+      throws SQLException {
+    recorder.failNextCloseAfterCommit();
+
+    // A read in autocommit and a write inside BEGIN ... ROLLBACK commit nothing: the arm stays.
+    try (Connection conn = recorder.getConnection()) {
+      try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM t");
+          ResultSet rs = ps.executeQuery()) {
+        rs.next();
+      }
+      try (Statement st = conn.createStatement()) {
+        st.execute("BEGIN IMMEDIATE");
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO t (v) VALUES ('x')")) {
+          ps.executeUpdate();
+        }
+        st.execute("ROLLBACK");
+      }
+    }
+
+    // A prepared write in autocommit commits when it returns: its close throws the armed failure.
+    Connection conn = recorder.getConnection();
+    try (PreparedStatement ps = conn.prepareStatement("INSERT INTO t (v) VALUES ('y')")) {
+      ps.executeUpdate();
+    }
+    assertThat(catchThrowable(conn::close))
+        .isExactlyInstanceOf(SQLException.class)
+        .hasMessage("injected close failure");
   }
 }

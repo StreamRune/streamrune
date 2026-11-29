@@ -792,14 +792,14 @@ public final class PostgresEventStore implements EventStore {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
 
-    // Set true the instant conn.commit() returns — the events are durably persisted from then on.
-    // Any exception AFTER this point (post-commit connection cleanup: setAutoCommit / close on a
-    // connection that died in the window right after commit) must NOT be reported as an append
-    // failure: the bus would then treat a committed command as failed, dead-letter it, and a DLQ
-    // replay of an UNKEYED command (no inbox row to dedup) would re-append duplicate domain events.
-    // Mirrors notifyAfterCommit's "nothing after the commit can fail the append" intent.
-    // The connection is borrowed and closed by PostgresTransactions.runAndClose: once the work
-    // returned (after its commit) a failure to close the connection is a WARN, not a failure.
+    // Once conn.commit() returns the events are durable, and a failure of the post-commit
+    // connection cleanup (the autoCommit restore, the close, on a connection that died right after
+    // the commit) must NOT be reported as an append failure: the bus would then treat a committed
+    // command as failed, dead-letter it, and a DLQ replay of an UNKEYED command (no inbox row to
+    // dedup) would re-append duplicate domain events. The restore logs its failure at WARN
+    // (PostgresTransactions.restoreAutoCommitAfterCommit, in the finally below), and so does the
+    // close of the connection, which PostgresTransactions.runAndClose borrows and closes. Mirrors
+    // notifyAfterCommit's "nothing after the commit can fail the append" intent.
     try {
       return PostgresTransactions.runAndClose(
           dataSource,
@@ -849,19 +849,19 @@ public final class PostgresEventStore implements EventStore {
               AppendResult appendResult =
                   new AppendResult(List.copyOf(globalOffsets), new Version(finalVersion));
 
-              // Notify subscribers about new events (best-effort — LISTEN connections will be woken
-              // up) Reset auto-commit so NOTIFY is actually sent, then restore for pool return
+              // Notify subscribers about new events (best-effort: LISTEN connections are woken up).
+              // Auto-commit is reset so that the NOTIFY is sent, then restored for the pool.
               notifyAfterCommit(conn, globalOffsets);
 
               return appendResult;
             } catch (SQLException e) {
               // No rollback here — the finally below is the single rollback point (committed ==
-              // false). Only an append that did not commit reaches this catch: a failure after the
-              // commit is post-commit cleanup, handled by the outer catch. The shared mapping
-              // discriminates BEFORE the retryable mapping: a 23505 naming the global_offset
-              // PRIMARY KEY is a desynced counter, not a version conflict, and no retry can resolve
-              // it — see isGlobalOffsetCollision. Any other failure is rethrown for the outer
-              // catch's plain wrap.
+              // false). Only an append that did not commit reaches this catch: the cleanup after
+              // the commit swallows its own failures (the restore in the finally below, the close
+              // in runAndClose). The shared mapping discriminates BEFORE the retryable mapping: a
+              // 23505 naming the global_offset PRIMARY KEY is a desynced counter, not a version
+              // conflict, and no retry can resolve it — see isGlobalOffsetCollision. Any other
+              // failure is rethrown for the plain wrap around runAndClose.
               RuntimeException mapped =
                   EventAppendSupport.appendConflict(
                       e, PostgresAppendFailures.INSTANCE, shownStream, expectedVersion);
@@ -1042,13 +1042,13 @@ public final class PostgresEventStore implements EventStore {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
 
-    // Set when tryClaim loses the race (b): the append connection is released — closed by the
-    // try-with-resources below — BEFORE the inbox lookback read runs, so a claim-loser never
+    // The work returns null when tryClaim loses the race (b): the append connection is released —
+    // closed by runAndClose below — BEFORE the inbox lookback read runs, so a claim-loser never
     // holds one pool connection while demanding a second one from the same pool. Without this,
     // a retry storm of losers can each hold a connection while blocked waiting for another,
     // starving the pool until every one of them times out — a spurious failure that the caller
-    // would otherwise mistake for a primary-command failure and wrongly compensate.
-    // The work returns null for a lost claim.
+    // would otherwise mistake for a primary-command failure and wrongly compensate. A close that
+    // fails after a lost claim is logged as a close after a rollback (Objects::nonNull below).
     //
     // See append(): once conn.commit() returns the events are durable, so a post-commit connection
     // cleanup failure (setAutoCommit / close) must not be reported as a failed append. Keyed
@@ -1134,7 +1134,8 @@ public final class PostgresEventStore implements EventStore {
                     restoreAutoCommitQuietly(conn);
                   }
                 }
-              });
+              },
+              Objects::nonNull);
     } catch (SQLException e) {
       throw new EventStoreException("Failed idempotent append to stream: " + shownStream, e);
     }

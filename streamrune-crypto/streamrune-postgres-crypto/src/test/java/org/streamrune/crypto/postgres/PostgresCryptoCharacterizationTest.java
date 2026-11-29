@@ -577,6 +577,33 @@ class PostgresCryptoCharacterizationTest {
     assertEquals(0, error.getSuppressed().length);
   }
 
+  @Test
+  void aCloseFailureAfterAFailedCommit_isSuppressedOnTheCommitFailure() {
+    plainEngine.encrypt(S, PLAINTEXT);
+    java.sql.SQLException commitFailure = new java.sql.SQLException("injected commit failure");
+    java.sql.SQLException closeFailure = new java.sql.SQLException("injected close failure");
+    dataSource.failNextCommit(commitFailure);
+    dataSource.failNextClose(closeFailure);
+
+    CryptoOperationException thrown =
+        assertThrows(CryptoOperationException.class, () -> plainEngine.deleteKey(S));
+
+    assertSame(commitFailure, thrown.getCause());
+    assertEquals(List.of(closeFailure), List.of(commitFailure.getSuppressed()));
+  }
+
+  @Test
+  void anErrorFromTheCloseUnderAnErrorOfTheWork_isSuppressedOnIt() {
+    plainEngine.encrypt(S, PLAINTEXT);
+    InjectedCrash workError = new InjectedCrash("in the work");
+    InjectedCrash closeError = new InjectedCrash("from the close");
+    dataSource.failAfter("INSERT INTO forgotten_subjects", workError);
+    dataSource.failNextClose(closeError);
+
+    assertSame(workError, assertThrows(InjectedCrash.class, () -> plainEngine.deleteKey(S)));
+    assertEquals(List.of(closeError), List.of(workError.getSuppressed()));
+  }
+
   // ── key-buffer zeroing ──────────────────────────────────────────────────────────────────────
 
   @Test

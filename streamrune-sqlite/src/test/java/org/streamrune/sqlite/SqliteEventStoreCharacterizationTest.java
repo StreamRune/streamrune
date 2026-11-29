@@ -1179,6 +1179,31 @@ class SqliteEventStoreCharacterizationTest {
         .isEqualTo(new Version(3));
   }
 
+  /**
+   * A keyed append whose claim another command holds rolls back and closes its connection before
+   * the lookback; a close failure there is a WARN that says the transaction wrote nothing.
+   */
+  @Test
+  void closeFailureAfterALostClaim_isAWarnAndTheLookbackAnswers() {
+    SqliteEventStore store = wired();
+    store.appendWithKey(A, events(A, 2), Version.initial(), IdempotencyKey.of("k"), COMMAND);
+    try (LogCapture logs = LogCapture.attach(SqliteEventStore.class)) {
+      recorder.failNextClose(new SQLException("injected close failure"));
+
+      assertThat(
+              store.appendWithKey(
+                  A, events(A, 2), Version.initial(), IdempotencyKey.of("k"), COMMAND))
+          .isEqualTo(
+              new IdempotentAppendResult(
+                  List.of(GlobalOffset.of(1), GlobalOffset.of(2)), new Version(2), true));
+      assertThat(messages(logs, Level.WARN))
+          .containsExactly(
+              "The keyed append transaction wrote nothing and rolled back, then closing its connection"
+                  + " failed; its result is returned: java.sql.SQLException: injected close"
+                  + " failure");
+    }
+  }
+
   // ── Lock failures ───────────────────────────────────────────────────────────────────────────
 
   /**

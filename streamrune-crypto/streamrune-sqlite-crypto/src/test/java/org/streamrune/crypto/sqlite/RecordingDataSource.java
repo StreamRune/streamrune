@@ -100,12 +100,16 @@ final class RecordingDataSource implements DataSource {
     }
   }
 
-  /** Clears every recording and numbers the next connection 1; the tables are untouched. */
+  /**
+   * Clears every recording, forgets which connections committed and numbers the next connection 1;
+   * the tables are untouched.
+   */
   synchronized void resetRecording() {
     calls.clear();
     prepared.clear();
     keyBytesBound.clear();
     keyBytesHandedOut.clear();
+    committed.clear();
     nextConnection = 1;
   }
 

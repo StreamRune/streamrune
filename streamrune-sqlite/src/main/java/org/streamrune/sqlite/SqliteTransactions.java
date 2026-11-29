@@ -9,6 +9,7 @@ import java.sql.Statement;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -298,6 +299,32 @@ public final class SqliteTransactions {
    */
   static <T> T onBorrowed(DataSource dataSource, Logger storeLog, String transaction, Work<T> work)
       throws SQLException {
+    return onBorrowed(dataSource, storeLog, transaction, work, result -> true);
+  }
+
+  /**
+   * As {@link #onBorrowed(DataSource, Logger, String, Work)}, for a work that can also return
+   * without writing anything, after rolling back: {@code committed} tells from the work's result
+   * which way it returned, so that the WARN of a failing close says what happened ({@link
+   * CommittedWrites#closeFailedAfterRollback} when it is {@code false}).
+   *
+   * @param dataSource the pool to borrow from
+   * @param storeLog the store's logger, for the WARN of a close that fails after the work
+   * @param transaction what the work is, for the log record of a failed close (a constant, never an
+   *     id)
+   * @param work the work, which commits its writes, or rolls back, before it returns
+   * @param committed whether a result of the work means that it committed
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws SQLException if borrowing the connection or the work fails
+   */
+  static <T> T onBorrowed(
+      DataSource dataSource,
+      Logger storeLog,
+      String transaction,
+      Work<T> work,
+      Predicate<? super T> committed)
+      throws SQLException {
     Connection conn = dataSource.getConnection();
     T result;
     try {
@@ -313,8 +340,12 @@ public final class SqliteTransactions {
     try {
       conn.close();
     } catch (SQLException | RuntimeException closeFailure) {
-      CommittedWrites.cleanupFailed(
-          storeLog, transaction, CommittedWrites.Cleanup.CLOSE, closeFailure);
+      if (committed.test(result)) {
+        CommittedWrites.cleanupFailed(
+            storeLog, transaction, CommittedWrites.Cleanup.CLOSE, closeFailure);
+      } else {
+        CommittedWrites.closeFailedAfterRollback(storeLog, transaction, closeFailure);
+      }
     }
     return result;
   }

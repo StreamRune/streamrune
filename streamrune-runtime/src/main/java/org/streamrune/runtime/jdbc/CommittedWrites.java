@@ -67,6 +67,23 @@ public final class CommittedWrites {
   }
 
   /**
+   * Logs at WARN that closing the connection failed after {@code transaction} found it had nothing
+   * to write and rolled back (a keyed append whose claim another command holds); the caller then
+   * returns the work's result.
+   *
+   * @param log the store's logger
+   * @param transaction what the write is (a constant, never an id)
+   * @param failure the failure of the close
+   */
+  public static void closeFailedAfterRollback(Logger log, String transaction, Exception failure) {
+    log.warn(
+        "The {} transaction wrote nothing and rolled back, then closing its connection failed; its"
+            + " result is returned: {}",
+        transaction,
+        failure.toString());
+  }
+
+  /**
    * Decides what a cleanup failure does when the work or its COMMIT failed first: {@code inFlight}
    * stays the failure thrown, with {@code cleanupFailure} added to it as suppressed, except in two
    * cases. The same throwable thrown twice (the JVM throws one preallocated {@link
