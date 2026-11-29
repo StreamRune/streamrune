@@ -13,7 +13,6 @@ import jakarta.enterprise.inject.Instance;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -129,9 +128,22 @@ class ProjectionProducerTest {
 
   private static Instance<Projection> instanceOf(Projection... projections) {
     Instance<Projection> instance = mock(Instance.class);
-    // A fresh spliterator per call: the routes and each runner discover the projections.
-    when(instance.spliterator()).thenAnswer(inv -> List.of(projections).spliterator());
+    // Fresh handles per call: the routes and each runner discover the projections.
+    when(instance.handles())
+        .thenAnswer(inv -> java.util.Arrays.stream(projections).map(p -> handleOf(p)).toList());
     return instance;
+  }
+
+  /** A handle on a created bean, whose bean class is the projection's class. */
+  @SuppressWarnings("unchecked")
+  private static Instance.Handle<Projection> handleOf(Projection projection) {
+    jakarta.enterprise.inject.spi.Bean<Projection> bean =
+        mock(jakarta.enterprise.inject.spi.Bean.class);
+    when(bean.getBeanClass()).thenAnswer(inv -> projection.getClass());
+    Instance.Handle<Projection> handle = mock(Instance.Handle.class);
+    when(handle.getBean()).thenReturn(bean);
+    when(handle.get()).thenReturn(projection);
+    return handle;
   }
 
   private static Instance<ProjectionDeadLetterStore> unsatisfiedDlq() {
@@ -415,8 +427,7 @@ class ProjectionProducerTest {
   @Test
   void emptyProjectionInstanceReturnsNullForMultiRunner() {
     var producer = new ProjectionProducer();
-    Instance<Projection> projections = mock(Instance.class);
-    when(projections.spliterator()).thenReturn(Collections.<Projection>emptyList().spliterator());
+    Instance<Projection> projections = instanceOf();
     var eventStore = mock(EventStore.class);
     var offsetStore = mock(OffsetStore.class);
 

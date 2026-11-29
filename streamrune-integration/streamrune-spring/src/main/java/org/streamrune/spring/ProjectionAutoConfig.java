@@ -390,7 +390,22 @@ public class ProjectionAutoConfig {
         modes.add(mode);
       }
     }
-    return modes.isEmpty() ? 0 : discover(ctx, ctx.getEnvironment(), modes).size();
+    // Without the guard the auto-configuration is off: a bean of a carrier's name is the
+    // application's own.
+    return modes.isEmpty()
+            || ctx.getBeanProvider(ProjectionCycleGuard.class).getIfAvailable() == null
+        ? 0
+        : discover(ctx, ctx.getEnvironment(), modes).size();
+  }
+
+  /**
+   * Refuses the start when a projection bean cannot be built before the bean that registers it (see
+   * {@link ProjectionCycleGuard}). Static: a {@code BeanPostProcessor} is created before the
+   * configuration class.
+   */
+  @Bean
+  static ProjectionCycleGuard streamRuneProjectionCycleGuard() {
+    return new ProjectionCycleGuard();
   }
 
   private static List<DiscoveredEntry> discover(
@@ -400,7 +415,8 @@ public class ProjectionAutoConfig {
 
   private static List<DiscoveredEntry> discover(
       ApplicationContext ctx, Environment env, Set<ProjectionConfig.Mode> modes) {
-    Map<String, Projection> beans = ctx.getBeansOfType(Projection.class);
+    // Not getBeansOfType: it leaves out a bean whose creation needs the bean being built from it.
+    Map<String, Projection> beans = ctx.getBean(ProjectionCycleGuard.class).collect(ctx, modes);
     var seen = new HashSet<String>();
     var entries = new ArrayList<DiscoveredEntry>();
     for (var entry : beans.entrySet()) {
@@ -416,10 +432,7 @@ public class ProjectionAutoConfig {
       }
 
       String prefix = "streamrune.projections." + name + ".";
-      boolean enabled =
-          org.streamrune.integration.RelaxedBoolean.parse(
-              env.getProperty(prefix + "enabled"), true);
-      if (!enabled) {
+      if (!ProjectionCycleGuard.enabled(env, name)) {
         continue;
       }
 

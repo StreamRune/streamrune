@@ -349,6 +349,13 @@ including one wrapped in `TracingProjectionDecorator`, `ValidatingProjectionDeco
 `CacheAwareProjection`, is the application's to keep free of such proxies: the decorators forward
 the two-argument `process` to what they wrap.
 
+**A projection must not need the bean that runs it.** The command bus is built from the `INLINE`
+projection beans, so an `INLINE` projection that injects `CommandBus`, directly or through another
+bean, can be built neither before nor after it; the same holds for a `CONTINUOUS` projection that
+needs the `MultiProjectionRunner` and a `SCHEDULED` one that needs the `ScheduledProjectionRunner`.
+The auto-configuration refuses the start, naming the projection. Inject `ObjectProvider<CommandBus>`
+(or a `@Lazy CommandBus`) and resolve the bus when the projection dispatches a command.
+
 `ScopedValueFilter` is registered only in servlet web applications
 (`@ConditionalOnWebApplication(SERVLET)`), so a headless worker
 (`WebApplicationType.NONE`) boots without a servlet API on the classpath.

@@ -125,6 +125,12 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
    */
   static final String DEFAULT_STORE_PROJECTION = "contract.default-store-projection";
 
+  /** Declares the contract's {@link ContractBeans.BusInlineProjection}. */
+  static final String BUS_INLINE_PROJECTION = "contract.bus-inline-projection";
+
+  /** Declares the contract's {@link ContractBeans.BusContinuousProjection}. */
+  static final String BUS_CONTINUOUS_PROJECTION = "contract.bus-continuous-projection";
+
   /** The property that declares the {@link StartedTier} of a start. */
   static final String STARTED_TIER = "contract.started-tier";
 
@@ -264,6 +270,18 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     @Requires(property = DEFAULT_STORE_PROJECTION, value = "true")
     DefaultStoreProjection defaultStoreProjection(ProjectionRepository repository) {
       return new DefaultStoreProjection(repository);
+    }
+
+    @Singleton
+    @Requires(property = BUS_INLINE_PROJECTION, value = "true")
+    ContractBeans.BusInlineProjection busInlineProjection(CommandBus bus) {
+      return new ContractBeans.BusInlineProjection(bus);
+    }
+
+    @Singleton
+    @Requires(property = BUS_CONTINUOUS_PROJECTION, value = "true")
+    ContractBeans.BusContinuousProjection busContinuousProjection(CommandBus bus) {
+      return new ContractBeans.BusContinuousProjection(bus);
     }
 
     @Singleton
@@ -418,6 +436,10 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
         configuration.put(DISPATCHING_ROUTE, "true");
       } else if (beanClass == DefaultStoreProjection.class) {
         configuration.put(DEFAULT_STORE_PROJECTION, "true");
+      } else if (beanClass == ContractBeans.BusInlineProjection.class) {
+        configuration.put(BUS_INLINE_PROJECTION, "true");
+      } else if (beanClass == ContractBeans.BusContinuousProjection.class) {
+        configuration.put(BUS_CONTINUOUS_PROJECTION, "true");
       } else if (beanClass == LookupProjection.class) {
         configuration.put(LOOKUP_PROJECTION, "true");
       } else if (beanClass == AtLeastOnceStoreProjection.class) {

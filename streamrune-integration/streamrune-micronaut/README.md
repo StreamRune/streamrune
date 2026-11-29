@@ -246,6 +246,14 @@ of the bean is used first), so even a context started with `eagerInitSingletons(
 a replaced default store, and a kept one is migrated and validated at startup as in Spring and
 Quarkus.
 
+**An `INLINE` projection must not need the command bus when it is created.** The command bus is
+built from the `INLINE` projection beans, so an `INLINE` projection that injects `CommandBus`,
+directly or through another bean, can be created neither before nor after it, and the start is
+refused, naming the projection. Inject `Provider<CommandBus>` (or `BeanProvider<CommandBus>`) and
+resolve the bus when the projection dispatches a command. A `CONTINUOUS` or `SCHEDULED` projection
+whose bean type shows its `@ProjectionConfig` is not created while the bus is built, so it may
+inject the bus.
+
 ## Transactional outbox
 
 Declare an `OutboxEventMapper` bean and an `OutboxStore` bean built from the module's

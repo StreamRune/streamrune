@@ -2,8 +2,10 @@ package org.streamrune.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.ProjectionConfig;
 
 class ProjectionDiscoveryMessagesTest {
 
@@ -20,6 +22,25 @@ class ProjectionDiscoveryMessagesTest {
     assertEquals(
         "Invalid error-strategy 'shrug' for projection 'orders'",
         ProjectionDiscoveryMessages.invalidErrorStrategy("shrug", "orders"));
+    assertEquals(
+        "Projection 'orders' (INLINE) needs CommandBus, directly or through a bean it injects, and"
+            + " CommandBus is built from the INLINE projections: neither can be built first, so"
+            + " the projection would never run. Resolve CommandBus when the projection uses it,"
+            + " not when it is built: inject Provider<CommandBus>.",
+        ProjectionDiscoveryMessages.dependsOnWhatRunsIt(
+            "orders", ProjectionConfig.Mode.INLINE, "CommandBus", "inject Provider<CommandBus>"));
+    assertEquals(
+        "The projection bean of type 'org.streamrune.core.projection.Projection' declared by"
+            + " 'com.example.ProjectionBeans' needs CommandBus, directly or through a bean it"
+            + " injects, and its type does not show its @ProjectionConfig: the integration creates"
+            + " the bean while it builds the command bus, to read whether it is an INLINE"
+            + " projection, and neither can be built first. Declare the bean with its projection"
+            + " class as its type, or resolve CommandBus when the projection uses it, not when it"
+            + " is built: inject Provider<CommandBus>.",
+        ProjectionDiscoveryMessages.undeclaredProjectionNeedsTheCommandBus(
+            "org.streamrune.core.projection.Projection",
+            "com.example.ProjectionBeans",
+            "inject Provider<CommandBus>"));
   }
 
   @Test
@@ -27,6 +48,11 @@ class ProjectionDiscoveryMessagesTest {
     assertClean(ProjectionDiscoveryMessages.duplicateName(FORGED));
     assertClean(ProjectionDiscoveryMessages.cronRequired(FORGED));
     assertClean(ProjectionDiscoveryMessages.invalidErrorStrategy("ok", FORGED));
+    assertClean(
+        ProjectionDiscoveryMessages.dependsOnWhatRunsIt(
+            FORGED, ProjectionConfig.Mode.INLINE, "CommandBus", "inject Provider<CommandBus>"));
+    assertClean(
+        ProjectionDiscoveryMessages.undeclaredProjectionNeedsTheCommandBus(FORGED, FORGED, "x"));
   }
 
   @Test
@@ -35,6 +61,15 @@ class ProjectionDiscoveryMessagesTest {
 
     assertClean(message);
     assertEquals("Invalid error-strategy 'halt forged' for projection 'p'", message);
+  }
+
+  @Test
+  void aLongClassNameIsKeptWhole() {
+    String type = "com.example." + "a".repeat(100) + ".OrdersProjection";
+
+    assertTrue(
+        ProjectionDiscoveryMessages.undeclaredProjectionNeedsTheCommandBus(type, type, "x")
+            .contains(type));
   }
 
   private static void assertClean(String message) {

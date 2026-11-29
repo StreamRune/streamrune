@@ -62,6 +62,8 @@ import org.streamrune.integration.tck.ContractBeans.ApplicationLocker;
 import org.streamrune.integration.tck.ContractBeans.ApplicationScheduledRunner;
 import org.streamrune.integration.tck.ContractBeans.ApplicationTracing;
 import org.streamrune.integration.tck.ContractBeans.BackendOutboxStore;
+import org.streamrune.integration.tck.ContractBeans.BusContinuousProjection;
+import org.streamrune.integration.tck.ContractBeans.BusInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
@@ -86,6 +88,7 @@ import org.streamrune.integration.tck.ContractBeans.UngatedSagaRunner;
 import org.streamrune.integration.tck.MultiReadModelStoreScenario.ContractEventTypes;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
+import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 
@@ -787,6 +790,54 @@ public abstract class IntegrationWiringContract {
           others.add(replacement);
           assertTheStartupLineCounts(null, 2, Map.of(), others, null);
         });
+  }
+
+  /**
+   * An {@code INLINE} projection runs in the command bus, which is built from the inline
+   * projections: one that needs the bus when it is created can be created neither before nor after
+   * it. The integration refuses the start, naming the projection, instead of starting without it.
+   */
+  @Test
+  public void anInlineProjectionThatNeedsTheCommandBusRefusesStart() {
+    try (Application application = start(null, Map.of(), Set.of(BusInlineProjection.class))) {
+      assertRefused(application, "'" + BusInlineProjection.NAME + "'", "CommandBus");
+    }
+  }
+
+  /**
+   * A disabled {@code INLINE} projection that needs the command bus is not created: the application
+   * starts and runs no projection.
+   */
+  @Test
+  public void aDisabledInlineProjectionThatNeedsTheCommandBusStarts() {
+    assertTheStartupLineCounts(
+        null,
+        0,
+        Map.of(disabling(BusInlineProjection.NAME), "false"),
+        Set.of(BusInlineProjection.class),
+        null);
+  }
+
+  /**
+   * A {@code CONTINUOUS} projection that needs the command bus is not created while the bus is
+   * built: the application starts and runs it.
+   */
+  @Test
+  public void aContinuousProjectionThatNeedsTheCommandBusStarts() {
+    assertTheStartupLineCounts(null, 1, Map.of(), Set.of(BusContinuousProjection.class), null);
+    try (Application application =
+        start(
+            null,
+            Map.of("streamrune.subscription.single-active-consumer.enabled", "false"),
+            Set.of(BusContinuousProjection.class))) {
+      assertStarted(application);
+      assertTrue(
+          application
+              .bean(MultiProjectionRunner.class)
+              .status()
+              .containsKey(ProjectionName.of(BusContinuousProjection.NAME)),
+          "the projection runner must register the projection");
+    }
   }
 
   private static String disabling(String projectionName) {

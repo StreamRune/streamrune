@@ -591,6 +591,15 @@ database: such an application produces its own `ReadModelStore` bean named `post
 in-memory one, for instance), or the start fails saying so when the default store cannot read the
 database's server version.
 
+**An `INLINE` projection must not need the command bus when it is created.** The command bus is
+built from the `INLINE` projection beans, so a `@Singleton` or `@Dependent` `INLINE` projection
+that injects `CommandBus`, directly or through another bean, can be created neither before nor
+after it, and the start is refused, naming the projection. Make the projection `@ApplicationScoped`
+(its client proxy creates it when it is first used), or inject `Instance<CommandBus>` and resolve
+the bus when the projection dispatches a command. A `CONTINUOUS` or `SCHEDULED` projection whose
+class shows its `@ProjectionConfig` is not created while the bus is built, so it may inject the
+bus.
+
 ## Known Limitations
 
 - **Requires Quarkus REST** for `StreamRuneRequestFilter` and `SseController` (both are inert

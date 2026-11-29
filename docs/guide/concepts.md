@@ -581,6 +581,16 @@ same projection logic under CONTINUOUS or SCHEDULED, declared `TRANSACTIONAL_LOC
 whatever INLINE missed (see the [dead-letter runbook](production.md#operations-runbook-projection-dead-letters),
 which covers CONTINUOUS/SCHEDULED only — INLINE has nothing equivalent).
 
+**An INLINE projection that dispatches commands** — a process manager that reacts to an event
+with a follow-up command — runs inside the command bus, so it cannot have the `CommandBus` injected
+when it is created (by constructor, field or setter), directly or through another bean: the bus is
+built from its inline projections, and neither could be built first. Resolve the bus when the projection
+dispatches, not when it is built: `ObjectProvider<CommandBus>` or a `@Lazy CommandBus` on Spring,
+an `@ApplicationScoped` projection (whose client proxy creates it when it is first used) or
+`Instance<CommandBus>` on Quarkus, `Provider<CommandBus>` or `BeanProvider<CommandBus>` on
+Micronaut. The integrations refuse to start on an INLINE projection that needs the bus any other
+way, and name it.
+
 ### When to rebuild
 
 Because the source of truth is the event log, a projection can always be reconstructed.

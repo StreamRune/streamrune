@@ -15,7 +15,7 @@ public class org.streamrune.micronaut.MicronautSecurityUserRoleResolver implemen
 
 public class org.streamrune.micronaut.ProjectionFactory
   public <init>()
-  public org.streamrune.runtime.InlineProjectionInterceptor inlineProjectionInterceptor(java.util.List<org.streamrune.core.projection.Projection>, io.micronaut.context.env.Environment, org.streamrune.core.StreamRuneMetrics, org.streamrune.core.tracing.StreamRuneTracing)
+  public org.streamrune.runtime.InlineProjectionInterceptor inlineProjectionInterceptor(io.micronaut.context.ApplicationContext, io.micronaut.context.env.Environment, org.streamrune.core.StreamRuneMetrics, org.streamrune.core.tracing.StreamRuneTracing)
 
 public class org.streamrune.micronaut.ProjectionIndexDeclarer implements io.micronaut.context.event.ApplicationEventListener<io.micronaut.context.event.StartupEvent>, io.micronaut.core.order.Ordered
   public int getOrder()

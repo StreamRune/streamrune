@@ -254,7 +254,7 @@ class ProjectionFactoryTest {
     var factory = new ProjectionFactory();
 
     InlineProjectionInterceptor interceptor =
-        factory.inlineProjectionInterceptor(
+        factory.inlineProjectionInterceptorOf(
             List.of(new InlineProjection()),
             defaultEnv(),
             null,
@@ -283,7 +283,7 @@ class ProjectionFactoryTest {
     InlineProjectionInterceptor interceptor =
         assertDoesNotThrow(
             () ->
-                factory.inlineProjectionInterceptor(
+                factory.inlineProjectionInterceptorOf(
                     List.of(new InlineProjection()),
                     defaultEnv(),
                     null,
@@ -307,9 +307,9 @@ class ProjectionFactoryTest {
     var offsetStore = mock(OffsetStore.class);
 
     // Provide a SCHEDULED projection — should NOT match CONTINUOUS. The bean condition prevents
-    // this in a container; calling the factory method directly must fail loudly, not return null.
+    // this in a container; called directly, the factory method disables its bean, not return null.
     assertThrows(
-        IllegalStateException.class,
+        io.micronaut.context.exceptions.DisabledBeanException.class,
         () ->
             factory.multiProjectionRunner(
                 List.of(new SchedProjection()),
@@ -827,7 +827,7 @@ class ProjectionFactoryTest {
             IllegalStateException.class,
             () ->
                 new ProjectionFactory()
-                    .inlineProjectionInterceptor(
+                    .inlineProjectionInterceptorOf(
                         List.of(new InlineTlProjection()),
                         defaultEnv(),
                         null,
@@ -853,7 +853,7 @@ class ProjectionFactoryTest {
     try {
       assertNotNull(
           new ProjectionFactory()
-              .inlineProjectionInterceptor(
+              .inlineProjectionInterceptorOf(
                   List.of(new InlineProjection()),
                   defaultEnv(),
                   metrics,
@@ -947,7 +947,7 @@ class ProjectionFactoryTest {
 
     // Provide a CONTINUOUS projection — should NOT match SCHEDULED
     assertThrows(
-        IllegalStateException.class,
+        io.micronaut.context.exceptions.DisabledBeanException.class,
         () ->
             factory.scheduledProjectionRunner(
                 List.of(new ContProjection()),
@@ -973,9 +973,9 @@ class ProjectionFactoryTest {
 
     // Provide a CONTINUOUS projection — should NOT match INLINE
     assertThrows(
-        IllegalStateException.class,
+        io.micronaut.context.exceptions.DisabledBeanException.class,
         () ->
-            factory.inlineProjectionInterceptor(
+            factory.inlineProjectionInterceptorOf(
                 List.of(new ContProjection()),
                 defaultEnv(),
                 null,
@@ -989,7 +989,7 @@ class ProjectionFactoryTest {
     var offsetStore = mock(OffsetStore.class);
 
     assertThrows(
-        IllegalStateException.class,
+        io.micronaut.context.exceptions.DisabledBeanException.class,
         () ->
             factory.multiProjectionRunner(
                 Collections.emptyList(),
@@ -1097,7 +1097,7 @@ class ProjectionFactoryTest {
         .thenReturn(Optional.of("false"));
 
     assertThrows(
-        IllegalStateException.class,
+        io.micronaut.context.exceptions.DisabledBeanException.class,
         () ->
             factory.multiProjectionRunner(
                 List.of(new ContProjection()),
