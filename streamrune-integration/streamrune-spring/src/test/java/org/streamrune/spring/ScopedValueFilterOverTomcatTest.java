@@ -79,6 +79,8 @@ class ScopedValueFilterOverTomcatTest {
     tomcat = new Tomcat();
     tomcat.setBaseDir(baseDir.toString());
     tomcat.setPort(0);
+    // localhost, which the test calls, not the wildcard address: see LoopbackBinding.
+    assertThat(tomcat.getConnector().setProperty("address", "localhost")).isTrue();
     Context context = tomcat.addContext("", baseDir.toString());
     FilterDef filter = new FilterDef();
     filter.setFilterName("streamrune");

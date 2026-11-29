@@ -42,7 +42,7 @@ class HttpOutboxPublisherTest {
     receivedContentTypes = new ArrayList<>();
     responseStatus = 200;
 
-    server = HttpServer.create(new InetSocketAddress(0), 0);
+    server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
     server.createContext(
         "/webhook",
         exchange -> {
@@ -193,7 +193,7 @@ class HttpOutboxPublisherTest {
     // hand-off) and then drops the connection without responding — an LB idle-timeout / NAT reset.
     // HttpClient.send throws a plain IOException, NOT an HttpTimeoutException. The entry must stay
     // claimed (IN_FLIGHT), never re-armed within ~1s while the receiver may still be running it.
-    var dropServer = HttpServer.create(new InetSocketAddress(0), 0);
+    var dropServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
     var receivedBody = new java.util.concurrent.atomic.AtomicReference<String>();
     dropServer.createContext(
         "/drop",

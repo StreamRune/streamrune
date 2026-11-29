@@ -36,7 +36,7 @@ class HttpOutboxPublisherLifecycleTest {
   @BeforeEach
   void startServer() throws Exception {
     requestsReceived = new AtomicInteger();
-    server = HttpServer.create(new InetSocketAddress(0), 0);
+    server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
     server.createContext(
         "/webhook",
         exchange -> {
