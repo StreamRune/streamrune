@@ -508,9 +508,14 @@ SagaRunner<WelcomeSagaState> sagaRunner = SagaRunner.<WelcomeSagaState>builder()
     .sagaDeadLetterStore(stores.sagaDeadLetterStore())
     .commandBus(commandBus)
     .build();
-PollingEventSubscription sagas = new PollingEventSubscription(
-    SubscriptionName.of("welcome-saga"), eventStore, stores.offsetStore(),
-    sagaRunner.asEventListener(), polling, 50);
+PollingEventSubscription sagas = PollingEventSubscription.builder()
+    .subscriptionName(SubscriptionName.of("welcome-saga"))
+    .eventStore(eventStore)
+    .offsetStore(stores.offsetStore())
+    .sagaRunner(sagaRunner)   // the runner's listener and its lease (ungated: SQLite has no leadership)
+    .config(polling)
+    .fetchSize(50)
+    .build();
 
 projections.start();
 sagas.start();

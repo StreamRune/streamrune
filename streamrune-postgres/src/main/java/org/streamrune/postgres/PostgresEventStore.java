@@ -340,226 +340,38 @@ public final class PostgresEventStore implements EventStore {
   private final EventAppendSupport support;
 
   /**
-   * Creates a new PostgresEventStore with optional upcasting and audit support.
-   *
-   * @param dataSource the JDBC data source (required)
-   * @param objectMapper Jackson object mapper (required)
-   * @param typeRegistry event/state type registry (required)
-   * @param upcasterChain upcaster chain for schema evolution, {@code UpcasterChain.empty()} if not
-   *     needed
-   * @param eventAuditStore event audit store for same-transaction audit writes, or null if not
-   *     needed
+   * The one constructor, from {@link Builder#build()}: derives the object mapper (unless the
+   * builder holds one), the upcaster chain and the validated snapshot migration chain, then checks
+   * every setting.
    */
-  PostgresEventStore(
-      DataSource dataSource,
-      ObjectMapper objectMapper,
-      EventTypeRegistry typeRegistry,
-      UpcasterChain upcasterChain,
-      PostgresEventAuditStore eventAuditStore) {
-    this(dataSource, objectMapper, typeRegistry, upcasterChain, eventAuditStore, null, null, null);
-  }
-
-  /**
-   * Creates a new PostgresEventStore with full control over all collaborators including the outbox
-   * event mapper. Package-private: {@link #builder()}, {@link #create(DataSource,
-   * EventTypeRegistry, CryptoEngine, List, StreamRuneMetrics)} and {@link
-   * PostgresEventStoreFactory} are the public entry points.
-   *
-   * <p>Performs no {@code @Encrypted} check: {@code objectMapper} is used as given, and a mapper
-   * without the crypto module writes {@code @Encrypted} components as plaintext. When a registered
-   * type carries {@code @Encrypted}, pass {@link StoreObjectMappers#eventsAndSagas(CryptoEngine,
-   * StreamRuneMetrics)} built with the engine, or use {@link #builder()}, which refuses such a type
-   * without an engine.
-   *
-   * @param dataSource the JDBC data source (required)
-   * @param objectMapper Jackson object mapper (required)
-   * @param typeRegistry event/state type registry (required)
-   * @param upcasterChain upcaster chain for schema evolution, {@code UpcasterChain.empty()} if not
-   *     needed
-   * @param eventAuditStore event audit store for same-transaction audit writes, or null if not
-   *     needed
-   * @param outboxStore outbox store for same-transaction outbox writes, or null if the outbox is
-   *     not used
-   * @param outboxEventMapper mapper that derives outbox entries from each appended event, or null
-   *     if automatic outbox emission is not needed
-   */
-  PostgresEventStore(
-      DataSource dataSource,
-      ObjectMapper objectMapper,
-      EventTypeRegistry typeRegistry,
-      UpcasterChain upcasterChain,
-      PostgresEventAuditStore eventAuditStore,
-      PostgresOutboxStore outboxStore,
-      OutboxEventMapper outboxEventMapper) {
-    this(
-        dataSource,
-        objectMapper,
-        typeRegistry,
-        upcasterChain,
-        eventAuditStore,
-        outboxStore,
-        outboxEventMapper,
-        null);
-  }
-
-  /**
-   * Creates a new PostgresEventStore with full control over all collaborators including the command
-   * inbox for idempotent appends. Package-private: {@link #builder()} is the public entry point.
-   *
-   * <p>Performs no {@code @Encrypted} check: {@code objectMapper} is used as given, and a mapper
-   * without the crypto module writes {@code @Encrypted} components as plaintext. When a registered
-   * type carries {@code @Encrypted}, pass {@link StoreObjectMappers#eventsAndSagas(CryptoEngine,
-   * StreamRuneMetrics)} built with the engine, or use {@link #builder()}, which refuses such a type
-   * without an engine.
-   *
-   * @param dataSource the JDBC data source (required)
-   * @param objectMapper Jackson object mapper (required)
-   * @param typeRegistry event/state type registry (required)
-   * @param upcasterChain upcaster chain for schema evolution, {@code UpcasterChain.empty()} if not
-   *     needed
-   * @param eventAuditStore event audit store for same-transaction audit writes, or null if not
-   *     needed
-   * @param outboxStore outbox store for same-transaction outbox writes, or null if the outbox is
-   *     not used
-   * @param outboxEventMapper mapper that derives outbox entries from each appended event, or null
-   *     if automatic outbox emission is not needed
-   * @param commandInbox command inbox for idempotent appends, or null if not needed
-   */
-  PostgresEventStore(
-      DataSource dataSource,
-      ObjectMapper objectMapper,
-      EventTypeRegistry typeRegistry,
-      UpcasterChain upcasterChain,
-      PostgresEventAuditStore eventAuditStore,
-      PostgresOutboxStore outboxStore,
-      OutboxEventMapper outboxEventMapper,
-      PostgresCommandInbox commandInbox) {
-    this(
-        dataSource,
-        objectMapper,
-        typeRegistry,
-        upcasterChain,
-        eventAuditStore,
-        outboxStore,
-        outboxEventMapper,
-        commandInbox,
-        SnapshotMigrationChain.of(null),
-        StreamRuneMetrics.NOOP);
-  }
-
-  /**
-   * Full constructor including the snapshot migration chain applied on load and the {@link
-   * StreamRuneMetrics} collector used on the load path (a discarded-and-replayed snapshot is
-   * recorded via {@link StreamRuneMetrics#recordSnapshotDiscarded(String)}). Package-private: the
-   * migration chain is validated by {@link Builder#migrations(List)}, the only public entry point,
-   * so callers register migrations there rather than constructing a chain directly; production
-   * callers reach it through {@link #create(DataSource, EventTypeRegistry, CryptoEngine, List,
-   * StreamRuneMetrics)} or {@link Builder}, which pass the same collector they wire into {@link
-   * CryptoShreddingModule}.
-   *
-   * @param snapshotMigrations validated migration chain (never {@code null}; use {@code
-   *     SnapshotMigrationChain.of(null)} for none)
-   * @param metrics metrics collector; {@link StreamRuneMetrics#NOOP} for none, not {@code null}
-   */
-  PostgresEventStore(
-      DataSource dataSource,
-      ObjectMapper objectMapper,
-      EventTypeRegistry typeRegistry,
-      UpcasterChain upcasterChain,
-      PostgresEventAuditStore eventAuditStore,
-      PostgresOutboxStore outboxStore,
-      OutboxEventMapper outboxEventMapper,
-      PostgresCommandInbox commandInbox,
-      SnapshotMigrationChain snapshotMigrations,
-      StreamRuneMetrics metrics) {
-    this(
-        dataSource,
-        objectMapper,
-        typeRegistry,
-        upcasterChain,
-        eventAuditStore,
-        outboxStore,
-        outboxEventMapper,
-        commandInbox,
-        snapshotMigrations,
-        metrics,
-        StatementTimeout.of(StatementTimeout.DEFAULT));
-  }
-
-  /**
-   * Full constructor plus the bound on every statement the store runs (see the class javadoc).
-   * Package-private: {@link Builder#statementTimeout(Duration)} is the public entry point.
-   *
-   * @param statementTimeout the statement bound; {@link StatementTimeout#DISABLED} for none
-   */
-  PostgresEventStore(
-      DataSource dataSource,
-      ObjectMapper objectMapper,
-      EventTypeRegistry typeRegistry,
-      UpcasterChain upcasterChain,
-      PostgresEventAuditStore eventAuditStore,
-      PostgresOutboxStore outboxStore,
-      OutboxEventMapper outboxEventMapper,
-      PostgresCommandInbox commandInbox,
-      SnapshotMigrationChain snapshotMigrations,
-      StreamRuneMetrics metrics,
-      StatementTimeout statementTimeout) {
-    this(
-        dataSource,
-        objectMapper,
-        typeRegistry,
-        upcasterChain,
-        eventAuditStore,
-        outboxStore,
-        outboxEventMapper,
-        commandInbox,
-        snapshotMigrations,
-        metrics,
-        statementTimeout,
-        StreamRuneTracing.NOOP);
-  }
-
-  /**
-   * Full constructor plus the tracing the event-store spans start through. Package-private: {@link
-   * Builder#tracing(StreamRuneTracing)} is the public entry point.
-   *
-   * @param tracing the tracing; {@link StreamRuneTracing#NOOP} traces nothing, not {@code null}
-   */
-  PostgresEventStore(
-      DataSource dataSource,
-      ObjectMapper objectMapper,
-      EventTypeRegistry typeRegistry,
-      UpcasterChain upcasterChain,
-      PostgresEventAuditStore eventAuditStore,
-      PostgresOutboxStore outboxStore,
-      OutboxEventMapper outboxEventMapper,
-      PostgresCommandInbox commandInbox,
-      SnapshotMigrationChain snapshotMigrations,
-      StreamRuneMetrics metrics,
-      StatementTimeout statementTimeout,
-      StreamRuneTracing tracing) {
+  private PostgresEventStore(Builder builder) {
+    ObjectMapper objectMapper =
+        builder.objectMapper != null
+            ? builder.objectMapper
+            : StoreObjectMappers.eventsAndSagas(builder.cryptoEngine, builder.metrics);
+    UpcasterChain upcasterChain = new UpcasterChain(builder.upcasters);
+    // Validates the chain here, at build time (fail fast on a misconfigured migration set rather
+    // than on the first load).
+    SnapshotMigrationChain migrations = SnapshotMigrationChain.of(builder.migrations);
+    DataSource dataSource = builder.dataSource;
+    EventTypeRegistry typeRegistry = builder.typeRegistry;
+    StreamRuneMetrics metrics = builder.metrics;
     if (dataSource == null) {
       throw new IllegalArgumentException("dataSource is required");
-    }
-    if (objectMapper == null) {
-      throw new IllegalArgumentException("objectMapper is required");
     }
     if (typeRegistry == null) {
       throw new IllegalArgumentException("typeRegistry is required");
     }
     this.dataSource = dataSource;
-    this.upcasterChain = Objects.requireNonNull(upcasterChain, "upcasterChain is required");
-    this.eventAuditStore = eventAuditStore;
-    this.outboxStore = outboxStore;
-    this.outboxEventMapper = outboxEventMapper;
-    this.commandInbox = commandInbox;
-    SnapshotMigrationChain migrations =
-        snapshotMigrations == null ? SnapshotMigrationChain.of(null) : snapshotMigrations;
+    this.upcasterChain = upcasterChain;
+    this.eventAuditStore = builder.eventAuditStore;
+    this.outboxStore = builder.outboxStore;
+    this.outboxEventMapper = builder.outboxEventMapper;
+    this.commandInbox = builder.commandInbox;
     Objects.requireNonNull(metrics, "metrics is required");
-    this.statementTimeout =
-        statementTimeout == null ? StatementTimeout.of(StatementTimeout.DEFAULT) : statementTimeout;
+    this.statementTimeout = builder.statementTimeout;
     this.tracing =
-        GuardedTracing.of(Objects.requireNonNull(tracing, "tracing is required"), metrics);
+        GuardedTracing.of(Objects.requireNonNull(builder.tracing, "tracing is required"), metrics);
     this.traced = this.tracing.enabled(TracingArea.EVENT_STORE);
     this.readPath =
         new EventReadPath(
@@ -567,10 +379,7 @@ public final class PostgresEventStore implements EventStore {
             typeRegistry,
             this.upcasterChain,
             migrations,
-            metrics,
-            this.tracing,
-            this.traced,
-            log);
+            new EventReadPath.Telemetry(metrics, this.tracing, this.traced, log));
     this.support = new EventAppendSupport(objectMapper, typeRegistry, this.tracing, log);
   }
 
@@ -656,19 +465,13 @@ public final class PostgresEventStore implements EventStore {
     EventAppendSupport.validateCryptoConfig(typeRegistry, cryptoEngine);
     PostgresServerVersion.requireSupported(dataSource);
 
-    UpcasterChain chain = upcasters == null ? UpcasterChain.empty() : new UpcasterChain(upcasters);
-
-    return new PostgresEventStore(
-        dataSource,
-        StoreObjectMappers.eventsAndSagas(cryptoEngine, metrics),
-        typeRegistry,
-        chain,
-        null,
-        null,
-        null,
-        null,
-        SnapshotMigrationChain.of(null),
-        metrics);
+    return builder()
+        .dataSource(dataSource)
+        .typeRegistry(typeRegistry)
+        .cryptoEngine(cryptoEngine)
+        .upcasters(upcasters == null ? List.of() : upcasters)
+        .metrics(metrics)
+        .buildAfterCryptoCheck();
   }
 
   /**
@@ -1159,7 +962,10 @@ public final class PostgresEventStore implements EventStore {
         || events.isEmpty()
         || expectedVersion == null) {
       return appendEventsWithKey(
-          streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf, null, false);
+          new KeyedAppend(
+              streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf),
+          null,
+          false);
     }
     // The rest of the arguments are checked before the outbox mapper, application code, sees the
     // events.
@@ -1174,37 +980,46 @@ public final class PostgresEventStore implements EventStore {
         outboxEntries.size(),
         () ->
             appendEventsWithKey(
-                streamId,
-                events,
-                expectedVersion,
-                idempotencyKey,
-                commandType,
-                forwardOf,
+                new KeyedAppend(
+                    streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf),
                 outboxEntries,
                 true),
         result -> result.alreadyApplied() ? "DUPLICATE" : "APPENDED");
   }
 
   /**
-   * The keyed append.
+   * The arguments of one keyed append, as {@code appendWithKey} received them.
    *
-   * @param mappedOutboxEntries the outbox entries of {@code events}, or {@code null} to derive them
-   *     here
-   * @param traced whether the append runs inside its span, so its serialization starts a child
+   * @param forwardOf the saga whose forward command this is, or {@code null} for an unfenced append
    */
-  private IdempotentAppendResult appendEventsWithKey(
+  private record KeyedAppend(
       StreamId streamId,
       List<EventEnvelope> events,
       Version expectedVersion,
       IdempotencyKey idempotencyKey,
       String commandType,
-      SagaOrigin forwardOf,
-      List<OutboxEntry> mappedOutboxEntries,
-      boolean traced) {
+      SagaOrigin forwardOf) {}
+
+  /**
+   * The keyed append.
+   *
+   * @param append the arguments of the append
+   * @param mappedOutboxEntries the outbox entries of {@code events}, or {@code null} to derive them
+   *     here
+   * @param traced whether the append runs inside its span, so its serialization starts a child
+   */
+  private IdempotentAppendResult appendEventsWithKey(
+      KeyedAppend append, List<OutboxEntry> mappedOutboxEntries, boolean traced) {
     if (commandInbox == null) {
       throw new UnsupportedOperationException(
           "This PostgresEventStore was built without a command inbox");
     }
+    StreamId streamId = append.streamId();
+    List<EventEnvelope> events = append.events();
+    Version expectedVersion = append.expectedVersion();
+    IdempotencyKey idempotencyKey = append.idempotencyKey();
+    String commandType = append.commandType();
+    SagaOrigin forwardOf = append.forwardOf();
     EventAppendSupport.requireKeyedArguments(
         streamId, events, expectedVersion, idempotencyKey, commandType);
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
@@ -1891,6 +1706,7 @@ public final class PostgresEventStore implements EventStore {
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
     private StatementTimeout statementTimeout = StatementTimeout.of(StatementTimeout.DEFAULT);
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+    private ObjectMapper objectMapper;
 
     /** Sets the JDBC data source (required). */
     public Builder dataSource(DataSource ds) {
@@ -2053,12 +1869,25 @@ public final class PostgresEventStore implements EventStore {
     }
 
     /**
-     * {@link #build()} for {@link PostgresEventStoreFactory#create()}, which has already run the
-     * {@code @Encrypted} check ({@link EventAppendSupport#validateCryptoConfig}) before it touched
-     * the database; running it again would only repeat its warnings.
+     * {@link #build()} for {@link PostgresEventStoreFactory#create()} and {@link
+     * PostgresEventStore#create(DataSource, EventTypeRegistry, CryptoEngine, List,
+     * StreamRuneMetrics)}, which have already run the {@code @Encrypted} check ({@link
+     * EventAppendSupport#validateCryptoConfig}) before they touched the database; running it again
+     * would only repeat its warnings.
      */
     PostgresEventStore buildAfterCryptoCheck() {
       return build(false);
+    }
+
+    /**
+     * The mapper of events and snapshot states, in place of the one derived from the crypto engine
+     * and the metrics. Package-private: tests hand the store a mapper of their own, used as given,
+     * and build with {@link #buildAfterCryptoCheck()}, since the check is about the derived mapper;
+     * one without the crypto module writes every {@code @Encrypted} component as plaintext.
+     */
+    Builder objectMapper(ObjectMapper mapper) {
+      this.objectMapper = mapper;
+      return this;
     }
 
     private PostgresEventStore build(boolean checkCrypto) {
@@ -2071,24 +1900,7 @@ public final class PostgresEventStore implements EventStore {
       if (checkCrypto) {
         EventAppendSupport.validateCryptoConfig(typeRegistry, cryptoEngine);
       }
-      var mapper = StoreObjectMappers.eventsAndSagas(cryptoEngine, metrics);
-      UpcasterChain chain = new UpcasterChain(upcasters);
-      // Validates the chain here, at build time (fail fast on a misconfigured migration set rather
-      // than on the first load).
-      SnapshotMigrationChain migrationChain = SnapshotMigrationChain.of(migrations);
-      return new PostgresEventStore(
-          dataSource,
-          mapper,
-          typeRegistry,
-          chain,
-          eventAuditStore,
-          outboxStore,
-          outboxEventMapper,
-          commandInbox,
-          migrationChain,
-          metrics,
-          statementTimeout,
-          tracing);
+      return new PostgresEventStore(this);
     }
   }
 }

@@ -32,100 +32,108 @@ class HybridEventSubscriptionTest {
       new SubscriptionConfig(true, Duration.ofMillis(100), Duration.ofMillis(10));
 
   @Test
-  void constructorThrowsOnNullSubscriptionName() {
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            new HybridEventSubscription(
-                null,
-                mockDataSource(),
-                mockEventStore(),
-                mockOffsetStore(),
-                mockListener(),
-                config,
-                100));
+  void buildThrowsOnNullSubscriptionName() {
+    var thrown =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                HybridEventSubscription.builder()
+                    .subscriptionName(null)
+                    .dataSource(mockDataSource())
+                    .eventStore(mockEventStore())
+                    .offsetStore(mockOffsetStore())
+                    .listener(mockListener())
+                    .config(config)
+                    .fetchSize(100)
+                    .build());
+    assertTrue(thrown.getMessage().startsWith("subscriptionName is required"), thrown.getMessage());
   }
 
   @Test
-  void blankSubscriptionNameIsRejectedBySubscriptionNameBeforeTheConstructorSeesIt() {
+  void blankSubscriptionNameIsRejectedBySubscriptionNameBeforeTheBuilderSeesIt() {
     // HybridEventSubscription checks only for null: SubscriptionName's own constructor rejects a
     // blank value, so a blank subscription name cannot be constructed, let alone passed in.
     assertThrows(IllegalArgumentException.class, () -> SubscriptionName.of("   "));
   }
 
   @Test
-  void constructorThrowsOnNullDataSource() {
+  void buildThrowsOnNullDataSource() {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new HybridEventSubscription(
-                SubscriptionName.of("test-sub"),
-                null,
-                mockEventStore(),
-                mockOffsetStore(),
-                mockListener(),
-                config,
-                100));
+            HybridEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("test-sub"))
+                .dataSource(null)
+                .eventStore(mockEventStore())
+                .offsetStore(mockOffsetStore())
+                .listener(mockListener())
+                .config(config)
+                .fetchSize(100)
+                .build());
   }
 
   @Test
-  void constructorThrowsOnNullEventStore() {
+  void buildThrowsOnNullEventStore() {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new HybridEventSubscription(
-                SubscriptionName.of("test-sub"),
-                mockDataSource(),
-                null,
-                mockOffsetStore(),
-                mockListener(),
-                config,
-                100));
+            HybridEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("test-sub"))
+                .dataSource(mockDataSource())
+                .eventStore(null)
+                .offsetStore(mockOffsetStore())
+                .listener(mockListener())
+                .config(config)
+                .fetchSize(100)
+                .build());
   }
 
   @Test
-  void constructorThrowsOnNullOffsetStore() {
+  void buildThrowsOnNullOffsetStore() {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new HybridEventSubscription(
-                SubscriptionName.of("test-sub"),
-                mockDataSource(),
-                mockEventStore(),
-                null,
-                mockListener(),
-                config,
-                100));
+            HybridEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("test-sub"))
+                .dataSource(mockDataSource())
+                .eventStore(mockEventStore())
+                .offsetStore(null)
+                .listener(mockListener())
+                .config(config)
+                .fetchSize(100)
+                .build());
   }
 
   @Test
-  void constructorThrowsOnNullListener() {
+  void buildThrowsOnNullListener() {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new HybridEventSubscription(
-                SubscriptionName.of("test-sub"),
-                mockDataSource(),
-                mockEventStore(),
-                mockOffsetStore(),
-                null,
-                config,
-                100));
+            HybridEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("test-sub"))
+                .dataSource(mockDataSource())
+                .eventStore(mockEventStore())
+                .offsetStore(mockOffsetStore())
+                .listener(null)
+                .config(config)
+                .fetchSize(100)
+                .build());
   }
 
   @Test
-  void constructorThrowsOnNullConfig() {
+  void buildThrowsOnNullConfig() {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new HybridEventSubscription(
-                SubscriptionName.of("test-sub"),
-                mockDataSource(),
-                mockEventStore(),
-                mockOffsetStore(),
-                mockListener(),
-                null,
-                100));
+            HybridEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("test-sub"))
+                .dataSource(mockDataSource())
+                .eventStore(mockEventStore())
+                .offsetStore(mockOffsetStore())
+                .listener(mockListener())
+                .config(null)
+                .fetchSize(100)
+                .build());
   }
 
   @Test
@@ -293,14 +301,15 @@ class HybridEventSubscriptionTest {
     // enough that the internal poll lock stays free for the direct call.
     var pollingOnly = new SubscriptionConfig(false, Duration.ofSeconds(30), Duration.ZERO);
     var subscription =
-        new HybridEventSubscription(
-            SubscriptionName.of("proj-r1"),
-            mockDataSource(),
-            throwingStore,
-            mockOffsetStore(),
-            mockListener(),
-            pollingOnly,
-            100);
+        HybridEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("proj-r1"))
+            .dataSource(mockDataSource())
+            .eventStore(throwingStore)
+            .offsetStore(mockOffsetStore())
+            .listener(mockListener())
+            .config(pollingOnly)
+            .fetchSize(100)
+            .build();
     subscription.start();
     try (subscription) {
       // Let the background loop take its first (throwing) poll and enter its long backoff, freeing
@@ -321,14 +330,15 @@ class HybridEventSubscriptionTest {
   }
 
   private HybridEventSubscription createSubscription() {
-    return new HybridEventSubscription(
-        SubscriptionName.of("test-sub"),
-        mockDataSource(),
-        mockEventStore(),
-        mockOffsetStore(),
-        mockListener(),
-        config,
-        100);
+    return HybridEventSubscription.builder()
+        .subscriptionName(SubscriptionName.of("test-sub"))
+        .dataSource(mockDataSource())
+        .eventStore(mockEventStore())
+        .offsetStore(mockOffsetStore())
+        .listener(mockListener())
+        .config(config)
+        .fetchSize(100)
+        .build();
   }
 
   private DataSource mockDataSource() {

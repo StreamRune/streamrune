@@ -12,9 +12,9 @@ import org.streamrune.core.upcasting.UpcasterChain;
 
 /**
  * {@link PostgresEventStore} is built through {@link PostgresEventStore#builder()}, {@link
- * PostgresEventStore#create} or {@link PostgresEventStoreFactory}. Its constructors take the
- * upcaster chain, a type that is not public API, so none of them is public: a public one would
- * freeze that type with the store.
+ * PostgresEventStore#create} or {@link PostgresEventStoreFactory}; its one constructor is private.
+ * No public or protected member takes the upcaster chain, a type that is not public API: such a
+ * member would freeze that type with the store.
  */
 class PostgresEventStoreEntryPointsTest {
 

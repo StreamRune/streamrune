@@ -194,21 +194,23 @@ class ListenConnectionSilentPeerTest {
     when(offsetStore.getLastOffset(any())).thenReturn(GlobalOffset.initial());
     var health = new SubscriptionHealthContributor(eventStore, offsetStore);
     var sub =
-        new HybridEventSubscription(
-            SubscriptionName.of("silent-peer-hybrid"),
-            proxiedPool,
-            eventStore,
-            offsetStore,
-            events -> {},
-            new SubscriptionConfig(true, Duration.ofSeconds(1), Duration.ofMillis(1)),
-            100,
-            StreamRuneMetrics.NOOP,
-            0,
-            listener ->
-                listener
-                    .backoff(50, 200)
-                    .livenessProbe(PROBE_INTERVAL_MS, PROBE_TIMEOUT_MS)
-                    .reconnectGrace(1_000));
+        HybridEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("silent-peer-hybrid"))
+            .dataSource(proxiedPool)
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .listener(events -> {})
+            .config(new SubscriptionConfig(true, Duration.ofSeconds(1), Duration.ofMillis(1)))
+            .fetchSize(100)
+            .metrics(StreamRuneMetrics.NOOP)
+            .readPoisonBound(0)
+            .listenerTuning(
+                listener ->
+                    listener
+                        .backoff(50, 200)
+                        .livenessProbe(PROBE_INTERVAL_MS, PROBE_TIMEOUT_MS)
+                        .reconnectGrace(1_000))
+            .build();
     sub.start();
     try (sub) {
       health.register(SubscriptionName.of("silent-peer-hybrid"), sub);

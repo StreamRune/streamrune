@@ -118,15 +118,12 @@ class PostgresEventStoreIsolationRestoreIT {
   void setUp() throws Exception {
     commandInbox = new PostgresCommandInbox(pooled);
     store =
-        new PostgresEventStore(
-            pooled,
-            objectMapper,
-            typeRegistry,
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null,
-            null,
-            null,
-            commandInbox);
+        PostgresEventStore.builder()
+            .dataSource(pooled)
+            .objectMapper(objectMapper)
+            .typeRegistry(typeRegistry)
+            .commandInbox(commandInbox)
+            .buildAfterCryptoCheck();
     try (var conn = realDataSource.getConnection();
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM event_stream");

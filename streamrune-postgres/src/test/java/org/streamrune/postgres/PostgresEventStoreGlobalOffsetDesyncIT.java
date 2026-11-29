@@ -100,15 +100,12 @@ class PostgresEventStoreGlobalOffsetDesyncIT {
   void setUp() throws Exception {
     commandInbox = new PostgresCommandInbox(dataSource);
     store =
-        new PostgresEventStore(
-            dataSource,
-            objectMapper,
-            typeRegistry,
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null,
-            null,
-            null,
-            commandInbox);
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .objectMapper(objectMapper)
+            .typeRegistry(typeRegistry)
+            .commandInbox(commandInbox)
+            .buildAfterCryptoCheck();
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM event_stream");

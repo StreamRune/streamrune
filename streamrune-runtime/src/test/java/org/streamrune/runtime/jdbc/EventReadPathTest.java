@@ -810,10 +810,11 @@ class EventReadPathTest {
         REGISTRY,
         upcasters,
         migrations,
-        metrics,
-        tracing == null ? StreamRuneTracing.NOOP : tracing,
-        traced,
-        LoggerFactory.getLogger(CATEGORY));
+        new EventReadPath.Telemetry(
+            metrics,
+            tracing == null ? StreamRuneTracing.NOOP : tracing,
+            traced,
+            LoggerFactory.getLogger(CATEGORY)));
   }
 
   private static Version v(long value) {

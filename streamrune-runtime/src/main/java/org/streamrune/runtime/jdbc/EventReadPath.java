@@ -200,35 +200,41 @@ public final class EventReadPath {
   }
 
   /**
+   * How a read path reports: through the store's metrics, its tracing and its logger.
+   *
+   * @param metrics records discarded snapshots
+   * @param guardedTracing the store's tracing, already guarded; never guarded here
+   * @param traced whether the store's {@link TracingArea#EVENT_STORE} area is traced
+   * @param log the store's logger, so every log line keeps the store's category
+   */
+  public record Telemetry(
+      StreamRuneMetrics metrics, StreamRuneTracing guardedTracing, boolean traced, Logger log) {}
+
+  /**
    * The read path of one store instance.
    *
    * @param objectMapper the mapper of events and snapshot states
    * @param typeRegistry resolves stored event and state types
    * @param upcasterChain the upcasters applied on read
    * @param snapshotMigrations the snapshot migrations applied on load
-   * @param metrics records discarded snapshots
-   * @param guardedTracing the store's tracing, already guarded; never guarded here
-   * @param traced whether the store's {@link TracingArea#EVENT_STORE} area is traced
-   * @param log the store's logger, so every log line keeps the store's category
+   * @param telemetry the store's metrics, tracing and logger
    */
   public EventReadPath(
       ObjectMapper objectMapper,
       EventTypeRegistry typeRegistry,
       UpcasterChain upcasterChain,
       SnapshotMigrationChain snapshotMigrations,
-      StreamRuneMetrics metrics,
-      StreamRuneTracing guardedTracing,
-      boolean traced,
-      Logger log) {
+      Telemetry telemetry) {
     this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper is required");
     this.typeRegistry = Objects.requireNonNull(typeRegistry, "typeRegistry is required");
     this.upcasterChain = Objects.requireNonNull(upcasterChain, "upcasterChain is required");
     this.snapshotMigrations =
         Objects.requireNonNull(snapshotMigrations, "snapshotMigrations is required");
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
-    this.tracing = Objects.requireNonNull(guardedTracing, "guardedTracing is required");
-    this.traced = traced;
-    this.log = Objects.requireNonNull(log, "log is required");
+    Objects.requireNonNull(telemetry, "telemetry is required");
+    this.metrics = Objects.requireNonNull(telemetry.metrics(), "metrics is required");
+    this.tracing = Objects.requireNonNull(telemetry.guardedTracing(), "guardedTracing is required");
+    this.traced = telemetry.traced();
+    this.log = Objects.requireNonNull(telemetry.log(), "log is required");
   }
 
   // ── Rows ──────────────────────────────────────────────────────────────────────────────────────

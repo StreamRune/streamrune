@@ -767,7 +767,12 @@ final class SagaStepExecutor<S extends SagaState> {
             primary);
         return new ForwardDispatch(
             claimFirstAndCompensate(
-                sagaId, type, state, rowVersion, fs, executedCommands, primary, sagaCommand),
+                sagaId,
+                type,
+                state,
+                rowVersion,
+                fs,
+                new ForwardFailure(sagaCommand, primary, executedCommands)),
             executedCommands);
       }
     }
@@ -878,6 +883,15 @@ final class SagaStepExecutor<S extends SagaState> {
    *     that execution. A command that ran and stored no event is not counted either
    */
   private record ForwardDispatch(StepOutcome compensated, int executedCommands) {}
+
+  /**
+   * A forward command that failed without proof of retriability.
+   *
+   * @param command the command that failed
+   * @param primary its failure
+   * @param executedCommands how many forward commands the step executed in this call before it
+   */
+  private record ForwardFailure(SagaCommand command, Exception primary, int executedCommands) {}
 
   /**
    * A forward command failed with PROVEN retry-later evidence ({@link
@@ -1191,8 +1205,8 @@ final class SagaStepExecutor<S extends SagaState> {
    * a compensation episode opened underneath the step by another cause ({@link
    * #reportCompensationUnderForwardStep}) before it is swallowed or rethrown.
    *
-   * @param executedCommands how many forward commands the step executed in this call before the
-   *     failed one
+   * @param failure the forward command that failed, its failure, and how many forward commands the
+   *     step executed in this call before it
    */
   private StepOutcome claimFirstAndCompensate(
       SagaId sagaId,
@@ -1200,9 +1214,10 @@ final class SagaStepExecutor<S extends SagaState> {
       S state,
       long rowVersion,
       SagaTrigger.ForwardStep fs,
-      int executedCommands,
-      Exception primary,
-      SagaCommand failedCommand) {
+      ForwardFailure failure) {
+    int executedCommands = failure.executedCommands();
+    Exception primary = failure.primary();
+    SagaCommand failedCommand = failure.command();
     boolean startPath = fs.startPath();
     EventId episodeCause = fs.event().metadata().eventId();
     try {

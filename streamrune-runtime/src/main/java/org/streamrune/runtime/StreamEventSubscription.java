@@ -120,101 +120,19 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
   /** A started polling thread and the interrupt deferral close() stops it through. */
   private record PollThread(Thread thread, InterruptDeferral interrupts) {}
 
-  public StreamEventSubscription(
-      SubscriptionName subscriptionName,
-      StreamId streamId,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize) {
-    this(
-        subscriptionName,
-        streamId,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        StreamRuneMetrics.NOOP);
-  }
-
-  /**
-   * Creates a new stream subscription with a metrics collector.
-   *
-   * @param metrics the metrics collector; {@link StreamRuneMetrics#NOOP} records nothing, not
-   *     {@code null}. Records the number of events delivered for this stream and the delivery
-   *     latency per poll cycle, tagged with the subscription name.
-   */
-  public StreamEventSubscription(
-      SubscriptionName subscriptionName,
-      StreamId streamId,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics) {
-    this(
-        subscriptionName,
-        streamId,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        DEFAULT_CLOSE_JOIN_TIMEOUT_MS,
-        DEFAULT_READ_POISON_BOUND);
-  }
-
-  /**
-   * Full constructor with a configurable {@link #close()} join timeout and read-poison bound.
-   * Package-private: tests use it to drive the join-timeout branch (a poll thread still alive when
-   * {@code close()} returns) without waiting out the 30-second production bound; {@link Builder}
-   * exposes both knobs.
-   */
-  StreamEventSubscription(
-      SubscriptionName subscriptionName,
-      StreamId streamId,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      long closeJoinTimeoutMs,
-      int readPoisonBound) {
-    this(
-        subscriptionName,
-        streamId,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        closeJoinTimeoutMs,
-        readPoisonBound,
-        null);
-  }
-
-  /**
-   * As above, with the clock that times the deliveries ({@code null} = {@link System#nanoTime()}).
-   * Package-private: {@link Builder#clock} sets it.
-   */
-  StreamEventSubscription(
-      SubscriptionName subscriptionName,
-      StreamId streamId,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      long closeJoinTimeoutMs,
-      int readPoisonBound,
-      Clock clock) {
+  private StreamEventSubscription(Builder builder) {
+    SubscriptionName subscriptionName = builder.subscriptionName;
+    StreamId streamId = builder.streamId;
+    EventStore eventStore = builder.eventStore;
+    OffsetStore offsetStore = builder.offsetStore;
+    EventListener listener =
+        TracingEventListener.traced(
+            builder.listener,
+            GuardedTracing.of(builder.tracing, builder.metrics),
+            subscriptionName);
+    SubscriptionConfig config = builder.config;
+    int fetchSize = builder.fetchSize;
+    long closeJoinTimeoutMs = builder.closeJoinTimeoutMs;
     if (subscriptionName == null) {
       throw new IllegalArgumentException("subscriptionName is required");
     }
@@ -240,7 +158,7 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
       throw new IllegalArgumentException("closeJoinTimeoutMs must not be negative");
     }
     this.closeJoinTimeoutMs = closeJoinTimeoutMs;
-    this.time = TimeSource.of(clock);
+    this.time = TimeSource.of(builder.clock);
     this.subscriptionName = subscriptionName;
     this.streamId = streamId;
     this.eventStore = eventStore;
@@ -248,8 +166,8 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     this.listener = listener;
     this.config = config;
     this.fetchSize = fetchSize;
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
-    this.readPoisonStreak = new ReadPoisonStreak(readPoisonBound);
+    this.metrics = Objects.requireNonNull(builder.metrics, "metrics is required");
+    this.readPoisonStreak = new ReadPoisonStreak(builder.readPoisonBound);
     Duration maxBackoff =
         config.pollingInterval().compareTo(MAX_FAILURE_BACKOFF) > 0
             ? config.pollingInterval()
@@ -684,19 +602,7 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
 
     /** Builds the subscription. Requires {@code subscriptionName}. */
     public StreamEventSubscription build() {
-      return new StreamEventSubscription(
-          subscriptionName,
-          streamId,
-          eventStore,
-          offsetStore,
-          TracingEventListener.traced(
-              listener, GuardedTracing.of(tracing, metrics), subscriptionName),
-          config,
-          fetchSize,
-          metrics,
-          closeJoinTimeoutMs,
-          readPoisonBound,
-          clock);
+      return new StreamEventSubscription(this);
     }
   }
 }

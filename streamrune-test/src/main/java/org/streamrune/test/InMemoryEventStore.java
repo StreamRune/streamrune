@@ -845,7 +845,10 @@ public final class InMemoryEventStore implements EventStore {
     }
     if (events.isEmpty() || !traced()) {
       return appendEventsWithKey(
-          streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf, rows, false);
+          new KeyedAppend(
+              streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf),
+          rows,
+          false);
     }
     return tracedAppend(
         streamId,
@@ -853,26 +856,34 @@ public final class InMemoryEventStore implements EventStore {
         expectedVersion,
         () ->
             appendEventsWithKey(
-                streamId,
-                events,
-                expectedVersion,
-                idempotencyKey,
-                commandType,
-                forwardOf,
+                new KeyedAppend(
+                    streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf),
                 rows,
                 true),
         result -> result.alreadyApplied() ? "DUPLICATE" : "APPENDED");
   }
 
-  private IdempotentAppendResult appendEventsWithKey(
+  /**
+   * The arguments of one keyed append, as {@code appendWithKey} received them.
+   *
+   * @param forwardOf the saga whose forward command this is, or {@code null} for an unfenced append
+   */
+  private record KeyedAppend(
       StreamId streamId,
       List<EventEnvelope> events,
       Version expectedVersion,
       IdempotencyKey idempotencyKey,
       String commandType,
-      SagaOrigin forwardOf,
-      InMemorySagaStore rows,
-      boolean traced) {
+      SagaOrigin forwardOf) {}
+
+  private IdempotentAppendResult appendEventsWithKey(
+      KeyedAppend append, InMemorySagaStore rows, boolean traced) {
+    StreamId streamId = append.streamId();
+    List<EventEnvelope> events = append.events();
+    Version expectedVersion = append.expectedVersion();
+    IdempotencyKey idempotencyKey = append.idempotencyKey();
+    String commandType = append.commandType();
+    SagaOrigin forwardOf = append.forwardOf();
     // Serialize payloads BEFORE taking the lock (same as append):
     // a Jackson failure on the third event must leave nothing appended.
     List<StoredEvent> toAppend = serialize(streamId, events, traced);

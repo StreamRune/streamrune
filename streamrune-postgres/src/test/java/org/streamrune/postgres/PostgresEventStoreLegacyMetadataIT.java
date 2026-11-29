@@ -88,15 +88,11 @@ class PostgresEventStoreLegacyMetadataIT {
   @BeforeEach
   void setUp() throws Exception {
     store =
-        new PostgresEventStore(
-            dataSource,
-            objectMapper,
-            typeRegistry,
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null,
-            null,
-            null,
-            null);
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .objectMapper(objectMapper)
+            .typeRegistry(typeRegistry)
+            .buildAfterCryptoCheck();
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM event_stream");

@@ -51,14 +51,15 @@ class HybridEventSubscriptionPushHealthTest {
     // thread, which is the startup-failure path above. Polling delivery is unaffected.
     HikariDataSource brokenPool = new HikariDataSource();
     try (var subscription =
-        new HybridEventSubscription(
-            SubscriptionName.of("orders"),
-            brokenPool,
-            eventStore,
-            offsetStore,
-            events -> {},
-            CONFIG,
-            100)) {
+        HybridEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("orders"))
+            .dataSource(brokenPool)
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .listener(events -> {})
+            .config(CONFIG)
+            .fetchSize(100)
+            .build()) {
       subscription.start();
       contributor.register(SubscriptionName.of("orders"), subscription);
 
@@ -91,14 +92,15 @@ class HybridEventSubscriptionPushHealthTest {
 
     var pollingOnly = new SubscriptionConfig(false, Duration.ofMillis(50), Duration.ofMillis(10));
     try (var subscription =
-        new HybridEventSubscription(
-            SubscriptionName.of("orders-polling-only"),
-            new HikariDataSource(),
-            eventStore,
-            offsetStore,
-            events -> {},
-            pollingOnly,
-            100)) {
+        HybridEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("orders-polling-only"))
+            .dataSource(new HikariDataSource())
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .listener(events -> {})
+            .config(pollingOnly)
+            .fetchSize(100)
+            .build()) {
       subscription.start();
       contributor.register(SubscriptionName.of("orders-polling-only"), subscription);
 

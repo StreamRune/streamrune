@@ -233,48 +233,22 @@ public final class SqliteEventStore implements EventStore {
    */
   private final EventAppendSupport support;
 
-  /**
-   * Package-private: {@link SqliteEventStoreFactory} is the public entry point.
-   *
-   * @param database the open database handle whose data source the store borrows connections from
-   * @param objectMapper the mapper of events and snapshot states, from {@link
-   *     StoreObjectMappers#eventsAndSagas(CryptoEngine, StreamRuneMetrics)}
-   * @param typeRegistry resolves stored event and state types
-   * @param upcasterChain the upcasters applied on read
-   * @param snapshotMigrations the snapshot migrations applied on load
-   * @param metrics records discarded snapshots
-   * @param tracing the tracing the spans start through
-   * @param clock stamps {@code created_at}
-   * @param outboxStore the outbox the append writes its entries to, or {@code null} for none; set
-   *     together with {@code outboxEventMapper}
-   * @param outboxEventMapper derives the outbox entries of each event, or {@code null} for none
-   * @param commandInbox the inbox a keyed append claims its key in, or {@code null} for none
-   * @param eventAuditStore the store the append writes its event audit rows to, or {@code null} for
-   *     none
-   */
-  SqliteEventStore(
-      SqliteDatabase database,
-      ObjectMapper objectMapper,
-      EventTypeRegistry typeRegistry,
-      UpcasterChain upcasterChain,
-      SnapshotMigrationChain snapshotMigrations,
-      StreamRuneMetrics metrics,
-      StreamRuneTracing tracing,
-      Clock clock,
-      SqliteOutboxStore outboxStore,
-      OutboxEventMapper outboxEventMapper,
-      SqliteCommandInbox commandInbox,
-      SqliteEventAuditStore eventAuditStore) {
+  /** The one constructor, from {@link Builder#build()}. */
+  private SqliteEventStore(Builder builder) {
+    SqliteDatabase database = builder.database;
+    ObjectMapper objectMapper = builder.objectMapper;
+    EventTypeRegistry typeRegistry = builder.typeRegistry;
+    StreamRuneMetrics metrics = builder.metrics;
     this.dataSource = Objects.requireNonNull(database, "database is required").dataSource();
     this.file = database.file();
     Objects.requireNonNull(objectMapper, "objectMapper is required");
     Objects.requireNonNull(typeRegistry, "typeRegistry is required");
-    this.upcasterChain = Objects.requireNonNull(upcasterChain, "upcasterChain is required");
+    this.upcasterChain = Objects.requireNonNull(builder.upcasterChain, "upcasterChain is required");
     SnapshotMigrationChain migrations =
-        Objects.requireNonNull(snapshotMigrations, "snapshotMigrations is required");
+        Objects.requireNonNull(builder.snapshotMigrations, "snapshotMigrations is required");
     Objects.requireNonNull(metrics, "metrics is required");
     this.tracing =
-        GuardedTracing.of(Objects.requireNonNull(tracing, "tracing is required"), metrics);
+        GuardedTracing.of(Objects.requireNonNull(builder.tracing, "tracing is required"), metrics);
     this.traced = this.tracing.enabled(TracingArea.EVENT_STORE);
     this.readPath =
         new EventReadPath(
@@ -282,16 +256,23 @@ public final class SqliteEventStore implements EventStore {
             typeRegistry,
             this.upcasterChain,
             migrations,
-            metrics,
-            this.tracing,
-            this.traced,
-            log);
+            new EventReadPath.Telemetry(metrics, this.tracing, this.traced, log));
     this.support = new EventAppendSupport(objectMapper, typeRegistry, this.tracing, log);
-    this.clock = Objects.requireNonNull(clock, "clock is required");
-    this.outboxStore = outboxStore;
-    this.outboxEventMapper = outboxEventMapper;
-    this.commandInbox = commandInbox;
-    this.eventAuditStore = eventAuditStore;
+    this.clock = Objects.requireNonNull(builder.clock, "clock is required");
+    this.outboxStore = builder.outboxStore;
+    this.outboxEventMapper = builder.outboxEventMapper;
+    this.commandInbox = builder.commandInbox;
+    this.eventAuditStore = builder.eventAuditStore;
+  }
+
+  /**
+   * A builder of the store. Package-private: {@link SqliteEventStoreFactory} is the public entry
+   * point, and it checks the settings across each other before it builds.
+   *
+   * @return a new builder
+   */
+  static Builder builder() {
+    return new Builder();
   }
 
   // ── Load ──────────────────────────────────────────────────────────────────────────────────────
@@ -602,7 +583,10 @@ public final class SqliteEventStore implements EventStore {
         || events.isEmpty()
         || expectedVersion == null) {
       return appendEventsWithKey(
-          streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf, null, false);
+          new KeyedAppend(
+              streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf),
+          null,
+          false);
     }
     // The rest of the arguments are checked before the outbox mapper, application code, sees the
     // events.
@@ -617,12 +601,8 @@ public final class SqliteEventStore implements EventStore {
         outboxEntries.size(),
         () ->
             appendEventsWithKey(
-                streamId,
-                events,
-                expectedVersion,
-                idempotencyKey,
-                commandType,
-                forwardOf,
+                new KeyedAppend(
+                    streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf),
                 outboxEntries,
                 true),
         result -> result.alreadyApplied() ? "DUPLICATE" : "APPENDED");
@@ -644,27 +624,39 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * The keyed append: claim, fence, events, backfill, outbox entries, event audit rows, commit, in
-   * one write transaction.
+   * The arguments of one keyed append, as {@code appendWithKey} received them.
    *
    * @param forwardOf the saga whose forward command this is, or {@code null} for an unfenced append
-   * @param mappedOutboxEntries the outbox entries of {@code events}, or {@code null} to derive them
-   *     here
-   * @param traced whether the append runs inside its span, so its serialization starts a child
    */
-  private IdempotentAppendResult appendEventsWithKey(
+  private record KeyedAppend(
       StreamId streamId,
       List<EventEnvelope> events,
       Version expectedVersion,
       IdempotencyKey idempotencyKey,
       String commandType,
-      SagaOrigin forwardOf,
-      List<OutboxEntry> mappedOutboxEntries,
-      boolean traced) {
+      SagaOrigin forwardOf) {}
+
+  /**
+   * The keyed append: claim, fence, events, backfill, outbox entries, event audit rows, commit, in
+   * one write transaction.
+   *
+   * @param append the arguments of the append
+   * @param mappedOutboxEntries the outbox entries of {@code events}, or {@code null} to derive them
+   *     here
+   * @param traced whether the append runs inside its span, so its serialization starts a child
+   */
+  private IdempotentAppendResult appendEventsWithKey(
+      KeyedAppend append, List<OutboxEntry> mappedOutboxEntries, boolean traced) {
     if (commandInbox == null) {
       throw new UnsupportedOperationException(
           "This SqliteEventStore was built without a command inbox");
     }
+    StreamId streamId = append.streamId();
+    List<EventEnvelope> events = append.events();
+    Version expectedVersion = append.expectedVersion();
+    IdempotencyKey idempotencyKey = append.idempotencyKey();
+    String commandType = append.commandType();
+    SagaOrigin forwardOf = append.forwardOf();
     EventAppendSupport.requireKeyedArguments(
         streamId, events, expectedVersion, idempotencyKey, commandType);
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
@@ -1098,5 +1090,107 @@ public final class SqliteEventStore implements EventStore {
       throw new EventStoreException("Failed to read stream: " + streamText(streamId), e);
     }
     return readPath.readEvents(rawRows, "STREAM", started);
+  }
+
+  /**
+   * The settings of one store, filled by {@link SqliteEventStoreFactory#create()}. Each setting is
+   * required except the outbox store and its mapper (set together), the command inbox and the event
+   * audit store, which are {@code null} for none.
+   */
+  static final class Builder {
+    private SqliteDatabase database;
+    private ObjectMapper objectMapper;
+    private EventTypeRegistry typeRegistry;
+    private UpcasterChain upcasterChain;
+    private SnapshotMigrationChain snapshotMigrations;
+    private StreamRuneMetrics metrics;
+    private StreamRuneTracing tracing;
+    private Clock clock;
+    private SqliteOutboxStore outboxStore;
+    private OutboxEventMapper outboxEventMapper;
+    private SqliteCommandInbox commandInbox;
+    private SqliteEventAuditStore eventAuditStore;
+
+    private Builder() {}
+
+    /** The open database handle whose data source the store borrows connections from. */
+    Builder database(SqliteDatabase database) {
+      this.database = database;
+      return this;
+    }
+
+    /**
+     * The mapper of events and snapshot states, from {@link
+     * StoreObjectMappers#eventsAndSagas(CryptoEngine, StreamRuneMetrics)}.
+     */
+    Builder objectMapper(ObjectMapper objectMapper) {
+      this.objectMapper = objectMapper;
+      return this;
+    }
+
+    /** Resolves stored event and state types. */
+    Builder typeRegistry(EventTypeRegistry typeRegistry) {
+      this.typeRegistry = typeRegistry;
+      return this;
+    }
+
+    /** The upcasters applied on read. */
+    Builder upcasterChain(UpcasterChain upcasterChain) {
+      this.upcasterChain = upcasterChain;
+      return this;
+    }
+
+    /** The snapshot migrations applied on load. */
+    Builder snapshotMigrations(SnapshotMigrationChain snapshotMigrations) {
+      this.snapshotMigrations = snapshotMigrations;
+      return this;
+    }
+
+    /** Records discarded snapshots. */
+    Builder metrics(StreamRuneMetrics metrics) {
+      this.metrics = metrics;
+      return this;
+    }
+
+    /** The tracing the spans start through. */
+    Builder tracing(StreamRuneTracing tracing) {
+      this.tracing = tracing;
+      return this;
+    }
+
+    /** Stamps {@code created_at}. */
+    Builder clock(Clock clock) {
+      this.clock = clock;
+      return this;
+    }
+
+    /** The outbox the append writes its entries to; set together with the outbox mapper. */
+    Builder outboxStore(SqliteOutboxStore outboxStore) {
+      this.outboxStore = outboxStore;
+      return this;
+    }
+
+    /** Derives the outbox entries of each event. */
+    Builder outboxEventMapper(OutboxEventMapper outboxEventMapper) {
+      this.outboxEventMapper = outboxEventMapper;
+      return this;
+    }
+
+    /** The inbox a keyed append claims its key in. */
+    Builder commandInbox(SqliteCommandInbox commandInbox) {
+      this.commandInbox = commandInbox;
+      return this;
+    }
+
+    /** The store the append writes its event audit rows to. */
+    Builder eventAuditStore(SqliteEventAuditStore eventAuditStore) {
+      this.eventAuditStore = eventAuditStore;
+      return this;
+    }
+
+    /** Builds the store; refuses a missing required setting with a {@link NullPointerException}. */
+    SqliteEventStore build() {
+      return new SqliteEventStore(this);
+    }
   }
 }

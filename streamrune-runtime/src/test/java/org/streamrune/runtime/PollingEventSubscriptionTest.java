@@ -194,13 +194,14 @@ class PollingEventSubscriptionTest {
   void pollOnceReturnsZeroWhenNoEvents() {
     var store = new InMemoryEventStore(TYPES);
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("empty"),
-            store,
-            new InMemoryOffsetStore(),
-            events -> {},
-            new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ofMillis(1)),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("empty"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(events -> {})
+            .config(new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ofMillis(1)))
+            .fetchSize(10)
+            .build();
     assertEquals(0, sub.pollOnce());
   }
 
@@ -212,13 +213,14 @@ class PollingEventSubscriptionTest {
 
     var received = new CopyOnWriteArrayList<EventEnvelope>();
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("imm"),
-            store,
-            new InMemoryOffsetStore(),
-            received::addAll,
-            fastConfig(),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("imm"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(received::addAll)
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
 
     int delivered = sub.triggerImmediatePoll();
     assertEquals(1, delivered);
@@ -229,13 +231,14 @@ class PollingEventSubscriptionTest {
   void startAndCloseToggleRunningFlag() throws Exception {
     var store = new InMemoryEventStore(TYPES);
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("start-close"),
-            store,
-            new InMemoryOffsetStore(),
-            events -> {},
-            fastConfig(),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("start-close"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(events -> {})
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
 
     assertFalse(sub.isRunning());
     sub.start();
@@ -253,13 +256,14 @@ class PollingEventSubscriptionTest {
   void startTwiceThrows() {
     var store = new InMemoryEventStore(TYPES);
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("twice"),
-            store,
-            new InMemoryOffsetStore(),
-            events -> {},
-            fastConfig(),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("twice"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(events -> {})
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
     try (sub) {
       sub.start();
       assertThrows(IllegalStateException.class, sub::start);
@@ -286,13 +290,14 @@ class PollingEventSubscriptionTest {
         };
 
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("close-wait"),
-            store,
-            new InMemoryOffsetStore(),
-            listener,
-            fastConfig(),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("close-wait"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(listener)
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
     sub.start();
     assertTrue(inListener.await(3, TimeUnit.SECONDS), "listener should receive the batch");
 
@@ -330,13 +335,14 @@ class PollingEventSubscriptionTest {
         };
 
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("err-sub"),
-            store,
-            new InMemoryOffsetStore(),
-            listener,
-            fastConfig(),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("err-sub"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(listener)
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
 
     try {
       sub.pollOnce();
@@ -355,13 +361,14 @@ class PollingEventSubscriptionTest {
 
     var received = new CopyOnWriteArrayList<EventEnvelope>();
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("bg"),
-            store,
-            new InMemoryOffsetStore(),
-            received::addAll,
-            new SubscriptionConfig(false, Duration.ofMillis(20), Duration.ofMillis(5)),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("bg"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(received::addAll)
+            .config(new SubscriptionConfig(false, Duration.ofMillis(20), Duration.ofMillis(5)))
+            .fetchSize(10)
+            .build();
 
     sub.start();
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
@@ -381,18 +388,20 @@ class PollingEventSubscriptionTest {
     var received = new CopyOnWriteArrayList<EventEnvelope>();
     var failuresLeft = new java.util.concurrent.atomic.AtomicInteger(2);
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("bg-err"),
-            store,
-            new InMemoryOffsetStore(),
-            events -> {
-              if (failuresLeft.getAndDecrement() > 0) {
-                throw new RuntimeException("transient listener failure");
-              }
-              received.addAll(events);
-            },
-            new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ofMillis(1)),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("bg-err"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(
+                events -> {
+                  if (failuresLeft.getAndDecrement() > 0) {
+                    throw new RuntimeException("transient listener failure");
+                  }
+                  received.addAll(events);
+                })
+            .config(new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ofMillis(1)))
+            .fetchSize(10)
+            .build();
 
     sub.start();
     try (sub) {
@@ -428,22 +437,24 @@ class PollingEventSubscriptionTest {
 
     var seenRunning = new CountDownLatch(1);
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("bg-error"),
-            store,
-            new InMemoryOffsetStore(),
-            events -> {
-              // Held until the test has seen the subscription running: the Error ends the poll
-              // thread, and an Error thrown at once could do so before that first look.
-              try {
-                seenRunning.await();
-              } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-              }
-              throw new AssertionError("boom — an unrecoverable Error, not a RuntimeException");
-            },
-            new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ofMillis(1)),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("bg-error"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(
+                events -> {
+                  // Held until the test has seen the subscription running: the Error ends the poll
+                  // thread, and an Error thrown at once could do so before that first look.
+                  try {
+                    seenRunning.await();
+                  } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                  }
+                  throw new AssertionError("boom — an unrecoverable Error, not a RuntimeException");
+                })
+            .config(new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ofMillis(1)))
+            .fetchSize(10)
+            .build();
 
     sub.start();
     try (sub) {
@@ -467,15 +478,17 @@ class PollingEventSubscriptionTest {
     store.append(s, List.of(envelope(s, 1)), Version.initial());
 
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("bg-degraded"),
-            store,
-            new InMemoryOffsetStore(),
-            events -> {
-              throw new RuntimeException("poison batch");
-            },
-            new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ofMillis(1)),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("bg-degraded"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(
+                events -> {
+                  throw new RuntimeException("poison batch");
+                })
+            .config(new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ofMillis(1)))
+            .fetchSize(10)
+            .build();
 
     sub.start();
     try (sub) {
@@ -497,20 +510,22 @@ class PollingEventSubscriptionTest {
     var listenerEntered = new java.util.concurrent.CountDownLatch(1);
     var releaseListener = new java.util.concurrent.CountDownLatch(1);
     var sub =
-        new PollingEventSubscription(
-            SubscriptionName.of("locked"),
-            store,
-            new InMemoryOffsetStore(),
-            events -> {
-              listenerEntered.countDown();
-              try {
-                releaseListener.await();
-              } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-              }
-            },
-            fastConfig(),
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("locked"))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(
+                events -> {
+                  listenerEntered.countDown();
+                  try {
+                    releaseListener.await();
+                  } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                  }
+                })
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
 
     // Occupy the poll lock with a long-running pollOnce on another thread.
     Thread poller = Thread.ofVirtual().start(sub::pollOnce);

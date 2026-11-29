@@ -4,9 +4,6 @@ public final class org.streamrune.postgres.ConnectionPools
   public static java.util.OptionalInt maximumSize(javax.sql.DataSource)
 
 public final class org.streamrune.postgres.HybridEventSubscription implements org.streamrune.core.subscription.SubscriptionLifecycle, org.streamrune.runtime.ReadPoisonAware, org.streamrune.runtime.PushHealthAware, org.streamrune.runtime.LeaseRoleAware
-  public <init>(org.streamrune.core.types.SubscriptionName, javax.sql.DataSource, org.streamrune.core.EventStore, org.streamrune.core.projection.OffsetStore, org.streamrune.core.subscription.EventListener, org.streamrune.core.subscription.SubscriptionConfig, int)
-  public <init>(org.streamrune.core.types.SubscriptionName, javax.sql.DataSource, org.streamrune.core.EventStore, org.streamrune.core.projection.OffsetStore, org.streamrune.core.subscription.EventListener, org.streamrune.core.subscription.SubscriptionConfig, int, org.streamrune.core.StreamRuneMetrics)
-  public <init>(org.streamrune.core.types.SubscriptionName, javax.sql.DataSource, org.streamrune.core.EventStore, org.streamrune.core.projection.OffsetStore, org.streamrune.core.subscription.EventListener, org.streamrune.core.subscription.SubscriptionConfig, int, org.streamrune.core.StreamRuneMetrics, int)
   public boolean isRunning()
   public boolean pushHealthy()
   public org.streamrune.core.subscription.LeaseRole leaseRole()

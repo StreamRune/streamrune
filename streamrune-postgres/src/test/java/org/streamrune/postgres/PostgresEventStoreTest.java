@@ -973,17 +973,16 @@ class PostgresEventStoreTest {
       stmt.execute("DELETE FROM outbox_events");
     }
     var outboxStore = new PostgresOutboxStore(dataSource);
-    // builder requires outboxStore + outboxEventMapper together; for the manual-append test we wire
-    // them directly via the canonical 7-arg ctor (package-accessible within the module)
+    // The builder takes outboxStore and outboxEventMapper together; this manual-append test sets a
+    // mapper that derives no entries, so only the entries passed to append are written.
     var outboxEnabled =
-        new PostgresEventStore(
-            dataSource,
-            objectMapper,
-            typeRegistry,
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null,
-            outboxStore,
-            null);
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .objectMapper(objectMapper)
+            .typeRegistry(typeRegistry)
+            .outboxStore(outboxStore)
+            .outboxEventMapper(event -> List.of())
+            .buildAfterCryptoCheck();
 
     StreamId streamId = TestStreams.stream("outbox-test");
     var entry =
@@ -1042,14 +1041,13 @@ class PostgresEventStoreTest {
       stmt.execute("DELETE FROM outbox_events");
     }
     var outboxEnabled =
-        new PostgresEventStore(
-            dataSource,
-            objectMapper,
-            typeRegistry,
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null,
-            new PostgresOutboxStore(dataSource),
-            null);
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .objectMapper(objectMapper)
+            .typeRegistry(typeRegistry)
+            .outboxStore(new PostgresOutboxStore(dataSource))
+            .outboxEventMapper(event -> List.of())
+            .buildAfterCryptoCheck();
     StreamId streamId = TestStreams.stream("outbox-empty-append");
     var entry =
         org.streamrune.core.outbox.OutboxEntry.pending(

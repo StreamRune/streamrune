@@ -136,32 +136,24 @@ class PostgresEventStoreMigrationTest {
   }
 
   private PostgresEventStore store(EventTypeRegistry registry, List<SnapshotMigration> migrations) {
-    return new PostgresEventStore(
-        dataSource,
-        mapper(),
-        registry,
-        org.streamrune.core.upcasting.UpcasterChain.empty(),
-        null,
-        null,
-        null,
-        null,
-        org.streamrune.core.SnapshotMigrationChain.of(migrations),
-        StreamRuneMetrics.NOOP);
+    return PostgresEventStore.builder()
+        .dataSource(dataSource)
+        .objectMapper(mapper())
+        .typeRegistry(registry)
+        .migrations(migrations)
+        .metrics(StreamRuneMetrics.NOOP)
+        .buildAfterCryptoCheck();
   }
 
   private PostgresEventStore storeWithMetrics(
       EventTypeRegistry registry, List<SnapshotMigration> migrations, StreamRuneMetrics metrics) {
-    return new PostgresEventStore(
-        dataSource,
-        mapper(),
-        registry,
-        org.streamrune.core.upcasting.UpcasterChain.empty(),
-        null,
-        null,
-        null,
-        null,
-        org.streamrune.core.SnapshotMigrationChain.of(migrations),
-        metrics);
+    return PostgresEventStore.builder()
+        .dataSource(dataSource)
+        .objectMapper(mapper())
+        .typeRegistry(registry)
+        .migrations(migrations)
+        .metrics(metrics)
+        .buildAfterCryptoCheck();
   }
 
   /**

@@ -112,178 +112,21 @@ public final class PollingEventSubscription
       Thread thread, InterruptDeferral interrupts, SubscriptionLease.Anchor anchor) {}
 
   /**
-   * Creates a new polling subscription.
-   *
-   * @param subscriptionName unique name used for offset tracking and thread naming (required)
-   * @param eventStore the event store to poll (required)
-   * @param offsetStore durable store for tracking the last processed offset (required)
-   * @param listener callback invoked with each batch of events (required)
-   * @param config polling interval and jitter configuration (required)
-   * @param fetchSize maximum number of events per poll cycle (must be positive)
+   * The one constructor, from {@link Builder#build()}: resolves the listener and the lease the
+   * builder names, then checks every setting.
    */
-  public PollingEventSubscription(
-      SubscriptionName subscriptionName,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize) {
-    this(
-        subscriptionName,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        StreamRuneMetrics.NOOP);
-  }
-
-  /**
-   * Creates a new polling subscription with a metrics collector.
-   *
-   * @param metrics the metrics collector; {@link StreamRuneMetrics#NOOP} records nothing, not
-   *     {@code null}. Records the number of events received and the delivery latency per poll
-   *     cycle, tagged with the subscription name.
-   */
-  public PollingEventSubscription(
-      SubscriptionName subscriptionName,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics) {
-    this(subscriptionName, eventStore, offsetStore, listener, config, fetchSize, metrics, 0);
-  }
-
-  /**
-   * Full constructor with an optional live read-poison bound. Package-private: the projection
-   * runner uses it to make the default live reader poison-aware; public callers get the
-   * unbounded-retry behavior via {@code readPoisonBound == 0}.
-   */
-  PollingEventSubscription(
-      SubscriptionName subscriptionName,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      int readPoisonBound) {
-    this(
-        subscriptionName,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        readPoisonBound,
-        SubscriptionLease.ungated());
-  }
-
-  /**
-   * Constructor with a lease and no health registration. Package-private: the builder resolves the
-   * lease from {@link Builder#lease}, {@link Builder#leadership} or {@link Builder#sagaRunner}.
-   */
-  PollingEventSubscription(
-      SubscriptionName subscriptionName,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      int readPoisonBound,
-      SubscriptionLease lease) {
-    this(
-        subscriptionName,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        readPoisonBound,
-        lease,
-        SubscriptionHealthContributor.NOOP);
-  }
-
-  /**
-   * Constructor with a lease and the contributor the subscription registers with ({@link
-   * SubscriptionHealthContributor#NOOP} = none). Package-private: the builder resolves both.
-   */
-  PollingEventSubscription(
-      SubscriptionName subscriptionName,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      int readPoisonBound,
-      SubscriptionLease lease,
-      SubscriptionHealthContributor healthContributor) {
-    this(
-        subscriptionName,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        readPoisonBound,
-        lease,
-        healthContributor,
-        null);
-  }
-
-  /** As below, without tracing. Package-private: the builder resolves the clock and the tracing. */
-  PollingEventSubscription(
-      SubscriptionName subscriptionName,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      int readPoisonBound,
-      SubscriptionLease lease,
-      SubscriptionHealthContributor healthContributor,
-      Clock clock) {
-    this(
-        subscriptionName,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        readPoisonBound,
-        lease,
-        healthContributor,
-        clock,
-        StreamRuneTracing.NOOP);
-  }
-
-  /**
-   * Full constructor: as above, the clock that times the deliveries ({@code null} = {@link
-   * System#nanoTime()}) and the tracing each delivery is traced through. Package-private: the
-   * builder resolves it.
-   */
-  PollingEventSubscription(
-      SubscriptionName subscriptionName,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      int readPoisonBound,
-      SubscriptionLease lease,
-      SubscriptionHealthContributor healthContributor,
-      Clock clock,
-      StreamRuneTracing tracing) {
+  private PollingEventSubscription(Builder builder) {
+    SubscriptionName subscriptionName = builder.subscriptionName;
+    EventStore eventStore = builder.eventStore;
+    OffsetStore offsetStore = builder.offsetStore;
+    EventListener listener =
+        builder.sagaRunner != null ? builder.sagaRunner.asEventListener() : builder.listener;
+    SubscriptionConfig config = builder.config;
+    int fetchSize = builder.fetchSize;
+    StreamRuneMetrics metrics = builder.metrics;
+    SubscriptionLease lease = builder.resolvedLease();
+    SubscriptionHealthContributor healthContributor = builder.healthContributor;
+    StreamRuneTracing tracing = GuardedTracing.of(builder.tracing, metrics);
     if (subscriptionName == null) {
       throw new IllegalArgumentException("subscriptionName is required");
     }
@@ -308,7 +151,7 @@ public final class PollingEventSubscription
     this.lease = lease;
     this.healthContributor =
         Objects.requireNonNull(healthContributor, "healthContributor is required");
-    this.time = TimeSource.of(clock);
+    this.time = TimeSource.of(builder.clock);
     this.subscriptionName = subscriptionName;
     this.eventStore = eventStore;
     this.offsetStore = offsetStore;
@@ -322,7 +165,7 @@ public final class PollingEventSubscription
     this.config = config;
     this.fetchSize = fetchSize;
     this.metrics = Objects.requireNonNull(metrics, "metrics is required");
-    this.readPoisonStreak = new ReadPoisonStreak(readPoisonBound);
+    this.readPoisonStreak = new ReadPoisonStreak(builder.readPoisonBound);
     // Backoff starts at the polling interval and is capped at MAX_FAILURE_BACKOFF (or the
     // polling interval itself when that is already larger).
     Duration maxBackoff =
@@ -1041,21 +884,7 @@ public final class PollingEventSubscription
      */
     public PollingEventSubscription build() {
       refuseTwoSources("PollingEventSubscription.Builder");
-      EventListener resolvedListener = sagaRunner != null ? sagaRunner.asEventListener() : listener;
-      PollingEventSubscription subscription =
-          new PollingEventSubscription(
-              subscriptionName,
-              eventStore,
-              offsetStore,
-              resolvedListener,
-              config,
-              fetchSize,
-              metrics,
-              readPoisonBound,
-              resolvedLease(),
-              healthContributor,
-              clock,
-              GuardedTracing.of(tracing, metrics));
+      PollingEventSubscription subscription = new PollingEventSubscription(this);
       if (sagaRunner != null) {
         sagaRunner.bindSubscription(subscriptionName);
         subscription.boundSagaRunner.set(sagaRunner);
