@@ -585,6 +585,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     } catch (Exception undeclared) {
       // An Error is not caught here: it is counted where every Error that leaves the command is,
       // by the caller.
+      //
       // A checked exception the id extractor does not declare: counted and wrapped like any
       // other failure of user code. No stream is known yet, so it is not a
       // CommandExecutionException, which names one.
@@ -626,6 +627,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     } catch (Exception undeclared) {
       // An Error is not caught here: it is handled where every Error that leaves the command is,
       // by the caller.
+      //
       // A checked exception before() does not declare (code compiled from another language, a
       // generic rethrow). It is a failure like any other: the interceptors whose before()
       // completed get their onError(), and the caller gets it wrapped, as it gets the decider's

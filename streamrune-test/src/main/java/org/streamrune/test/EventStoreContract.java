@@ -2238,11 +2238,11 @@ public abstract class EventStoreContract {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
 
     var first = appendWithKey(A, 0, 1, IdempotencyKey.of("key-one"), COMMAND_TYPE);
-    var secondApply = appendWithKey(A, 1, 1, IdempotencyKey.of("key-two"), COMMAND_TYPE);
+    var secondAppend = appendWithKey(A, 1, 1, IdempotencyKey.of("key-two"), COMMAND_TYPE);
 
     assertFalse(first.alreadyApplied());
-    assertFalse(secondApply.alreadyApplied());
-    assertEquals(new Version(2), secondApply.finalVersion());
+    assertFalse(secondAppend.alreadyApplied());
+    assertEquals(new Version(2), secondAppend.finalVersion());
     assertEquals(List.of(1L, 2L), versions(stored(A)));
   }
 
