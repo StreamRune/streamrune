@@ -428,8 +428,17 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     if (entries.isEmpty()) {
       return new BatchResult(Set.of(), Map.of());
     }
+    Batch batch = startBatch(entries);
+    var failed = new LinkedHashMap<OutboxEntryId, Exception>();
+    List<OutboxEntry> published = publishAll(entries, deadline, spans, batch.latch, failed);
+    if (!published.isEmpty()) {
+      awaitConfirms(published, deadline, batch, failed);
+    }
+    return batchResult(published, batch.acked, failed);
+  }
 
-    // --- Set up per-batch tracking ---
+  /** Sets up the per-batch tracking of {@code entries}, before the first of them is published. */
+  private Batch startBatch(List<OutboxEntry> entries) {
     // The batch's entry ids are all known up front, so the scoping set is built complete and
     // frozen BEFORE the first publish — the confirm thread never reads a collection this thread
     // is still mutating. (Publish seqNos cannot be pre-collected the same way:
@@ -448,16 +457,30 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
     var latch = new CountDownLatch(entries.size());
     // Single volatile write of the fully-built holder: happens-before every basicPublish below,
     // so every confirm this batch can trigger observes a consistent snapshot.
-    currentBatch = new Batch(Set.copyOf(idsInBatch), latch, acked, nacked);
+    Batch batch = new Batch(Set.copyOf(idsInBatch), latch, acked, nacked);
+    currentBatch = batch;
+    return batch;
+  }
 
-    // --- Publish all entries ---
-    var failed = new LinkedHashMap<OutboxEntryId, Exception>();
+  /**
+   * Hands every entry to the channel, in order, recording each failure in {@code failed} and
+   * counting down {@code latch} for every entry no confirm will arrive for.
+   *
+   * @return the entries {@code basicPublish} accepted, in order
+   */
+  private List<OutboxEntry> publishAll(
+      List<OutboxEntry> entries,
+      Instant deadline,
+      OutboxEntrySpans spans,
+      CountDownLatch latch,
+      Map<OutboxEntryId, Exception> failed) {
     List<OutboxEntry> published = new ArrayList<>(entries.size());
     Exception publishError = null;
     boolean stopPublishing = false;
     for (OutboxEntry entry : entries) {
       // Bound the PUBLISH loop by the deadline (and honor a shutdown
-      // interrupt), symmetric with the confirm wait below and with the default publishSequentially.
+      // interrupt), symmetric with the confirm wait in awaitConfirms and with the default
+      // publishSequentially.
       // basicPublish blocks the calling thread while the broker is flow-controlled (a memory/disk
       // alarm); without this check the loop would keep attempting past the claim lease, so a second
       // relay would reclaim and re-publish the tail — a duplicate plus a same-aggregate reorder,
@@ -465,10 +488,7 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
       // deadline is reached (or the thread is interrupted for shutdown), stop attempting: count
       // each remaining entry's latch slot down (no confirm will arrive for an unpublished entry)
       // and leave it in NEITHER bucket: nothing was handed off, so the poller releases it.
-      if (!stopPublishing
-          && publishError == null
-          && ((deadline != null && !Instant.now().isBefore(deadline))
-              || Thread.currentThread().isInterrupted())) {
+      if (!stopPublishing && publishError == null && publishWindowClosed(deadline)) {
         stopPublishing = true;
       }
       if (stopPublishing) {
@@ -481,81 +501,126 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
         latch.countDown(); // account for this entry in the latch
         continue;
       }
-      TraceScope scope = spans.start(entry);
-      Exception failure;
-      try {
-        failure = handOff(entry);
-        if (failure == null) {
-          scope.recordSuccess();
-        } else {
-          scope.recordError(failure);
-        }
-      } finally {
-        scope.close();
-      }
+      Exception failure = handOffInItsSpan(entry, spans);
       if (failure == null) {
         published.add(entry);
         continue;
       }
       failed.put(entry.id(), failure);
       latch.countDown(); // no confirm will arrive for this entry
-      if (failure instanceof UnconfirmedPublishException) {
-        // basicPublish threw an unchecked exception: this entry is held, but the entries after it
-        // are never attempted on the failed channel, which is provably before any hand-off.
-        publishError =
-            new ChannelFailureException(
-                "not published: the RabbitMQ channel failed an earlier publish of this batch",
-                failure.getCause());
-      } else if (!(failure instanceof UnpublishableEntryException)) {
-        // The channel itself failed (only an over-long entry leaves it untouched): cascade the
-        // same cause to every remaining entry instead of attempting each on a dead channel.
-        publishError = failure;
+      publishError = failureOfTheRemainingEntries(failure);
+    }
+    return published;
+  }
+
+  /** Whether the publish deadline is reached or the thread is interrupted for shutdown. */
+  private static boolean publishWindowClosed(Instant deadline) {
+    return (deadline != null && !Instant.now().isBefore(deadline))
+        || Thread.currentThread().isInterrupted();
+  }
+
+  /** {@link #handOff Hands off} {@code entry} inside its span, recording the outcome on it. */
+  private Exception handOffInItsSpan(OutboxEntry entry, OutboxEntrySpans spans) {
+    TraceScope scope = spans.start(entry);
+    Exception failure;
+    try {
+      failure = handOff(entry);
+      if (failure == null) {
+        scope.recordSuccess();
+      } else {
+        scope.recordError(failure);
+      }
+    } finally {
+      scope.close();
+    }
+    return failure;
+  }
+
+  /**
+   * The failure every entry after one whose hand-off failed with {@code failure} is failed with
+   * unattempted, or {@code null} when the channel is untouched and the next entry is attempted.
+   */
+  private static Exception failureOfTheRemainingEntries(Exception failure) {
+    if (failure instanceof UnconfirmedPublishException) {
+      // basicPublish threw an unchecked exception: this entry is held, but the entries after it
+      // are never attempted on the failed channel, which is provably before any hand-off.
+      return new ChannelFailureException(
+          "not published: the RabbitMQ channel failed an earlier publish of this batch",
+          failure.getCause());
+    }
+    if (!(failure instanceof UnpublishableEntryException)) {
+      // The channel itself failed (only an over-long entry leaves it untouched): cascade the
+      // same cause to every remaining entry instead of attempting each on a dead channel.
+      return failure;
+    }
+    return null;
+  }
+
+  /**
+   * Waits for the broker to settle every published entry, failing in {@code failed} each one it did
+   * not settle by the timeout, the deadline or an interrupt.
+   */
+  private void awaitConfirms(
+      List<OutboxEntry> published,
+      Instant deadline,
+      Batch batch,
+      Map<OutboxEntryId, Exception> failed) {
+    try {
+      // Never wait past the poller's publish deadline (which is < the claim lease), so a
+      // slow broker cannot hold the claim until a second relay reclaims and re-delivers. Floor at
+      // 0 — an already-passed deadline degrades to a non-blocking poll of what has settled.
+      long confirmWaitMillis = confirmTimeout.toMillis();
+      if (deadline != null) {
+        confirmWaitMillis =
+            Math.clamp(Duration.between(Instant.now(), deadline).toMillis(), 0L, confirmWaitMillis);
+      }
+      boolean settled = batch.latch.await(confirmWaitMillis, TimeUnit.MILLISECONDS);
+      if (!settled) {
+        failTimedOut(published, batch, failed);
+      }
+    } catch (InterruptedException e) {
+      // Shutdown during the confirm wait: keep what the broker already settled (the poller must
+      // record those acks before it stops) and report every unsettled published entry with the
+      // interruption, which the poller holds as in flight. The caller builds the result as usual.
+      Thread.currentThread().interrupt();
+      for (OutboxEntry entry : published) {
+        if (isUnsettled(batch, entry.id())) {
+          failed.put(entry.id(), e);
+        }
       }
     }
+  }
 
-    // --- Wait for confirms ---
-    if (!published.isEmpty()) {
-      try {
-        // Never wait past the poller's publish deadline (which is < the claim lease), so a
-        // slow broker cannot hold the claim until a second relay reclaims and re-delivers. Floor at
-        // 0 — an already-passed deadline degrades to a non-blocking poll of what has settled.
-        long confirmWaitMillis = confirmTimeout.toMillis();
-        if (deadline != null) {
-          confirmWaitMillis =
-              Math.clamp(
-                  Duration.between(Instant.now(), deadline).toMillis(), 0L, confirmWaitMillis);
-        }
-        boolean settled = latch.await(confirmWaitMillis, TimeUnit.MILLISECONDS);
-        if (!settled) {
-          // Timeout: every published entry not settled by now is unconfirmed. Mark it failed
-          // and sweep its seqNo(s) out of `outstanding` by id -> seq reverse lookup, so a late
-          // confirm finds nothing to settle (the Batch.ids gate in settleConfirms is the second
-          // line of defense should a confirm race this sweep).
-          var timedOut = new HashSet<OutboxEntryId>();
-          for (OutboxEntry entry : published) {
-            if (!acked.contains(entry.id()) && !nacked.contains(entry.id())) {
-              failed.put(entry.id(), new TimeoutException("broker did not confirm within timeout"));
-              timedOut.add(entry.id());
-            }
-          }
-          // Weakly consistent removeIf tolerates a settle racing this sweep; it also clears any
-          // stale seqNo a retried id may have left behind in an earlier abandoned batch.
-          outstanding.values().removeIf(timedOut::contains);
-        }
-      } catch (InterruptedException e) {
-        // Shutdown during the confirm wait: keep what the broker already settled (the poller must
-        // record those acks before it stops) and report every unsettled published entry with the
-        // interruption, which the poller holds as in flight. The result is built below as usual.
-        Thread.currentThread().interrupt();
-        for (OutboxEntry entry : published) {
-          if (!acked.contains(entry.id()) && !nacked.contains(entry.id())) {
-            failed.put(entry.id(), e);
-          }
-        }
+  /**
+   * Timeout: every published entry not settled by now is unconfirmed. Marks it failed and sweeps
+   * its seqNo(s) out of {@code outstanding} by id -> seq reverse lookup, so a late confirm finds
+   * nothing to settle (the Batch.ids gate in settleConfirms is the second line of defense should a
+   * confirm race this sweep).
+   */
+  private void failTimedOut(
+      List<OutboxEntry> published, Batch batch, Map<OutboxEntryId, Exception> failed) {
+    var timedOut = new HashSet<OutboxEntryId>();
+    for (OutboxEntry entry : published) {
+      if (isUnsettled(batch, entry.id())) {
+        failed.put(entry.id(), new TimeoutException("broker did not confirm within timeout"));
+        timedOut.add(entry.id());
       }
     }
+    // Weakly consistent removeIf tolerates a settle racing this sweep; it also clears any
+    // stale seqNo a retried id may have left behind in an earlier abandoned batch.
+    outstanding.values().removeIf(timedOut::contains);
+  }
 
-    // --- Build result ---
+  /** Whether the broker has neither acked nor nacked {@code id} in {@code batch}. */
+  private static boolean isUnsettled(Batch batch, OutboxEntryId id) {
+    return !batch.acked.contains(id) && !batch.nacked.contains(id);
+  }
+
+  /** The outcome of every published entry: confirmed when acked, otherwise failed. */
+  private BatchResult batchResult(
+      List<OutboxEntry> published,
+      Set<OutboxEntryId> acked,
+      LinkedHashMap<OutboxEntryId, Exception> failed) {
     var confirmed = new LinkedHashSet<OutboxEntryId>();
     for (OutboxEntry entry : published) {
       // The broker positively ACKs an unroutable mandatory message (so it

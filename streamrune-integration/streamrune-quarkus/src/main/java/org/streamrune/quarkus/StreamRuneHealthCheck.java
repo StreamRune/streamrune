@@ -86,22 +86,9 @@ public class StreamRuneHealthCheck implements HealthCheck {
 
   @Override
   public HealthCheckResponse call() {
-    if (dataSource != null) {
-      try (Connection conn = dataSource.getConnection()) {
-        if (!conn.isValid(VALIDATION_TIMEOUT_SECONDS)) {
-          return HealthCheckResponse.named("streamrune")
-              .down()
-              .withData("error", "Connection validation timed out")
-              .build();
-        }
-      } catch (SQLException | RuntimeException e) {
-        // RuntimeException covers client-proxy failures such as an Agroal datasource
-        // that exists as a bean but was not activated by configuration.
-        return HealthCheckResponse.named("streamrune")
-            .down()
-            .withData("error", e.getMessage())
-            .build();
-      }
+    HealthCheckResponse databaseDown = databaseDown();
+    if (databaseDown != null) {
+      return databaseDown;
     }
 
     // DB is up (or there is none to check) — add event store details
@@ -110,63 +97,106 @@ public class StreamRuneHealthCheck implements HealthCheck {
       builder.withData("database", "no DataSource bean - connectivity check skipped");
     }
     if (eventStore != null) {
-      try {
-        builder.withData("eventStore.lastGlobalOffset", eventStore.lastGlobalOffset().value());
-      } catch (UnsupportedOperationException _) {
-        builder.withData("eventStore.lastGlobalOffset", 0L);
-      } catch (Exception e) {
-        builder.withData("eventStore.error", e.getMessage());
-      }
+      addEventStoreData(builder);
     }
+    addSubscriptionHealth(builder);
+    addRelayHealth(builder);
+    return builder.build();
+  }
 
-    // Check subscription health
-    if (subscriptionHealthContributor != null) {
-      // One snapshot: the overall status is derived from the very entries reported below, so the
-      // check can never be UP while its own details show a DOWN subscription.
-      var subscriptions = subscriptionHealthContributor.health();
-      if (SubscriptionHealthContributor.overallStatus(subscriptions)
-          == SubscriptionHealth.Status.DOWN) {
-        builder.down();
-      } else {
-        builder.up();
+  /**
+   * The DOWN response when the DataSource does not hand out a valid connection, or {@code null}
+   * when it does or there is no DataSource to check.
+   */
+  private HealthCheckResponse databaseDown() {
+    if (dataSource == null) {
+      return null;
+    }
+    try (Connection conn = dataSource.getConnection()) {
+      if (!conn.isValid(VALIDATION_TIMEOUT_SECONDS)) {
+        return HealthCheckResponse.named("streamrune")
+            .down()
+            .withData("error", "Connection validation timed out")
+            .build();
       }
-      for (var sub : subscriptions) {
-        builder.withData(
-            SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".state", sub.state().name());
-        builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".lag", sub.lag());
-        builder.withData(
-            SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".errorCount", sub.errorCount());
-        builder.withData(
-            SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".status", sub.status().name());
-        builder.withData(
-            SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".role", sub.role().name());
-        if (sub.store() != null) {
-          builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".store", sub.store());
-        }
-      }
+    } catch (SQLException | RuntimeException e) {
+      // RuntimeException covers client-proxy failures such as an Agroal datasource
+      // that exists as a bean but was not activated by configuration.
+      return HealthCheckResponse.named("streamrune")
+          .down()
+          .withData("error", e.getMessage())
+          .build();
+    }
+    return null;
+  }
+
+  /** The event store's last global offset, or the error reading it. */
+  private void addEventStoreData(HealthCheckResponseBuilder builder) {
+    try {
+      builder.withData("eventStore.lastGlobalOffset", eventStore.lastGlobalOffset().value());
+    } catch (UnsupportedOperationException _) {
+      builder.withData("eventStore.lastGlobalOffset", 0L);
+    } catch (Exception e) {
+      builder.withData("eventStore.error", e.getMessage());
+    }
+  }
+
+  /** The check's status from the subscriptions, with each subscription's entry. */
+  private void addSubscriptionHealth(HealthCheckResponseBuilder builder) {
+    if (subscriptionHealthContributor == null) {
+      builder.up();
+      return;
+    }
+    // One snapshot: the overall status is derived from the very entries reported below, so the
+    // check can never be UP while its own details show a DOWN subscription.
+    var subscriptions = subscriptionHealthContributor.health();
+    if (SubscriptionHealthContributor.overallStatus(subscriptions)
+        == SubscriptionHealth.Status.DOWN) {
+      builder.down();
     } else {
       builder.up();
     }
-
-    // Background relay liveness (outbox relay + DLQ retry runner): only ever DOWNGRADES to DOWN if
-    // a started relay's poll thread has died; never upgrades an already-down status. One snapshot,
-    // like the subscriptions above.
-    if (relayHealthContributor != null) {
-      var components = relayHealthContributor.components();
-      if (components.stream()
-          .anyMatch(c -> c.status() == BackgroundRelayHealthContributor.Status.DOWN)) {
-        builder.down();
-      }
-      for (var component : components) {
-        builder.withData(
-            RELAY_DATA_PREFIX + component.name() + ".status", component.status().name());
-        builder.withData(RELAY_DATA_PREFIX + component.name() + ".started", component.started());
-        builder.withData(RELAY_DATA_PREFIX + component.name() + ".alive", component.alive());
-        builder.withData(
-            RELAY_DATA_PREFIX + component.name() + ".consecutiveFailures",
-            component.consecutiveFailures());
-      }
+    for (var sub : subscriptions) {
+      addSubscriptionData(builder, sub);
     }
-    return builder.build();
+  }
+
+  /** One subscription's entries in the check's data. */
+  private static void addSubscriptionData(
+      HealthCheckResponseBuilder builder, SubscriptionHealth sub) {
+    builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".state", sub.state().name());
+    builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".lag", sub.lag());
+    builder.withData(
+        SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".errorCount", sub.errorCount());
+    builder.withData(
+        SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".status", sub.status().name());
+    builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".role", sub.role().name());
+    if (sub.store() != null) {
+      builder.withData(SUBSCRIPTION_DATA_PREFIX + sub.name().value() + ".store", sub.store());
+    }
+  }
+
+  /**
+   * Background relay liveness (outbox relay + DLQ retry runner): only ever DOWNGRADES to DOWN if a
+   * started relay's poll thread has died; never upgrades an already-down status. One snapshot, like
+   * the subscriptions.
+   */
+  private void addRelayHealth(HealthCheckResponseBuilder builder) {
+    if (relayHealthContributor == null) {
+      return;
+    }
+    var components = relayHealthContributor.components();
+    if (components.stream()
+        .anyMatch(c -> c.status() == BackgroundRelayHealthContributor.Status.DOWN)) {
+      builder.down();
+    }
+    for (var component : components) {
+      builder.withData(RELAY_DATA_PREFIX + component.name() + ".status", component.status().name());
+      builder.withData(RELAY_DATA_PREFIX + component.name() + ".started", component.started());
+      builder.withData(RELAY_DATA_PREFIX + component.name() + ".alive", component.alive());
+      builder.withData(
+          RELAY_DATA_PREFIX + component.name() + ".consecutiveFailures",
+          component.consecutiveFailures());
+    }
   }
 }

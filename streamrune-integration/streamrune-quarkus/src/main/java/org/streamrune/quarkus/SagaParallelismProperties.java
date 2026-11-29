@@ -107,27 +107,9 @@ final class SagaParallelismProperties {
     Set<String> spelled = new TreeSet<>();
     for (ConfigSource source : config.getConfigSources()) {
       if (fromTheEnvironment(source)) {
-        for (String variable : source.getProperties().keySet()) {
-          if (variable.indexOf('.') < 0) {
-            for (String unprofiled : withoutActiveProfiles(variable, profiles)) {
-              if (addVariable(keys, unprofiled)) {
-                spelled.add(StringUtil.toLowerCaseAndDotted(unprofiled));
-              }
-            }
-          } else {
-            String written = withoutActiveProfile(variable, profiles);
-            if (addWritten(keys, written)) {
-              spelled.add(StringUtil.toLowerCaseAndDotted(written));
-            }
-          }
-        }
+        addEnvironmentEntries(source, profiles, keys, spelled);
       } else {
-        Set<String> names = source.getPropertyNames();
-        if (names != null) {
-          for (String name : names) {
-            addWritten(keys, withoutActiveProfile(name, profiles));
-          }
-        }
+        addListedNames(source, profiles, keys);
       }
     }
     // A name the configuration lists that no source lists as written: one an interceptor adds, an
@@ -151,6 +133,51 @@ final class SagaParallelismProperties {
     Map<String, String> values = new LinkedHashMap<>();
     settings.forEach((subscription, setting) -> values.put(subscription, setting.value()));
     return values;
+  }
+
+  /**
+   * The keys of an environment source's entries, each without its active profile, recording in
+   * {@code spelled} the configuration's own spelling of each entry that is one.
+   */
+  private static void addEnvironmentEntries(
+      ConfigSource source,
+      List<String> profiles,
+      Map<String, Set<String>> keys,
+      Set<String> spelled) {
+    for (String variable : source.getProperties().keySet()) {
+      addEnvironmentEntry(variable, profiles, keys, spelled);
+    }
+  }
+
+  /**
+   * The key of one environment entry: a variable without a dot, under each active profile it
+   * matches, or a dotted entry as it is written.
+   */
+  private static void addEnvironmentEntry(
+      String variable, List<String> profiles, Map<String, Set<String>> keys, Set<String> spelled) {
+    if (variable.indexOf('.') < 0) {
+      for (String unprofiled : withoutActiveProfiles(variable, profiles)) {
+        if (addVariable(keys, unprofiled)) {
+          spelled.add(StringUtil.toLowerCaseAndDotted(unprofiled));
+        }
+      }
+    } else {
+      String written = withoutActiveProfile(variable, profiles);
+      if (addWritten(keys, written)) {
+        spelled.add(StringUtil.toLowerCaseAndDotted(written));
+      }
+    }
+  }
+
+  /** The keys a source that is not the environment lists among its property names, if any. */
+  private static void addListedNames(
+      ConfigSource source, List<String> profiles, Map<String, Set<String>> keys) {
+    Set<String> names = source.getPropertyNames();
+    if (names != null) {
+      for (String name : names) {
+        addWritten(keys, withoutActiveProfile(name, profiles));
+      }
+    }
   }
 
   /** A key as a file, a system property or a dotted line of a {@code .env} file writes it. */

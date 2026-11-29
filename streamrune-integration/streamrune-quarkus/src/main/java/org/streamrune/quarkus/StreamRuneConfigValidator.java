@@ -173,39 +173,32 @@ public class StreamRuneConfigValidator {
     // negative arm's three hand-copied checks could; the IAE is translated to the
     // IllegalStateException this validator contracts to throw.
     java.time.Duration lockTimeout = properties.lockTimeout();
-    try {
-      org.streamrune.core.AggregateLocker.requireValidTimeout(
-          lockTimeout, "streamrune.lock-timeout");
-    } catch (IllegalArgumentException e) {
-      throw new IllegalStateException(e.getMessage(), e);
-    }
+    failStartupIfInvalid(
+        () ->
+            org.streamrune.core.AggregateLocker.requireValidTimeout(
+                lockTimeout, "streamrune.lock-timeout"));
     // streamrune.subscription.single-active-consumer.enabled is bound as text and parsed where it
     // is read — the leadership producer, which runs only when something injects the leadership,
     // and the saga forward fence. Parsing it here makes an unknown spelling fail every startup,
     // with or without a DataSource, as binding does on Spring and Micronaut; an explicit on with
     // streamrune.backend=sqlite fails here too (IllegalStateException: SQLite is single-instance).
-    try {
-      org.streamrune.integration.SingleActiveConsumerSetting.enabled(
-          properties.subscription().singleActiveConsumer().enabled().orElse(null),
-          org.streamrune.integration.BackendSelection.parse(properties.backend()));
-    } catch (IllegalArgumentException e) {
-      throw new IllegalStateException(e.getMessage(), e);
-    }
+    failStartupIfInvalid(
+        () ->
+            org.streamrune.integration.SingleActiveConsumerSetting.enabled(
+                properties.subscription().singleActiveConsumer().enabled().orElse(null),
+                org.streamrune.integration.BackendSelection.parse(properties.backend())));
     // streamrune.gdpr.snapshot-purge, parsed here for the same reason: the forget service that
     // reads it is a dependent bean built only when injected.
-    try {
-      org.streamrune.integration.SnapshotPurgeSetting.parse(properties.gdpr().snapshotPurge());
-    } catch (IllegalArgumentException e) {
-      throw new IllegalStateException(e.getMessage(), e);
-    }
+    failStartupIfInvalid(
+        () ->
+            org.streamrune.integration.SnapshotPurgeSetting.parse(
+                properties.gdpr().snapshotPurge()));
     // streamrune.dead-letter.unkeyed-replay, parsed here for the same reason: the retry runner that
     // reads it is a dependent bean built only when the lifecycle resolves it.
-    try {
-      org.streamrune.integration.DeadLetterUnkeyedReplaySetting.parse(
-          properties.deadLetter().unkeyedReplay());
-    } catch (IllegalArgumentException e) {
-      throw new IllegalStateException(e.getMessage(), e);
-    }
+    failStartupIfInvalid(
+        () ->
+            org.streamrune.integration.DeadLetterUnkeyedReplaySetting.parse(
+                properties.deadLetter().unkeyedReplay()));
     // The produced ForgetSubjectService refuses to build without a snapshot purger bean (or with
     // one under snapshot-purge=none). Building it here makes that a startup failure: an
     // application may inject the service only into a request-time resource, where the refusal
@@ -214,37 +207,7 @@ public class StreamRuneConfigValidator {
       forgetSubjectService.get();
     }
     if (properties.outbox().enabled()) {
-      if (!outboxStore.isResolvable()) {
-        throw new IllegalStateException(org.streamrune.integration.OutboxWiringMessages.noStore());
-      }
-      // Without a publisher the framework poller is never produced, so the entries the event
-      // store writes would stay PENDING with nothing relaying them. An application poller brings
-      // its own.
-      boolean publisher = outboxPublisher != null && outboxPublisher.isResolvable();
-      boolean applicationPoller =
-          beanManager != null
-              && StreamRuneLifecycle.applicationOwns(
-                  beanManager,
-                  org.streamrune.runtime.OutboxPoller.class,
-                  StreamRuneProducers.FRAMEWORK_OUTBOX_POLLER);
-      if (!publisher && !applicationPoller) {
-        // The framework producer resolves the publisher the same way, so an ambiguous or only
-        // qualified publisher relays nothing either; say which it is.
-        String message;
-        if (outboxPublisher != null && outboxPublisher.isAmbiguous()) {
-          message = org.streamrune.integration.OutboxWiringMessages.ambiguousPublisher();
-        } else if (beanManager != null
-            && !beanManager
-                .getBeans(
-                    org.streamrune.core.outbox.OutboxPublisher.class,
-                    jakarta.enterprise.inject.Any.Literal.INSTANCE)
-                .isEmpty()) {
-          message = org.streamrune.integration.OutboxWiringMessages.qualifiedPublisherOnly();
-        } else {
-          message = org.streamrune.integration.OutboxWiringMessages.noPublisher();
-        }
-        throw new IllegalStateException(message);
-      }
+      validateOutboxWiring();
     }
     // The command dead-letter twin of the saga check below: a keyed entry must not outlive the
     // inbox row that deduplicates its replay. Checked whenever both stores resolve to a real
@@ -286,6 +249,59 @@ public class StreamRuneConfigValidator {
       org.streamrune.integration.SagaRetentionValidator.validateDeadLetterRetention(
           properties.saga().deadLetterRetentionMaxAge(), properties.inbox().retentionMaxAge());
     }
+  }
+
+  /**
+   * Runs {@code check} of a property value, turning the {@link IllegalArgumentException} it throws
+   * for an invalid one into the {@link IllegalStateException} this validator contracts to throw,
+   * with the same message.
+   */
+  private static void failStartupIfInvalid(Runnable check) {
+    try {
+      check.run();
+    } catch (IllegalArgumentException e) {
+      throw new IllegalStateException(e.getMessage(), e);
+    }
+  }
+
+  /** Refuses an enabled outbox without a store, or with nothing to relay its entries. */
+  private void validateOutboxWiring() {
+    if (!outboxStore.isResolvable()) {
+      throw new IllegalStateException(org.streamrune.integration.OutboxWiringMessages.noStore());
+    }
+    // Without a publisher the framework poller is never produced, so the entries the event
+    // store writes would stay PENDING with nothing relaying them. An application poller brings
+    // its own.
+    boolean publisher = outboxPublisher != null && outboxPublisher.isResolvable();
+    boolean applicationPoller =
+        beanManager != null
+            && StreamRuneLifecycle.applicationOwns(
+                beanManager,
+                org.streamrune.runtime.OutboxPoller.class,
+                StreamRuneProducers.FRAMEWORK_OUTBOX_POLLER);
+    if (!publisher && !applicationPoller) {
+      throw new IllegalStateException(missingPublisherMessage());
+    }
+  }
+
+  /**
+   * Why an enabled outbox has no publisher to relay its entries. The framework producer resolves
+   * the publisher the same way, so an ambiguous or only qualified publisher relays nothing either;
+   * say which it is.
+   */
+  private String missingPublisherMessage() {
+    if (outboxPublisher != null && outboxPublisher.isAmbiguous()) {
+      return org.streamrune.integration.OutboxWiringMessages.ambiguousPublisher();
+    }
+    if (beanManager != null
+        && !beanManager
+            .getBeans(
+                org.streamrune.core.outbox.OutboxPublisher.class,
+                jakarta.enterprise.inject.Any.Literal.INSTANCE)
+            .isEmpty()) {
+      return org.streamrune.integration.OutboxWiringMessages.qualifiedPublisherOnly();
+    }
+    return org.streamrune.integration.OutboxWiringMessages.noPublisher();
   }
 
   /**

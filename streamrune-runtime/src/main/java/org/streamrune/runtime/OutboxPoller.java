@@ -828,74 +828,101 @@ public final class OutboxPoller implements AutoCloseable {
     // and the streak bookkeeping below, so a late mutation of the live set cannot reach them: an
     // entry counted as delivered is always one that was marked delivered.
     Set<OutboxEntryId> confirmed = Set.copyOf(result.confirmed());
-    int delivered = 0;
-    if (!confirmed.isEmpty()) {
-      int transitioned = store.markDeliveredAll(confirmed, claimedBy);
-      delivered = transitioned;
-      if (transitioned < confirmed.size()) {
-        // Lost lease for the missing ids: another relay recorded their outcome (expected under
-        // failover). This is a benign no-op — log and continue, never throw.
-        LOG.warn(
-            "Outbox markDeliveredAll transitioned {} of {} confirmed entries; {} lost their lease"
-                + " (claimed by another relay) and were skipped",
-            transitioned,
-            confirmed.size(),
-            confirmed.size() - transitioned);
-      }
+    int delivered = markDelivered(confirmed);
+    BatchTally tally = resolveEntries(pending, result, confirmed);
+    updateTransportStreak(confirmed, tally.transportFailures);
+    if (tally.transportFailures > 0) {
+      warnTransportFailures(pending, confirmed, tally);
     }
-    // Entries the batch's publish never reached, collected so their claims
-    // can be released together at the end of the batch (see the releaseClaims call below).
-    var unattemptedEntries = new ArrayList<OutboxEntry>();
-    // The entries this batch failed and the streams it delivered, for the drain's decisions.
-    Set<OutboxEntryId> failedIds = new HashSet<>();
-    Set<StreamId> deliveredStreams = new HashSet<>();
+    if (tally.inFlightFailures > 0) {
+      // ONE aggregated WARN per batch, mirroring the transport WARN above:
+      // a post-hand-off outage fails the WHOLE claimed batch the same way, so N identical per-entry
+      // lines per batch were pure noise. Names the recovery mechanism and the gauge to watch,
+      // because the pending backlog gauge deliberately does NOT move for these entries.
+      LOG.warn(
+          "Outbox delivery is IN-FLIGHT/unconfirmed for {} of {} claimed entries (result unknown,"
+              + " they may still be delivered); leaving them claimed for lease-reclaim rather than"
+              + " releasing them (avoids a duplicate + same-aggregate reorder). They stay"
+              + " IN_PROGRESS, so watch streamrune.outbox.in_flight — streamrune.outbox.pending"
+              + " does NOT count them: {}",
+          tally.inFlightFailures,
+          pending.size(),
+          tally.lastInFlightError);
+    }
+    if (tally.interruptedPublishes > 0) {
+      LOG.info(
+          "Outbox relay interrupted while publishing {} of {} claimed entries; the transport may"
+              + " still deliver them, so their claims are held until the {}s claim lease expires"
+              + " and the next relay redelivers them",
+          tally.interruptedPublishes,
+          pending.size(),
+          lease.toSeconds());
+    }
+    if (!tally.unattemptedEntries.isEmpty()) {
+      releaseUnattempted(
+          tally.unattemptedEntries,
+          confirmed.size(),
+          pending.size(),
+          claimBase,
+          publishDeadline,
+          lease,
+          stopping);
+    }
+    return new BatchOutcome(
+        confirmed.size(),
+        cycleEnd(stopping, tally, delivered),
+        tally.failedIds,
+        tally.deliveredStreams);
+  }
+
+  /**
+   * What the pass over one batch's claimed entries found: the entries it left unattempted, failed
+   * and delivered, and the per-batch failure tallies behind the batch's aggregated log lines and
+   * the consecutive-transport streak.
+   */
+  private static final class BatchTally {
+
+    /**
+     * Entries the batch's publish never reached, collected so their claims can be released together
+     * at the end of the batch (see releaseUnattempted).
+     */
+    private final List<OutboxEntry> unattemptedEntries = new ArrayList<>();
+
+    /** The entries this batch failed, for the drain's decisions. */
+    private final Set<OutboxEntryId> failedIds = new HashSet<>();
+
+    /** The streams this batch delivered, for the drain's decisions. */
+    private final Set<StreamId> deliveredStreams = new HashSet<>();
+
     // Per-batch transport tally: how many entries this batch deferred on a TRANSPORT
     // failure, the longest backoff stamped for them, and one representative entry + cause
-    // — the inputs to the consecutive-transport streak and to the single aggregated WARN
-    // below.
-    int transportFailures = 0;
-    Duration maxTransportBackoff = null;
-    String lastTransportError = null;
-    OutboxEntryId lastTransportEntryId = null;
-    // Count of resolved-but-non-transport, non-in-flight failures this batch (an ENTRY
-    // ladder rejection, a terminal FAILED, or a lost-lease no-op — everything recordFailure bins
-    // as FailureOutcome.OTHER). Needed to tell "every RESOLVED entry failed transport" apart from
-    // "every claimed entry failed transport" — the latter also counts unattempted
-    // (deadline-truncated) entries as if they were transport evidence, which they are not.
-    int entryFailures = 0;
+    // — the inputs to the consecutive-transport streak and to the single aggregated WARN.
+    private int transportFailures;
+    private Duration maxTransportBackoff;
+    private String lastTransportError;
+    private OutboxEntryId lastTransportEntryId;
+
+    /**
+     * Count of resolved-but-non-transport, non-in-flight failures this batch (an ENTRY ladder
+     * rejection, a terminal FAILED, or a lost-lease no-op — everything recordFailure bins as
+     * FailureOutcome.OTHER). Needed to tell "every RESOLVED entry failed transport" apart from
+     * "every claimed entry failed transport" — the latter also counts unattempted
+     * (deadline-truncated) entries as if they were transport evidence, which they are not.
+     */
+    private int entryFailures;
+
     // The same per-batch aggregation for IN_FLIGHT hand-offs. A stalled
     // backend that accepts the request and then drops the connection produces one IN_FLIGHT per
     // claimed entry; one WARN per entry per batch would be the exact log flood the transport
     // path avoids.
-    int inFlightFailures = 0;
-    String lastInFlightError = null;
-    // Entries whose publish was cut short by an interrupt: held like IN_FLIGHT, logged apart.
-    int interruptedPublishes = 0;
-    for (OutboxEntry entry : pending) {
-      if (confirmed.contains(entry.id())) {
-        if (entry.streamId() != null) {
-          deliveredStreams.add(entry.streamId());
-        }
-        continue;
-      }
-      if (!result.failed().containsKey(entry.id())) {
-        // The batch's publish hit its deadline (or a stop) before reaching this entry — it was
-        // NEVER
-        // attempted. It must NOT go through recordFailure: that would burn a retry attempt (and
-        // could eventually terminal-FAIL) an entry no broker ever saw. Nor may it simply stay
-        // claimed. Every truncation path breaks BEFORE the hand-off (the deadline and interrupt
-        // checks OutboxPublisher.publishSequentially makes before each publish;
-        // RabbitMqOutboxPublisher's stopPublishing latch, set before basicPublish; the stop check
-        // above), so nothing exists at the transport for it and there is nothing a release could
-        // duplicate — the exact opposite of the IN_FLIGHT and interrupted cases below, where
-        // holding is required. Held, it would keep its aggregate un-claimable for a FULL LEASE with
-        // no path for this live relay to release its own claim.
-        unattemptedEntries.add(entry);
-        continue;
-      }
-      Exception failure = result.failed().get(entry.id());
-      failedIds.add(entry.id());
-      FailureOutcome outcome = recordFailure(entry, failure);
+    private int inFlightFailures;
+    private String lastInFlightError;
+
+    /** Entries whose publish was cut short by an interrupt: held like IN_FLIGHT, logged apart. */
+    private int interruptedPublishes;
+
+    /** Counts the failure of {@code id}, which recordFailure binned as {@code outcome}. */
+    void countFailure(OutboxEntryId id, Exception failure, FailureOutcome outcome) {
       if (outcome.interrupted()) {
         interruptedPublishes++;
       } else if (outcome.transportBackoff() != null) {
@@ -903,7 +930,7 @@ public final class OutboxPoller implements AutoCloseable {
         // A null-error failure is binned TRANSPORT, so transport does not imply a
         // non-null exception — mirror recordFailure's placeholder message for the aggregation.
         lastTransportError = failure != null ? failure.getMessage() : "not confirmed by broker";
-        lastTransportEntryId = entry.id(); // representative entry for the aggregated WARN
+        lastTransportEntryId = id; // representative entry for the aggregated WARN
         if (maxTransportBackoff == null
             || outcome.transportBackoff().compareTo(maxTransportBackoff) > 0) {
           maxTransportBackoff = outcome.transportBackoff();
@@ -917,18 +944,85 @@ public final class OutboxPoller implements AutoCloseable {
         entryFailures++;
       }
     }
-    // Maintain the relay-wide consecutive-TRANSPORT streak that paces transport retries
-    // (the per-entry rungs — the other half of the cadence input — are advanced inside
-    // recordFailure, one rung per transport failure of that entry, and cleared on confirm below).
-    // Strictly evidence-based, and only from batches that actually resolved a publish: a confirmed
-    // delivery PROVES the transport works (reset — the next failure re-probes fast), while a batch
-    // whose resolved publishes all failed broker-wide means the outage is still on (escalate one
-    // rung). Every other shape carries no evidence and must leave the streak alone: an idle cycle
-    // (it claims nothing and never gets here — during an outage MOST cycles are idle because the
-    // backlog sits inside its backoff window, so resetting on one would flatten the escalation back
-    // to initialDelay forever), a deadline-truncated batch, and IN_FLIGHT-only or ENTRY-only
-    // outcomes (different mechanisms — see recordFailure). A batch that failed transport ends its
-    // cycle, so "consecutive all-transport batches" and "cycles" count the same thing.
+  }
+
+  /**
+   * Marks the confirmed entries delivered.
+   *
+   * @return how many of them this relay transitioned
+   */
+  private int markDelivered(Set<OutboxEntryId> confirmed) {
+    if (confirmed.isEmpty()) {
+      return 0;
+    }
+    int transitioned = store.markDeliveredAll(confirmed, claimedBy);
+    if (transitioned < confirmed.size()) {
+      // Lost lease for the missing ids: another relay recorded their outcome (expected under
+      // failover). This is a benign no-op — log and continue, never throw.
+      LOG.warn(
+          "Outbox markDeliveredAll transitioned {} of {} confirmed entries; {} lost their lease"
+              + " (claimed by another relay) and were skipped",
+          transitioned,
+          confirmed.size(),
+          confirmed.size() - transitioned);
+    }
+    return transitioned;
+  }
+
+  /**
+   * Decides every claimed entry against the confirmed snapshot, in one pass: a confirmed entry's
+   * stream is delivered, an entry the publisher neither confirmed nor failed was never attempted,
+   * and a failed one goes through {@link #recordFailure}.
+   */
+  private BatchTally resolveEntries(
+      List<OutboxEntry> pending, OutboxPublisher.BatchResult result, Set<OutboxEntryId> confirmed) {
+    var tally = new BatchTally();
+    for (OutboxEntry entry : pending) {
+      if (confirmed.contains(entry.id())) {
+        if (entry.streamId() != null) {
+          tally.deliveredStreams.add(entry.streamId());
+        }
+        continue;
+      }
+      if (!result.failed().containsKey(entry.id())) {
+        // The batch's publish hit its deadline (or a stop) before reaching this entry — it was
+        // NEVER
+        // attempted. It must NOT go through recordFailure: that would burn a retry attempt (and
+        // could eventually terminal-FAIL) an entry no broker ever saw. Nor may it simply stay
+        // claimed. Every truncation path breaks BEFORE the hand-off (the deadline and interrupt
+        // checks OutboxPublisher.publishSequentially makes before each publish;
+        // RabbitMqOutboxPublisher's stopPublishing latch, set before basicPublish; the stop check
+        // in publishAndRecord), so nothing exists at the transport for it and there is nothing a
+        // release could duplicate — the exact opposite of the IN_FLIGHT and interrupted cases,
+        // where holding is required. Held, it would keep its aggregate un-claimable for a FULL
+        // LEASE with no path for this live relay to release its own claim.
+        tally.unattemptedEntries.add(entry);
+        continue;
+      }
+      Exception failure = result.failed().get(entry.id());
+      tally.failedIds.add(entry.id());
+      FailureOutcome outcome = recordFailure(entry, failure);
+      tally.countFailure(entry.id(), failure, outcome);
+    }
+    return tally;
+  }
+
+  /**
+   * Maintains the relay-wide consecutive-TRANSPORT streak that paces transport retries (the
+   * per-entry rungs — the other half of the cadence input — are advanced inside recordFailure, one
+   * rung per transport failure of that entry, and cleared on confirm here).
+   *
+   * <p>Strictly evidence-based, and only from batches that actually resolved a publish: a confirmed
+   * delivery PROVES the transport works (reset — the next failure re-probes fast), while a batch
+   * whose resolved publishes all failed broker-wide means the outage is still on (escalate one
+   * rung). Every other shape carries no evidence and must leave the streak alone: an idle cycle (it
+   * claims nothing and never gets here — during an outage MOST cycles are idle because the backlog
+   * sits inside its backoff window, so resetting on one would flatten the escalation back to
+   * initialDelay forever), a deadline-truncated batch, and IN_FLIGHT-only or ENTRY-only outcomes
+   * (different mechanisms — see recordFailure). A batch that failed transport ends its cycle, so
+   * "consecutive all-transport batches" and "cycles" count the same thing.
+   */
+  private void updateTransportStreak(Set<OutboxEntryId> confirmed, int transportFailures) {
     if (!confirmed.isEmpty()) {
       transportStreak.set(0);
       // A confirm also proves the CONFIRMED entries' own delivery paths — clear their
@@ -941,114 +1035,94 @@ public final class OutboxPoller implements AutoCloseable {
     } else if (transportFailures > 0) {
       transportStreak.updateAndGet(streak -> Math.min(streak + 1, MAX_TRANSPORT_STREAK));
     }
-    if (transportFailures > 0) {
-      // ONE aggregated WARN per batch instead of one identical line per entry: a
-      // 100-entry backlog against a down broker would emit 100 WARNs every poll interval. Names
-      // the outage streak and the longest deferral stamped this batch, so the escalating cadence
-      // (and the fact that it is capped) is visible to an operator watching the logs.
-      // With the SPI's default-TRANSPORT classification this WARN may describe ONE
-      // poisoned entry rather than a broker-wide outage. key "broker-wide" on RESOLVED
-      // outcomes only, mirroring the relay-streak's own evidence rule above — an
-      // unattempted (deadline-truncated) entry was never handed to the transport and an IN_FLIGHT
-      // hand-off resolved differently, so neither is evidence either way. Counting them in the
-      // denominator (transportFailures == pending.size()) undercounted "broker-wide" during a real
-      // blocking-connect outage that also truncated the batch, sending the WARN's wording the
-      // WRONG way — "NOT broker-wide … possibly a single poisoned entry" while the broker was in
-      // fact fully down. even restricted to resolved outcomes, the predicate is vacuously
-      // true with exactly one resolved entry (a lone poisoned entry then logs "broker-wide … 1 of
-      // 1" every cycle) — hedge it off in that case, and also when the representative entry's own
-      // per-entry streak has already outpaced the relay-wide streak (proof that some earlier cycle
-      // confirmed other traffic while this entry kept failing: the signature of a single poisoned
-      // entry escalating on its own cadence, not a broker-wide outage). Always name a
-      // representative entry so the operator can find a poisoned head. The entry id can carry
-      // user-derived content (aggregate-seeded ids), so it passes through the LogSanitizer sink
-      // guard like every identifier the framework renders into a log record.
-      int resolvedEntries = pending.size() - unattemptedEntries.size();
-      boolean everyResolvedEntryFailedTransport =
-          confirmed.isEmpty()
-              && inFlightFailures == 0
-              && entryFailures == 0
-              && interruptedPublishes == 0;
-      // Non-null here: set from entry.id() (never null) in the same branch that counts
-      // transportFailures.
-      int representativeEntryStreak = entryTransportStreaks.getOrDefault(lastTransportEntryId, 0);
-      int relayStreak = transportStreak.get();
-      boolean brokerWide =
-          everyResolvedEntryFailedTransport
-              && resolvedEntries > 1
-              && representativeEntryStreak <= relayStreak;
-      LOG.warn(
-          "Outbox delivery hit {} for {} of {} claimed entries (e.g. entry {}; consecutive"
-              + " all-transport cycles: {}; NOT counted against the {}-attempt per-entry ladder, so"
-              + " these failures never terminal-FAIL entries); retry deferred by up to {} —"
-              + " escalating toward the {}s cap while the failures last: {}",
-          brokerWide
-              ? "a broker-wide TRANSPORT failure"
-              : "TRANSPORT-classified failures (NOT broker-wide this batch — other claimed entries"
-                  + " confirmed or resolved differently, too few entries resolved this batch to"
-                  + " tell, or this entry's own per-entry cadence has outpaced the relay-wide"
-                  + " streak; possibly a single poisoned entry escalating on its own per-entry"
-                  + " cadence)",
-          transportFailures,
-          pending.size(),
-          LogSanitizer.sanitizeForLog(lastTransportEntryId.value()),
-          relayStreak,
-          retryPolicy.maxAttempts(),
-          maxTransportBackoff,
-          MAX_RETRY_BACKOFF.toSeconds(),
-          lastTransportError);
-    }
-    if (inFlightFailures > 0) {
-      // ONE aggregated WARN per batch, mirroring the transport WARN above:
-      // a post-hand-off outage fails the WHOLE claimed batch the same way, so N identical per-entry
-      // lines per batch were pure noise. Names the recovery mechanism and the gauge to watch,
-      // because the pending backlog gauge deliberately does NOT move for these entries.
-      LOG.warn(
-          "Outbox delivery is IN-FLIGHT/unconfirmed for {} of {} claimed entries (result unknown,"
-              + " they may still be delivered); leaving them claimed for lease-reclaim rather than"
-              + " releasing them (avoids a duplicate + same-aggregate reorder). They stay"
-              + " IN_PROGRESS, so watch streamrune.outbox.in_flight — streamrune.outbox.pending"
-              + " does NOT count them: {}",
-          inFlightFailures,
-          pending.size(),
-          lastInFlightError);
-    }
-    if (interruptedPublishes > 0) {
-      LOG.info(
-          "Outbox relay interrupted while publishing {} of {} claimed entries; the transport may"
-              + " still deliver them, so their claims are held until the {}s claim lease expires"
-              + " and the next relay redelivers them",
-          interruptedPublishes,
-          pending.size(),
-          lease.toSeconds());
-    }
-    if (!unattemptedEntries.isEmpty()) {
-      releaseUnattempted(
-          unattemptedEntries,
-          confirmed.size(),
-          pending.size(),
-          claimBase,
-          publishDeadline,
-          lease,
-          stopping);
-    }
-    CycleEnd end;
+  }
+
+  /**
+   * ONE aggregated WARN per batch instead of one identical line per entry: a 100-entry backlog
+   * against a down broker would emit 100 WARNs every poll interval. Names the outage streak and the
+   * longest deferral stamped this batch, so the escalating cadence (and the fact that it is capped)
+   * is visible to an operator watching the logs.
+   */
+  private void warnTransportFailures(
+      List<OutboxEntry> pending, Set<OutboxEntryId> confirmed, BatchTally tally) {
+    // With the SPI's default-TRANSPORT classification this WARN may describe ONE
+    // poisoned entry rather than a broker-wide outage. key "broker-wide" on RESOLVED
+    // outcomes only, mirroring the relay-streak's own evidence rule — an
+    // unattempted (deadline-truncated) entry was never handed to the transport and an IN_FLIGHT
+    // hand-off resolved differently, so neither is evidence either way. Counting them in the
+    // denominator (transportFailures == pending.size()) undercounted "broker-wide" during a real
+    // blocking-connect outage that also truncated the batch, sending the WARN's wording the
+    // WRONG way — "NOT broker-wide … possibly a single poisoned entry" while the broker was in
+    // fact fully down. even restricted to resolved outcomes, the predicate is vacuously
+    // true with exactly one resolved entry (a lone poisoned entry then logs "broker-wide … 1 of
+    // 1" every cycle) — hedge it off in that case, and also when the representative entry's own
+    // per-entry streak has already outpaced the relay-wide streak (proof that some earlier cycle
+    // confirmed other traffic while this entry kept failing: the signature of a single poisoned
+    // entry escalating on its own cadence, not a broker-wide outage). Always name a
+    // representative entry so the operator can find a poisoned head. The entry id can carry
+    // user-derived content (aggregate-seeded ids), so it passes through the LogSanitizer sink
+    // guard like every identifier the framework renders into a log record.
+    int resolvedEntries = pending.size() - tally.unattemptedEntries.size();
+    boolean everyResolvedEntryFailedTransport =
+        confirmed.isEmpty()
+            && tally.inFlightFailures == 0
+            && tally.entryFailures == 0
+            && tally.interruptedPublishes == 0;
+    // Non-null here: set from entry.id() (never null) in the same branch that counts
+    // transportFailures.
+    int representativeEntryStreak =
+        entryTransportStreaks.getOrDefault(tally.lastTransportEntryId, 0);
+    int relayStreak = transportStreak.get();
+    boolean brokerWide =
+        everyResolvedEntryFailedTransport
+            && resolvedEntries > 1
+            && representativeEntryStreak <= relayStreak;
+    LOG.warn(
+        "Outbox delivery hit {} for {} of {} claimed entries (e.g. entry {}; consecutive"
+            + " all-transport cycles: {}; NOT counted against the {}-attempt per-entry ladder, so"
+            + " these failures never terminal-FAIL entries); retry deferred by up to {} —"
+            + " escalating toward the {}s cap while the failures last: {}",
+        brokerWide
+            ? "a broker-wide TRANSPORT failure"
+            : "TRANSPORT-classified failures (NOT broker-wide this batch — other claimed entries"
+                + " confirmed or resolved differently, too few entries resolved this batch to"
+                + " tell, or this entry's own per-entry cadence has outpaced the relay-wide"
+                + " streak; possibly a single poisoned entry escalating on its own per-entry"
+                + " cadence)",
+        tally.transportFailures,
+        pending.size(),
+        LogSanitizer.sanitizeForLog(tally.lastTransportEntryId.value()),
+        relayStreak,
+        retryPolicy.maxAttempts(),
+        tally.maxTransportBackoff,
+        MAX_RETRY_BACKOFF.toSeconds(),
+        tally.lastTransportError);
+  }
+
+  /**
+   * Why a batch ends the cycle, in order of precedence, or {@code null} when it delivered at least
+   * one entry and every entry resolved for itself.
+   */
+  private static CycleEnd cycleEnd(boolean stopping, BatchTally tally, int delivered) {
     if (stopping) {
-      end = CycleEnd.STOP;
-    } else if (transportFailures > 0) {
-      end = CycleEnd.TRANSPORT;
-    } else if (inFlightFailures > 0) {
-      end = CycleEnd.IN_FLIGHT;
-    } else if (interruptedPublishes > 0) {
-      end = CycleEnd.INTERRUPTED;
-    } else if (!unattemptedEntries.isEmpty()) {
-      end = CycleEnd.DEADLINE;
-    } else if (delivered == 0) {
-      end = CycleEnd.NOTHING_DELIVERED;
-    } else {
-      end = null;
+      return CycleEnd.STOP;
     }
-    return new BatchOutcome(confirmed.size(), end, failedIds, deliveredStreams);
+    if (tally.transportFailures > 0) {
+      return CycleEnd.TRANSPORT;
+    }
+    if (tally.inFlightFailures > 0) {
+      return CycleEnd.IN_FLIGHT;
+    }
+    if (tally.interruptedPublishes > 0) {
+      return CycleEnd.INTERRUPTED;
+    }
+    if (!tally.unattemptedEntries.isEmpty()) {
+      return CycleEnd.DEADLINE;
+    }
+    if (delivered == 0) {
+      return CycleEnd.NOTHING_DELIVERED;
+    }
+    return null;
   }
 
   /**
