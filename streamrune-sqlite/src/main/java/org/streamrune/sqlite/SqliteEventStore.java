@@ -282,10 +282,7 @@ public final class SqliteEventStore implements EventStore {
             typeRegistry,
             this.upcasterChain,
             migrations,
-            metrics,
-            this.tracing,
-            this.traced,
-            log);
+            new EventReadPath.Telemetry(metrics, this.tracing, this.traced, log));
     this.support = new EventAppendSupport(objectMapper, typeRegistry, this.tracing, log);
     this.clock = Objects.requireNonNull(clock, "clock is required");
     this.outboxStore = outboxStore;
