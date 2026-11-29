@@ -74,9 +74,10 @@ dependencies {
     // src/test/resources/logback-test.xml.
     testImplementation(libs.logback.classic)
 
-    // src/jmh: PostgresEventStoreBenchmark and its smoke test (src/jmh/README.md). The JMH source
-    // set sees the test classpath (the plugin's includeTests), so it starts its PostgreSQL through
-    // the same Testcontainers dependency and PostgresTestImage as the tests.
+    // src/jmh: PostgresEventStoreBenchmark, PostgresAppendContentionBenchmark and their smoke tests
+    // (src/jmh/README.md). The JMH source set sees the test classpath (the plugin's includeTests),
+    // so it starts its PostgreSQL through the same Testcontainers dependency and PostgresTestImage
+    // as the tests.
 }
 
 // ── The saga_state write ratchet, in a test task of its own ─────────────────
