@@ -341,10 +341,11 @@ public class BackgroundRelayHealthContributor {
    * is registered.
    *
    * <p>The cache is reported as {@code crypto-plaintext-cache}: {@code UP} while the engine uses
-   * it, and {@code DOWN} once {@link CachedCryptoEngine#isCacheDisabled()} — an eviction that a
-   * forget required threw, and so did the eviction of everything in its place, so the engine reads
-   * every plaintext from the key store and serves nothing from the cache. It stays {@code DOWN}
-   * until the replica is restarted. {@code alive} reads whether the cache is in use; {@code
+   * it, and {@code DOWN} once {@link CachedCryptoEngine#isCacheDisabled()} — the eviction of one
+   * subject that a forget required threw, and so did the eviction of everything in its place, or
+   * the eviction of everything as the channel started hearing threw — so the engine reads every
+   * plaintext from the key store and serves nothing from the cache. It stays {@code DOWN} until the
+   * replica is restarted. {@code alive} reads whether the cache is in use; {@code
    * consecutiveFailures} is always {@code 0}. An engine is reported once however often it is
    * registered; the cache of a second engine is reported as {@code crypto-plaintext-cache-2}, a
    * third as {@code crypto-plaintext-cache-3}, and so on.
@@ -408,6 +409,9 @@ public class BackgroundRelayHealthContributor {
    * {@link Error} ended it, it does not reconnect, and the replica stays deaf to peers' forgets,
    * its cache bounded by the write-TTL alone, until it is restarted. {@code alive} reads whether it
    * listens; {@code consecutiveFailures} is always {@code 0}.
+   *
+   * <p>This method reports the channel alone. The plaintext cache of the engine that hears it is
+   * reported by {@link #registerCryptoEngine(CryptoEngine)}, which registers both.
    *
    * <p>A channel is reported once: registering the same instance again — the integration's
    * registrar for an engine and the application's own call for its channel — changes nothing. A

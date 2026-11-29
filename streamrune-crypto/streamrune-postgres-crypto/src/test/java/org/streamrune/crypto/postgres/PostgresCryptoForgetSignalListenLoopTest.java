@@ -198,6 +198,61 @@ class PostgresCryptoForgetSignalListenLoopTest {
   }
 
   @Test
+  void aListenThreadThatEndedOnAnErrorClosesItsListenPoolOnce() throws Exception {
+    var pool = new FakeListenPool();
+    FakeListenConnection first = pool.handOutNext();
+    var signal = new PostgresCryptoForgetSignal(pool, () -> pool, ONE_HOUR_MS, 10);
+    try (signal) {
+      signal.subscribe(token -> {});
+      awaitUntil(signal::isListening, "the channel never listened");
+      assertEquals(0, pool.closes.get());
+
+      first.deliveries.add(new AssertionError("a driver that cannot go on"));
+
+      awaitUntil(() -> pool.closes.get() == 1, "the ended thread left its LISTEN pool open");
+      assertTrue(signal.isListeningTerminated());
+      assertTrue(first.closed.get(), "the connection went back before the pool was closed");
+    }
+    signal.close();
+    assertEquals(1, pool.closes.get(), "close() finds no pool left to close");
+  }
+
+  @Test
+  void aListenPoolThatCannotBeClosedDoesNotKeepTheEndedThreadFromBeingReported() throws Exception {
+    var pool = new FakeListenPool();
+    pool.closeFails = true;
+    FakeListenConnection first = pool.handOutNext();
+    var signal = new PostgresCryptoForgetSignal(pool, () -> pool, ONE_HOUR_MS, 10);
+    try (LogCapture logs = LogCapture.attach(PostgresCryptoForgetSignal.class);
+        signal) {
+      signal.subscribe(token -> {});
+      awaitUntil(signal::isListening, "the channel never listened");
+
+      first.deliveries.add(new AssertionError("a driver that cannot go on"));
+
+      awaitUntil(() -> pool.closes.get() == 1, "the ended thread never tried to close its pool");
+      awaitUntil(() -> logs.warnings().size() == 1, "the failed close was not logged");
+      assertTrue(signal.isListeningTerminated());
+      assertEquals(1, logs.errors().size());
+    }
+  }
+
+  @Test
+  void closingAChannelWhoseThreadStillListensClosesItsListenPoolOnce() throws Exception {
+    var pool = new FakeListenPool();
+    pool.handOutNext();
+    var signal = new PostgresCryptoForgetSignal(pool, () -> pool, ONE_HOUR_MS, 10);
+    signal.subscribe(token -> {});
+    awaitUntil(signal::isListening, "the channel never listened");
+
+    signal.close();
+    signal.close();
+
+    assertEquals(1, pool.closes.get());
+    assertFalse(signal.isListeningTerminated());
+  }
+
+  @Test
   void anErrorWhileTheChannelStartsListeningEndsTheThreadBeforeItListens() throws Exception {
     var pool = new FakeListenPool();
     var signal = new PostgresCryptoForgetSignal(pool, () -> pool, ONE_HOUR_MS, 10);
@@ -397,6 +452,8 @@ class PostgresCryptoForgetSignalListenLoopTest {
   private static final class FakeListenPool implements DataSource, AutoCloseable {
     private final BlockingQueue<FakeListenConnection> next = new LinkedBlockingQueue<>();
     final AtomicInteger borrows = new AtomicInteger();
+    final AtomicInteger closes = new AtomicInteger();
+    volatile boolean closeFails;
 
     FakeListenConnection handOutNext() {
       var connection = new FakeListenConnection();
@@ -422,7 +479,12 @@ class PostgresCryptoForgetSignalListenLoopTest {
     }
 
     @Override
-    public void close() {}
+    public void close() {
+      closes.incrementAndGet();
+      if (closeFails) {
+        throw new IllegalStateException("the pool cannot be closed");
+      }
+    }
 
     @Override
     public PrintWriter getLogWriter() {

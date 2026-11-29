@@ -99,8 +99,10 @@ import org.streamrune.core.types.SubjectId;
  * from or stored in the cache, {@link #isKeyAvailable(SubjectId)} asks the delegate alone, and
  * {@link #isCacheDisabled()} is {@code true}, which the framework health indicators report as
  * {@code DOWN}. A cache that cannot evict may hold a forgotten subject's plaintext, so it is not
- * served from; restarting the replica gives it a cache again. The failure itself is thrown to the
- * channel that delivered the forget, after the cache was closed.
+ * served from; restarting the replica gives it a cache again. Either way the eviction's own failure
+ * is thrown to the channel that delivered the signal, once the engine has dealt with it: after the
+ * whole cache was evicted in place of one subject, the cache staying in use, or after the cache was
+ * closed.
  *
  * <p><b>Decrypt/deleteKey race (crypto-shredding must not resurrect plaintext).</b> The cache-miss
  * path in {@link #decrypt} is check-cache -&gt; call delegate -&gt; populate cache; without
@@ -407,31 +409,32 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
 
   /**
    * Closes the cache for the rest of this engine's life. The flag is set before anything else, so
-   * that no later step — the release of what the cache holds, the log call — has to succeed for
-   * decrypts to stop reading the cache.
+   * that no later step — the log call, the release of what the cache holds — has to succeed for
+   * decrypts to stop reading the cache. The closing is logged before the release is tried, so that
+   * a release that fails does not keep it out of the log.
    *
-   * @param cause the eviction failure, which the caller throws; a failure of the release or of the
-   *     log call is suppressed on it
+   * @param cause the eviction failure, which the caller throws; a failure of the log call or of the
+   *     release is suppressed on it
    */
   private void disableCache(Throwable cause) {
     boolean first = !cacheDisabled.getAndSet(true);
+    if (first) {
+      try {
+        log.error(
+            "The crypto plaintext cache could not evict what a forget required, so this engine has"
+                + " stopped using it: every decrypt goes to the key store, nothing is served from"
+                + " or stored in the cache, and health reports DOWN. Restart this replica to cache"
+                + " again",
+            cause);
+      } catch (Throwable logFailure) {
+        suppress(cause, logFailure);
+      }
+    }
     try {
       // Frees the plaintexts; nothing reads them either way.
       cache.invalidateAll();
     } catch (Throwable releaseFailure) {
       suppress(cause, releaseFailure);
-    }
-    if (!first) {
-      return;
-    }
-    try {
-      log.error(
-          "The crypto plaintext cache could not evict what a forget required, so this engine has"
-              + " stopped using it: every decrypt goes to the key store, nothing is served from or"
-              + " stored in the cache, and health reports DOWN. Restart this replica to cache again",
-          cause);
-    } catch (Throwable logFailure) {
-      suppress(cause, logFailure);
     }
   }
 
@@ -450,10 +453,17 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
   /**
    * Records {@code secondary} on {@code primary}. The same instance can come from both places — the
    * JVM throws one preallocated {@link OutOfMemoryError} — and an exception cannot suppress itself.
+   * Recording allocates and can itself fail where memory ran out: the caller throws {@code primary}
+   * either way, so a record that cannot be kept is given up and no step after it is skipped.
    */
   private static void suppress(Throwable primary, Throwable secondary) {
-    if (secondary != primary) {
+    if (secondary == primary) {
+      return;
+    }
+    try {
       primary.addSuppressed(secondary);
+    } catch (Throwable _) {
+      // The primary failure is what the caller throws; only the note of the secondary is lost.
     }
   }
 
@@ -523,10 +533,13 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
   }
 
   /**
-   * Whether this engine has stopped using its plaintext cache: an eviction that a forget channel
-   * asked for threw, and so did the eviction of everything in its place (see the class javadoc).
-   * Once {@code true} it stays {@code true}: every decrypt goes to the delegate and nothing is
-   * served from or stored in the cache until the replica is restarted. Health reporting reads it.
+   * Whether this engine has stopped using its plaintext cache. Two failures close it: the eviction
+   * of one subject that a peer's forget asked for threw and so did the eviction of everything in
+   * its place, or the eviction of everything that the forget channel asked for as it started
+   * hearing threw — there one failure is enough, since nothing wider is left to evict (see the
+   * class javadoc). Once {@code true} it stays {@code true}: every decrypt goes to the delegate and
+   * nothing is served from or stored in the cache until the replica is restarted. Health reporting
+   * reads it.
    *
    * @return whether the cache is closed for the rest of this engine's life
    */

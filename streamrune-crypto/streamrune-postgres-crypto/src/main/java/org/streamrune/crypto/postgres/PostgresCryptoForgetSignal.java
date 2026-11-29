@@ -62,7 +62,8 @@ import org.streamrune.crypto.CryptoForgetSignal;
  * callback or from the listen loop itself — ends the listen thread for good: the channel stops
  * reporting that it listens, {@link #isListeningTerminated()} turns {@code true}, which the
  * framework health indicators report as {@code DOWN}, an {@code ERROR} is logged, and nothing
- * reconnects until the replica is restarted. The subscribers after the one that threw are not
+ * reconnects until the replica is restarted; the dedicated LISTEN pool is closed then, so the
+ * session does not stay registered on the server. The subscribers after the one that threw are not
  * called for that token, or for that start of listening. Publishing still works. Until the restart
  * this replica does not hear peers' forgets: what it cached is bounded by the cache's write-TTL,
  * and a {@code CachedCryptoEngine} whose own eviction threw the {@link Error} has already stopped
@@ -348,14 +349,53 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
       // down and reporting is the handling, and the log record keeps the Error.
       terminated = true;
       listening = false;
-      log.error(
-          "Crypto-forget LISTEN thread on channel '{}' ended on an unrecoverable error and does"
-              + " not reconnect: this replica does not hear peers' forgets until it is restarted."
-              + " What it cached stays bounded by the cache write-TTL, and a cache whose own"
-              + " eviction failed serves nothing that eviction should have removed. Health reports"
-              + " DOWN; restart this replica",
-          CHANNEL,
-          fatal);
+      try {
+        logTerminated(fatal);
+      } finally {
+        releaseListenPoolAfterTermination();
+      }
+    }
+  }
+
+  private static void logTerminated(Error fatal) {
+    log.error(
+        "Crypto-forget LISTEN thread on channel '{}' ended on an unrecoverable error and does"
+            + " not reconnect: this replica does not hear peers' forgets until it is restarted."
+            + " What it cached stays bounded by the cache write-TTL, and a cache whose own"
+            + " eviction failed serves nothing that eviction should have removed. Health reports"
+            + " DOWN; restart this replica",
+        CHANNEL,
+        fatal);
+  }
+
+  /**
+   * Closes the dedicated LISTEN pool when the listen thread has ended for good: nothing reads its
+   * connection again, and left open its session would stay registered for the channel on the
+   * server, queueing notifications nobody takes, until {@link #close()}. The pool is taken under
+   * the lifecycle lock, as {@link #close()} takes it, so one of the two closes it and the other
+   * finds none. Best-effort: a pool that cannot be closed here is no reason for the dying thread to
+   * fail again.
+   */
+  private void releaseListenPoolAfterTermination() {
+    try {
+      DataSource pool;
+      synchronized (lifecycle) {
+        pool = listenDataSource;
+        listenDataSource = null;
+      }
+      closeListenPool(pool);
+    } catch (Throwable _) {
+      // Nothing is left to do on this thread; close() finds no pool and has nothing to release.
+    }
+  }
+
+  private static void closeListenPool(DataSource pool) {
+    if (pool instanceof AutoCloseable closeable) {
+      try {
+        closeable.close();
+      } catch (Exception e) {
+        log.warn("Failed to close the crypto-forget LISTEN pool", e);
+      }
     }
   }
 
@@ -493,13 +533,7 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
       lds = listenDataSource;
       listenDataSource = null;
     }
-    if (lds instanceof AutoCloseable closeable) {
-      try {
-        closeable.close();
-      } catch (Exception e) {
-        log.warn("Failed to close the crypto-forget LISTEN pool", e);
-      }
-    }
+    closeListenPool(lds);
   }
 
   private static void sleep(long ms) {
