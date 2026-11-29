@@ -340,20 +340,22 @@ class RetentionSweepLoopTest {
               awaitIgnoringInterrupts(release);
             });
     loop.start(true);
-    assertThat(handedOver.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+    try {
+      assertThat(handedOver.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
 
-    assertThat(signal.get().stopRequested())
-        .as("read from another thread while the sweep runs")
-        .isFalse();
-    loop.closeJoinTimeoutMs(50);
-    loop.close();
-    assertThat(signal.get().stopRequested()).as("read from another thread after close").isTrue();
-    release.countDown();
+      assertThat(signal.get().stopRequested())
+          .as("read from another thread while the sweep runs")
+          .isFalse();
+      loop.closeJoinTimeoutMs(50);
+      loop.close();
+      assertThat(signal.get().stopRequested()).as("read from another thread after close").isTrue();
+    } finally {
+      release.countDown();
+    }
   }
 
   @Test
   void aSweepLeftBehindByAClose_readsStopped_afterARestartStartsAnotherThread() throws Exception {
-    var signals = new ConcurrentLinkedQueue<StopSignal>();
     var firstEntered = new CountDownLatch(1);
     var secondEntered = new CountDownLatch(1);
     var releaseFirst = new CountDownLatch(1);
@@ -363,7 +365,6 @@ class RetentionSweepLoopTest {
         stoppableLoop(
             LONG,
             stop -> {
-              signals.add(stop);
               if (firstEntered.getCount() > 0) {
                 firstEntered.countDown();
                 awaitIgnoringInterrupts(releaseFirst);
@@ -374,18 +375,27 @@ class RetentionSweepLoopTest {
               }
             });
     loop.start(true);
-    assertThat(firstEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
-    loop.closeJoinTimeoutMs(50);
-    loop.close(); // gives up waiting: the first sweep is left behind
-    loop.start(true);
-    assertThat(secondEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
-
-    releaseFirst.countDown();
+    try {
+      assertThat(firstEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+      loop.closeJoinTimeoutMs(50);
+      loop.close(); // gives up waiting: the first sweep is left behind
+      loop.start(true);
+      assertThat(secondEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+    } finally {
+      releaseFirst.countDown();
+    }
 
     assertThat(firstDone.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
     assertThat(firstSawStop.get())
         .as("the old sweep stops although the field now holds the new thread")
         .isTrue();
+  }
+
+  @Test
+  void theSweepLogLineNamesAPurgeTheStopCutShort() {
+    assertThat(RetentionSweepLoop.stoppedSuffix(() -> true))
+        .isEqualTo(" before the sweeper stopped");
+    assertThat(RetentionSweepLoop.stoppedSuffix(StopSignal.NEVER)).isEmpty();
   }
 
   /** Waits for {@code latch}, swallowing interrupts as a store that retries does. */

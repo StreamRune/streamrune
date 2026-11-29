@@ -7,6 +7,8 @@ import static org.mockito.Mockito.when;
 
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.List;
+import java.util.function.IntConsumer;
 import javax.sql.DataSource;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
@@ -84,13 +86,14 @@ class PostgresRetentionDeleteFailureTest {
   @Test
   void theRetentionBatchSizeMustBePositive() throws Exception {
     DataSource dataSource = unreachable(new SQLException("unused"));
-    var stores = new java.util.ArrayList<java.util.function.IntConsumer>();
-    stores.add(new PostgresCommandInbox(dataSource)::retentionBatchSize);
-    stores.add(new PostgresDeadLetterQueue(dataSource)::retentionBatchSize);
-    stores.add(new PostgresOutboxStore(dataSource)::retentionBatchSize);
-    stores.add(new PostgresSagaDeadLetterStore(dataSource)::retentionBatchSize);
+    List<IntConsumer> knobs =
+        List.of(
+            new PostgresCommandInbox(dataSource)::retentionBatchSize,
+            new PostgresDeadLetterQueue(dataSource)::retentionBatchSize,
+            new PostgresOutboxStore(dataSource)::retentionBatchSize,
+            new PostgresSagaDeadLetterStore(dataSource)::retentionBatchSize);
 
-    for (var knob : stores) {
+    for (IntConsumer knob : knobs) {
       assertThat(catchThrowable(() -> knob.accept(0)))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("rows must be positive");

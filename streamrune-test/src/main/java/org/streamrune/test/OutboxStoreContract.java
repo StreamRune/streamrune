@@ -583,6 +583,14 @@ public abstract class OutboxStoreContract {
   }
 
   @Test
+  public void retention_rejectsANullCutoff_beforeConsultingTheStop_bothDeletes() {
+    var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
+
+    assertThrows(NullPointerException.class, () -> store.deleteDelivered(null, () -> true));
+    assertThrows(IllegalArgumentException.class, () -> store.deleteSkipped(null, () -> true));
+  }
+
+  @Test
   public void retention_rejectsANullStopSignal_bothDeletes() {
     var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
     Instant cutoff = Instant.now().plusSeconds(3600);

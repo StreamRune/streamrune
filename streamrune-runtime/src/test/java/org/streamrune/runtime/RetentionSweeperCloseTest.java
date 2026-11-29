@@ -191,7 +191,12 @@ class RetentionSweeperCloseTest {
                 () -> {
                   // isStarted() turns false the moment close() clears the sweep thread.
                   while (sweeper.isStarted()) {
-                    Thread.onSpinWait();
+                    try {
+                      Thread.sleep(1);
+                    } catch (InterruptedException _) {
+                      Thread.currentThread().interrupt();
+                      return;
+                    }
                   }
                   purge.releaseSecondBatch.countDown();
                 });

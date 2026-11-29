@@ -8,13 +8,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaStatus;
+import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
@@ -45,6 +49,41 @@ class InMemorySagaDeadLetterStoreTest {
         "java.lang.RuntimeException",
         "msg",
         faultedAt);
+  }
+
+  /**
+   * Retention removes an entry only while it is still the one it judged, as the database's re-check
+   * does: an entry a publish rewrites while the delete reads its owner row is neither deleted nor
+   * counted, and the rewritten entry stays.
+   */
+  @Test
+  void deleteOlderThan_neitherDeletesNorCountsAnEntryRewrittenWhileItIsJudged() {
+    var sid = SagaId.of("s-rewritten");
+    var type = SagaType.of("OrderSaga");
+    completedOwnerRow(sid, type);
+    var armed = new AtomicBoolean();
+    var stores = new ArrayList<InMemorySagaDeadLetterStore>();
+    SagaStore rewritingWhileJudged =
+        new ForwardingSagaStore(sagaStore) {
+          @Override
+          public Optional<SagaStore.RowFacts> loadRowFacts(SagaId sagaId, SagaType sagaType) {
+            if (armed.compareAndSet(true, false)) {
+              stores.getFirst().publish(entry(sid, type, 1, Instant.EPOCH.plusSeconds(60)));
+            }
+            return super.loadRowFacts(sagaId, sagaType);
+          }
+        };
+    var racing = new InMemorySagaDeadLetterStore(rewritingWhileJudged);
+    stores.add(racing);
+    racing.publish(entry(sid, type, 1, Instant.EPOCH));
+    armed.set(true);
+
+    assertEquals(
+        0, racing.deleteOlderThan(Instant.EPOCH.plus(Duration.ofDays(30)), StopSignal.NEVER));
+
+    List<SagaDeadLetterStore.SagaDeadLetterEntry> left = racing.findBySaga(sid);
+    assertEquals(1, left.size(), "the rewritten entry stays");
+    assertEquals(Instant.EPOCH.plusSeconds(60), left.getFirst().faultedAt());
   }
 
   @Test

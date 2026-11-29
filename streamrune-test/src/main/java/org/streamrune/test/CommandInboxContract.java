@@ -500,6 +500,14 @@ public abstract class CommandInboxContract {
   }
 
   @Test
+  public void deleteProcessedBeforeRejectsANullCutoff_beforeConsultingTheStop() {
+    process(IdempotencyKey.of("inbox-null-cutoff"), STREAM, 0, 1);
+
+    assertThrows(NullPointerException.class, () -> inbox().deleteProcessedBefore(null, () -> true));
+    assertTrue(inbox().find(IdempotencyKey.of("inbox-null-cutoff")).isPresent());
+  }
+
+  @Test
   public void deleteProcessedBeforeRejectsANullStopSignal() {
     process(IdempotencyKey.of("inbox-null-stop"), STREAM, 0, 1);
 

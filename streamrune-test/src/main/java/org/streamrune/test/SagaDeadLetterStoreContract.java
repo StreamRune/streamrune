@@ -320,6 +320,14 @@ public abstract class SagaDeadLetterStoreContract {
   }
 
   @Test
+  public void deleteOlderThan_rejectsANullCutoff() {
+    store.publish(entry(null, 11L, T0));
+
+    assertThrows(IllegalArgumentException.class, () -> store.deleteOlderThan(null, () -> true));
+    assertTrue(store.findNullSagaEntry(TYPE, GlobalOffset.of(11L)).isPresent());
+  }
+
+  @Test
   public void deleteOlderThan_rejectsANullStopSignal() {
     store.publish(entry(null, 11L, T0));
 

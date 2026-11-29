@@ -527,6 +527,14 @@ public abstract class DeadLetterQueueContract {
   }
 
   @Test
+  void deleteOlderThanRejectsANullCutoff_beforeConsultingTheStop() {
+    queue.publish(unkeyed("c-1"));
+
+    assertThrows(IllegalArgumentException.class, () -> queue.deleteOlderThan(null, () -> true));
+    assertEquals(1, queue.countPending());
+  }
+
+  @Test
   void deleteOlderThanRejectsANullStopSignal() {
     queue.publish(unkeyed("c-1"));
 
