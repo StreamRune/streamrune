@@ -76,7 +76,7 @@ public final class SagaParallelismDefault {
       List<String> names = now.boundNames();
       StringBuilder bound = new StringBuilder();
       for (String name : names) {
-        if (bound.length() > 0) {
+        if (!bound.isEmpty()) {
           bound.append(", ");
         }
         bound.append('\'').append(LogSanitizer.sanitizeForLog(name)).append('\'');
