@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.sql.Connection;
 import java.util.Map;
 import java.util.Set;
 import javax.sql.DataSource;
@@ -53,7 +52,7 @@ class SingleInstanceMultiReadModelStoreScenarioTest
         "the guard counts hard links on POSIX file systems only");
     try (var databases = new SqliteTestDatabases(directory)) {
       DataSource pool = databases.create();
-      try (Connection _ = pool.getConnection()) {
+      try (var _ = pool.getConnection()) {
         // the file exists once a connection opened it
       }
       Path file = databases.fileOf(pool);

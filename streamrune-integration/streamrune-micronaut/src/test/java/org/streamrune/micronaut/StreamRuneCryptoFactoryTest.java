@@ -672,8 +672,8 @@ class StreamRuneCryptoFactoryTest {
     }
     assertFalse(condition.matches(conditionContext(Map.of())), "no engine enabled");
     var notAPropertyResolver = mock(io.micronaut.context.condition.ConditionContext.class);
-    when(notAPropertyResolver.getBeanContext())
-        .thenReturn(mock(io.micronaut.context.BeanContext.class));
+    var beanContext = mock(io.micronaut.context.BeanContext.class);
+    when(notAPropertyResolver.getBeanContext()).thenReturn(beanContext);
     assertFalse(condition.matches(notAPropertyResolver), "no properties to read");
   }
 

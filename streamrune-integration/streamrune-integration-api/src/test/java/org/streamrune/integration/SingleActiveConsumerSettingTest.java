@@ -1,6 +1,7 @@
 package org.streamrune.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.Test;
@@ -90,8 +91,12 @@ class SingleActiveConsumerSettingTest {
   @ParameterizedTest
   @ValueSource(strings = {"true", "off", "1"})
   void requireBooleanAcceptsEverySpellingAndNull(String value) {
-    SingleActiveConsumerSetting.requireBoolean(value);
-    SingleActiveConsumerSetting.requireBoolean(null);
+    assertThatCode(
+            () -> {
+              SingleActiveConsumerSetting.requireBoolean(value);
+              SingleActiveConsumerSetting.requireBoolean(null);
+            })
+        .doesNotThrowAnyException();
   }
 
   @ParameterizedTest

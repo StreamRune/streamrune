@@ -1,6 +1,7 @@
 package org.streamrune.spring;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
@@ -239,7 +240,7 @@ class QuickstartSamplesTest {
                 (orderId, productId, qty) -> {})
             .build();
 
-    streamRune.close();
+    assertThatCode(streamRune::close).doesNotThrowAnyException();
   }
 
   @Test

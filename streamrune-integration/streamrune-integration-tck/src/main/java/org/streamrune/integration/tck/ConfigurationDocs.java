@@ -81,6 +81,9 @@ public final class ConfigurationDocs {
           "(?<![\\w.$/@-])streamrune(?:\\.(?:[a-z0-9]++(?:[-_][a-z0-9]++)*+|<[a-z-]++>))++"
               + "(?:\\.\\*)?");
 
+  /** The language of a code fence that opens a YAML block. */
+  private static final Pattern YAML_FENCE_LANGUAGE = Pattern.compile("ya?ml");
+
   /**
    * A Java string literal on one line; group 1 is its content. Its repetitions are possessive, as
    * {@link #NAME}'s are: a run of characters and an escape cannot match the same character, so
@@ -198,9 +201,9 @@ public final class ConfigurationDocs {
         .filter(o -> referenceFiles.contains(o.file()))
         .forEach(o -> named.add(o.name()));
     List<String> missing = new ArrayList<>();
-    for (String key : oracle.keySet()) {
-      if (!named.contains(key)) {
-        missing.add(key + " (default " + oracle.get(key) + ")");
+    for (Map.Entry<String, String> entry : oracle.entrySet()) {
+      if (!named.contains(entry.getKey())) {
+        missing.add(entry.getKey() + " (default " + entry.getValue() + ")");
       }
     }
     return missing;
@@ -284,9 +287,10 @@ public final class ConfigurationDocs {
    */
   public static List<String> missingFrom(Set<String> declared, Map<String, String> oracle) {
     List<String> missing = new ArrayList<>();
-    for (String key : oracle.keySet()) {
+    for (Map.Entry<String, String> entry : oracle.entrySet()) {
+      String key = entry.getKey();
       if (!key.contains("<") && !declared.contains(key)) {
-        missing.add(key + " (default " + oracle.get(key) + ")");
+        missing.add(key + " (default " + entry.getValue() + ")");
       }
     }
     return missing;
@@ -487,7 +491,7 @@ public final class ConfigurationDocs {
             String where = file + ":" + (i + 1);
             String fence = line.strip();
             if (fence.startsWith("```") || fence.startsWith("~~~")) {
-              inYaml = !inYaml && fence.substring(3).strip().matches("ya?ml");
+              inYaml = !inYaml && YAML_FENCE_LANGUAGE.matcher(fence.substring(3).strip()).matches();
               path.clear();
               continue;
             }

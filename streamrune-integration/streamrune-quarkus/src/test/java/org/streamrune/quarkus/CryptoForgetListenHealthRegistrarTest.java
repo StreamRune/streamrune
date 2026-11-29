@@ -3,6 +3,8 @@ package org.streamrune.quarkus;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.quarkus.runtime.StartupEvent;
@@ -114,6 +116,7 @@ class CryptoForgetListenHealthRegistrarTest {
         new CryptoForgetListenHealthRegistrar(
             instanceOf(cachedEngine(new SwitchableForgetSignal())), none);
     registrar.registerCryptoForgetListenHealth();
+    verify(none, never()).get();
   }
 
   @AfterEach

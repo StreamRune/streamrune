@@ -15,11 +15,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
-import javax.sql.DataSource;
-import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
-import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.EventEnvelope;
@@ -140,9 +137,9 @@ class SagaParallelismAgroalAbsentTest {
         new SagaParallelismStartupCheck(
             List.of(runner),
             config.getConfigMapping(StreamRuneQuarkusProperties.class),
-            instanceOf(DataSource.class, new PGSimpleDataSource()),
-            instanceOf(AggregateLocker.class, new LocalStripedLocker(64)),
-            instanceOf(Config.class, config));
+            instanceOf(new PGSimpleDataSource()),
+            instanceOf(new LocalStripedLocker(64)),
+            instanceOf(config));
 
     var logger = java.util.logging.Logger.getLogger(SagaParallelismStartupCheck.class.getName());
     List<String> info = new CopyOnWriteArrayList<>();
@@ -171,7 +168,7 @@ class SagaParallelismAgroalAbsentTest {
   }
 
   @SuppressWarnings("unchecked")
-  private static <T> Instance<T> instanceOf(Class<T> type, T value) {
+  private static <T> Instance<T> instanceOf(T value) {
     Instance<T> instance = mock(Instance.class);
     when(instance.isResolvable()).thenReturn(true);
     when(instance.get()).thenReturn(value);
