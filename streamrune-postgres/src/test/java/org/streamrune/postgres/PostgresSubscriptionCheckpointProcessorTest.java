@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
@@ -314,12 +316,11 @@ class PostgresSubscriptionCheckpointProcessorTest {
   }
 
   /**
-   * Giving the connection back fails after the commit: the checkpoint did advance, and the failure
-   * is reported as a {@link ProjectionCheckpointSaveException}, which the runners resolve by
-   * re-reading the stored checkpoint (the overlap guard then rejects the re-read range).
+   * Giving the connection back fails after the commit returned: the checkpoint advanced, and the
+   * batch succeeds, with the close failure logged at WARN on the processor's logger.
    */
   @Test
-  void aCloseFailureAfterTheCommitIsACheckpointSaveExceptionAndTheOffsetAdvanced() {
+  void aCloseFailureAfterTheCommitIsAWarnAndTheBatchSucceeds() {
     var name = freshName();
     // The injected close never reaches the real connection, which stays open, idle and with
     // nothing uncommitted, until the container stops.
@@ -328,16 +329,18 @@ class PostgresSubscriptionCheckpointProcessorTest {
             failingOn((method, args) -> "close".equals(method)));
     var ran = new AtomicBoolean();
 
-    var saveFailed =
-        assertThrows(
-            ProjectionCheckpointSaveException.class,
-            () ->
-                failing.executeAtomically(
-                    name, batch(1, 2), GlobalOffset.of(2), 0L, repo -> ran.set(true), null));
+    try (LogCapture log = LogCapture.attach(PostgresSubscriptionCheckpointProcessor.class)) {
+      failing.executeAtomically(
+          name, batch(1, 2), GlobalOffset.of(2), 0L, repo -> ran.set(true), null);
 
+      assertEquals(
+          List.of(
+              "The projection batch transaction committed, then closing its connection failed;"
+                  + " the write stands and its result is returned: java.sql.SQLException:"
+                  + " injected close failure"),
+          log.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage).toList());
+    }
     assertTrue(ran.get());
-    var cause = assertInstanceOf(EventStoreException.class, saveFailed.getCause());
-    assertEquals("Failed to process projection batch atomically", cause.getMessage());
     assertEquals(GlobalOffset.of(2), offset(name), "the commit before the close is durable");
   }
 
