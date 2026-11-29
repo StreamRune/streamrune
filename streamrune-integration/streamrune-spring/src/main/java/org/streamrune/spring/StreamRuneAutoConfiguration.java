@@ -2012,8 +2012,9 @@ public class StreamRuneAutoConfiguration {
   /**
    * Registers the forget channel of the {@link org.streamrune.core.crypto.CryptoEngine} bean, when
    * it listens for peers' forgets, with the {@link
-   * org.streamrune.runtime.BackgroundRelayHealthContributor} as {@code crypto-forget-listen}. An
-   * application without such an engine registers nothing.
+   * org.streamrune.runtime.BackgroundRelayHealthContributor} as {@code crypto-forget-listen}, and
+   * the engine's plaintext cache as {@code crypto-plaintext-cache}. An application without such an
+   * engine registers nothing.
    */
   @Bean
   @ConditionalOnMissingBean(CryptoForgetListenHealthRegistrar.class)

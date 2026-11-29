@@ -147,8 +147,11 @@ class CryptoForgetListenHealthRegistrarTest {
                 "streamrune.gdpr.snapshot-purge", "none"))) {
       assertTrue(ctx.containsBean(CryptoForgetListenHealthRegistrar.class));
       var components = ListeningEngineFixture.CONTRIBUTOR.components();
-      assertEquals(1, components.size(), "the startup event registered the channel once");
-      assertEquals("crypto-forget-listen", components.getFirst().name());
+      assertEquals(
+          List.of("crypto-forget-listen", "crypto-plaintext-cache"),
+          components.stream().map(BackgroundRelayHealthContributor.ComponentHealth::name).toList(),
+          "the startup event registered the channel and the engine's cache once");
+      assertEquals(Status.UP, components.getLast().status(), "the engine uses its cache");
       assertEquals(Status.DEGRADED, components.getFirst().status());
       ListeningEngineFixture.SIGNAL.listening = true;
       assertEquals(Status.UP, ListeningEngineFixture.CONTRIBUTOR.components().getFirst().status());

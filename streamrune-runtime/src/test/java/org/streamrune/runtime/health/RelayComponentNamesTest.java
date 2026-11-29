@@ -28,6 +28,7 @@ class RelayComponentNamesTest {
         "saga-dead-letter-retention-sweeper",
         RelayComponentNames.SAGA_DEAD_LETTER_RETENTION_SWEEPER);
     assertEquals("crypto-forget-listen", RelayComponentNames.CRYPTO_FORGET_LISTEN);
+    assertEquals("crypto-plaintext-cache", RelayComponentNames.CRYPTO_PLAINTEXT_CACHE);
     assertEquals("sse-event-feed", RelayComponentNames.SSE_EVENT_FEED);
   }
 

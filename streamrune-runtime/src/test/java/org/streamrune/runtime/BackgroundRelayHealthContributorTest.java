@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -435,6 +436,7 @@ class BackgroundRelayHealthContributorTest {
   private static final class FakeForgetSignal implements CryptoForgetSignal {
     volatile boolean subscribed;
     volatile boolean listening;
+    volatile boolean terminated;
 
     @Override
     public void publish(String token) {}
@@ -453,6 +455,11 @@ class BackgroundRelayHealthContributorTest {
     public boolean isListening() {
       return listening;
     }
+
+    @Override
+    public boolean isListeningTerminated() {
+      return terminated;
+    }
   }
 
   private static CachedCryptoEngine cachedEngine(CryptoForgetSignal signal) {
@@ -469,12 +476,12 @@ class BackgroundRelayHealthContributorTest {
     contributor.registerCryptoEngine(cachedEngine(signal));
 
     var notYet = contributor.components();
-    assertEquals(1, notYet.size());
+    assertEquals(2, notYet.size(), "the channel and the cache it evicts");
     assertEquals("crypto-forget-listen", notYet.getFirst().name());
     assertEquals(Status.DEGRADED, notYet.getFirst().status());
     assertTrue(notYet.getFirst().started());
     assertFalse(notYet.getFirst().alive());
-    assertEquals(Status.DEGRADED, contributor.overallStatus(), "never DOWN");
+    assertEquals(Status.DEGRADED, contributor.overallStatus(), "not DOWN while it may yet hear");
 
     signal.listening = true;
     var listening = contributor.components().getFirst();
@@ -496,8 +503,71 @@ class BackgroundRelayHealthContributorTest {
     contributor.registerCryptoForgetSignal(signal);
     contributor.registerCryptoEngine(cachedEngine(signal));
 
-    assertEquals(1, contributor.components().size());
-    assertEquals("crypto-forget-listen", contributor.components().getFirst().name());
+    assertEquals(
+        java.util.List.of(
+            "crypto-forget-listen", "crypto-plaintext-cache", "crypto-plaintext-cache-2"),
+        names(contributor),
+        "one channel, and the caches of the two engines that share it");
+  }
+
+  @Test
+  void aForgetChannelWhoseListeningSideEndedForGoodReadsDown() {
+    var signal = new FakeForgetSignal();
+    var contributor = new BackgroundRelayHealthContributor();
+    contributor.registerCryptoForgetSignal(subscribed(signal));
+    signal.listening = true;
+    assertEquals(Status.UP, contributor.overallStatus());
+
+    signal.listening = false;
+    signal.terminated = true;
+
+    var component = contributor.components().getFirst();
+    assertEquals(Status.DOWN, component.status());
+    assertTrue(component.started());
+    assertFalse(component.alive());
+    assertEquals(Status.DOWN, contributor.overallStatus());
+
+    signal.subscribed = false; // closed
+    assertEquals(Status.UP, contributor.components().getFirst().status());
+  }
+
+  @Test
+  void aPlaintextCacheReadsUpWhileItsEngineUsesItAndDownOnceTheEngineStoppedUsingIt() {
+    // Mocked: only the engine itself can make its cache fail an eviction.
+    CachedCryptoEngine engine = mock(CachedCryptoEngine.class);
+    when(engine.forgetSignal()).thenReturn(new FakeForgetSignal());
+    var contributor = new BackgroundRelayHealthContributor();
+    contributor.registerCryptoEngine(engine);
+    contributor.registerCryptoEngine(engine);
+
+    assertEquals(
+        java.util.List.of("crypto-plaintext-cache"),
+        names(contributor),
+        "an engine is reported once, also when its channel has no listening side to report");
+    var cache = contributor.components().getFirst();
+    assertEquals(Status.UP, cache.status());
+    assertTrue(cache.started());
+    assertTrue(cache.alive());
+    assertEquals(0, cache.consecutiveFailures());
+    assertEquals(Status.UP, contributor.overallStatus());
+
+    when(engine.isCacheDisabled()).thenReturn(true);
+
+    cache = contributor.components().getFirst();
+    assertEquals(Status.DOWN, cache.status());
+    assertFalse(cache.alive());
+    assertEquals(Status.DOWN, contributor.overallStatus());
+  }
+
+  private static FakeForgetSignal subscribed(FakeForgetSignal signal) {
+    signal.subscribed = true;
+    return signal;
+  }
+
+  private static java.util.List<String> names(BackgroundRelayHealthContributor contributor) {
+    return contributor.components().stream()
+        .map(BackgroundRelayHealthContributor.ComponentHealth::name)
+        .toList();
   }
 
   @Test
@@ -514,15 +584,21 @@ class BackgroundRelayHealthContributorTest {
     var components = contributor.components();
     assertEquals(
         java.util.List.of(
-            "crypto-forget-listen", "crypto-forget-listen-2", "crypto-forget-listen-3"),
+            "crypto-forget-listen",
+            "crypto-plaintext-cache",
+            "crypto-forget-listen-2",
+            "crypto-plaintext-cache-2",
+            "crypto-forget-listen-3"),
         components.stream().map(BackgroundRelayHealthContributor.ComponentHealth::name).toList());
 
     // Each reads its own channel: one that listens does not hide the one that does not.
     second.listening = true;
     var byName = contributor.components();
     assertEquals(Status.DEGRADED, byName.getFirst().status());
+    assertEquals(Status.UP, byName.get(2).status());
+    assertEquals(Status.DEGRADED, byName.get(4).status());
     assertEquals(Status.UP, byName.get(1).status());
-    assertEquals(Status.DEGRADED, byName.get(2).status());
+    assertEquals(Status.UP, byName.get(3).status());
   }
 
   @Test

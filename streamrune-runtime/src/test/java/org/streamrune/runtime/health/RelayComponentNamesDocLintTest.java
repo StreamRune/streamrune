@@ -69,7 +69,7 @@ class RelayComponentNamesDocLintTest {
         problems.add("missing from the table: " + name);
       }
     }
-    assertEquals(10, names.size(), "the names of RelayComponentNames: " + names);
+    assertEquals(11, names.size(), "the names of RelayComponentNames: " + names);
     assertNoProblems("problem(s) with the Relay component table of production.md", problems);
   }
 
