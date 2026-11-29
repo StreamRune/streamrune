@@ -10,13 +10,16 @@ import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,7 +27,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.postgresql.util.PSQLException;
+import org.streamrune.core.DomainEvent;
+import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.EventMetadata;
+import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.IdGenerator;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.PageRequest;
@@ -33,10 +41,21 @@ import org.streamrune.core.SortDirection;
 import org.streamrune.core.Versioned;
 import org.streamrune.core.crypto.Encrypted;
 import org.streamrune.core.projection.FieldEquals;
+import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionDeadLetterEntry;
+import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.CorrelationId;
+import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.Version;
+import org.streamrune.runtime.ProjectionDeadLetterReplayer;
+import org.streamrune.test.InMemoryProjectionDeadLetterStore;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -736,26 +755,141 @@ class JdbcProjectionRepositoryCharacterizationTest {
   }
 
   @Test
-  void tablesCreatedInABatchWhoseCloseFailsAfterTheCommit_areRecorded() {
-    recorder.failNextCloseAfterCommit();
+  void tablesCreatedInABatchWhoseCloseFailsAfterTheCommit_areRecorded_andTheBatchSucceeds()
+      throws SQLException {
+    try (LogCapture log = LogCapture.attach(JdbcProjectionRepository.class)) {
+      recorder.failNextCloseAfterCommit();
 
-    Throwable thrown =
-        catchThrowable(() -> batch(1, handed -> handed.save(Q, "a", new Item("x", 1))));
+      batch(1, handed -> handed.save(Q, "a", new Item("x", 1)));
 
-    assertThat(thrown)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("Failed to process projection batch atomically");
-    assertThat(thrown.getCause())
-        .isExactlyInstanceOf(SQLException.class)
-        .hasMessage("injected close failure");
+      assertThat(log.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
+          .containsExactly(closeFailedAfterCommit("projection batch"));
+    }
+    assertThat(checkpoint(P)).isEqualTo(1L);
 
-    // The tables are recorded right after the COMMIT returned, before the close failed: the next
-    // read creates nothing.
+    // The tables are recorded once the COMMIT returned: the next read creates nothing.
     recorder.clear();
     assertThat(repo.findById(Q, "a", Item.class)).contains(new Item("x", 1));
     assertThat(recorder.transcript())
         .containsExactlyElementsOf(single(1, "prepare " + selectById("q_view")));
   }
+
+  /**
+   * A dead-letter replay whose connection fails to close after its commit returned succeeds, so the
+   * replayer discards the entry and the range is applied once.
+   */
+  @Test
+  void aReplayWhoseCloseFailsAfterItsCommitIsNotReplayedAgain() throws SQLException {
+    batch(1, handed -> handed.save(P, "seed", new Item("seed", 0)));
+    var deadLetters = new InMemoryProjectionDeadLetterStore();
+    deadLetters.save(
+        new ProjectionDeadLetterEntry(
+            P,
+            GlobalOffset.of(2),
+            GlobalOffset.of(2),
+            1,
+            "java.lang.RuntimeException",
+            "boom",
+            1,
+            Instant.parse("2026-01-01T00:00:00Z")));
+    var applied = new AtomicInteger();
+    var projection =
+        new Projection() {
+          @Override
+          public void process(List<EventEnvelope> batch) {
+            throw new UnsupportedOperationException("replayed through the repository only");
+          }
+
+          @Override
+          public void process(List<EventEnvelope> batch, ProjectionRepository repository) {
+            applied.incrementAndGet();
+            repository.save(P, "a", new Item("x", 1));
+          }
+
+          @Override
+          public boolean writesThroughRepository() {
+            return true;
+          }
+        };
+    var replayer = new ProjectionDeadLetterReplayer(eventStoreHolding(2), deadLetters, repo);
+
+    try (LogCapture log = LogCapture.attach(JdbcProjectionRepository.class)) {
+      recorder.failNextCloseAfterCommit();
+
+      assertThat(replayer.replay(P, projection, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL, 10))
+          .isEqualTo(new ProjectionDeadLetterReplayer.ReplayResult(1, 0, 0));
+
+      assertThat(log.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
+          .containsExactly(closeFailedAfterCommit("projection dead-letter replay"));
+    }
+    assertThat(deadLetters.all()).isEmpty();
+
+    // The rerun finds nothing to replay: the range was applied once.
+    assertThat(replayer.replay(P, projection, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL, 10))
+        .isEqualTo(new ProjectionDeadLetterReplayer.ReplayResult(0, 0, 0));
+    assertThat(applied).hasValue(1);
+    assertThat(repo.findById(P, "a", Item.class)).contains(new Item("x", 1));
+    assertThat(checkpoint(P)).isEqualTo(1L);
+  }
+
+  /** An Error from closing the connection after the commit is not suppressed. */
+  @Test
+  void closeErrorAfterCommitPropagates() throws SQLException {
+    recorder.failNextCloseAfterCommitWith(new AssertionError("injected close error"));
+
+    Throwable thrown =
+        catchThrowable(() -> batch(1, handed -> handed.save(Q, "a", new Item("x", 1))));
+
+    assertThat(thrown).isExactlyInstanceOf(AssertionError.class).hasMessage("injected close error");
+    assertThat(checkpoint(P)).isEqualTo(1L);
+  }
+
+  private static String closeFailedAfterCommit(String transaction) {
+    return "The "
+        + transaction
+        + " transaction committed, then closing its connection failed; the write stands and its"
+        + " result is returned: java.sql.SQLException: injected close failure";
+  }
+
+  /** An event store that re-reads the global stream of the events at offsets 1..{@code last}. */
+  private static EventStore eventStoreHolding(long last) {
+    var events = new ArrayList<EventEnvelope>();
+    StreamId stream = StreamId.of(AggregateType.of("replay"), AggregateId.of("replay-stream"));
+    for (long offset = 1; offset <= last; offset++) {
+      events.add(
+          new EventEnvelope(
+              GlobalOffset.of(offset),
+              stream,
+              new Version(offset),
+              new EventType("Happened"),
+              new Happened("p" + offset),
+              new EventMetadata(
+                  IdGenerator.generateEventId(),
+                  IdGenerator.generateCommandId(),
+                  null,
+                  CorrelationId.of("replay"),
+                  null,
+                  null,
+                  Instant.now())));
+    }
+    return (EventStore)
+        Proxy.newProxyInstance(
+            EventStore.class.getClassLoader(),
+            new Class<?>[] {EventStore.class},
+            (proxy, method, args) -> {
+              if (method.getName().equals("readGlobalStream")) {
+                long after = ((GlobalOffset) args[0]).value();
+                int max = (int) args[1];
+                return events.stream()
+                    .filter(e -> e.globalOffset().value() > after)
+                    .limit(max)
+                    .toList();
+              }
+              throw new UnsupportedOperationException(method.getName());
+            });
+  }
+
+  record Happened(String payload) implements DomainEvent {}
 
   @Test
   void prepareReadModelInsideABatch_createsOnAConnectionOfItsOwn() {
@@ -1267,7 +1401,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
   void afterCommitError_isSuppressedOnTheInFlightFailure() {
     var ran = new ArrayList<String>();
     Error error = new Error("action error");
-    recorder.failNextCloseAfterCommit();
+    recorder.failNextCommitAfterItCommitted();
 
     try (LogCapture log = LogCapture.attach(JdbcProjectionRepository.class)) {
       Throwable thrown =
@@ -1288,13 +1422,14 @@ class JdbcProjectionRepositoryCharacterizationTest {
                         handed.afterCommit(() -> ran.add("third"));
                       }));
 
-      // The batch's failure after the COMMIT was issued (here: the close) stays the one thrown.
+      // The batch's failure after the COMMIT was issued (here: the commit's own) stays the one
+      // thrown.
       assertThat(thrown)
           .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("Failed to process projection batch atomically");
+          .hasMessage("Transaction failed during projection update");
       assertThat(thrown.getCause())
           .isExactlyInstanceOf(SQLException.class)
-          .hasMessage("injected close failure");
+          .hasMessage("injected commit failure");
       assertThat(thrown.getSuppressed()).containsExactly(error);
       assertThat(ran).isEmpty();
       assertThat(log.events(Level.WARN)).hasSize(1);

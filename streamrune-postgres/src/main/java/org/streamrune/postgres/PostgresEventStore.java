@@ -47,6 +47,7 @@ import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.crypto.EncryptedTypeGuard;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.Causes;
+import org.streamrune.runtime.jdbc.CommittedWrites;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
 import org.streamrune.runtime.jdbc.EventAppendSupport.SnapshotPayload;
@@ -871,7 +872,9 @@ public final class PostgresEventStore implements EventStore {
         // transaction may still be open, so the physical connection is aborted instead and
         // autoCommit is left alone (PostgresTransactions). An Error from the rollback propagates
         // after the abort.
-        if (committed || PostgresTransactions.rollbackOrAbort(conn, "append")) {
+        if (committed) {
+          PostgresTransactions.restoreAutoCommitAfterCommit(conn, true, log, "append");
+        } else if (PostgresTransactions.rollbackOrAbort(conn, "append")) {
           restoreAutoCommitQuietly(conn);
         }
       }
@@ -882,18 +885,24 @@ public final class PostgresEventStore implements EventStore {
       // Static analysis reports this guard as always false; it is reachable, because closing a
       // pooled connection can throw after the commit.
       if (committed && appendResult != null) {
+        CommittedWrites.cleanupFailed(log, "append", CommittedWrites.Cleanup.CLOSE, e);
         return appendResult;
       }
       throw new EventStoreException("Failed to append events to stream: " + shownStream, e);
+    } catch (RuntimeException e) {
+      if (committed && appendResult != null) {
+        CommittedWrites.cleanupFailed(log, "append", CommittedWrites.Cleanup.CLOSE, e);
+        return appendResult;
+      }
+      throw e;
     }
   }
 
   /**
-   * Restores autoCommit before the connection returns to the pool, after a commit or a successful
-   * rollback. A failure is swallowed: after the commit the events are durable (a throw must not
-   * fail a durable append; see the committed flag in {@link #append}), and after the rollback
-   * re-throwing would only mask the real in-flight exception. Mirrors notifyAfterCommit's
-   * swallow-after-commit intent.
+   * Restores autoCommit before the connection returns to the pool, after a successful rollback. A
+   * failure is swallowed: re-throwing would only mask the real in-flight exception. (After a commit
+   * the restore goes through {@link PostgresTransactions#restoreAutoCommitAfterCommit}, which logs
+   * a failure at WARN: the events are durable, and a throw must not fail a durable append.)
    */
   private static void restoreAutoCommitQuietly(Connection conn) {
     try {
@@ -1106,7 +1115,9 @@ public final class PostgresEventStore implements EventStore {
         // COMMIT that partial write (durable events + inbox claim WITHOUT their outbox/audit
         // rows). A failed rollback aborts the connection instead of restoring autoCommit. See
         // append()'s finally for the full rationale.
-        if (committed || PostgresTransactions.rollbackOrAbort(conn, "keyed append")) {
+        if (committed) {
+          PostgresTransactions.restoreAutoCommitAfterCommit(conn, true, log, "keyed append");
+        } else if (PostgresTransactions.rollbackOrAbort(conn, "keyed append")) {
           restoreAutoCommitQuietly(conn);
         }
       }
@@ -1115,9 +1126,15 @@ public final class PostgresEventStore implements EventStore {
       // the committed result instead of reporting a spurious failure. claimLost is never set on the
       // committed path, so the claim-lookback below is unaffected.
       if (committed && result != null) {
+        CommittedWrites.cleanupFailed(log, "keyed append", CommittedWrites.Cleanup.CLOSE, e);
         return result;
       }
       throw new EventStoreException("Failed idempotent append to stream: " + shownStream, e);
+    } catch (RuntimeException e) {
+      if (!committed || result == null) {
+        throw e;
+      }
+      CommittedWrites.cleanupFailed(log, "keyed append", CommittedWrites.Cleanup.CLOSE, e);
     }
     if (claimLost) {
       // The append connection above is already closed/returned to the pool at this point — the
@@ -1516,24 +1533,32 @@ public final class PostgresEventStore implements EventStore {
         support.serializeSnapshot(
             state, shownStream, (json, what) -> requireNoNulCharacter(json, what, shownStream));
 
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(UPSERT_SNAPSHOT_VERSIONED)) {
-      statementTimeout.applyTo(ps);
-      StreamKeys.bind(ps, 1, streamId);
-      ps.setLong(3, version.value());
-      ps.setString(4, snapshot.stateType());
-      ps.setString(5, snapshot.stateJson());
-      ps.setInt(6, snapshotVersion);
-      ps.setLong(7, snapshotPurgeGeneration);
-      int written =
-          PostgresTransactions.commitIfManual(conn, "snapshot save", c -> ps.executeUpdate());
-      if (written == 0) {
-        return support.snapshotNotStored(shownStream, version, snapshotPurgeGeneration);
-      }
-      return true;
+    int written;
+    try {
+      written =
+          PostgresTransactions.onBorrowed(
+              dataSource,
+              log,
+              "snapshot save",
+              conn -> {
+                try (var ps = conn.prepareStatement(UPSERT_SNAPSHOT_VERSIONED)) {
+                  statementTimeout.applyTo(ps);
+                  StreamKeys.bind(ps, 1, streamId);
+                  ps.setLong(3, version.value());
+                  ps.setString(4, snapshot.stateType());
+                  ps.setString(5, snapshot.stateJson());
+                  ps.setInt(6, snapshotVersion);
+                  ps.setLong(7, snapshotPurgeGeneration);
+                  return ps.executeUpdate();
+                }
+              });
     } catch (SQLException e) {
       throw new EventStoreException("Failed to save snapshot for stream: " + shownStream, e);
     }
+    if (written == 0) {
+      return support.snapshotNotStored(shownStream, version, snapshotPurgeGeneration);
+    }
+    return true;
   }
 
   /**

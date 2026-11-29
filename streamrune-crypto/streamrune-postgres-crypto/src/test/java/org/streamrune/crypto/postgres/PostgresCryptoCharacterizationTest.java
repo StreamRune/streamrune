@@ -495,6 +495,64 @@ class PostgresCryptoCharacterizationTest {
     assertThrows(SubjectForgottenException.class, () -> plainEngine.encrypt(S, PLAINTEXT));
   }
 
+  // ── cleanup after a commit that returned ────────────────────────────────────────────────────
+
+  @Test
+  void aCloseOrRestoreFailureAfterTheCommit_isAWarnAndTheWriteSucceeds() {
+    JdbcForgottenSubjectStore store = new JdbcForgottenSubjectStore(dataSource);
+    try (LogCapture engineLog = LogCapture.attach(PostgresCryptoEngine.class);
+        LogCapture storeLog = LogCapture.attach(JdbcForgottenSubjectStore.class)) {
+      dataSource.failNextClose(new java.sql.SQLException("injected close failure"));
+      byte[] ciphertext = plainEngine.encrypt(S, PLAINTEXT);
+      assertArrayEquals(PLAINTEXT, plainEngine.decrypt(S, ciphertext));
+
+      dataSource.failNextAutoCommitRestore(new IllegalStateException("injected restore failure"));
+      plainEngine.deleteKey(S);
+      assertFalse(dataSource.containsKey(S.value()), "the erasure is committed");
+      assertTrue(dataSource.isForgotten(S.value()));
+
+      dataSource.failNextClose(new java.sql.SQLException("injected close failure"));
+      plainEngine.reinstate(S);
+      assertFalse(dataSource.isForgotten(S.value()), "the reinstate is committed");
+
+      dataSource.failNextClose(new java.sql.SQLException("injected close failure"));
+      store.forget(S);
+      assertTrue(store.isForgotten(S), "the tombstone is committed");
+
+      assertEquals(
+          List.of(
+              "The crypto key mint transaction committed, then closing its connection failed; the"
+                  + " write stands and its result is returned: java.sql.SQLException: injected"
+                  + " close failure",
+              "The crypto key erasure transaction committed, then restoring its connection's"
+                  + " autoCommit failed; the write stands and its result is returned:"
+                  + " java.lang.IllegalStateException: injected restore failure",
+              "The crypto reinstate transaction committed, then closing its connection failed;"
+                  + " the write stands and its result is returned: java.sql.SQLException: injected"
+                  + " close failure"),
+          engineLog.warnings().stream()
+              .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+              .toList());
+      assertEquals(
+          List.of(
+              "The forgotten-subject write transaction committed, then closing its connection"
+                  + " failed; the write stands and its result is returned: java.sql.SQLException:"
+                  + " injected close failure"),
+          storeLog.warnings().stream()
+              .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+              .toList());
+    }
+  }
+
+  @Test
+  void anErrorFromTheCloseAfterTheCommitPropagates() {
+    InjectedCrash error = new InjectedCrash("from the close");
+    dataSource.failNextClose(error);
+
+    assertSame(error, assertThrows(InjectedCrash.class, () -> plainEngine.encrypt(S, PLAINTEXT)));
+    assertTrue(dataSource.containsKey(S.value()), "the minted key is committed");
+  }
+
   // ── key-buffer zeroing ──────────────────────────────────────────────────────────────────────
 
   @Test

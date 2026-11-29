@@ -190,10 +190,16 @@ public final class PostgresCryptoEngine implements CryptoEngine {
     }
     VersionedKey key;
     byte[] result;
-    try (Connection conn = dataSource.getConnection()) {
+    try {
       // The mint commits in its own transaction before any cipher work: an encryption discarded
       // below leaves a committed key that the caller's retry loads (no second mint).
-      key = inTransaction(conn, c -> keys.loadOrCreateKey(c, subjectId));
+      key =
+          PostgresCryptoTransactions.runAndClose(
+              dataSource,
+              log,
+              "crypto key mint",
+              conn ->
+                  inTransaction(conn, "crypto key mint", c -> keys.loadOrCreateKey(c, subjectId)));
       result = format.seal(key.key(), key.version(), plaintext);
     } catch (KeyNotFoundException | SubjectForgottenException e) {
       throw e;
@@ -255,20 +261,22 @@ public final class PostgresCryptoEngine implements CryptoEngine {
     // take, record the destroyed key's generation (erased_key_generations), delete the key and
     // write the tombstone. All three commit together or none does: a committed delete without its
     // tombstone would let the next encrypt mint a fresh key for a forgotten subject.
-    Connection conn = null;
     try {
-      conn = dataSource.getConnection();
-      inTransaction(
-          conn,
-          c -> {
-            keys.eraseKey(c, subjectId);
-            return null;
-          });
+      PostgresCryptoTransactions.runAndClose(
+          dataSource,
+          log,
+          "crypto key erasure",
+          conn ->
+              inTransaction(
+                  conn,
+                  "crypto key erasure",
+                  c -> {
+                    keys.eraseKey(c, subjectId);
+                    return null;
+                  }));
     } catch (Exception e) {
       throw new CryptoOperationException(
           "Failed to delete key for subject: " + subjectId.redacted(), e);
-    } finally {
-      closeQuietly(conn);
     }
   }
 
@@ -289,19 +297,21 @@ public final class PostgresCryptoEngine implements CryptoEngine {
     //
     // The DELETE runs under the same per-subject advisory lock deleteKey() and encrypt()'s mint
     // take, so a concurrent erasure or mint for this subject cannot interleave with it.
-    Connection conn = null;
     try {
-      conn = dataSource.getConnection();
-      inTransaction(
-          conn,
-          c -> {
-            keys.liftTombstone(c, subjectId);
-            return null;
-          });
+      PostgresCryptoTransactions.runAndClose(
+          dataSource,
+          log,
+          "crypto reinstate",
+          conn ->
+              inTransaction(
+                  conn,
+                  "crypto reinstate",
+                  c -> {
+                    keys.liftTombstone(c, subjectId);
+                    return null;
+                  }));
     } catch (Exception e) {
       throw new CryptoOperationException("Failed to reinstate subject: " + subjectId.redacted(), e);
-    } finally {
-      closeQuietly(conn);
     }
   }
 
@@ -334,9 +344,11 @@ public final class PostgresCryptoEngine implements CryptoEngine {
    * the server discards the transaction, and a rerun converges as after any other failed write. On
    * a failure path, neither the rollback's, the restore's nor the abort's {@code SQLException} or
    * {@code RuntimeException} replaces the exception already in flight; an {@code Error} from the
-   * rollback propagates once the connection is aborted.
+   * rollback propagates once the connection is aborted. After the commit the write succeeded: a
+   * failing autoCommit restore is logged at WARN and the result returned.
    */
-  private static <T> T inTransaction(Connection conn, TransactionWork<T> work) throws SQLException {
+  private static <T> T inTransaction(Connection conn, String transaction, TransactionWork<T> work)
+      throws SQLException {
     boolean autoCommit = conn.getAutoCommit();
     conn.setAutoCommit(false);
     boolean committed = false;
@@ -347,21 +359,10 @@ public final class PostgresCryptoEngine implements CryptoEngine {
       return result;
     } finally {
       if (committed) {
-        conn.setAutoCommit(autoCommit);
+        PostgresCryptoTransactions.restoreAutoCommitAfterCommit(conn, autoCommit, log, transaction);
       } else if (PostgresCryptoTransactions.rollbackOrAbort(conn)) {
         PostgresCryptoTransactions.restoreAutoCommitQuietly(conn, autoCommit);
       }
-    }
-  }
-
-  private static void closeQuietly(Connection conn) {
-    if (conn == null) {
-      return;
-    }
-    try {
-      conn.close();
-    } catch (java.sql.SQLException _) {
-      // Nothing actionable on close failure.
     }
   }
 

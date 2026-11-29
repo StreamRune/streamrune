@@ -147,18 +147,26 @@ public final class PostgresSnapshotStorePurger implements SnapshotPurger {
       ids[i] = stream.aggregateId().value();
       i++;
     }
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(PURGE_SNAPSHOTS)) {
-      ps.setArray(1, conn.createArrayOf("varchar", types));
-      ps.setArray(2, conn.createArrayOf("varchar", ids));
-      int purged =
-          PostgresTransactions.commitIfManual(conn, "snapshot purge", c -> ps.executeUpdate());
-      log.info(
-          "GDPR forget: purged the snapshots of {} stream(s) in snapshot_store for subject-hash={}",
-          purged,
-          subjectId.redacted());
+    int purged;
+    try {
+      purged =
+          PostgresTransactions.onBorrowed(
+              dataSource,
+              log,
+              "snapshot purge",
+              conn -> {
+                try (var ps = conn.prepareStatement(PURGE_SNAPSHOTS)) {
+                  ps.setArray(1, conn.createArrayOf("varchar", types));
+                  ps.setArray(2, conn.createArrayOf("varchar", ids));
+                  return ps.executeUpdate();
+                }
+              });
     } catch (SQLException e) {
       throw new EventStoreException("Failed to purge snapshot_store rows for subject", e);
     }
+    log.info(
+        "GDPR forget: purged the snapshots of {} stream(s) in snapshot_store for subject-hash={}",
+        purged,
+        subjectId.redacted());
   }
 }

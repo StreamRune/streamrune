@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.ConnectionFailureClassifier;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.OptimisticLockException;
@@ -134,6 +136,8 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * keeps its statements, binds, transactions and locks.
  */
 public final class PostgresSagaStore implements SagaStore {
+
+  private static final Logger log = LoggerFactory.getLogger(PostgresSagaStore.class);
 
   // Atomic insert at version 1; ON CONFLICT DO NOTHING — 0 rows → already exists. The episode stamp
   // rule: a row born COMPENSATING is born stamped — episode_version = 1 (the version it
@@ -549,47 +553,62 @@ public final class PostgresSagaStore implements SagaStore {
     // connection). doCreate was the one write path that had it the wrong way round.
     String json = serialize(sagaId, state);
     boolean statusIsLiteral = INSERT_FAULTED.equals(sql);
-    try (Connection conn = dataSource.getConnection()) {
-      int inserted;
-      try (PreparedStatement ps = conn.prepareStatement(sql)) {
-        ps.setString(1, sagaId.value());
-        ps.setString(2, sagaType.value());
-        if (statusIsLiteral) {
-          // Status (and the other recovery-state columns) are SQL literals in
-          // INSERT_FAULTED ('FAULTED', FALSE, TRUE).
-          ps.setString(3, json);
-        } else {
-          // INSERT_NEW and INSERT_GENESIS_PENDING bind identically; each has its
-          // genesis_applied recovery-state column as a SQL literal and binds the shield.
-          ps.setString(3, status.name());
-          ps.setString(4, json);
-          ps.setBoolean(5, deadLetterPending);
-          boolean entersEpisode = SagaRows.entersEpisode(status); // the episode stamp rule
-          ps.setBoolean(6, entersEpisode);
-          ps.setBoolean(7, entersEpisode);
-          ps.setBoolean(8, entersEpisode);
-          ps.setString(9, SagaRows.causeValue(episodeCause)); // only when the row is born stamped
-        }
-        inserted =
-            PostgresTransactions.commitIfManual(
-                conn,
-                "saga create",
-                c -> {
-                  boundIdleIfManual(c);
-                  return ps.executeUpdate();
-                });
-      }
-      if (inserted == 0) {
-        // ON CONFLICT DO NOTHING → a row already exists. Read its type: a DIFFERENT type is a
-        // cross-type id collision (loud); the SAME type is the benign concurrent-create dedup.
-        // A row that vanished before its type was read reports no type: "already exists".
-        String existingType = readSagaType(conn, sagaId);
-        SagaRows.refuseConflict(sagaId, sagaType, Optional.ofNullable(existingType));
-      }
-    } catch (SagaTypeCollisionException | OptimisticLockException e) {
-      throw e;
+    // Empty when the row was inserted; otherwise the type of the row that already exists (null
+    // when it vanished before its type was read). Read after the commit, on the same connection.
+    Optional<Optional<String>> conflict;
+    try {
+      conflict =
+          PostgresTransactions.runAndClose(
+              dataSource,
+              log,
+              "saga create",
+              conn -> {
+                int inserted;
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                  ps.setString(1, sagaId.value());
+                  ps.setString(2, sagaType.value());
+                  if (statusIsLiteral) {
+                    // Status (and the other recovery-state columns) are SQL literals in
+                    // INSERT_FAULTED ('FAULTED', FALSE, TRUE).
+                    ps.setString(3, json);
+                  } else {
+                    // INSERT_NEW and INSERT_GENESIS_PENDING bind identically; each has its
+                    // genesis_applied recovery-state column as a SQL literal and binds the shield.
+                    ps.setString(3, status.name());
+                    ps.setString(4, json);
+                    ps.setBoolean(5, deadLetterPending);
+                    boolean entersEpisode =
+                        SagaRows.entersEpisode(status); // the episode stamp rule
+                    ps.setBoolean(6, entersEpisode);
+                    ps.setBoolean(7, entersEpisode);
+                    ps.setBoolean(8, entersEpisode);
+                    ps.setString(
+                        9, SagaRows.causeValue(episodeCause)); // only when the row is born stamped
+                  }
+                  inserted =
+                      PostgresTransactions.commitIfManual(
+                          conn,
+                          "saga create",
+                          c -> {
+                            boundIdleIfManual(c);
+                            return ps.executeUpdate();
+                          });
+                }
+                // ON CONFLICT DO NOTHING → a row already exists. Read its type: a DIFFERENT type is
+                // a
+                // cross-type id collision (loud); the SAME type is the benign concurrent-create
+                // dedup.
+                // A row that vanished before its type was read reports no type: "already exists".
+                return inserted == 0
+                    ? Optional.of(Optional.ofNullable(readSagaType(conn, sagaId)))
+                    : Optional.<Optional<String>>empty();
+              });
     } catch (Exception e) {
       throw new EventStoreException("Failed to create saga state: " + SagaRows.forLog(sagaId), e);
+    }
+    // Thrown after the connection is closed: a close failure cannot hide the refusal.
+    if (conflict.isPresent()) {
+      SagaRows.refuseConflict(sagaId, sagaType, conflict.get());
     }
   }
 
@@ -723,22 +742,25 @@ public final class PostgresSagaStore implements SagaStore {
   @Override
   public boolean markFaulted(SagaId sagaId, SagaType sagaType, long expectedVersion) {
     SagaRows.requireKey(sagaId, sagaType);
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(MARK_FAULTED)) {
-      ps.setString(1, sagaId.value());
-      ps.setString(2, sagaType.value());
-      ps.setLong(3, expectedVersion);
-      rowWriteTimeout.applyTo(ps);
-      return PostgresTransactions.commitIfManual(
-          conn,
+    try {
+      // A stale view (no row matched) is thrown inside the transaction, which rolls back.
+      return PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
           "saga mark faulted",
           c -> {
-            boundIdleIfManual(c);
-            try (ResultSet rs = ps.executeQuery()) {
-              if (!rs.next()) {
-                throw SagaRows.staleView(sagaId, expectedVersion);
+            try (PreparedStatement ps = c.prepareStatement(MARK_FAULTED)) {
+              ps.setString(1, sagaId.value());
+              ps.setString(2, sagaType.value());
+              ps.setLong(3, expectedVersion);
+              rowWriteTimeout.applyTo(ps);
+              boundIdleIfManual(c);
+              try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                  throw SagaRows.staleView(sagaId, expectedVersion);
+                }
+                return rs.getBoolean("transitioned");
               }
-              return rs.getBoolean("transitioned");
             }
           });
     } catch (OptimisticLockException e) {
@@ -757,19 +779,21 @@ public final class PostgresSagaStore implements SagaStore {
   @Override
   public void setDeadLetterPending(SagaId sagaId, SagaType sagaType, boolean pending) {
     SagaRows.requireKey(sagaId, sagaType);
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(SET_DEAD_LETTER_PENDING)) {
-      ps.setBoolean(1, pending);
-      ps.setString(2, sagaId.value());
-      ps.setString(3, sagaType.value());
-      rowWriteTimeout.applyTo(ps);
+    try {
       // 0 rows = absent row: the documented no-op
-      PostgresTransactions.commitIfManual(
-          conn,
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
           "saga dead-letter shield",
           c -> {
-            boundIdleIfManual(c);
-            return ps.executeUpdate();
+            try (PreparedStatement ps = c.prepareStatement(SET_DEAD_LETTER_PENDING)) {
+              ps.setBoolean(1, pending);
+              ps.setString(2, sagaId.value());
+              ps.setString(3, sagaType.value());
+              rowWriteTimeout.applyTo(ps);
+              boundIdleIfManual(c);
+              return ps.executeUpdate();
+            }
           });
     } catch (Exception e) {
       throw new EventStoreException(
@@ -863,42 +887,49 @@ public final class PostgresSagaStore implements SagaStore {
       String transaction,
       StatementWork<T> work)
       throws SQLException {
-    try (Connection conn = dataSource.getConnection()) {
-      if (!leavesForwardPhase) {
-        try (PreparedStatement ps = conn.prepareStatement(write.sql())) {
-          rowWriteTimeout.applyTo(ps);
-          return PostgresTransactions.commitIfManual(
-              conn,
-              transaction,
-              c -> {
-                boundIdleIfManual(c);
-                return work.run(ps);
-              });
-        }
-      }
-      boolean autoCommit = conn.getAutoCommit();
-      conn.setAutoCommit(false);
-      boolean committed = false;
-      try {
-        SagaFenceLock.lockExclusive(conn, sagaType, sagaId, rowWriteTimeout);
-        T result;
-        try (PreparedStatement ps = conn.prepareStatement(write.sql())) {
-          rowWriteTimeout.applyTo(ps);
-          result = work.run(ps);
-        }
-        conn.commit();
-        committed = true;
-        return result;
-      } finally {
-        // The single rollback point, BEFORE autoCommit is restored: pgjdbc's setAutoCommit(true)
-        // commits an open transaction. A failed rollback aborts the physical connection.
-        if (committed) {
-          conn.setAutoCommit(autoCommit);
-        } else if (PostgresTransactions.rollbackOrAbort(conn, transaction)) {
-          restoreAutoCommitQuietly(conn, autoCommit);
-        }
-      }
-    }
+    return PostgresTransactions.runAndClose(
+        dataSource,
+        log,
+        transaction,
+        conn -> {
+          if (!leavesForwardPhase) {
+            try (PreparedStatement ps = conn.prepareStatement(write.sql())) {
+              rowWriteTimeout.applyTo(ps);
+              return PostgresTransactions.commitIfManual(
+                  conn,
+                  transaction,
+                  c -> {
+                    boundIdleIfManual(c);
+                    return work.run(ps);
+                  });
+            }
+          }
+          boolean autoCommit = conn.getAutoCommit();
+          conn.setAutoCommit(false);
+          boolean committed = false;
+          try {
+            SagaFenceLock.lockExclusive(conn, sagaType, sagaId, rowWriteTimeout);
+            T result;
+            try (PreparedStatement ps = conn.prepareStatement(write.sql())) {
+              rowWriteTimeout.applyTo(ps);
+              result = work.run(ps);
+            }
+            conn.commit();
+            committed = true;
+            return result;
+          } finally {
+            // The single rollback point, BEFORE autoCommit is restored: pgjdbc's
+            // setAutoCommit(true)
+            // commits an open transaction. A failed rollback aborts the physical connection. After
+            // a
+            // commit, a failed restore does not make the committed write a failure.
+            if (committed) {
+              PostgresTransactions.restoreAutoCommitAfterCommit(conn, autoCommit, log, transaction);
+            } else if (PostgresTransactions.rollbackOrAbort(conn, transaction)) {
+              restoreAutoCommitQuietly(conn, autoCommit);
+            }
+          }
+        });
   }
 
   /**

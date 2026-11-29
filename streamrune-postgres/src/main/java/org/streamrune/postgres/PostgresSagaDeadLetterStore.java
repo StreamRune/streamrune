@@ -363,9 +363,10 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
   }
 
   private void publishNamed(SagaDeadLetterEntry entry) {
-    try (var conn = dataSource.getConnection()) {
-      PostgresTransactions.commitIfManual(
-          conn,
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
           "saga dead-letter publish",
           c -> {
             upsertNamed(c, entry);
@@ -393,9 +394,8 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
     if (entry.sagaId() == null) {
       throw new IllegalArgumentException("sagaId is required");
     }
-    try (var conn = dataSource.getConnection()) {
+    try {
       inTransaction(
-          conn,
           c -> {
             upsertNamed(c, entry);
             try (var ps = c.prepareStatement(ASSERT_SHIELD)) {
@@ -432,8 +432,8 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
     if (entry.sagaId() == null) {
       throw new IllegalArgumentException("sagaId is required");
     }
-    try (var conn = dataSource.getConnection()) {
-      return inTransaction(conn, c -> hold(c, entry));
+    try {
+      return inTransaction(c -> hold(c, entry));
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to record and shield held saga event: "
@@ -485,6 +485,15 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
   }
 
   /**
+   * Runs {@code work} as one transaction ({@link #inTransaction(Connection, TransactionWork)}) on a
+   * connection borrowed for it ({@link PostgresTransactions#runAndClose}).
+   */
+  private <T> T inTransaction(TransactionWork<T> work) throws SQLException {
+    return PostgresTransactions.runAndClose(
+        dataSource, log, "saga dead-letter", conn -> inTransaction(conn, work));
+  }
+
+  /**
    * Runs {@code work} as one transaction on {@code conn} and commits it (the discipline of {@code
    * PostgresEventStore}). The {@code finally} is the single rollback point for every uncommitted
    * exit — an {@link SQLException}, a {@link RuntimeException} or an {@link Error} — and it runs
@@ -502,9 +511,9 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
    * rollback aborts the physical connection instead ({@link PostgresTransactions#rollbackOrAbort});
    * the server discards the transaction. Neither the rollback's, the restore's nor the abort's
    * {@code SQLException} or {@code RuntimeException} replaces the exception in flight; an {@code
-   * Error} from the rollback propagates once the connection is aborted. After a successful commit a
-   * failing restore is reported, as before: the writes are durable and idempotent, so a rerun
-   * converges.
+   * Error} from the rollback propagates once the connection is aborted. After a successful commit
+   * the transaction succeeded: a failing restore, and a failing close of the connection, are logged
+   * at WARN and the work's result returned ({@link PostgresTransactions#runAndClose}).
    *
    * <p>The transaction's first statement bounds how long it may sit idle: {@code SET LOCAL
    * idle_in_transaction_session_timeout}, the saga-row write bound. Both transactions of this store
@@ -528,7 +537,8 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
       return result;
     } finally {
       if (committed) {
-        conn.setAutoCommit(autoCommit);
+        PostgresTransactions.restoreAutoCommitAfterCommit(
+            conn, autoCommit, log, "saga dead-letter");
       } else if (PostgresTransactions.rollbackOrAbort(conn, "saga dead-letter")) {
         restoreAutoCommitQuietly(conn, autoCommit);
       }
@@ -613,38 +623,47 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
    * losing the resolution on every re-quarantine).
    */
   private void publishNullSaga(SagaDeadLetterEntry entry) {
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(NULL_SAGA_INSERT)) {
-      String typeVal = entry.sagaType().value();
-      long offsetVal = entry.eventOffset().value();
-      ps.setString(1, typeVal);
-      ps.setLong(2, offsetVal);
-      ps.setString(3, entry.eventType().value());
-      ps.setString(4, entry.errorType());
-      ps.setString(5, entry.errorMessage());
-      ps.setTimestamp(6, Timestamp.from(entry.faultedAt()));
-      // first_faulted_at = COALESCE(oldest among the type-matching set, fresh normalized value).
-      ps.setLong(7, offsetVal);
-      ps.setString(8, typeVal);
-      Instant firstFaultedAt =
-          entry.firstFaultedAt() == null ? entry.faultedAt() : entry.firstFaultedAt();
-      ps.setTimestamp(9, Timestamp.from(firstFaultedAt));
-      // first_replay_started_at = COALESCE(oldest anchor among the type-matching set, the entry's
-      // own value — normally null).
-      ps.setLong(10, offsetVal);
-      ps.setString(11, typeVal);
-      if (entry.firstReplayStartedAt() == null) {
-        ps.setNull(12, Types.TIMESTAMP_WITH_TIMEZONE);
-      } else {
-        ps.setTimestamp(12, Timestamp.from(entry.firstReplayStartedAt()));
-      }
-      // target_saga_id = COALESCE(newest resolved target among the type-matching set, the entry's
-      // own value — normally null).
-      ps.setLong(13, offsetVal);
-      ps.setString(14, typeVal);
-      ps.setString(15, entry.targetSagaId() == null ? null : entry.targetSagaId().value());
-      PostgresTransactions.commitIfManual(
-          conn, "saga dead-letter publish", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
+          "saga dead-letter publish",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(NULL_SAGA_INSERT)) {
+              String typeVal = entry.sagaType().value();
+              long offsetVal = entry.eventOffset().value();
+              ps.setString(1, typeVal);
+              ps.setLong(2, offsetVal);
+              ps.setString(3, entry.eventType().value());
+              ps.setString(4, entry.errorType());
+              ps.setString(5, entry.errorMessage());
+              ps.setTimestamp(6, Timestamp.from(entry.faultedAt()));
+              // first_faulted_at = COALESCE(oldest among the type-matching set, fresh normalized
+              // value).
+              ps.setLong(7, offsetVal);
+              ps.setString(8, typeVal);
+              Instant firstFaultedAt =
+                  entry.firstFaultedAt() == null ? entry.faultedAt() : entry.firstFaultedAt();
+              ps.setTimestamp(9, Timestamp.from(firstFaultedAt));
+              // first_replay_started_at = COALESCE(oldest anchor among the type-matching set, the
+              // entry's
+              // own value — normally null).
+              ps.setLong(10, offsetVal);
+              ps.setString(11, typeVal);
+              if (entry.firstReplayStartedAt() == null) {
+                ps.setNull(12, Types.TIMESTAMP_WITH_TIMEZONE);
+              } else {
+                ps.setTimestamp(12, Timestamp.from(entry.firstReplayStartedAt()));
+              }
+              // target_saga_id = COALESCE(newest resolved target among the type-matching set, the
+              // entry's
+              // own value — normally null).
+              ps.setLong(13, offsetVal);
+              ps.setString(14, typeVal);
+              ps.setString(15, entry.targetSagaId() == null ? null : entry.targetSagaId().value());
+              return ps.executeUpdate();
+            }
+          });
     } catch (SQLException e) {
       throw new EventStoreException("Failed to publish saga dead letter entry", e);
     }
@@ -671,16 +690,22 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
     if (anchorIfAbsent == null) {
       throw new IllegalArgumentException("anchorIfAbsent is required");
     }
-    try (var conn = dataSource.getConnection();
-        var ps =
-            conn.prepareStatement(
-                sagaId == null
-                    ? ESTABLISH_FIRST_REPLAY_ANCHOR_NULL_SAGA
-                    : ESTABLISH_FIRST_REPLAY_ANCHOR_NAMED)) {
-      ps.setTimestamp(1, Timestamp.from(anchorIfAbsent));
-      bindKey(ps, 2, sagaId, sagaType, eventOffset);
-      PostgresTransactions.commitIfManual(
-          conn, "saga dead-letter replay anchor", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
+          "saga dead-letter replay anchor",
+          conn -> {
+            try (var ps =
+                conn.prepareStatement(
+                    sagaId == null
+                        ? ESTABLISH_FIRST_REPLAY_ANCHOR_NULL_SAGA
+                        : ESTABLISH_FIRST_REPLAY_ANCHOR_NAMED)) {
+              ps.setTimestamp(1, Timestamp.from(anchorIfAbsent));
+              bindKey(ps, 2, sagaId, sagaType, eventOffset);
+              return ps.executeUpdate();
+            }
+          });
     } catch (SQLException e) {
       throw new EventStoreException("Failed to establish saga dead letter first-replay anchor", e);
     }
@@ -703,13 +728,19 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
     if (targetSagaId == null) {
       throw new IllegalArgumentException("targetSagaId is required");
     }
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(SET_RESOLVED_TARGET)) {
-      ps.setString(1, targetSagaId.value());
-      ps.setLong(2, eventOffset.value());
-      ps.setString(3, sagaType.value());
-      PostgresTransactions.commitIfManual(
-          conn, "saga dead-letter resolved target", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
+          "saga dead-letter resolved target",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(SET_RESOLVED_TARGET)) {
+              ps.setString(1, targetSagaId.value());
+              ps.setLong(2, eventOffset.value());
+              ps.setString(3, sagaType.value());
+              return ps.executeUpdate();
+            }
+          });
     } catch (SQLException e) {
       throw new EventStoreException("Failed to set saga dead letter resolved target", e);
     }
@@ -820,11 +851,18 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
     if (eventOffset == null) {
       throw new IllegalArgumentException("eventOffset is required");
     }
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(sagaId == null ? DISCARD_NULL_SAGA : DISCARD_NAMED)) {
-      bindKey(ps, 1, sagaId, sagaType, eventOffset);
-      return PostgresTransactions.commitIfManual(
-              conn, "saga dead-letter discard", c -> ps.executeUpdate())
+    try {
+      return PostgresTransactions.onBorrowed(
+              dataSource,
+              log,
+              "saga dead-letter discard",
+              conn -> {
+                try (var ps =
+                    conn.prepareStatement(sagaId == null ? DISCARD_NULL_SAGA : DISCARD_NAMED)) {
+                  bindKey(ps, 1, sagaId, sagaType, eventOffset);
+                  return ps.executeUpdate();
+                }
+              })
           > 0;
     } catch (SQLException e) {
       throw new EventStoreException("Failed to discard saga dead letter entry", e);
@@ -848,9 +886,8 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
     if (sagaType == null) {
       throw new IllegalArgumentException("sagaType is required");
     }
-    try (var conn = dataSource.getConnection()) {
+    try {
       return inTransaction(
-          conn,
           c -> {
             try (var lock = c.prepareStatement(LOCK_SAGA_ROW)) {
               rowWriteTimeout.applyTo(lock);
@@ -900,13 +937,17 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
       return RetentionBatches.deleteUntilDrainedOrStopped(
           stop,
           () -> {
-            try (var conn = dataSource.getConnection();
-                var ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
-              ps.setTimestamp(1, Timestamp.from(cutoff));
-              ps.setInt(2, retentionBatchSize);
-              return PostgresTransactions.commitIfManual(
-                  conn, "saga dead-letter retention", c -> ps.executeUpdate());
-            }
+            return PostgresTransactions.onBorrowed(
+                dataSource,
+                log,
+                "saga dead-letter retention",
+                conn -> {
+                  try (PreparedStatement ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
+                    ps.setTimestamp(1, Timestamp.from(cutoff));
+                    ps.setInt(2, retentionBatchSize);
+                    return ps.executeUpdate();
+                  }
+                });
           });
     } catch (SQLException e) {
       throw new EventStoreException("Failed to delete old saga dead letters", e);

@@ -462,14 +462,21 @@ public final class PostgresOutboxStore implements OutboxStore {
     }
     // strict-mode stream check, before the try: surfaces unwrapped
     OutboxRules.requireStreamIfStrict(orderingMode, entry);
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(INSERT)) {
-      ps.setString(1, entry.id().value());
-      ps.setString(2, entry.payload());
-      ps.setString(3, entry.payloadType());
-      StreamKeys.bind(ps, 4, entry.streamId());
-      OutboxRules.bindTraceLink(ps, 6, entry.traceLink());
-      PostgresTransactions.commitIfManual(conn, "outbox save", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          LOG,
+          "outbox save",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
+              ps.setString(1, entry.id().value());
+              ps.setString(2, entry.payload());
+              ps.setString(3, entry.payloadType());
+              StreamKeys.bind(ps, 4, entry.streamId());
+              OutboxRules.bindTraceLink(ps, 6, entry.traceLink());
+              return ps.executeUpdate();
+            }
+          });
     } catch (Exception e) {
       throw new EventStoreException(
           "Failed to save outbox entry: " + LogSanitizer.sanitizeForLog(entry.id().value()), e);
@@ -528,9 +535,10 @@ public final class PostgresOutboxStore implements OutboxStore {
   @Override
   public List<OutboxEntry> loadPending(int limit) {
     OutboxRules.requireClaimLimit(limit);
-    try (Connection conn = dataSource.getConnection()) {
-      return PostgresTransactions.commitIfManual(
-          conn,
+    try {
+      return PostgresTransactions.onBorrowed(
+          dataSource,
+          LOG,
           "outbox claim",
           c -> {
             reclaimExpired(c);
@@ -628,12 +636,18 @@ public final class PostgresOutboxStore implements OutboxStore {
   @Override
   public boolean markDelivered(OutboxEntryId id, String claimedBy) {
     OutboxRules.requireId(id);
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(MARK_DELIVERED)) {
-      ps.setString(1, id.value());
-      ps.setString(2, claimedBy);
-      return PostgresTransactions.commitIfManual(
-              conn, "outbox mark delivered", c -> ps.executeUpdate())
+    try {
+      return PostgresTransactions.onBorrowed(
+              dataSource,
+              LOG,
+              "outbox mark delivered",
+              conn -> {
+                try (PreparedStatement ps = conn.prepareStatement(MARK_DELIVERED)) {
+                  ps.setString(1, id.value());
+                  ps.setString(2, claimedBy);
+                  return ps.executeUpdate();
+                }
+              })
           == 1;
     } catch (Exception e) {
       throw new EventStoreException(
@@ -645,14 +659,20 @@ public final class PostgresOutboxStore implements OutboxStore {
   @Override
   public boolean markFailed(OutboxEntryId id, int attempts, String error, String claimedBy) {
     OutboxRules.requireId(id);
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(MARK_FAILED)) {
-      ps.setInt(1, attempts);
-      ps.setString(2, error);
-      ps.setString(3, id.value());
-      ps.setString(4, claimedBy);
-      return PostgresTransactions.commitIfManual(
-              conn, "outbox mark failed", c -> ps.executeUpdate())
+    try {
+      return PostgresTransactions.onBorrowed(
+              dataSource,
+              LOG,
+              "outbox mark failed",
+              conn -> {
+                try (PreparedStatement ps = conn.prepareStatement(MARK_FAILED)) {
+                  ps.setInt(1, attempts);
+                  ps.setString(2, error);
+                  ps.setString(3, id.value());
+                  ps.setString(4, claimedBy);
+                  return ps.executeUpdate();
+                }
+              })
           == 1;
     } catch (Exception e) {
       throw new EventStoreException(
@@ -669,30 +689,47 @@ public final class PostgresOutboxStore implements OutboxStore {
   @Override
   public void delete(OutboxEntryId id) {
     OutboxRules.requireId(id);
-    try (Connection conn = dataSource.getConnection()) {
-      try (PreparedStatement ps = conn.prepareStatement(DELETE_NON_FAILED)) {
-        ps.setString(1, id.value());
-        if (PostgresTransactions.commitIfManual(conn, "outbox delete", c -> ps.executeUpdate())
-            == 1) {
-          return;
-        }
-      }
-      // 0 rows: absent (no-op) or FAILED (refused). The two statements are deliberately not one
-      // transaction: the only writers that can change a FAILED row in between are the two operator
-      // operations, and if one did, the delete is still refused — the operator re-reads.
-      try (PreparedStatement ps = conn.prepareStatement(EXISTS)) {
-        ps.setString(1, id.value());
-        try (ResultSet rs = ps.executeQuery()) {
-          if (rs.next()) {
-            throw OutboxRules.deleteRefusal(id);
-          }
-        }
-      }
+    boolean refused;
+    try {
+      refused =
+          PostgresTransactions.runAndClose(
+              dataSource,
+              LOG,
+              "outbox delete",
+              conn -> {
+                int deleted =
+                    PostgresTransactions.commitIfManual(
+                        conn,
+                        "outbox delete",
+                        c -> {
+                          try (PreparedStatement ps = c.prepareStatement(DELETE_NON_FAILED)) {
+                            ps.setString(1, id.value());
+                            return ps.executeUpdate();
+                          }
+                        });
+                if (deleted == 1) {
+                  return false;
+                }
+                // 0 rows: absent (no-op) or FAILED (refused). The two statements are deliberately
+                // not one transaction: the only writers that can change a FAILED row in between
+                // are the two operator operations, and if one did, the delete is still refused —
+                // the operator re-reads.
+                try (PreparedStatement ps = conn.prepareStatement(EXISTS)) {
+                  ps.setString(1, id.value());
+                  try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next();
+                  }
+                }
+              });
     } catch (IllegalStateException e) {
       throw e;
     } catch (Exception e) {
       throw new EventStoreException(
           "Failed to delete outbox entry: " + LogSanitizer.sanitizeForLog(id.value()), e);
+    }
+    // Thrown after the connection is closed: a close failure cannot hide the refusal.
+    if (refused) {
+      throw OutboxRules.deleteRefusal(id);
     }
   }
 
@@ -703,16 +740,24 @@ public final class PostgresOutboxStore implements OutboxStore {
     if (backoff == null) {
       throw new IllegalArgumentException("backoff is required");
     }
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(MARK_RETRY)) {
-      ps.setInt(1, attempts);
-      ps.setString(2, error);
-      // DB-stamped: next_retry_at = NOW() + make_interval(secs => ?). The DB clock — not the relay
-      // JVM clock — decides eligibility, so backoff is immune to clock skew.
-      ps.setDouble(3, backoff.toMillis() / 1000.0);
-      ps.setString(4, id.value());
-      ps.setString(5, claimedBy);
-      return PostgresTransactions.commitIfManual(conn, "outbox mark retry", c -> ps.executeUpdate())
+    try {
+      return PostgresTransactions.onBorrowed(
+              dataSource,
+              LOG,
+              "outbox mark retry",
+              conn -> {
+                try (PreparedStatement ps = conn.prepareStatement(MARK_RETRY)) {
+                  ps.setInt(1, attempts);
+                  ps.setString(2, error);
+                  // DB-stamped: next_retry_at = NOW() + make_interval(secs => ?). The DB clock —
+                  // not the relay
+                  // JVM clock — decides eligibility, so backoff is immune to clock skew.
+                  ps.setDouble(3, backoff.toMillis() / 1000.0);
+                  ps.setString(4, id.value());
+                  ps.setString(5, claimedBy);
+                  return ps.executeUpdate();
+                }
+              })
           == 1;
     } catch (Exception e) {
       throw new EventStoreException(
@@ -725,13 +770,19 @@ public final class PostgresOutboxStore implements OutboxStore {
     if (ids.isEmpty()) {
       return 0;
     }
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(MARK_DELIVERED_ALL)) {
-      String[] arr = ids.stream().map(OutboxEntryId::value).toArray(String[]::new);
-      ps.setArray(1, conn.createArrayOf("varchar", arr));
-      ps.setString(2, claimedBy);
-      return PostgresTransactions.commitIfManual(
-          conn, "outbox mark delivered (batch)", c -> ps.executeUpdate());
+    try {
+      return PostgresTransactions.onBorrowed(
+          dataSource,
+          LOG,
+          "outbox mark delivered (batch)",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(MARK_DELIVERED_ALL)) {
+              String[] arr = ids.stream().map(OutboxEntryId::value).toArray(String[]::new);
+              ps.setArray(1, conn.createArrayOf("varchar", arr));
+              ps.setString(2, claimedBy);
+              return ps.executeUpdate();
+            }
+          });
     } catch (java.sql.SQLException e) {
       throw new EventStoreException("Failed to mark outbox entries delivered", e);
     }
@@ -755,13 +806,19 @@ public final class PostgresOutboxStore implements OutboxStore {
     if (entries.isEmpty()) {
       return 0;
     }
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(RELEASE_CLAIMS)) {
-      String[] arr = entries.stream().map(e -> e.id().value()).toArray(String[]::new);
-      ps.setArray(1, conn.createArrayOf("varchar", arr));
-      ps.setString(2, claimedBy);
-      return PostgresTransactions.commitIfManual(
-          conn, "outbox release claims", c -> ps.executeUpdate());
+    try {
+      return PostgresTransactions.onBorrowed(
+          dataSource,
+          LOG,
+          "outbox release claims",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(RELEASE_CLAIMS)) {
+              String[] arr = entries.stream().map(e -> e.id().value()).toArray(String[]::new);
+              ps.setArray(1, conn.createArrayOf("varchar", arr));
+              ps.setString(2, claimedBy);
+              return ps.executeUpdate();
+            }
+          });
     } catch (java.sql.SQLException e) {
       throw new EventStoreException("Failed to release unattempted outbox claims", e);
     }
@@ -779,13 +836,17 @@ public final class PostgresOutboxStore implements OutboxStore {
       return RetentionBatches.deleteUntilDrainedOrStopped(
           stop,
           () -> {
-            try (Connection conn = dataSource.getConnection();
-                PreparedStatement ps = conn.prepareStatement(DELETE_DELIVERED_BATCH)) {
-              ps.setObject(1, Timestamp.from(olderThan));
-              ps.setInt(2, retentionBatchSize);
-              return PostgresTransactions.commitIfManual(
-                  conn, "outbox delivered retention", c -> ps.executeUpdate());
-            }
+            return PostgresTransactions.onBorrowed(
+                dataSource,
+                LOG,
+                "outbox delivered retention",
+                conn -> {
+                  try (PreparedStatement ps = conn.prepareStatement(DELETE_DELIVERED_BATCH)) {
+                    ps.setObject(1, Timestamp.from(olderThan));
+                    ps.setInt(2, retentionBatchSize);
+                    return ps.executeUpdate();
+                  }
+                });
           });
     } catch (java.sql.SQLException e) {
       throw new EventStoreException("Failed to delete delivered outbox entries", e);
@@ -834,11 +895,17 @@ public final class PostgresOutboxStore implements OutboxStore {
   @Override
   public boolean resetFailedToPending(OutboxEntryId id) {
     OutboxRules.requireId(id);
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(RESET_FAILED_TO_PENDING)) {
-      ps.setString(1, id.value());
-      return PostgresTransactions.commitIfManual(
-              conn, "outbox reset failed", c -> ps.executeUpdate())
+    try {
+      return PostgresTransactions.onBorrowed(
+              dataSource,
+              LOG,
+              "outbox reset failed",
+              conn -> {
+                try (PreparedStatement ps = conn.prepareStatement(RESET_FAILED_TO_PENDING)) {
+                  ps.setString(1, id.value());
+                  return ps.executeUpdate();
+                }
+              })
           == 1;
     } catch (Exception e) {
       throw new EventStoreException(
@@ -875,13 +942,19 @@ public final class PostgresOutboxStore implements OutboxStore {
       throw new IllegalArgumentException("reason is required");
     }
     OutboxStore.requireSkippedBy(skippedBy);
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(SKIP_FAILED)) {
-      ps.setString(1, skippedBy);
-      ps.setString(2, reason);
-      ps.setString(3, id.value());
-      return PostgresTransactions.commitIfManual(
-              conn, "outbox skip failed", c -> ps.executeUpdate())
+    try {
+      return PostgresTransactions.onBorrowed(
+              dataSource,
+              LOG,
+              "outbox skip failed",
+              conn -> {
+                try (PreparedStatement ps = conn.prepareStatement(SKIP_FAILED)) {
+                  ps.setString(1, skippedBy);
+                  ps.setString(2, reason);
+                  ps.setString(3, id.value());
+                  return ps.executeUpdate();
+                }
+              })
           == 1;
     } catch (Exception e) {
       throw new EventStoreException(
@@ -914,13 +987,17 @@ public final class PostgresOutboxStore implements OutboxStore {
       return RetentionBatches.deleteUntilDrainedOrStopped(
           stop,
           () -> {
-            try (Connection conn = dataSource.getConnection();
-                PreparedStatement ps = conn.prepareStatement(DELETE_SKIPPED_BATCH)) {
-              ps.setObject(1, Timestamp.from(cutoff));
-              ps.setInt(2, retentionBatchSize);
-              return PostgresTransactions.commitIfManual(
-                  conn, "outbox skipped retention", c -> ps.executeUpdate());
-            }
+            return PostgresTransactions.onBorrowed(
+                dataSource,
+                LOG,
+                "outbox skipped retention",
+                conn -> {
+                  try (PreparedStatement ps = conn.prepareStatement(DELETE_SKIPPED_BATCH)) {
+                    ps.setObject(1, Timestamp.from(cutoff));
+                    ps.setInt(2, retentionBatchSize);
+                    return ps.executeUpdate();
+                  }
+                });
           });
     } catch (java.sql.SQLException e) {
       throw new EventStoreException("Failed to delete skipped outbox entries", e);

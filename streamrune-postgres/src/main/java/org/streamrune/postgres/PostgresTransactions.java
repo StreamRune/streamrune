@@ -2,8 +2,10 @@ package org.streamrune.postgres;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.runtime.jdbc.CommittedWrites;
 
 /**
  * The exit rule the Postgres stores share for a write transaction that did not commit.
@@ -27,6 +29,9 @@ import org.slf4j.LoggerFactory;
  * such a connection the driver opens a transaction implicitly on the first statement. A write that
  * assumed {@code autoCommit=true} then never committed; HikariCP rolled it back when the connection
  * returned to the pool, and the store's caller saw a success.
+ *
+ * <p>{@link #onBorrowed} borrows the connection for such a write and closes it: once the write
+ * committed, a failure to close the connection does not make the write a failure.
  */
 final class PostgresTransactions {
 
@@ -74,6 +79,90 @@ final class PostgresTransactions {
       if (!committed) {
         rollbackOrAbort(conn, transaction);
       }
+    }
+  }
+
+  /**
+   * Borrows a connection from {@code dataSource}, runs {@code work} on it through {@link
+   * #commitIfManual} and closes it. Once the work's writes are committed (the {@code commit()}
+   * returned on a connection in manual commit, the work returned on one in autocommit), the write
+   * succeeded and its result is returned: a {@link SQLException} or {@link RuntimeException} from
+   * closing the connection afterwards is logged at WARN on {@code storeLog} and suppressed, because
+   * the caller would otherwise act on a write that is in the database ({@link CommittedWrites}). An
+   * {@link Error} from the close propagates. Every failure before that, the {@code commit()}'s
+   * included, propagates unchanged, with a failure of the close added to it as suppressed.
+   *
+   * <p>The work prepares and closes its own statements, so they are closed before the commit.
+   *
+   * @param dataSource the pool to borrow from
+   * @param storeLog the store's logger, for the WARN of a close that fails after the commit
+   * @param transaction what the work is, for the log records of a failed rollback or close (a
+   *     constant, never an id)
+   * @param work the statements, run on the borrowed connection
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws SQLException if borrowing the connection, the work or the commit fails
+   */
+  static <T> T onBorrowed(
+      DataSource dataSource, Logger storeLog, String transaction, ConnectionWork<T> work)
+      throws SQLException {
+    return runAndClose(
+        dataSource, storeLog, transaction, conn -> commitIfManual(conn, transaction, work));
+  }
+
+  /**
+   * Borrows a connection from {@code dataSource}, runs {@code work} on it and closes it, for a work
+   * that commits its writes itself and returns only once they are committed (a reading statement
+   * after the commit is part of the work). Once the work returned, its result is returned: a {@link
+   * SQLException} or {@link RuntimeException} from closing the connection afterwards is logged at
+   * WARN on {@code storeLog} and suppressed ({@link CommittedWrites}); an {@link Error} from the
+   * close propagates. A failure of the work propagates unchanged, with a failure of the close added
+   * to it as suppressed.
+   *
+   * @param dataSource the pool to borrow from
+   * @param storeLog the store's logger, for the WARN of a close that fails after the commit
+   * @param transaction what the work is, for the log record of a failed close (a constant, never an
+   *     id)
+   * @param work the work, which commits its writes before it returns
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws SQLException if borrowing the connection or the work fails
+   */
+  static <T> T runAndClose(
+      DataSource dataSource, Logger storeLog, String transaction, ConnectionWork<T> work)
+      throws SQLException {
+    boolean committed = false;
+    T result = null;
+    try (Connection conn = dataSource.getConnection()) {
+      result = work.run(conn);
+      committed = true;
+    } catch (SQLException | RuntimeException failure) {
+      // Once committed is set, only closing the connection can throw.
+      if (!committed) {
+        throw failure;
+      }
+      CommittedWrites.cleanupFailed(storeLog, transaction, CommittedWrites.Cleanup.CLOSE, failure);
+    }
+    return result;
+  }
+
+  /**
+   * Restores autoCommit after a {@code commit()} that returned. A {@link SQLException} or {@link
+   * RuntimeException} is logged at WARN on {@code storeLog} and suppressed: the write is committed,
+   * and the pool resets the flag on return. An {@link Error} propagates.
+   *
+   * @param conn the connection whose transaction committed
+   * @param autoCommit the flag to restore
+   * @param storeLog the store's logger
+   * @param transaction what the transaction is (a constant, never an id)
+   */
+  static void restoreAutoCommitAfterCommit(
+      Connection conn, boolean autoCommit, Logger storeLog, String transaction) {
+    try {
+      conn.setAutoCommit(autoCommit);
+    } catch (SQLException | RuntimeException restoreFailure) {
+      CommittedWrites.cleanupFailed(
+          storeLog, transaction, CommittedWrites.Cleanup.AUTOCOMMIT_RESTORE, restoreFailure);
     }
   }
 

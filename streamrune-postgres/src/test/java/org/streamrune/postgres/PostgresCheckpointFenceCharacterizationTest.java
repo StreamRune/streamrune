@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -248,6 +250,51 @@ class PostgresCheckpointFenceCharacterizationTest {
             "#1 prepare SELECT epoch FROM " + t + " WHERE projection_name = ?",
             "#1 close");
     assertEquals(0, recorder.openConnections());
+  }
+
+  /**
+   * A stamp, a save and a reset whose connection fails to close after the write committed succeed,
+   * each close failure one WARN on the fence's logger; a regression found that way stays the
+   * regression.
+   */
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void closeFailureAfterCommit_stampResetSaveSucceed(CheckpointTable table) {
+    var fence = new PostgresCheckpointFence(table);
+    var recorder = new RecordingDataSource(dataSource);
+    try (LogCapture fenceLog = LogCapture.attach(PostgresCheckpointFence.class)) {
+      recorder.failNextCloseAfterCommit();
+      fence.stampEpoch(recorder, P, 5L);
+      assertEquals(5L, fence.readEpoch(dataSource, P));
+
+      recorder.failNextCloseAfterCommit();
+      fence.saveUnlocked(recorder, P, GlobalOffset.of(10));
+      assertEquals(GlobalOffset.of(10), fence.lastOffset(dataSource, P));
+
+      recorder.failNextCloseAfterCommit();
+      fence.reset(recorder, P);
+      assertEquals(GlobalOffset.initial(), fence.lastOffset(dataSource, P));
+
+      recorder.failNextCloseAfterCommit();
+      var regression =
+          assertThrows(
+              ProjectionEpochRegressionException.class, () -> fence.stampEpoch(recorder, P, 3L));
+      assertEquals(0, regression.getSuppressed().length);
+
+      assertThat(fenceLog.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
+          .containsExactly(
+              closeFailedAfterCommit("projection fencing stamp"),
+              closeFailedAfterCommit("projection offset save"),
+              closeFailedAfterCommit("projection offset reset"),
+              closeFailedAfterCommit("projection fencing stamp"));
+    }
+  }
+
+  private static String closeFailedAfterCommit(String transaction) {
+    return "The "
+        + transaction
+        + " transaction committed, then closing its connection failed; the write stands and its"
+        + " result is returned: java.sql.SQLException: injected close failure";
   }
 
   @Test

@@ -428,6 +428,20 @@ Unreleased fixes to the SQLite backend (Fixed):
 
 Unreleased fixes to failure reporting (Fixed):
 
+- **A store write whose COMMIT returned succeeds.** On PostgreSQL and SQLite, once a store
+  write's COMMIT returned (on a connection in autocommit, once its statement returned), a
+  `SQLException` or `RuntimeException` from closing the connection or restoring its autoCommit
+  afterwards is logged at WARN on the store's logger and the call returns the write's result.
+  A projection dead-letter replay whose close fails that way lets `ProjectionDeadLetterReplayer`
+  discard its entry, so the range is applied once; a delivered outbox entry is reported
+  delivered, so the relay does not publish it again; a compare-and-set that matched no row reports
+  the stale view (`OptimisticLockException`), not a storage failure; a projection batch records
+  the tables it created, on both backends. It covers every store write — the saga, saga
+  dead-letter, command dead-letter, outbox, command inbox, audit, event audit, projection
+  dead-letter and read-model stores, the checkpoint fence and offset store, the snapshot save and
+  purge, the crypto key stores and forgotten-subject stores — and the appends, which log the WARN
+  as well. A failure of the COMMIT itself throws (its outcome is unknown), and an `Error` from the
+  cleanup propagates.
 - **One `Error` thrown twice stays that `Error`.** When the same `Error` instance comes from two
   places at once — the JVM throws one preallocated `OutOfMemoryError` — a saga page whose worker
   thread cannot start while its gauges fail, and a command whose aggregate lock and lock-wait meter

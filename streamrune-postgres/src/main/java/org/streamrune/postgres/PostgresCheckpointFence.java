@@ -2,7 +2,10 @@ package org.streamrune.postgres;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.OptionalLong;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionEpochRegressionException;
@@ -53,6 +56,8 @@ import org.streamrune.runtime.jdbc.CheckpointFenceRules;
  * fence is built, and the projection name is always a bind parameter.
  */
 final class PostgresCheckpointFence {
+
+  private static final Logger log = LoggerFactory.getLogger(PostgresCheckpointFence.class);
 
   // The statement templates; %1$s is the checkpoint table's name, and nothing else is spliced in.
 
@@ -240,22 +245,31 @@ final class PostgresCheckpointFence {
     if (fencingEpoch == 0L) {
       return;
     }
-    try (var conn = ds.getConnection()) {
-      int stamped =
-          PostgresTransactions.commitIfManual(
-              conn,
+    // Empty when the stamp was written; otherwise the epoch the row stores, read after the commit
+    // on the same connection.
+    OptionalLong unstamped;
+    try {
+      unstamped =
+          PostgresTransactions.runAndClose(
+              ds,
+              log,
               "projection fencing stamp",
-              c -> {
-                try (var ps = c.prepareStatement(stampSql)) {
-                  ps.setString(1, name.value());
-                  ps.setLong(2, fencingEpoch);
-                  return ps.executeUpdate();
-                }
+              conn -> {
+                int stamped =
+                    PostgresTransactions.commitIfManual(
+                        conn,
+                        "projection fencing stamp",
+                        c -> {
+                          try (var ps = c.prepareStatement(stampSql)) {
+                            ps.setString(1, name.value());
+                            ps.setLong(2, fencingEpoch);
+                            return ps.executeUpdate();
+                          }
+                        });
+                return stamped == 0
+                    ? OptionalLong.of(readStoredEpoch(conn, name))
+                    : OptionalLong.empty();
               });
-      if (stamped == 0) {
-        long stored = readStoredEpoch(conn, name);
-        CheckpointFenceRules.rejectEpochRegression(name, fencingEpoch, stored);
-      }
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to stamp fencing epoch "
@@ -263,6 +277,10 @@ final class PostgresCheckpointFence {
               + " for projection: "
               + CheckpointFenceRules.shown(name),
           e);
+    }
+    // Thrown after the connection is closed: a close failure cannot hide the regression.
+    if (unstamped.isPresent()) {
+      CheckpointFenceRules.rejectEpochRegression(name, fencingEpoch, unstamped.getAsLong());
     }
   }
 
@@ -316,10 +334,17 @@ final class PostgresCheckpointFence {
    * @throws EventStoreException if the connection or the statement fails
    */
   void reset(DataSource ds, ProjectionName name) {
-    try (var conn = ds.getConnection();
-        var ps = conn.prepareStatement(resetSql)) {
-      ps.setString(1, name.value());
-      PostgresTransactions.commitIfManual(conn, "projection offset reset", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          ds,
+          log,
+          "projection offset reset",
+          c -> {
+            try (var ps = c.prepareStatement(resetSql)) {
+              ps.setString(1, name.value());
+              return ps.executeUpdate();
+            }
+          });
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to reset offset for projection: " + CheckpointFenceRules.shown(name), e);
@@ -337,11 +362,18 @@ final class PostgresCheckpointFence {
    * @throws EventStoreException if the connection or the statement fails
    */
   void saveUnlocked(DataSource ds, ProjectionName name, GlobalOffset offset) {
-    try (var conn = ds.getConnection();
-        var ps = conn.prepareStatement(saveUnlockedSql)) {
-      ps.setString(1, name.value());
-      ps.setLong(2, offset.value());
-      PostgresTransactions.commitIfManual(conn, "projection offset save", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          ds,
+          log,
+          "projection offset save",
+          c -> {
+            try (var ps = c.prepareStatement(saveUnlockedSql)) {
+              ps.setString(1, name.value());
+              ps.setLong(2, offset.value());
+              return ps.executeUpdate();
+            }
+          });
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to save offset for projection: " + CheckpointFenceRules.shown(name), e);

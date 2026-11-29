@@ -1212,7 +1212,7 @@ class PostgresEventStoreCharacterizationTest {
     try (LogCapture logs = LogCapture.attach(PostgresEventStore.class)) {
       result = store.append(A, events(A, 2), Version.initial());
 
-      assertNothingLogged(logs);
+      assertThat(messages(logs, Level.WARN)).containsExactly(closeFailedAfterCommit("append"));
     }
 
     assertThat(result.globalOffsets()).containsExactly(GlobalOffset.of(1), GlobalOffset.of(2));
@@ -1246,7 +1246,8 @@ class PostgresEventStoreCharacterizationTest {
       result =
           store.appendWithKey(A, events(A, 2), Version.initial(), IdempotencyKey.of("k"), COMMAND);
 
-      assertNothingLogged(logs);
+      assertThat(messages(logs, Level.WARN))
+          .containsExactly(closeFailedAfterCommit("keyed append"));
     }
 
     assertThat(result)
@@ -1263,9 +1264,28 @@ class PostgresEventStoreCharacterizationTest {
                 List.of(GlobalOffset.of(1), GlobalOffset.of(2)), new Version(2), true));
   }
 
+  /** An Error from closing the connection after the commit is not suppressed. */
+  @Test
+  void closeErrorAfterCommitPropagates() {
+    PostgresEventStore store = wired();
+    recorder.failNextCloseAfterCommitWith(new AssertionError("injected close error"));
+
+    Throwable thrown = catchThrowable(() -> store.append(A, events(A, 2), Version.initial()));
+
+    assertThat(thrown).isExactlyInstanceOf(AssertionError.class).hasMessage("injected close error");
+    assertThat(store.load(A).events()).hasSize(2);
+  }
+
+  private static String closeFailedAfterCommit(String transaction) {
+    return "The "
+        + transaction
+        + " transaction committed, then closing its connection failed; the write stands and its"
+        + " result is returned: java.sql.SQLException: injected close failure";
+  }
+
   /**
    * The connection dies right after the commit, before the NOTIFY: the NOTIFY's failure is
-   * swallowed, the autocommit restore's failure is a DEBUG line, and the append returns.
+   * swallowed, the autocommit restore's failure is a WARN line, and the append returns.
    */
   @Test
   void connectionLostAfterCommit_stillReturnsTheAppend() {
@@ -1279,15 +1299,15 @@ class PostgresEventStoreCharacterizationTest {
           .isEqualTo(
               new AppendResult(List.of(GlobalOffset.of(1), GlobalOffset.of(2)), new Version(2)));
       // The tail is the driver's (localizable) message, "This connection has been closed.".
-      assertThat(messages(logs, Level.DEBUG))
+      assertThat(messages(logs, Level.WARN))
           .singleElement()
           .asString()
           .startsWith(
-              "Failed to restore autoCommit before returning connection to pool (benign — pool"
-                  + " resets on return): ");
-      assertThat(logs.events(Level.DEBUG).getFirst().getLoggerName())
+              "The append transaction committed, then restoring its connection's autoCommit"
+                  + " failed; the write stands and its result is returned: ");
+      assertThat(logs.events(Level.WARN).getFirst().getLoggerName())
           .isEqualTo(PostgresEventStore.class.getName());
-      assertThat(logs.events(Level.WARN)).isEmpty();
+      assertThat(logs.events(Level.DEBUG)).isEmpty();
     }
     assertThat(recorder.transcript())
         .containsExactly(

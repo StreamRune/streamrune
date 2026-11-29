@@ -1,10 +1,11 @@
 package org.streamrune.postgres;
 
-import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.Timestamp;
 import java.util.Objects;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditStore;
@@ -20,6 +21,8 @@ import org.streamrune.core.types.LogSanitizer;
  * when no request context was bound.
  */
 public final class PostgresAuditStore implements AuditStore {
+
+  private static final Logger log = LoggerFactory.getLogger(PostgresAuditStore.class);
 
   private static final String INSERT =
       "INSERT INTO audit_log "
@@ -39,20 +42,29 @@ public final class PostgresAuditStore implements AuditStore {
   @Override
   public void save(AuditEntry entry) {
     Objects.requireNonNull(entry, "entry is required");
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(INSERT)) {
-      ps.setString(1, entry.commandId() != null ? entry.commandId().value() : null);
-      ps.setString(2, entry.commandType());
-      ps.setString(3, entry.aggregateId() != null ? entry.aggregateId().value() : null);
-      // NULL for query-origin entries and for subject entries (whose aggregate_id is a hash).
-      ps.setString(4, entry.aggregateType() != null ? entry.aggregateType().value() : null);
-      ps.setString(5, entry.userId() != null ? entry.userId().value() : null);
-      ps.setTimestamp(6, Timestamp.from(entry.occurredAt()));
-      ps.setString(7, entry.outcome().name());
-      ps.setString(8, entry.errorMessage());
-      ps.setInt(9, entry.eventCount());
-      ps.setString(10, entry.correlationId() != null ? entry.correlationId().value() : null);
-      PostgresTransactions.commitIfManual(conn, "audit log save", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
+          "audit log save",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
+              ps.setString(1, entry.commandId() != null ? entry.commandId().value() : null);
+              ps.setString(2, entry.commandType());
+              ps.setString(3, entry.aggregateId() != null ? entry.aggregateId().value() : null);
+              // NULL for query-origin entries and for subject entries (whose aggregate_id is a
+              // hash).
+              ps.setString(4, entry.aggregateType() != null ? entry.aggregateType().value() : null);
+              ps.setString(5, entry.userId() != null ? entry.userId().value() : null);
+              ps.setTimestamp(6, Timestamp.from(entry.occurredAt()));
+              ps.setString(7, entry.outcome().name());
+              ps.setString(8, entry.errorMessage());
+              ps.setInt(9, entry.eventCount());
+              ps.setString(
+                  10, entry.correlationId() != null ? entry.correlationId().value() : null);
+              return ps.executeUpdate();
+            }
+          });
     } catch (Exception e) {
       throw new EventStoreException(
           "Failed to save audit entry: "

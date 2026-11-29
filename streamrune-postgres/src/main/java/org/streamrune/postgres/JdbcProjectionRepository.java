@@ -228,9 +228,10 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     }
     ensureTableExists(projectionName);
     String json = toJson(readModel, "Failed to save projection: ", projectionName, id);
-    try (var conn = dataSource.getConnection()) {
-      PostgresTransactions.commitIfManual(
-          conn,
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
           "projection save",
           c -> {
             saveJsonOn(c, projectionName, id, json);
@@ -341,9 +342,10 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
   public void delete(ProjectionName projectionName, String id) {
     ReadModelRules.validateInputs(projectionName, id);
     ensureTableExists(projectionName);
-    try (var conn = dataSource.getConnection()) {
-      PostgresTransactions.commitIfManual(
-          conn,
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
           "projection delete",
           c -> {
             deleteOn(c, projectionName, id);
@@ -589,10 +591,11 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     ensureTableExists(index.projection());
     SQLException lost = null;
     for (int attempt = 1; ; attempt++) {
-      try (var conn = dataSource.getConnection()) {
+      try {
         IndexOutcome outcome =
-            PostgresTransactions.commitIfManual(
-                conn,
+            PostgresTransactions.onBorrowed(
+                dataSource,
+                log,
                 "projection index creation",
                 c -> {
                   if (usableIndexExists(c, name, table)) {
@@ -796,9 +799,10 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     ensureTableExists(projectionName);
     String json =
         toJson(readModel, "Failed to save projection with version check: ", projectionName, id);
-    try (var conn = dataSource.getConnection()) {
-      PostgresTransactions.commitIfManual(
-          conn,
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
           "projection versioned save",
           c -> {
             saveJsonOn(c, projectionName, id, json, expectedVersion);
@@ -887,15 +891,14 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * return, and a recorded table would then be skipped by the batch transaction that needs it.
    */
   private void createTableCommitted(ProjectionName projectionName) throws SQLException {
-    try (var conn = dataSource.getConnection()) {
-      PostgresTransactions.commitIfManual(
-          conn,
-          "projection table creation",
-          c -> {
-            createTable(c, projectionName);
-            return null;
-          });
-    }
+    PostgresTransactions.onBorrowed(
+        dataSource,
+        log,
+        "projection table creation",
+        c -> {
+          createTable(c, projectionName);
+          return null;
+        });
   }
 
   /**
@@ -1170,6 +1173,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       AfterCommitActions afterCommitActions) {
     kind.run(
         dataSource,
+        log,
         conn -> {
           var transactionScopedRepository =
               new TransactionScopedRepository(conn, afterCommitActions);

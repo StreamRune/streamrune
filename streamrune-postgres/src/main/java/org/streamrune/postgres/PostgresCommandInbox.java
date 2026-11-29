@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
@@ -26,6 +28,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * PostgresEventStore#appendWithKey} inside the append transaction (same pattern as the outbox).
  */
 public final class PostgresCommandInbox implements CommandInbox {
+
+  private static final Logger log = LoggerFactory.getLogger(PostgresCommandInbox.class);
 
   private static final String CLAIM =
       "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type, aggregate_id,"
@@ -137,13 +141,17 @@ public final class PostgresCommandInbox implements CommandInbox {
       return RetentionBatches.deleteUntilDrainedOrStopped(
           stop,
           () -> {
-            try (Connection conn = dataSource.getConnection();
-                PreparedStatement ps = conn.prepareStatement(DELETE_BATCH)) {
-              ps.setObject(1, Timestamp.from(cutoff));
-              ps.setInt(2, retentionBatchSize);
-              return PostgresTransactions.commitIfManual(
-                  conn, "command inbox retention", c -> ps.executeUpdate());
-            }
+            return PostgresTransactions.onBorrowed(
+                dataSource,
+                log,
+                "command inbox retention",
+                conn -> {
+                  try (PreparedStatement ps = conn.prepareStatement(DELETE_BATCH)) {
+                    ps.setObject(1, Timestamp.from(cutoff));
+                    ps.setInt(2, retentionBatchSize);
+                    return ps.executeUpdate();
+                  }
+                });
           });
     } catch (java.sql.SQLException e) {
       throw new EventStoreException("Failed to prune command inbox", e);

@@ -1723,86 +1723,90 @@ class PostgresSagaStoreCharacterizationTest {
   }
 
   /**
-   * A fence-changing write whose connection fails to close after its commit surfaces as a storage
-   * failure, though the row was written; a stale view in that position is masked by it. An "already
-   * exists" refusal on an autoCommit=false pool keeps its type and carries the close failure as
-   * suppressed.
+   * A write whose connection fails to close after its commit returned succeeds, with the close
+   * failure logged at WARN on the store's logger; a stale view in that position stays the stale
+   * view. The same holds for a single statement in autocommit, once it returned.
    */
   @Test
-  void closeFailureAfterCommit() {
+  void closeFailureAfterCommit_returnsTheWrite_andAStaleViewStaysAStaleView() {
     store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false);
-    recorder.failNextCloseAfterCommit();
-    recorder.clear();
+    try (LogCapture storeLog = LogCapture.attach(PostgresSagaStore.class)) {
+      recorder.failNextCloseAfterCommit();
+      recorder.clear();
 
-    Throwable thrown =
-        catchThrowable(() -> store.claimCompensating(S, TYPE, COMPENSATING, 1, null));
+      store.claimCompensating(S, TYPE, COMPENSATING, 1, null);
 
-    assertThat(thrown)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("Failed to claim compensating saga: s");
-    assertThat(thrown.getCause())
-        .isExactlyInstanceOf(SQLException.class)
-        .hasMessage("injected close failure")
-        .hasNoCause();
-    assertThat(thrown.getSuppressed()).isEmpty();
-    assertThat(recorder.transcript()).containsExactly(fenced(LOCK_S, UPDATE_CAS));
-    LoadedSaga<ProbeState> row = store.load(S, TYPE, ProbeState.class).orElseThrow();
-    assertThat(row.version()).isEqualTo(2L);
-    assertThat(row.status()).isEqualTo(SagaStatus.COMPENSATING);
+      assertThat(recorder.transcript()).containsExactly(fenced(LOCK_S, UPDATE_CAS));
+      LoadedSaga<ProbeState> row = store.load(S, TYPE, ProbeState.class).orElseThrow();
+      assertThat(row.version()).isEqualTo(2L);
+      assertThat(row.status()).isEqualTo(SagaStatus.COMPENSATING);
 
-    // A stale view whose close fails after its commit is that storage failure, not the stale view.
-    recorder.failNextCloseAfterCommit();
-    recorder.clear();
-    Throwable stale =
-        catchThrowable(() -> store.update(S, TYPE, COMPLETED, SagaStatus.COMPLETED, 5));
-    assertThat(stale)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("Failed to update saga state: s");
-    assertThat(stale.getCause())
-        .isExactlyInstanceOf(SQLException.class)
-        .hasMessage("injected close failure");
-    assertThat(stale.getSuppressed()).isEmpty();
-    assertThat(recorder.transcript()).containsExactly(fenced(LOCK_S, UPDATE_CAS));
+      recorder.failNextCloseAfterCommit();
+      recorder.clear();
+      Throwable stale =
+          catchThrowable(() -> store.update(S, TYPE, COMPLETED, SagaStatus.COMPLETED, 5));
+      assertThat(stale)
+          .isExactlyInstanceOf(OptimisticLockException.class)
+          .hasMessage("Stale view of saga s (expectedVersion=5)");
+      assertThat(stale.getSuppressed()).isEmpty();
+      assertThat(recorder.transcript()).containsExactly(fenced(LOCK_S, UPDATE_CAS));
 
-    // Single statements on an autoCommit=true pool never commit, so the arm stays for the next.
-    recorder.failNextCloseAfterCommit();
-    store.update(S, TYPE, RUNNING, SagaStatus.RUNNING, 2);
-    Throwable delete = catchThrowable(() -> store.delete(S, TYPE));
-    assertThat(delete)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("Failed to delete saga state: s");
-    assertThat(delete.getCause()).hasMessage("injected close failure");
-    assertThat(store.load(S, TYPE, ProbeState.class)).isEmpty();
+      // A single statement on an autoCommit=true pool committed when it returned.
+      recorder.failNextCloseAfterCommit();
+      store.setDeadLetterPending(S, TYPE, true);
+      assertThat(store.loadRowFacts(S, TYPE).orElseThrow().deadLetterPending()).isTrue();
+
+      assertThat(storeLog.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
+          .containsExactly(
+              closeFailedAfterCommit("saga update"),
+              closeFailedAfterCommit("saga update"),
+              closeFailedAfterCommit("saga dead-letter shield"));
+    }
   }
 
   @Test
   void closeFailureAfterCommit_onAManualCommitPool() {
     useManualCommitPool();
-    recorder.failNextCloseAfterCommit();
+    try (LogCapture storeLog = LogCapture.attach(PostgresSagaStore.class)) {
+      recorder.failNextCloseAfterCommit();
 
-    Throwable created =
-        catchThrowable(() -> store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false));
+      store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false);
 
-    assertThat(created)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("Failed to create saga state: s");
-    assertThat(created.getCause())
-        .isExactlyInstanceOf(SQLException.class)
-        .hasMessage("injected close failure");
-    assertThat(store.load(S, TYPE, ProbeState.class).orElseThrow().version()).isEqualTo(1L);
+      assertThat(store.load(S, TYPE, ProbeState.class).orElseThrow().version()).isEqualTo(1L);
 
-    recorder.failNextCloseAfterCommit();
-    Throwable exists =
-        catchThrowable(() -> store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false));
+      recorder.failNextCloseAfterCommit();
+      Throwable exists =
+          catchThrowable(() -> store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false));
 
-    assertThat(exists)
-        .isExactlyInstanceOf(OptimisticLockException.class)
-        .hasMessage("Saga s already exists")
-        .hasNoCause();
-    assertThat(exists.getSuppressed()).hasSize(1);
-    assertThat(exists.getSuppressed()[0])
-        .isExactlyInstanceOf(SQLException.class)
-        .hasMessage("injected close failure");
+      assertThat(exists)
+          .isExactlyInstanceOf(OptimisticLockException.class)
+          .hasMessage("Saga s already exists")
+          .hasNoCause();
+      assertThat(exists.getSuppressed()).isEmpty();
+      assertThat(storeLog.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
+          .containsExactly(
+              closeFailedAfterCommit("saga create"), closeFailedAfterCommit("saga create"));
+    }
+  }
+
+  /** An Error from closing the connection after the commit is not suppressed. */
+  @Test
+  void closeErrorAfterCommitPropagates() {
+    store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false);
+    recorder.failNextCloseAfterCommitWith(new AssertionError("injected close error"));
+
+    Throwable thrown =
+        catchThrowable(() -> store.claimCompensating(S, TYPE, COMPENSATING, 1, null));
+
+    assertThat(thrown).isExactlyInstanceOf(AssertionError.class).hasMessage("injected close error");
+    assertThat(store.load(S, TYPE, ProbeState.class).orElseThrow().version()).isEqualTo(2L);
+  }
+
+  private static String closeFailedAfterCommit(String transaction) {
+    return "The "
+        + transaction
+        + " transaction committed, then closing its connection failed; the write stands and its"
+        + " result is returned: java.sql.SQLException: injected close failure";
   }
 
   // ── Row assembly, the episode rule and timestamps ───────────────────────────────────────────

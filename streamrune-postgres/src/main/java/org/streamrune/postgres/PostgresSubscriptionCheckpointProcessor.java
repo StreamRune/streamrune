@@ -2,6 +2,8 @@ package org.streamrune.postgres;
 
 import java.util.List;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.projection.AtomicBatchProcessor;
@@ -61,6 +63,9 @@ import org.streamrune.core.types.ProjectionName;
  */
 public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatchProcessor {
 
+  private static final Logger log =
+      LoggerFactory.getLogger(PostgresSubscriptionCheckpointProcessor.class);
+
   private final DataSource dataSource;
 
   private final PostgresCheckpointFence checkpointFence =
@@ -115,6 +120,7 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
     try {
       CheckpointTransaction.BATCH.run(
           dataSource,
+          log,
           conn -> {
             // Reject a fenced-out (stale-epoch) or overlapping batch before the updater runs.
             checkpointFence.lockForBatch(
@@ -167,6 +173,7 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
     requireName(projectionName);
     CheckpointTransaction.REPLAY.run(
         dataSource,
+        log,
         conn -> {
           checkpointFence.lockForReplay(conn, projectionName);
           projectionUpdater.update(null);

@@ -68,7 +68,12 @@ final class RecordingDataSource implements DataSource {
   private final List<PendingHook> hooks = new ArrayList<>();
   private int numbered;
   private int open;
-  private boolean failNextCloseAfterCommit;
+
+  /** What the next close of a connection that committed throws; {@code null} for nothing. */
+  private Throwable closeFailureAfterCommit;
+
+  /** Whether the next {@code commit()} throws once the real commit returned. */
+  private boolean failNextCommitAfterItCommitted;
 
   RecordingDataSource(DataSource delegate) {
     if (delegate == null) {
@@ -124,11 +129,27 @@ final class RecordingDataSource implements DataSource {
 
   /**
    * Makes the next {@code close()} of a connection that committed (a {@code commit()} returned
-   * normally on it) throw {@code SQLException("injected close failure")} after the real close ran
-   * and the {@code close} event was recorded. One-shot.
+   * normally on it, or a statement ran on it in autocommit) throw {@code SQLException("injected
+   * close failure")} after the real close ran and the {@code close} event was recorded. One-shot.
    */
   synchronized void failNextCloseAfterCommit() {
-    failNextCloseAfterCommit = true;
+    closeFailureAfterCommit = new SQLException("injected close failure");
+  }
+
+  /**
+   * As {@link #failNextCloseAfterCommit()}, but the close throws {@code failure} (an unchecked
+   * exception or an {@link Error}).
+   */
+  synchronized void failNextCloseAfterCommitWith(Throwable failure) {
+    closeFailureAfterCommit = failure;
+  }
+
+  /**
+   * Makes the next {@code commit()} commit on the real connection and then throw {@code
+   * SQLException("injected commit failure")}: a commit whose outcome the caller cannot know.
+   */
+  synchronized void failNextCommitAfterItCommitted() {
+    failNextCommitAfterItCommitted = true;
   }
 
   /**
@@ -157,9 +178,15 @@ final class RecordingDataSource implements DataSource {
     events.add("#" + n + " close");
   }
 
-  private synchronized boolean consumeCloseFailure() {
-    boolean fail = failNextCloseAfterCommit;
-    failNextCloseAfterCommit = false;
+  private synchronized Throwable consumeCloseFailure() {
+    Throwable failure = closeFailureAfterCommit;
+    closeFailureAfterCommit = null;
+    return failure;
+  }
+
+  private synchronized boolean consumeCommitFailure() {
+    boolean fail = failNextCommitAfterItCommitted;
+    failNextCommitAfterItCommitted = false;
     return fail;
   }
 
@@ -252,7 +279,12 @@ final class RecordingDataSource implements DataSource {
       }
       Object result = RecordingDataSource.invoke(real, method, args);
       switch (name) {
-        case "commit" -> committed = true;
+        case "commit" -> {
+          committed = true;
+          if (consumeCommitFailure()) {
+            throw new SQLException("injected commit failure");
+          }
+        }
         case "createStatement", "prepareStatement", "prepareCall" -> {
           return wrapStatement((Statement) result, (Connection) proxy, method.getReturnType());
         }
@@ -263,7 +295,7 @@ final class RecordingDataSource implements DataSource {
       return result;
     }
 
-    private Object close() throws SQLException {
+    private Object close() throws Throwable {
       if (closed) {
         real.close();
         return null;
@@ -274,8 +306,9 @@ final class RecordingDataSource implements DataSource {
       } finally {
         closed(n);
       }
-      if (committed && consumeCloseFailure()) {
-        throw new SQLException("injected close failure");
+      Throwable failure = committed ? consumeCloseFailure() : null;
+      if (failure != null) {
+        throw failure;
       }
       return null;
     }
@@ -291,7 +324,7 @@ final class RecordingDataSource implements DataSource {
           Proxy.newProxyInstance(
               RecordingDataSource.class.getClassLoader(),
               new Class<?>[] {iface},
-              new StatementHandler(statement, connection, n));
+              new StatementHandler(statement, connection, n, this));
     }
   }
 
@@ -301,11 +334,13 @@ final class RecordingDataSource implements DataSource {
     private final Statement real;
     private final Connection connection;
     private final int n;
+    private final ConnectionHandler owner;
 
-    StatementHandler(Statement real, Connection connection, int n) {
+    StatementHandler(Statement real, Connection connection, int n, ConnectionHandler owner) {
       this.real = real;
       this.connection = connection;
       this.n = n;
+      this.owner = owner;
     }
 
     @Override
@@ -338,7 +373,20 @@ final class RecordingDataSource implements DataSource {
           }
         }
       }
-      return RecordingDataSource.invoke(real, method, args);
+      Object result = RecordingDataSource.invoke(real, method, args);
+      if (SQL_EXECUTES.contains(name) && inAutoCommit()) {
+        // A statement in autocommit is a transaction of its own, committed when it returns.
+        owner.committed = true;
+      }
+      return result;
+    }
+
+    private boolean inAutoCommit() {
+      try {
+        return owner.real.getAutoCommit();
+      } catch (SQLException e) {
+        return false;
+      }
     }
   }
 
