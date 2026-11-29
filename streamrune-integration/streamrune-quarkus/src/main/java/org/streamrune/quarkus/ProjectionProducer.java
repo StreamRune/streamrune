@@ -4,6 +4,7 @@ import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
+import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import java.util.ArrayList;
@@ -430,6 +431,39 @@ public class ProjectionProducer {
   }
 
   // === discovery + property override ===
+
+  /**
+   * How many projections the integration runs, for the startup line: none while auto-discovery is
+   * off; otherwise, for each mode whose runner or interceptor the application does not replace, the
+   * projections {@link #discover} registers on it. A runner is replaced by the rule {@link
+   * StreamRuneLifecycle} starts it by, the inline interceptor by the rule the command bus collects
+   * its interceptors by ({@link CommandInterceptorBeans}). No runner or interceptor is created.
+   */
+  static int runningProjectionCount(
+      Instance<Projection> projections, Config config, BeanManager beanManager) {
+    if (!autoDiscoveryEnabled(config)) {
+      return 0;
+    }
+    int running = 0;
+    for (var mode : ProjectionConfig.Mode.values()) {
+      boolean replaced =
+          switch (mode) {
+            case CONTINUOUS ->
+                StreamRuneLifecycle.applicationOwns(
+                    beanManager, MultiProjectionRunner.class, FRAMEWORK_MULTI_RUNNER);
+            case SCHEDULED ->
+                StreamRuneLifecycle.applicationOwns(
+                    beanManager, ScheduledProjectionRunner.class, FRAMEWORK_SCHEDULED_RUNNER);
+            case INLINE ->
+                CommandInterceptorBeans.applicationReplaces(
+                    beanManager, InlineProjectionInterceptor.class);
+          };
+      if (!replaced) {
+        running += discover(projections, config, mode).size();
+      }
+    }
+    return running;
+  }
 
   private static List<DiscoveredEntry> discover(
       Instance<Projection> projections, Config config, ProjectionConfig.Mode mode) {

@@ -4,6 +4,8 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
+import jakarta.enterprise.inject.spi.BeanManager;
+import org.eclipse.microprofile.config.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
@@ -13,6 +15,10 @@ import org.streamrune.core.projection.Projection;
 /**
  * Logs a single StreamRune startup summary line on {@link StartupEvent} — the Quarkus counterpart
  * of the Spring integration's {@code StreamRuneStartupLogger}.
+ *
+ * <p>{@code Projections: <n> active} counts the {@link org.streamrune.core.ProjectionConfig}
+ * projections the integration runs: not a disabled one, none while auto-discovery is off, and none
+ * of a mode whose runner or inline interceptor the application declares itself.
  *
  * <p>Controlled by {@code streamrune.startup-log} (default {@code true}). The flag is checked at
  * runtime so it can be flipped per environment without a rebuild.
@@ -26,17 +32,23 @@ public class StreamRuneStartupLogger {
   private final Instance<EventStore> eventStore;
   private final Instance<CryptoEngine> cryptoEngine;
   private final Instance<Projection> projections;
+  private final Config config;
+  private final BeanManager beanManager;
 
   @jakarta.inject.Inject
   public StreamRuneStartupLogger(
       StreamRuneQuarkusProperties properties,
       Instance<EventStore> eventStore,
       Instance<CryptoEngine> cryptoEngine,
-      Instance<Projection> projections) {
+      Instance<Projection> projections,
+      Config config,
+      BeanManager beanManager) {
     this.properties = properties;
     this.eventStore = eventStore;
     this.cryptoEngine = cryptoEngine;
     this.projections = projections;
+    this.config = config;
+    this.beanManager = beanManager;
   }
 
   /**
@@ -48,6 +60,8 @@ public class StreamRuneStartupLogger {
     this.eventStore = null;
     this.cryptoEngine = null;
     this.projections = null;
+    this.config = null;
+    this.beanManager = null;
   }
 
   // public: the observer invoker Arc generates may live in another classloader (see the
@@ -60,12 +74,11 @@ public class StreamRuneStartupLogger {
     if (version == null) {
       version = "dev";
     }
-    long projectionCount = projections.stream().count();
     LOG.info(
         "StreamRune v{} | EventStore: {} | Crypto: {} | Projections: {} active",
         version,
         eventStore.isResolvable() ? "present" : "none",
         cryptoEngine.isResolvable() ? "active" : "none",
-        projectionCount);
+        ProjectionProducer.runningProjectionCount(projections, config, beanManager));
   }
 }

@@ -140,6 +140,8 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case DEFAULT_ALIAS_ROUTED -> this::defaultAliasRoutesToDefaultStore;
       case OUTBOX_IN_THE_APPEND -> this::userOutboxFromBackendStoresSharesTheAppendTransaction;
       case SINGLE_INSTANCE_REFUSES_A_LEASE -> this::healthCarriesTheDocumentedNameAndKeys;
+      case STARTUP_LINE_COUNTS_RUNNING_PROJECTIONS ->
+          this::theStartupLineCountsTheProjectionsTheIntegrationRuns;
     };
   }
 

@@ -28,6 +28,7 @@ import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterRetryPolicy;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.audit.AuditEntry;
@@ -87,6 +88,7 @@ import org.streamrune.runtime.SagaLeaseWiring;
 import org.streamrune.runtime.SagaParallelismDefault;
 import org.streamrune.runtime.SagaParallelismSettings;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.ScheduledProjectionRunner;
 import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.TracingProjectionDecorator;
 import org.streamrune.runtime.TracingSettings;
@@ -150,7 +152,8 @@ final class ReferenceApplication implements Application {
     BACKEND_STORES_EXPOSED,
     DEFAULT_ALIAS_ROUTED,
     OUTBOX_IN_THE_APPEND,
-    SINGLE_INSTANCE_REFUSES_A_LEASE
+    SINGLE_INSTANCE_REFUSES_A_LEASE,
+    STARTUP_LINE_COUNTS_RUNNING_PROJECTIONS
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -233,6 +236,7 @@ final class ReferenceApplication implements Application {
       startTracedRunners();
       startRunner();
       startServer();
+      logStartupLine();
     } catch (RuntimeException e) {
       refusal = e.getMessage();
     }
@@ -245,6 +249,41 @@ final class ReferenceApplication implements Application {
       Set<Class<?>> extraBeans,
       Set<Rule> broken) {
     return new ReferenceApplication(dataSource, properties, extraBeans, broken);
+  }
+
+  /**
+   * The integration's startup line. It counts the contract's projection beans the integration runs,
+   * unless the rule is broken: then every one the application declares.
+   */
+  private void logStartupLine() {
+    boolean discovery =
+        !"false".equals(properties.get("streamrune.projections.auto-discovery.enabled"));
+    int projections = 0;
+    for (Object bean : beans) {
+      ProjectionConfig config = bean.getClass().getAnnotation(ProjectionConfig.class);
+      if (config == null) {
+        continue;
+      }
+      Class<?> carrier =
+          switch (config.mode()) {
+            case CONTINUOUS -> MultiProjectionRunner.class;
+            case SCHEDULED -> ScheduledProjectionRunner.class;
+            case INLINE -> InlineProjectionInterceptor.class;
+          };
+      boolean runs =
+          discovery
+              && !"false"
+                  .equals(properties.get("streamrune.projections." + config.name() + ".enabled"))
+              && beans.stream().noneMatch(carrier::isInstance);
+      if (runs || !keeps(Rule.STARTUP_LINE_COUNTS_RUNNING_PROJECTIONS)) {
+        projections++;
+      }
+    }
+    logLines.add(
+        "INFO org.streamrune.integration.tck.ReferenceApplication: StreamRune vdev | EventStore:"
+            + " present | Crypto: none | Projections: "
+            + projections
+            + " active");
   }
 
   /** The selected backend: {@code streamrune.backend}, {@code postgres} when it is not set. */

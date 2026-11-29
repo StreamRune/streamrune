@@ -10,6 +10,7 @@ import io.micronaut.context.condition.Condition;
 import io.micronaut.context.condition.ConditionContext;
 import io.micronaut.context.env.Environment;
 import io.micronaut.core.annotation.Nullable;
+import io.micronaut.inject.qualifiers.Qualifiers;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import java.util.ArrayList;
@@ -625,6 +626,45 @@ public class ProjectionFactory {
   }
 
   // === discovery + property override ===
+
+  /**
+   * How many projections the integration runs, for the startup line: for each mode whose runner or
+   * interceptor this factory defines in the context, the projections {@link #discover} registers on
+   * it. The factory defines none of them while auto-discovery is off, and not the one of a mode
+   * whose runner or interceptor the application declares itself. No runner or interceptor is
+   * created.
+   */
+  static int runningProjectionCount(ApplicationContext context) {
+    int running = 0;
+    for (var mode : ProjectionConfig.Mode.values()) {
+      boolean defined =
+          switch (mode) {
+            case CONTINUOUS ->
+                context.containsBean(
+                    MultiProjectionRunner.class, Qualifiers.byName(FRAMEWORK_MULTI_RUNNER));
+            case SCHEDULED ->
+                context.containsBean(
+                    ScheduledProjectionRunner.class, Qualifiers.byName(FRAMEWORK_SCHEDULED_RUNNER));
+            case INLINE ->
+                context.getBeanDefinitions(InlineProjectionInterceptor.class).stream()
+                    .anyMatch(
+                        definition ->
+                            definition
+                                .getDeclaringType()
+                                .filter(ProjectionFactory.class::equals)
+                                .isPresent());
+          };
+      if (defined) {
+        running +=
+            discover(
+                    List.copyOf(context.getBeansOfType(Projection.class)),
+                    context.getEnvironment(),
+                    mode)
+                .size();
+      }
+    }
+    return running;
+  }
 
   private static List<DiscoveredEntry> discover(
       List<Projection> projections, Environment env, ProjectionConfig.Mode mode) {

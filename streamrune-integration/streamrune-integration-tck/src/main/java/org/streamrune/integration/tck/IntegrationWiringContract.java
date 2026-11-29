@@ -52,7 +52,10 @@ import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.tck.ContractBeans.AcceptingOutboxPublisher;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandInterceptor;
+import org.streamrune.integration.tck.ContractBeans.ApplicationContinuousRunner;
+import org.streamrune.integration.tck.ContractBeans.ApplicationInlineInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationLocker;
+import org.streamrune.integration.tck.ContractBeans.ApplicationScheduledRunner;
 import org.streamrune.integration.tck.ContractBeans.ApplicationTracing;
 import org.streamrune.integration.tck.ContractBeans.BackendOutboxStore;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
@@ -62,6 +65,7 @@ import org.streamrune.integration.tck.ContractBeans.ContractInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractOutboxMapper;
 import org.streamrune.integration.tck.ContractBeans.ContractProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractSagaState;
+import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.CryptoEngineBean;
 import org.streamrune.integration.tck.ContractBeans.DeadLetterQueueBean;
 import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
@@ -704,6 +708,89 @@ public abstract class IntegrationWiringContract {
                   + expected
                   + "\"; it logged:\n  "
                   + String.join("\n  ", lines));
+    }
+  }
+
+  /**
+   * The startup line's {@code Projections: <n> active} counts the {@code @ProjectionConfig}
+   * projections the integration runs, whatever their mode: not one that {@code
+   * streamrune.projections.<name>.enabled=false} disables, and none while projection auto-discovery
+   * is off.
+   */
+  @Test
+  public void theStartupLineCountsTheProjectionsTheIntegrationRuns() {
+    Set<Class<?>> oneOfEachMode =
+        Set.of(
+            ContractProjection.class,
+            ContractScheduledProjection.class,
+            ContractInlineProjection.class);
+    assertTheStartupLineCounts(3, Map.of(), oneOfEachMode);
+    assertTheStartupLineCounts(
+        1,
+        Map.of(disabling(ContractInlineProjection.NAME), "false"),
+        Set.of(ContractProjection.class, ContractInlineProjection.class));
+    for (String name :
+        List.of(
+            ContractProjection.NAME,
+            ContractScheduledProjection.NAME,
+            ContractInlineProjection.NAME)) {
+      assertTheStartupLineCounts(2, Map.of(disabling(name), "false"), oneOfEachMode);
+    }
+    assertTheStartupLineCounts(
+        0, Map.of("streamrune.projections.auto-discovery.enabled", "false"), oneOfEachMode);
+  }
+
+  /**
+   * A runner or an inline interceptor the application declares replaces the integration's, which
+   * then runs no projection of that mode: the startup line does not count them.
+   */
+  @Test
+  public void theStartupLineLeavesOutTheModeTheApplicationReplaced() {
+    for (Class<?> replacement :
+        List.of(
+            ApplicationContinuousRunner.class,
+            ApplicationScheduledRunner.class,
+            ApplicationInlineInterceptor.class)) {
+      assertTheStartupLineCounts(
+          2,
+          Map.of(),
+          Set.of(
+              ContractProjection.class,
+              ContractScheduledProjection.class,
+              ContractInlineProjection.class,
+              replacement));
+    }
+  }
+
+  private static String disabling(String projectionName) {
+    return "streamrune.projections." + projectionName + ".enabled";
+  }
+
+  /**
+   * Starts without a database and without the single-active-consumer lease, which the in-memory
+   * checkpoint of a start without one cannot be fenced under.
+   */
+  private void assertTheStartupLineCounts(
+      int expected, Map<String, String> properties, Set<Class<?>> beans) {
+    Map<String, String> configuration = new LinkedHashMap<>(properties);
+    configuration.put("streamrune.subscription.single-active-consumer.enabled", "false");
+    try (Application application = start(null, configuration, beans)) {
+      assertStarted(application);
+      List<String> lines =
+          application.startupLogLines().stream()
+              .filter(line -> line.contains("| Projections: "))
+              .toList();
+      assertTrue(
+          lines.size() == 1 && lines.getFirst().endsWith("| Projections: " + expected + " active"),
+          () ->
+              "with the properties "
+                  + properties
+                  + " and the beans "
+                  + beans.stream().map(Class::getSimpleName).sorted().toList()
+                  + " the start must log one startup line ending in \"Projections: "
+                  + expected
+                  + " active\"; it logged "
+                  + (lines.isEmpty() ? application.startupLogLines() : lines));
     }
   }
 

@@ -1385,7 +1385,9 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   `@Internal`: the names a refused startup prints, not API. The command bus and the event store take
   one `CommandInbox` bean, and the backend refuses an inbox it cannot write in the append
   transaction (see the outbox section), so no separate inbox-wiring validator exists. A startup banner
-  (`streamrune.startup-log`) reports the active configuration.
+  (`streamrune.startup-log`) reports the active configuration; its projection count covers the
+  `@ProjectionConfig` projections the integration runs, not a disabled one or one of a mode whose
+  runner or inline interceptor the application declares itself.
 - Health: Spring Boot Actuator `streamRune` (`StreamRuneHealthIndicator`), Quarkus `@Readiness`
   `streamrune` (`StreamRuneHealthCheck`, always listed in `/q/health/ready`), Micronaut `streamrune`
   (`StreamRuneHealthIndicator`): `DOWN` when the database refuses a connection, when any subscription

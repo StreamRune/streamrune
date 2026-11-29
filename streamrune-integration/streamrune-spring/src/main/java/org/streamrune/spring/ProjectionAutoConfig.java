@@ -361,6 +361,29 @@ public class ProjectionAutoConfig {
 
   // === discovery + property override ===
 
+  /**
+   * How many projections the integration runs, for the startup line: for each mode whose runner or
+   * interceptor the context holds under this auto-configuration's bean name, the projections {@link
+   * #discover} registers on it. The context holds none of them while the auto-configuration is off
+   * (auto-discovery disabled, or excluded), and not the one of a mode whose runner or interceptor
+   * the application declares itself.
+   */
+  static int runningProjectionCount(ApplicationContext ctx) {
+    int running = 0;
+    for (var mode : ProjectionConfig.Mode.values()) {
+      String carrier =
+          switch (mode) {
+            case CONTINUOUS -> "streamRuneMultiProjectionRunner";
+            case SCHEDULED -> "streamRuneScheduledProjectionRunner";
+            case INLINE -> "streamRuneInlineProjectionInterceptor";
+          };
+      if (ctx.containsBean(carrier)) {
+        running += discover(ctx, ctx.getEnvironment(), mode).size();
+      }
+    }
+    return running;
+  }
+
   private static List<DiscoveredEntry> discover(
       ApplicationContext ctx, Environment env, ProjectionConfig.Mode mode) {
     Map<String, Projection> beans = ctx.getBeansOfType(Projection.class);

@@ -5,7 +5,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.context.ApplicationContext;
 
-/** Logs a single startup summary line after all StreamRune beans have been initialized. */
+/**
+ * Logs a single startup summary line after all StreamRune beans have been initialized. {@code
+ * Projections: <n> active} counts the {@link org.streamrune.core.ProjectionConfig} projections the
+ * integration runs: not a disabled one, none while auto-discovery is off, and none of a mode whose
+ * runner or inline interceptor the application declares itself.
+ */
 public class StreamRuneStartupLogger implements SmartInitializingSingleton {
 
   private static final Logger LOG = LoggerFactory.getLogger(StreamRuneStartupLogger.class);
@@ -33,13 +38,11 @@ public class StreamRuneStartupLogger implements SmartInitializingSingleton {
             ? "active"
             : "none";
 
-    String[] projections = ctx.getBeanNamesForType(org.streamrune.core.projection.Projection.class);
-
     LOG.info(
         "StreamRune v{} | EventStore: {} | Crypto: {} | Projections: {} active",
         version,
         eventStoreType,
         crypto,
-        projections.length);
+        ProjectionAutoConfig.runningProjectionCount(ctx));
   }
 }
