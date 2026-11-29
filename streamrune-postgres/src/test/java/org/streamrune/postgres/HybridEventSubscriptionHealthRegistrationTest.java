@@ -129,19 +129,20 @@ class HybridEventSubscriptionHealthRegistrationTest {
     UnaryOperator<PgNotificationListener.Builder> quickGrace =
         b -> b.reconnectGrace(200).backoff(50, 100);
     subscription =
-        new HybridEventSubscription(
-            SubscriptionName.of(NAME),
-            deadPool(),
-            eventStore,
-            offsetStore,
-            events -> {},
-            new SubscriptionConfig(true, Duration.ofMillis(50), Duration.ofMillis(10)),
-            100,
-            StreamRuneMetrics.NOOP,
-            0,
-            quickGrace,
-            SubscriptionLease.ungated(),
-            contributor);
+        HybridEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of(NAME))
+            .dataSource(deadPool())
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .listener(events -> {})
+            .config(new SubscriptionConfig(true, Duration.ofMillis(50), Duration.ofMillis(10)))
+            .fetchSize(100)
+            .metrics(StreamRuneMetrics.NOOP)
+            .readPoisonBound(0)
+            .listenerTuning(quickGrace)
+            .lease(SubscriptionLease.ungated())
+            .healthContributor(contributor)
+            .build();
 
     subscription.start();
 

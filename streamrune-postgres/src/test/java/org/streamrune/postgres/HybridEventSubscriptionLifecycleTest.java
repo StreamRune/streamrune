@@ -196,14 +196,15 @@ class HybridEventSubscriptionLifecycleTest {
     var connectionAttempts = new AtomicInteger(0);
     DataSource counting = new CountingDataSource(connectionAttempts);
     var sub =
-        new HybridEventSubscription(
-            SubscriptionName.of("polling-only-sub"),
-            counting,
-            mockEventStore(),
-            mockOffsetStore(),
-            mockListener(),
-            SubscriptionConfig.pollingOnly(Duration.ofMillis(50)),
-            100);
+        HybridEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("polling-only-sub"))
+            .dataSource(counting)
+            .eventStore(mockEventStore())
+            .offsetStore(mockOffsetStore())
+            .listener(mockListener())
+            .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(50)))
+            .fetchSize(100)
+            .build();
     sub.start();
     try (sub) {
       // Give a would-be reconnect loop ample time to try opening LISTEN connections.
@@ -291,14 +292,15 @@ class HybridEventSubscriptionLifecycleTest {
   // ── Helpers ───────────────────────────────────────────────────────────────
 
   private HybridEventSubscription createSubscription() {
-    return new HybridEventSubscription(
-        SubscriptionName.of("lifecycle-test-sub"),
-        mockDataSource(),
-        mockEventStore(),
-        mockOffsetStore(),
-        mockListener(),
-        config,
-        100);
+    return HybridEventSubscription.builder()
+        .subscriptionName(SubscriptionName.of("lifecycle-test-sub"))
+        .dataSource(mockDataSource())
+        .eventStore(mockEventStore())
+        .offsetStore(mockOffsetStore())
+        .listener(mockListener())
+        .config(config)
+        .fetchSize(100)
+        .build();
   }
 
   private DataSource mockDataSource() {

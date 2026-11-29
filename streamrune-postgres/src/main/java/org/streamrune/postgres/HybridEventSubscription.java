@@ -75,204 +75,20 @@ public final class HybridEventSubscription
   /** The runner of {@link Builder#sagaRunner}, until close() releases its bind; else null. */
   private final AtomicReference<SagaRunner<?>> boundSagaRunner = new AtomicReference<>();
 
-  public HybridEventSubscription(
-      SubscriptionName subscriptionName,
-      DataSource dataSource,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize) {
-    this(
-        subscriptionName,
-        dataSource,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        StreamRuneMetrics.NOOP);
-  }
+  private HybridEventSubscription(Builder builder) {
+    SubscriptionName subscriptionName = builder.subscriptionName;
+    DataSource dataSource = builder.dataSource;
+    EventStore eventStore = builder.eventStore;
+    OffsetStore offsetStore = builder.offsetStore;
+    EventListener listener =
+        builder.sagaRunner != null ? builder.sagaRunner.asEventListener() : builder.listener;
+    SubscriptionConfig config = builder.config;
+    StreamRuneMetrics metrics = builder.metrics;
+    SubscriptionLease lease = builder.resolvedLease();
+    SubscriptionHealthContributor healthContributor = builder.healthContributor;
+    StreamRuneTracing tracing = GuardedTracing.of(builder.tracing, metrics);
 
-  /**
-   * Constructor with metrics but no read-poison bound (unbounded live retry). The {@code metrics}
-   * collector is wired into the LISTEN/NOTIFY listener so reconnects emit {@link
-   * org.streamrune.core.metrics.MetricNames#SUBSCRIPTIONS_LISTENER_RECONNECTS}; {@link
-   * StreamRuneMetrics#NOOP} records nothing, and {@code null} is rejected.
-   */
-  public HybridEventSubscription(
-      SubscriptionName subscriptionName,
-      DataSource dataSource,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics) {
-    this(
-        subscriptionName,
-        dataSource,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        0);
-  }
-
-  /**
-   * Full constructor. {@code readPoisonBound} bounds a deterministic read/deserialization poison on
-   * the live read path: after that many consecutive poison reads at the same checkpoint the
-   * (internal polling) subscription stops terminally so the owning {@link
-   * org.streamrune.runtime.ContinuousProjectionRunner} HALTs the projection (surfacing the poison
-   * via {@link #readPoisonError()}) instead of retrying an unreadable event forever. {@code 0}
-   * disables the bound (unbounded retry, the standalone default). The projection runner threads its
-   * configured {@code maxReadPoisonRetries} here through the {@code SubscriptionFactory} so the
-   * documented factory/Hybrid production path is poison-bounded exactly like the default-polling
-   * path.
-   */
-  public HybridEventSubscription(
-      SubscriptionName subscriptionName,
-      DataSource dataSource,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      int readPoisonBound) {
-    this(
-        subscriptionName,
-        dataSource,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        readPoisonBound,
-        UnaryOperator.identity());
-  }
-
-  /**
-   * The full constructor plus {@code listenerTuning}, applied to the push-path listener's builder
-   * before it is built, so tests can shorten its backoff, liveness probe and reconnect grace.
-   */
-  HybridEventSubscription(
-      SubscriptionName subscriptionName,
-      DataSource dataSource,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      int readPoisonBound,
-      UnaryOperator<PgNotificationListener.Builder> listenerTuning) {
-    this(
-        subscriptionName,
-        dataSource,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        readPoisonBound,
-        listenerTuning,
-        SubscriptionLease.ungated());
-  }
-
-  /**
-   * The constructor with the push-path tuning plus the {@code lease} the polling subscription
-   * inside delivers under; the builder resolves it from {@link Builder#lease}, {@link
-   * Builder#leadership} or {@link Builder#sagaRunner}. A notification then reaches the same gate as
-   * a poll. Registers nothing with a health contributor.
-   */
-  HybridEventSubscription(
-      SubscriptionName subscriptionName,
-      DataSource dataSource,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      int readPoisonBound,
-      UnaryOperator<PgNotificationListener.Builder> listenerTuning,
-      SubscriptionLease lease) {
-    this(
-        subscriptionName,
-        dataSource,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        readPoisonBound,
-        listenerTuning,
-        lease,
-        SubscriptionHealthContributor.NOOP);
-  }
-
-  /**
-   * The full constructor plus the {@code healthContributor} this subscription registers itself with
-   * on {@link #start()} and leaves on {@link #close()} ({@link SubscriptionHealthContributor#NOOP}
-   * = none).
-   */
-  HybridEventSubscription(
-      SubscriptionName subscriptionName,
-      DataSource dataSource,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      int readPoisonBound,
-      UnaryOperator<PgNotificationListener.Builder> listenerTuning,
-      SubscriptionLease lease,
-      SubscriptionHealthContributor healthContributor) {
-    this(
-        subscriptionName,
-        dataSource,
-        eventStore,
-        offsetStore,
-        listener,
-        config,
-        fetchSize,
-        metrics,
-        readPoisonBound,
-        listenerTuning,
-        lease,
-        healthContributor,
-        StreamRuneTracing.NOOP);
-  }
-
-  /**
-   * The full constructor plus the {@code tracing} each delivery batch of the polling subscription
-   * inside is traced through.
-   */
-  HybridEventSubscription(
-      SubscriptionName subscriptionName,
-      DataSource dataSource,
-      EventStore eventStore,
-      OffsetStore offsetStore,
-      EventListener listener,
-      SubscriptionConfig config,
-      int fetchSize,
-      StreamRuneMetrics metrics,
-      int readPoisonBound,
-      UnaryOperator<PgNotificationListener.Builder> listenerTuning,
-      SubscriptionLease lease,
-      SubscriptionHealthContributor healthContributor,
-      StreamRuneTracing tracing) {
-
-    if (subscriptionName == null) {
-      throw new IllegalArgumentException("subscriptionName is required");
-    }
+    // The name is never null here: build() refuses a missing one first.
     if (dataSource == null) {
       throw new IllegalArgumentException("dataSource is required");
     }
@@ -303,12 +119,12 @@ public final class HybridEventSubscription
             .listener(
                 HealthTrackingEventListener.tracking(listener, healthContributor, subscriptionName))
             .config(config)
-            .fetchSize(fetchSize)
+            .fetchSize(builder.fetchSize)
             // Thread the live read-poison bound into the delivery-owning polling
             // subscription so a live read-poison stops it terminally (surfaced via
             // readPoisonError()) instead of the resilient poll loop retrying an unreadable event
             // forever.
-            .readPoisonBound(readPoisonBound)
+            .readPoisonBound(builder.readPoisonBound)
             .lease(lease)
             .tracing(tracing)
             .build();
@@ -321,7 +137,8 @@ public final class HybridEventSubscription
     // operator believes push is off. A null listener means pure polling; delivery is unaffected.
     this.notificationListener =
         config.listenNotifyEnabled()
-            ? listenerTuning
+            ? builder
+                .listenerTuning
                 .apply(
                     PgNotificationListener.builder()
                         .dataSource(dataSource)
@@ -544,6 +361,7 @@ public final class HybridEventSubscription
     private SagaRunner<?> sagaRunner;
     private SubscriptionHealthContributor healthContributor = SubscriptionHealthContributor.NOOP;
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+    private UnaryOperator<PgNotificationListener.Builder> listenerTuning = UnaryOperator.identity();
 
     /**
      * Sets the stable subscription name (required). The name is the durable offset key in the
@@ -700,6 +518,15 @@ public final class HybridEventSubscription
     }
 
     /**
+     * Applied to the push-path listener's builder before it is built, so tests can shorten its
+     * backoff, liveness probe and reconnect grace. Package-private; the default changes nothing.
+     */
+    Builder listenerTuning(UnaryOperator<PgNotificationListener.Builder> tuning) {
+      this.listenerTuning = tuning;
+      return this;
+    }
+
+    /**
      * Builds the {@link HybridEventSubscription}. Requires {@code subscriptionName}, {@code
      * dataSource}, {@code eventStore}, {@code offsetStore}, and {@code listener} or {@code
      * sagaRunner}. A leased subscription's standby attempts are spaced by the polling interval of
@@ -719,21 +546,7 @@ public final class HybridEventSubscription
                 + " it is the durable offset key for this subscription");
       }
       refuseTwoSources("HybridEventSubscription.Builder");
-      HybridEventSubscription subscription =
-          new HybridEventSubscription(
-              subscriptionName,
-              dataSource,
-              eventStore,
-              offsetStore,
-              sagaRunner != null ? sagaRunner.asEventListener() : listener,
-              config,
-              fetchSize,
-              metrics,
-              readPoisonBound,
-              UnaryOperator.identity(),
-              resolvedLease(),
-              healthContributor,
-              GuardedTracing.of(tracing, metrics));
+      HybridEventSubscription subscription = new HybridEventSubscription(this);
       if (sagaRunner != null) {
         sagaRunner.bindSubscription(subscriptionName);
         subscription.boundSagaRunner.set(sagaRunner);
