@@ -5,7 +5,8 @@ built by `PostgresEventStoreFactory` on the schema the framework's Flyway migrat
 HikariCP pool of two connections, so each operation runs the production path end to end: on append
 the Jackson serialization of payload and metadata, the global-offset reservation, the insert and the
 commit; on load the query, the deserialization and the upcasting. One thread, so the numbers are
-the latency of one operation, not the throughput of the single-writer append lane under contention.
+the latency of one operation, not the throughput of the single-writer append lane under contention;
+`PostgresAppendContentionBenchmark` (below) measures that.
 
 | Benchmark | Parameter | What one operation is |
 | --- | --- | --- |
@@ -21,31 +22,133 @@ of the upcasting on the production path, behind a database round trip whose vari
 step; `EventSerializationBenchmark` in `streamrune-runtime/src/jmh` measures the same Jackson and
 upcaster-chain mechanism without a database, the low-noise signal to read first.
 
+## Concurrent appends
+
+`PostgresAppendContentionBenchmark` measures appends per second (throughput mode) while 1, 4, 16 or
+32 threads append at once. Every append reserves its global offsets from the single row of
+`global_offset_sequence` and holds that row's lock until it commits (see the class javadoc of
+`PostgresEventStore`), so appends to unrelated streams serialize and the append rate has a ceiling
+that more threads do not raise.
+
+The lock is held from the reserving `UPDATE` to the end of the `COMMIT`, across the client round
+trips of the statements between them:
+
+| `appendWrites` | Round trips under the lock |
+| --- | --- |
+| `plain` | 3: the stream's head check, the batch insert, the commit |
+| `withKey` | 4: the inbox row's offsets as well (the inbox claim runs before the reservation, outside the lock) |
+| `outbox` | 4: the outbox batch as well |
+| `audit` | 4: the audit batch as well |
+| `all` | 6 |
+
+The ceiling is about one append per (round trips under the lock × round-trip time + statement
+execution + the commit's WAL flush, which `synchronous_commit=off` takes out of the lock). It moves
+with the network between client and server and with the server's disk, not with the number of
+appending threads.
+
+Each operation appends to a new stream of its own thread (`writer-<thread>-<n>`), so no two threads
+touch the same stream and no append fails its optimistic-concurrency check: a loss of scaling is the
+appends queueing on the counter row for that time, not stream contention. The pool has one
+connection per thread, so it is never the bottleneck; the trial setup fails when the pool cannot
+open them all.
+
+| Benchmark | Threads | What one operation is |
+| --- | --- | --- |
+| `appendThreads01` | 1 | an append of a batch to a new stream |
+| `appendThreads04` | 4 | the same, four threads at once |
+| `appendThreads16` | 16 | the same, sixteen threads at once |
+| `appendThreads32` | 32 | the same, thirty-two threads at once |
+| `probeSelectOne` | 1 | one `SELECT 1` on a pooled connection: the round-trip time, in µs/op |
+| `probeCommit` | 1 | one single-row `UPDATE` in auto-commit: a round trip, the update and, with `synchronousCommit=on`, the commit's WAL flush, in µs/op |
+
+The probes run in the same results file as the appends, so every run records what its append
+numbers depend on: `probeSelectOne` is the round-trip time, and `probeCommit` with
+`synchronousCommit=on` minus `probeCommit` with `off` is the commit's WAL flush (none for the `off`
+rows). The round trips under the lock times `probeSelectOne`, plus that flush, predict how long an
+append holds the lock; what remains between that prediction and the measured ceiling is statement
+execution.
+
+| Parameter | Values | Meaning |
+| --- | --- | --- |
+| `synchronousCommit` | `on`, `off` | `synchronous_commit` of every pooled connection (set with HikariCP's `connectionInitSql`), not of the server; appends and probes |
+| `batchSize` | 1, 10 | events per append; events per second are operations per second times the batch |
+| `appendWrites` | `plain`, `withKey`, `outbox`, `audit`, `all` | what the append writes in its transaction: the events only; `appendWithKey`, which also claims the idempotency key in `command_inbox`; a store with the transactional outbox (one `outbox_events` row per event); a store with the event audit (one `event_audit_log` row per event); the three together, keyed |
+
+The store is built through the PostgreSQL backend as an integration builds it: `PostgresBackend`
+opens the store bundle on the pool, its own inbox, outbox (default claim lease, per-aggregate
+ordering) and audit stores go into the event store options, and the backend's event store factory
+creates the store. The outbox mapper turns every event into one JSON message ordered on its stream.
+
+### Where the numbers mean something
+
+On Docker Desktop (macOS, Windows) the container's published port goes through a proxy whose round
+trip is several times a server's, and the VM's disk flush is not a server's either: a run there is
+dominated by the proxy, `synchronousCommit` on and off differ little, and the numbers do not
+transfer to a server. Numbers to decide on come from a Linux host, through `STREAMRUNE_BENCH_JDBC_URL`,
+best at two round-trip times: the client on the database host (loopback) and on a separate host.
+On the database host, PostgreSQL runs installed on the host or in a container with host networking
+(`--network host`): a port published with `-p` goes through Docker's userland proxy there too.
+
+The server needs a connection per thread, 32 for `appendThreads32` (the connection that recreates
+the schema closes before the pool opens). PostgreSQL's default `max_connections` of 100 is enough;
+a server or role with a lower limit fails the trial setup with a message saying so.
+
 ## The database
 
 With the environment variable `STREAMRUNE_BENCH_JDBC_URL` set, the benchmarks connect to that server
 as `STREAMRUNE_BENCH_JDBC_USER` with `STREAMRUNE_BENCH_JDBC_PASSWORD`; the nightly workflow points
 them at its PostgreSQL service this way. Without it, each JMH fork starts a Testcontainers
-`PostgreSQLContainer` on `PostgresTestImage.NAME` (Docker required), as the module's tests do.
+`PostgreSQLContainer` on `PostgresTestImage.NAME` (Docker required), the image the module's tests
+use, but with `fsync` on: Testcontainers starts PostgreSQL with `fsync=off` unless told otherwise,
+as the module's tests run it, and a commit that never waits for its WAL flush would hide what an
+append costs. Every trial refuses a server with `fsync` off, the container and a configured server
+alike, and prints one line with the server version, `fsync`, `wal_sync_method`, the pool's
+`synchronous_commit` and the pool size.
 
 Every trial drops and recreates the schema `streamrune_bench` and migrates it, and writes nowhere
 else, so a trial never sees the rows of another; point the URL at a database where that schema may
-be dropped. The append state also empties the event stream and rewinds the global-offset counter
-before every iteration. Without that, each iteration would append to a table and an index grown by
-all the iterations before it, and the last iterations of a trial would measure a bigger table than
-the first; with it, an iteration appends to a table that holds at most what that iteration wrote.
-The load states write their streams once per trial and only read them afterwards.
+be dropped. The append states also empty the tables an append writes (the event stream, the outbox,
+the command inbox and the event audit) and rewind the global-offset counter before every iteration.
+Without that, each iteration would append to tables and indexes grown by all the iterations before
+it, and the last iterations of a trial would measure bigger tables than the first; with it, an
+iteration appends to tables that hold at most what that iteration wrote. The load states write their
+streams once per trial and only read them afterwards.
 
 ## Running
 
 ```bash
 ./gradlew :streamrune-postgres:jmh
 ./gradlew :streamrune-postgres:jmh -PjmhIncludes=loadWithUpcasting
+./gradlew :streamrune-postgres:jmh -PjmhIncludes=PostgresAppendContentionBenchmark
 STREAMRUNE_BENCH_JDBC_URL=jdbc:postgresql://localhost:5432/bench \
   STREAMRUNE_BENCH_JDBC_USER=bench STREAMRUNE_BENCH_JDBC_PASSWORD=bench \
   ./gradlew :streamrune-postgres:jmh -PbenchCi
 ```
 
+The first line runs every benchmark of the module with its own annotations, the contention matrix
+included, which alone takes about 50 minutes. The third line runs that matrix and nothing else: the
+four thread counts times every parameter combination, 80 trials, and the two probes with each
+`synchronousCommit`, 4 trials, each trial two 3-second warmup and five 5-second measurement
+iterations in one fork. Like every `jmh` run it writes its results as JSON to
+`streamrune-postgres/build/results/jmh/results.json` (the next run overwrites the file) and prints
+the table at the end. Run it on an otherwise idle machine; with `STREAMRUNE_BENCH_JDBC_URL` unset
+every fork starts its own container.
+
+`-PjmhIncludes` is a regular expression over the benchmark names, so it also picks thread counts of
+the contention benchmark, for example only its one- and sixteen-thread methods and the probes:
+
+```bash
+./gradlew :streamrune-postgres:jmh '-PjmhIncludes=PostgresAppendContentionBenchmark.(appendThreads(01|16)|probe)'
+```
+
 `-PbenchCi`, the nightly settings and the results file are described in
-`streamrune-runtime/src/jmh/README.md`. `PostgresEventStoreBenchmarkSmokeTest` runs every method twice
-outside the harness in `jmhSmokeTest`, part of `check`, against a Testcontainers PostgreSQL.
+`streamrune-runtime/src/jmh/README.md`. Under `-PbenchCi` the contention benchmark reports average
+time per operation like every other benchmark (on N threads, the latency of one append while N
+threads append) and runs a subset sized for the nightly: `appendThreads01` and `appendThreads04`
+with `appendWrites` `plain` and `all` and `synchronousCommit=on`. The probes are left out: no
+framework code runs on their path, so the nightly would judge the runner's network and disk.
+`PostgresEventStoreBenchmarkSmokeTest` runs every method twice outside the harness in
+`jmhSmokeTest`, part of `check`, against a Testcontainers PostgreSQL;
+`PostgresAppendContentionBenchmarkSmokeTest` runs every `appendWrites` mode with four writer threads
+on a pool of four there, checks the rows each mode writes, `fsync` and the pool size, checks that
+each `appendThreadsNN` method runs on NN threads, and calls each probe.

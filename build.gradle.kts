@@ -812,7 +812,11 @@ subprojects {
     //     that every result the workflow records is a time per operation where smaller is better,
     //     and the short settings below (two forks, three warmup and five measurement iterations of
     //     one second). It also leaves out the A/B evidence of PerfCandidatesBenchmark, which is no
-    //     regression baseline. Without the property every benchmark runs with its own annotations.
+    //     regression baseline, and narrows streamrune-postgres's PostgresAppendContentionBenchmark
+    //     to a nightly-sized subset: its one- and four-thread append methods, with the parameters
+    //     synchronousCommit=on and appendWrites plain and all (no other benchmark declares those
+    //     two parameters), and not its probes, which run no framework code and would judge the
+    //     runner. Without the property every benchmark runs with its own annotations.
     //   - `-PjmhIncludes=<regex>` runs only the benchmarks whose name matches, for example
     //     `./gradlew :streamrune-runtime:jmh -PjmhIncludes=ProjectionRunnerBenchmark`.
     //   - `jmhSmokeTest`, part of `check`, runs the JUnit smoke tests in src/jmh: each invokes the
@@ -846,7 +850,14 @@ subprojects {
                 warmup.set("1s")
                 iterations.set(5)
                 timeOnIteration.set("1s")
-                excludes.set(listOf("PerfCandidatesBenchmark"))
+                excludes.set(
+                    listOf(
+                        "PerfCandidatesBenchmark",
+                        "PostgresAppendContentionBenchmark\\.(appendThreads(16|32)|probe\\w+)$"))
+                benchmarkParameters.put(
+                    "synchronousCommit", objects.listProperty<String>().value(listOf("on")))
+                benchmarkParameters.put(
+                    "appendWrites", objects.listProperty<String>().value(listOf("plain", "all")))
             }
         }
 
