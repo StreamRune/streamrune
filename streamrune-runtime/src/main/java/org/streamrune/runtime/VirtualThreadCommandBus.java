@@ -1149,6 +1149,13 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       inFlightCommands.decrementAndGet();
       slot.release();
       return CompletableFuture.failedFuture(e);
+    } catch (Throwable t) {
+      // An Error (a VirtualMachineError the tracing lets through, or one the asyncTaskWrapper
+      // throws) goes to the caller, but the command it refused must not hold its slot or keep
+      // close() waiting for it.
+      inFlightCommands.decrementAndGet();
+      slot.release();
+      throw t;
     }
     Thread.ofVirtual()
         .name("streamrune-cmd-" + command.getClass().getSimpleName())

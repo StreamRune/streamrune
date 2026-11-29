@@ -660,7 +660,13 @@ a deployment switches an area without a rebuild.
   underneath it — a sampler, a span processor's `onStart` or `onEnd`, a context storage — or a
   `StreamRuneTracing` of your own throws, the span is lost and the work goes on with its true
   outcome: the command commits and returns its result, the lock is handed over or released, the
-  subscription delivers, the saga step and the timeout claim run. Each failure is counted in
+  subscription delivers, the saga step and the timeout claim run. The one exception is a
+  `VirtualMachineError` (`OutOfMemoryError`, `StackOverflowError`, `InternalError`,
+  `UnknownError`) that the tracing throws, or that counting or logging a failure of the tracing
+  throws: it reaches the caller as it is, neither counted nor logged, since work in a JVM in that
+  state cannot be said to go on. A task the tracing was to run under the caller's trace context
+  and never started is still run, once, before that error is thrown. Every other `Error`, a
+  `NoClassDefFoundError` in the tracing say, is caught like an exception. Each failure is counted in
   `streamrune.tracing.failures`, tagged by the operation that threw, wherever the component has
   metrics to count in: the integrations hand every component the tracing bound to the metrics
   bean, and a builder that is given both a `tracing(...)` and a `metrics(...)` binds them itself.

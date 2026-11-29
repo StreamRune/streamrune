@@ -137,7 +137,8 @@ class PgAdvisoryLockerTracingFailureIT {
         new BrokenTracing(Fault.SET_ATTRIBUTE, exception),
         new BrokenTracing(Fault.RECORD_SUCCESS, exception),
         new BrokenTracing(Fault.CLOSE, exception),
-        new BrokenTracing(Fault.CLOSE, () -> new OutOfMemoryError("in the span's end")));
+        new BrokenTracing(
+            Fault.CLOSE, () -> new LinkageError("a class of the span processor is missing")));
   }
 
   private static int count(String sql) throws Exception {

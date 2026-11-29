@@ -418,6 +418,15 @@ Unreleased fixes to failure reporting (Fixed):
   thread cannot start while its gauges fail, and a command whose aggregate lock and lock-wait meter
   both fail, propagate that `Error`, not an `IllegalArgumentException("Self-suppression not
   permitted")` in its place.
+- **A `VirtualMachineError` of the tracing reaches the caller.** `GuardedTracing` catches,
+  counts and logs every failure of the tracing it wraps, other `Error`s included, except a
+  `VirtualMachineError` (`OutOfMemoryError`, `StackOverflowError`, `InternalError`,
+  `UnknownError`): one thrown by the tracing, its scopes, the metrics backend counting the failure
+  or the logging propagates to the caller as it is, neither counted nor logged. A propagated task
+  whose wrapper throws one before running it is run once first, and a task failure the wrapper
+  replaced is suppressed on the error. An `executeAsync` that such an error, or an `Error` of the
+  `asyncTaskWrapper`, refuses at submission frees its admission slot and is not waited for by
+  `close()`; the `Error` reaches the caller.
 - **A failing metrics backend is reported with the tracing failure.** When `GuardedTracing`
   catches a failure of the tracing and `recordTracingFailure` throws as well, the WARN that reports
   the tracing failure carries the metrics failure as suppressed; the traced work goes on

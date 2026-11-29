@@ -190,6 +190,49 @@ class VirtualThreadCommandBusAsyncAdmissionTest {
     }
   }
 
+  @Test
+  void aVirtualMachineErrorOfTheTracingAtSubmission_reachesTheCaller_andFreesTheSlotOnce()
+      throws Exception {
+    var fatal = new StackOverflowError("the trace context cannot be captured");
+    var propagations = new AtomicInteger();
+    var tracing =
+        new org.streamrune.core.tracing.StreamRuneTracing() {
+          @Override
+          public boolean enabled(org.streamrune.core.tracing.TracingArea area) {
+            return true;
+          }
+
+          @Override
+          public org.streamrune.core.tracing.TraceScope start(
+              org.streamrune.core.tracing.TracingArea area,
+              String spanName,
+              org.streamrune.core.tracing.SpanKind kind,
+              org.streamrune.core.tracing.SpanAttributes attributes,
+              org.streamrune.core.tracing.SpanLink link,
+              org.streamrune.core.tracing.SpanBaggage baggage) {
+            return org.streamrune.core.tracing.TraceScope.NOOP;
+          }
+
+          @Override
+          public Runnable propagating(Runnable task) {
+            if (propagations.getAndIncrement() == 0) {
+              throw fatal;
+            }
+            return task;
+          }
+        };
+    // Closing the bus at the end waits for no command: none is left counted as in flight.
+    try (var bus = busWithBudgetOfOne(UnaryOperator.identity(), tracing)) {
+      var thrown =
+          assertThrows(
+              StackOverflowError.class, () -> bus.executeAsync(new CounterCommand.Inc("first")));
+      assertSame(fatal, thrown);
+      assertTrue(store.eventsFor("counter:first").isEmpty());
+
+      assertBudgetIsExactlyOne(bus);
+    }
+  }
+
   // === Helpers ===
 
   /**
@@ -223,8 +266,14 @@ class VirtualThreadCommandBusAsyncAdmissionTest {
   }
 
   private VirtualThreadCommandBus busWithBudgetOfOne(UnaryOperator<Runnable> wrapper) {
+    return busWithBudgetOfOne(wrapper, org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+  }
+
+  private VirtualThreadCommandBus busWithBudgetOfOne(
+      UnaryOperator<Runnable> wrapper, org.streamrune.core.tracing.StreamRuneTracing tracing) {
     return VirtualThreadCommandBus.builder()
         .eventStore(store)
+        .tracing(tracing)
         .locker(new LocalStripedLocker(16))
         .maxInFlightAsyncCommands(1)
         .asyncTaskWrapper(
