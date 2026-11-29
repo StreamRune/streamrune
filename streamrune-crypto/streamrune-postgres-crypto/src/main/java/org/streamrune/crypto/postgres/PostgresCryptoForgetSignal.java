@@ -57,8 +57,16 @@ import org.streamrune.crypto.CryptoForgetSignal;
  * reporting that it listens, re-issues its {@code LISTEN} on a new connection and evicts again — so
  * a silent loss is noticed within about 35 s. A channel that keeps delivering is never probed.
  *
- * <p>A subscriber callback that throws, an {@link Error} included, is logged and stops neither the
- * other subscribers nor the listen thread.
+ * <p><b>A subscriber that throws.</b> A {@link RuntimeException} from a subscriber callback is
+ * logged and stops neither the other subscribers nor the listen thread. An {@link Error} — from a
+ * callback or from the listen loop itself — ends the listen thread for good: the channel stops
+ * reporting that it listens, {@link #isListeningTerminated()} turns {@code true}, which the
+ * framework health indicators report as {@code DOWN}, an {@code ERROR} is logged, and nothing
+ * reconnects until the replica is restarted. The subscribers after the one that threw are not
+ * called for that token, or for that start of listening. Publishing still works. Until the restart
+ * this replica does not hear peers' forgets: what it cached is bounded by the cache's write-TTL,
+ * and a {@code CachedCryptoEngine} whose own eviction threw the {@link Error} has already stopped
+ * serving what that eviction should have removed.
  *
  * <h2>When the {@code LISTEN} takes effect</h2>
  *
@@ -77,7 +85,8 @@ import org.streamrune.crypto.CryptoForgetSignal;
  *
  * <p>{@link #isSubscribed()} is {@code true} from the first {@link #subscribe(Consumer, Runnable)}
  * until {@link #close()}, also when no LISTEN pool can be opened; {@link #isListening()} only while
- * the replica hears. The framework health indicators report the difference as {@code DEGRADED}.
+ * the replica hears. The framework health indicators report the difference as {@code DEGRADED}, and
+ * as {@code DOWN} once the listen thread has ended on an {@link Error}.
  *
  * <h2>Where the LISTEN connection comes from</h2>
  *
@@ -139,6 +148,9 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
    * whose subscribers have run {@code onListening} since.
    */
   private volatile boolean listening;
+
+  /** Set, and never cleared, when an {@link Error} ended the listen thread. */
+  private volatile boolean terminated;
 
   private final Object lifecycle = new Object();
   private DataSource listenDataSource;
@@ -308,14 +320,46 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
    * while it connects or reconnects (from the moment the connection failed, or failed its liveness
    * probe, through the wait before the next attempt), when no LISTEN pool could be opened, or after
    * {@link #close()}. A connection whose server vanished silently counts as listening until its
-   * liveness probe fails (see the class javadoc).
+   * liveness probe fails (see the class javadoc). {@code false} for good once an {@link Error}
+   * ended the listen thread ({@link #isListeningTerminated()}).
    */
   @Override
   public boolean isListening() {
     return running.get() && listening;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>{@code true} once an {@link Error} ended the listen thread (see the class javadoc); it stays
+   * {@code true} after {@link #close()}.
+   */
+  @Override
+  public boolean isListeningTerminated() {
+    return terminated;
+  }
+
   private void listenLoop(DataSource listenSource) {
+    try {
+      listenUntilClosed(listenSource);
+    } catch (Error fatal) {
+      // An Error is not retried: the thread ends here. The state is written before the log call,
+      // so that what health reads does not depend on the call succeeding. Not rethrown: standing
+      // down and reporting is the handling, and the log record keeps the Error.
+      terminated = true;
+      listening = false;
+      log.error(
+          "Crypto-forget LISTEN thread on channel '{}' ended on an unrecoverable error and does"
+              + " not reconnect: this replica does not hear peers' forgets until it is restarted."
+              + " What it cached stays bounded by the cache write-TTL, and a cache whose own"
+              + " eviction failed serves nothing that eviction should have removed. Health reports"
+              + " DOWN; restart this replica",
+          CHANNEL,
+          fatal);
+    }
+  }
+
+  private void listenUntilClosed(DataSource listenSource) {
     boolean reconnecting = false;
     while (running.get()) {
       try (Connection conn = listenSource.getConnection()) {
@@ -352,16 +396,15 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
 
   /**
    * Runs every subscriber's {@code onListening} and then marks the channel listening. A callback
-   * that throws — an {@link Error} as well — is logged and stops neither the others nor the listen
-   * thread.
+   * that throws a {@link RuntimeException} is logged and stops neither the others nor the listen
+   * thread. An {@link Error} leaves this method before the channel is marked listening and ends the
+   * listen thread.
    */
   private void startedListening(boolean reconnecting) {
     for (Subscriber subscriber : subscribers) {
       try {
         subscriber.onListening().run();
-      } catch (Throwable e) {
-        // An escaping Error would end the listen thread for good: the replica would stay deaf,
-        // never reconnect and never evict again.
+      } catch (RuntimeException e) {
         log.warn("A crypto-forget subscriber threw while the channel started listening", e);
       }
     }
@@ -423,11 +466,16 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
         "08006");
   }
 
+  /**
+   * Hands a token to every subscriber. A {@link RuntimeException} from one is logged and the others
+   * still receive the token; an {@link Error} ends the listen thread, so the subscribers after the
+   * one that threw do not.
+   */
   private void dispatch(String token) {
     for (Subscriber subscriber : subscribers) {
       try {
         subscriber.onForget().accept(token);
-      } catch (Throwable e) {
+      } catch (RuntimeException e) {
         // One misbehaving listener must not stop the others or end the listen thread.
         log.warn("A crypto-forget listener threw while handling a token", e);
       }

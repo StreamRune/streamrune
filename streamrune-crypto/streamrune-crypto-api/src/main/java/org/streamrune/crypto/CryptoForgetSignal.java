@@ -61,6 +61,12 @@ public interface CryptoForgetSignal extends AutoCloseable {
    * must reach drops all of it in {@code onListening}. {@code CachedCryptoEngine} passes a listener
    * that evicts the matching cache entries and a callback that evicts the whole cache.
    *
+   * <p>A callback may throw. {@code CachedCryptoEngine}'s throw when an eviction fails, after the
+   * engine has made sure that its cache serves nothing the eviction should have removed. A channel
+   * with a listening thread of its own keeps a {@link RuntimeException} from the other subscribers
+   * and from that thread, and ends that thread on an {@link Error} ({@link
+   * #isListeningTerminated()}).
+   *
    * @param onForget receives each published token; never null
    * @param onListening runs each time the channel starts hearing; never null
    */
@@ -82,7 +88,8 @@ public interface CryptoForgetSignal extends AutoCloseable {
    * that side cannot hear. {@code false} for a channel without one, such as {@link #NOOP}. Health
    * reporting covers a channel for which this is {@code true}, and only such a channel: an
    * implementation with a listening side must override this method and {@link #isListening()}, or
-   * the framework health indicators never report it.
+   * the framework health indicators never report it, and {@link #isListeningTerminated()} when an
+   * {@link Error} can end that side.
    *
    * @return whether a listening side was started and not closed
    */
@@ -99,6 +106,21 @@ public interface CryptoForgetSignal extends AutoCloseable {
    * @return whether forgets published now reach this replica
    */
   default boolean isListening() {
+    return false;
+  }
+
+  /**
+   * Whether the listening side of this channel has stopped for good: an {@link Error} ended it —
+   * one a subscriber threw, or one of its own — and nothing starts it again short of a restart of
+   * the replica. {@link #isListening()} is {@code false} from then on, while {@link
+   * #isSubscribed()} keeps its meaning. Health reporting reads this as {@code DOWN}, where a
+   * listening side that is only not hearing yet, or reconnecting, reads {@code DEGRADED}. {@code
+   * false} for a channel whose listening side cannot end that way, such as {@link #NOOP} or one
+   * that delivers on the publisher's thread.
+   *
+   * @return whether the listening side ended on an {@link Error} and stays ended
+   */
+  default boolean isListeningTerminated() {
     return false;
   }
 
