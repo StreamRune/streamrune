@@ -1344,8 +1344,8 @@ class PostgresEventStoreCharacterizationTest {
                   List.of(GlobalOffset.of(1), GlobalOffset.of(2)), new Version(2), true));
       assertThat(messages(logs, Level.WARN))
           .containsExactly(
-              "The keyed append transaction wrote nothing and rolled back, then closing its connection"
-                  + " failed; its result is returned: java.sql.SQLException: injected close"
+              "The keyed append transaction wrote nothing and rolled back, then closing its"
+                  + " connection failed; its result is returned: java.sql.SQLException: injected close"
                   + " failure");
     }
   }
