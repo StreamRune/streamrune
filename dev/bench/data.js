@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795857814774,
+  "lastUpdate": 1795943847570,
   "repoUrl": "https://github.com/StreamRune/streamrune",
   "entries": {
     "StreamRune JMH": [
@@ -2548,6 +2548,214 @@ window.BENCHMARK_DATA = {
           {
             "name": "org.streamrune.postgres.CryptoShreddingBenchmark.serializeEncrypting ( {\"encryptedFields\":\"5\"} )",
             "value": 111.2657614447462,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Martin Bednář",
+            "username": "xxBedy",
+            "email": "martin.bednar@streamrune.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "ddee689ab7b7ade1a10267ec0dddcd59b5c70568",
+          "message": "fix(retention): stop a retention delete between batches when its sweeper closes (#180)\n\n## Summary\n\nA retention sweeper stops its sweep loop when `close()` releases its thread, even when the store cleared the interrupt flag (Agroal on a virtual thread catches the interrupt while it waits for a connection, retries, and clears the flag). A batched delete that is already running inside the store has no way to see that stop, so it runs to the end. `close()` then waits up to 30 s for a long purge, or gives up and leaves it running.\n\nThis PR adds a stop signal to the store SPI. Every batched retention delete consults it between batches:\n\n- **`org.streamrune.core.StopSignal`** is a polled functional interface with a `NEVER` constant. The store consults it before every batch, the first one included. Once it answers `true`, no further batch starts, and the call returns the rows that committed batches deleted.\n- **SPI (pre-1.0, no shims):** these methods take `(Instant cutoff, StopSignal stop)`:\n  - `CommandInbox.deleteProcessedBefore`\n  - `DeadLetterQueue.deleteOlderThan`\n  - `OutboxStore.deleteDelivered` and `OutboxStore.deleteSkipped`\n  - `SagaDeadLetterStore.deleteOlderThan`\n\n  The ports document the null rules: a null `stop` is an `IllegalArgumentException`, refused before any I/O.\n- **Backends:**\n  - PostgreSQL and SQLite run their batches through one shared loop, `org.streamrune.runtime.jdbc.RetentionBatches` (`@Internal`). The loop keeps the existing termination: it ends on an empty batch, not on a short one. Each backend keeps only its own statement and transaction per batch.\n  - The test kit's in-memory stores delete in batches of 1000 through the same loop. Their CHM-backed stores remove an entry only while it is still the value they judged, like the database's re-check.\n  - The forwarding and fault-injection doubles forward the signal.\n- **Sweepers:**\n  - `RetentionSweepLoop` hands each sweep a signal bound to its sweep thread: `!isRunningOn(self)`, where `isRunningOn(t)` is `thread == t && !t.isInterrupted()`. It turns `true` once `close()` clears the thread field, once a restart replaces it, or once the thread is interrupted, whoever reads it.\n  - All four sweepers (inbox, command DLQ, outbox, saga DLQ) pass the signal to the store.\n  - A stop during the outbox's DELIVERED sweep skips its SKIPPED sweep.\n  - A stopped purge still records its committed rows in the metrics and logs `… before the sweeper stopped`.\n\n## Crash points and convergence\n\nThe deletes are driven by a predicate (cutoff plus the shield or status filters), with no stored cursor. Each batch is one statement in its own transaction.\n\n| Point | State left | Next run |\n|---|---|---|\n| Stop before the first batch | nothing deleted | deletes everything eligible |\n| Crash or stop inside a batch, before its commit | that batch rolled back; earlier batches committed | re-selects the remaining eligible rows |\n| Stop between two batches | only whole committed batches deleted | continues with the rest |\n| A later batch fails | earlier batches committed, failure propagates (wrapped `EventStoreException`) | the sweeper retries with backoff and converges |\n| Return before the metric is recorded | rows deleted, metric missed | rows gone, nothing to redo |\n| Stop between the outbox's DELIVERED and SKIPPED sweeps | DELIVERED batches committed, SKIPPED untouched | runs both |\n| `close()` join times out | the sweep may still finish its batch | the leftover sweep reads the signal as stopped, even after a restart, and starts no other batch |\n\n## Tests\n\n- **Contract suites** (`CommandInboxContract`, `DeadLetterQueueContract`, `OutboxStoreContract`, `SagaDeadLetterStoreContract`) run on PostgreSQL, SQLite (file and pool) and in-memory. Per store, they check:\n  - a stop already requested starts no batch;\n  - a stop that arrives during a batch deletes exactly one whole batch, and the next call deletes the rest;\n  - a null stop and a null cutoff are refused.\n\n  A new hook, `retentionDeleteBatchSize()` (default 1000), sets how many rows those cases seed. The PostgreSQL and SQLite suites lower it to 3 through a package-private test knob on each store, so the stop cases stay cheap.\n- `RetentionBatchesTest` covers the loop: drain, a short batch does not end it, stop before and between batches, null stop, failure propagation.\n- `RetentionSweepLoopTest` covers the signal:\n  - it stays `false` while the sweeper runs;\n  - it turns `true` on close, even when the sweep clears its interrupt;\n  - it reads `true` on a kept interrupt;\n  - it is bound to its sweep thread, whoever reads it;\n  - a sweep left behind by a timed-out close stops after a restart.\n- `RetentionSweeperCloseTest` closes each sweeper (outbox DELIVERED and SKIPPED-only included) while an endless purge, which swallows interrupts, is in its second batch. It checks that `close()` returns once that batch ends and that no third batch starts. The test is gated on latches and has no wall-clock bound.\n- Further tests:\n  - PostgreSQL batch-failure wrapping;\n  - eager null-cutoff checks;\n  - the in-memory re-check;\n  - the outbox sweeper skipping SKIPPED after a stop;\n  - `StopSignal.NEVER`.\n\n## Docs\n\n- Javadoc on the ports, `StopSignal`, the stores and the sweepers.\n- `CHANGELOG.md`.\n- Guides: idempotency, outbox, production, sqlite, testing.\n- `AGENTS.md` (twin-backend list).\n- API dumps for core, postgres, sqlite and test.\n\n## Verification\n\n- `./gradlew build`: green, every test suite and the coverage gates.\n- A code review found nothing Critical. Every finding, including the minor ones, is fixed in this branch.\n\n\n\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-11-29T09:05:03Z",
+          "url": "https://github.com/StreamRune/streamrune/commit/ddee689ab7b7ade1a10267ec0dddcd59b5c70568"
+        },
+        "date": 1795943846985,
+        "tool": "jmh",
+        "benches": [
+          {
+            "name": "org.streamrune.runtime.EventSerializationBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"0\"} )",
+            "value": 141.55119722293173,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.EventSerializationBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"1\"} )",
+            "value": 214.02016681519348,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.EventSerializationBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"2\"} )",
+            "value": 219.26072096034778,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.OutboxEventMapperBenchmark.mapPublishedEvent",
+            "value": 0.23969542833106444,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.ProjectionRunnerBenchmark.processBatch ( {\"batchSize\":\"10\"} )",
+            "value": 23.27959271677991,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.ProjectionRunnerBenchmark.processBatch ( {\"batchSize\":\"100\"} )",
+            "value": 217.29758284741402,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.commandBusThroughput",
+            "value": 13.318416773066721,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreAppend ( {\"batchSize\":\"1\"} )",
+            "value": 11.724254842555874,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreAppend ( {\"batchSize\":\"10\"} )",
+            "value": 43.5306633282837,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreAppend ( {\"batchSize\":\"100\"} )",
+            "value": 368.5501083215546,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoad ( {\"batchSize\":\"1\"} )",
+            "value": 1.348083903546849,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoad ( {\"batchSize\":\"10\"} )",
+            "value": 12.079608724937284,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoad ( {\"batchSize\":\"100\"} )",
+            "value": 116.5181169686985,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoadWithSnapshot ( {\"batchSize\":\"1\"} )",
+            "value": 6.484158734455425,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoadWithSnapshot ( {\"batchSize\":\"10\"} )",
+            "value": 6.634706182933948,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoadWithSnapshot ( {\"batchSize\":\"100\"} )",
+            "value": 6.815824815178781,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.TracingBenchmark.commandBusThroughput ( {\"tracing\":\"NOOP\"} )",
+            "value": 13.35884581732372,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.TracingBenchmark.commandBusThroughput ( {\"tracing\":\"SAMPLER_OFF\"} )",
+            "value": 15.747122254435666,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.TracingBenchmark.commandBusThroughput ( {\"tracing\":\"SAMPLER_ON\"} )",
+            "value": 16.588583121321044,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToExistingStream ( {\"batchSize\":\"1\"} )",
+            "value": 1303.1914040729719,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToExistingStream ( {\"batchSize\":\"10\"} )",
+            "value": 1897.5234496959777,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToNewStream ( {\"batchSize\":\"1\"} )",
+            "value": 1189.2745838698895,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToNewStream ( {\"batchSize\":\"10\"} )",
+            "value": 1699.0465090621133,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.load ( {\"streamLength\":\"10\"} )",
+            "value": 382.0897126585457,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.load ( {\"streamLength\":\"100\"} )",
+            "value": 787.8404874336396,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"1\"} )",
+            "value": 855.5807884582844,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"2\"} )",
+            "value": 874.5152380305256,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.deserializeDecrypting ( {\"encryptedFields\":\"1\"} )",
+            "value": 12.14771533557976,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.deserializeDecrypting ( {\"encryptedFields\":\"5\"} )",
+            "value": 57.43982790540459,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.serializeEncrypting ( {\"encryptedFields\":\"1\"} )",
+            "value": 17.64577866068738,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.serializeEncrypting ( {\"encryptedFields\":\"5\"} )",
+            "value": 86.31204201033724,
             "unit": "us/op",
             "extra": "iterations: 5\nforks: 2\nthreads: 1"
           }
