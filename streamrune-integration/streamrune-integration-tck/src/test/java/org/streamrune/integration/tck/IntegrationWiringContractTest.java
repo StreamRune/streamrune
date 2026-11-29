@@ -144,6 +144,8 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
           this::theStartupLineCountsTheProjectionsTheIntegrationRuns;
       case STARTUP_LINE_LEAVES_OUT_REPLACED_MODES ->
           this::theStartupLineLeavesOutTheModeTheApplicationReplaced;
+      case INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED ->
+          this::anInlineProjectionThatNeedsTheCommandBusRefusesStart;
     };
   }
 

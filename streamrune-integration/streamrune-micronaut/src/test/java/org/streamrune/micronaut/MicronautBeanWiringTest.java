@@ -498,7 +498,10 @@ class MicronautBeanWiringTest {
       Class<?> declaringClass, String methodName, Class<?> interceptorType) {
     Method method = null;
     for (Method m : declaringClass.getDeclaredMethods()) {
-      if (m.getName().equals(methodName)) {
+      // The factory method: the one of that name returning the interceptor, a bean.
+      if (m.getName().equals(methodName)
+          && interceptorType.isAssignableFrom(m.getReturnType())
+          && m.isAnnotationPresent(jakarta.inject.Singleton.class)) {
         method = m;
         break;
       }

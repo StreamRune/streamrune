@@ -779,6 +779,58 @@ public final class ContractBeans {
     return SimpleEventTypeRegistry.builder().build();
   }
 
+  /**
+   * An inline projection that needs the command bus when the container creates it, named {@value
+   * #NAME}: a projection that dispatches commands, declared with the bus as an ordinary constructor
+   * dependency. It is a constructor-injected bean ({@link #injected(Class)}).
+   */
+  @ProjectionConfig(
+      name = BusInlineProjection.NAME,
+      mode = ProjectionConfig.Mode.INLINE,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+  public static final class BusInlineProjection implements Projection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_bus_inline_projection";
+
+    /**
+     * A projection on the application's command bus.
+     *
+     * @param bus the application's command bus
+     */
+    public BusInlineProjection(CommandBus bus) {
+      java.util.Objects.requireNonNull(bus, "bus");
+    }
+
+    @Override
+    public void process(List<EventEnvelope> batch) {}
+  }
+
+  /**
+   * A continuous projection that needs the command bus when the container creates it, named {@value
+   * #NAME}. It is a constructor-injected bean ({@link #injected(Class)}).
+   */
+  @ProjectionConfig(
+      name = BusContinuousProjection.NAME,
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+  public static final class BusContinuousProjection implements Projection {
+
+    /** The projection's name. */
+    public static final String NAME = "contract_bus_continuous_projection";
+
+    /**
+     * A projection on the application's command bus.
+     *
+     * @param bus the application's command bus
+     */
+    public BusContinuousProjection(CommandBus bus) {
+      java.util.Objects.requireNonNull(bus, "bus");
+    }
+
+    @Override
+    public void process(List<EventEnvelope> batch) {}
+  }
+
   /** The state of the contract's saga. */
   public record ContractSagaState(SagaStatus status) implements SagaState {}
 

@@ -22,6 +22,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.streamrune.core.AggregateLocker;
+import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.CommandInterceptor;
 import org.streamrune.core.DeadLetterQueue;
@@ -62,6 +63,7 @@ import org.streamrune.integration.CommandDeadLetterRetentionValidator;
 import org.streamrune.integration.ConfigurationSpelling;
 import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
+import org.streamrune.integration.ProjectionDiscoveryMessages;
 import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SagaParallelismSetting;
 import org.streamrune.integration.SingleActiveConsumerSetting;
@@ -69,6 +71,7 @@ import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.SseAuthorizer;
 import org.streamrune.integration.SubscriptionLeadershipResolution;
 import org.streamrune.integration.tck.ContractBeans.BackendOutboxStore;
+import org.streamrune.integration.tck.ContractBeans.BusContinuousProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
 import org.streamrune.integration.tck.ContractBeans.ContractInlineProjection;
@@ -155,7 +158,8 @@ final class ReferenceApplication implements Application {
     OUTBOX_IN_THE_APPEND,
     SINGLE_INSTANCE_REFUSES_A_LEASE,
     STARTUP_LINE_COUNTS_RUNNING_PROJECTIONS,
-    STARTUP_LINE_LEAVES_OUT_REPLACED_MODES
+    STARTUP_LINE_LEAVES_OUT_REPLACED_MODES,
+    INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -205,6 +209,7 @@ final class ReferenceApplication implements Application {
     this.broken = broken.isEmpty() ? EnumSet.noneOf(Rule.class) : EnumSet.copyOf(broken);
     this.beans =
         extraBeans.stream()
+            .filter(beanClass -> !ContractBeans.injected(beanClass))
             .map(ContractBeans::create)
             .collect(Collectors.toCollection(ArrayList::new));
     String refusal = null;
@@ -235,6 +240,7 @@ final class ReferenceApplication implements Application {
         commandBus = commandBusBuilder().build();
       }
       beans.add(commandBus);
+      createBusDependentBeans(extraBeans);
       startTracedRunners();
       startRunner();
       startServer();
@@ -251,6 +257,34 @@ final class ReferenceApplication implements Application {
       Set<Class<?>> extraBeans,
       Set<Rule> broken) {
     return new ReferenceApplication(dataSource, properties, extraBeans, broken);
+  }
+
+  /**
+   * Creates the constructor-injected beans, each of which takes the command bus. An enabled {@code
+   * INLINE} projection among them refuses the start: the bus is built from the inline projections,
+   * so the projection could be created neither before nor after it.
+   */
+  private void createBusDependentBeans(Set<Class<?>> extraBeans) {
+    for (Class<?> beanClass : extraBeans) {
+      if (!ContractBeans.injected(beanClass)) {
+        continue;
+      }
+      ProjectionConfig config = beanClass.getAnnotation(ProjectionConfig.class);
+      if (config != null
+          && config.mode() == ProjectionConfig.Mode.INLINE
+          && runs(config)
+          && keeps(Rule.INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED)) {
+        throw new IllegalStateException(
+            ProjectionDiscoveryMessages.dependsOnWhatRunsIt(
+                config.name(), config.mode(), "CommandBus", "resolve it when it is used"));
+      }
+      try {
+        beans.add(beanClass.getConstructor(CommandBus.class).newInstance(commandBus));
+      } catch (ReflectiveOperationException e) {
+        throw new IllegalArgumentException(
+            beanClass.getName() + " needs a public constructor taking a CommandBus", e);
+      }
+    }
   }
 
   /** The integration's startup line, with the count of the projections it runs. */
@@ -691,22 +725,32 @@ final class ReferenceApplication implements Application {
    * with the outbox enabled, both traced, as an integration builds them.
    */
   private void startTracedRunners() {
-    if (dataSource == null && !beansOf(ContractProjection.class).isEmpty()) {
+    List<ContractProjection> contract = beansOf(ContractProjection.class);
+    List<BusContinuousProjection> busDependent = beansOf(BusContinuousProjection.class);
+    if (dataSource == null && (!contract.isEmpty() || !busDependent.isEmpty())) {
       OffsetStore offsets = new InMemoryOffsetStore();
       beans.add(offsets);
-      projectionRunner =
+      var runner =
           MultiProjectionRunner.builder()
               .eventStore(eventStore)
               .offsetStore(offsets)
               .subscriptionConfig(
                   new SubscriptionConfig(true, Duration.ofMillis(50), Duration.ofMillis(10)))
               .tracing(tracing)
-              .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
-              .register(
-                  ProjectionName.of(ContractProjection.NAME),
-                  beansOf(ContractProjection.class).getFirst(),
-                  ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
-              .build();
+              .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce());
+      for (ContractProjection projection : contract) {
+        runner.register(
+            ProjectionName.of(ContractProjection.NAME),
+            projection,
+            ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT);
+      }
+      for (BusContinuousProjection projection : busDependent) {
+        runner.register(
+            ProjectionName.of(BusContinuousProjection.NAME),
+            projection,
+            ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT);
+      }
+      projectionRunner = runner.build();
       projectionRunner.start();
     }
     if (dataSource != null && !beansOf(DefaultAliasProjection.class).isEmpty()) {
@@ -911,6 +955,10 @@ final class ReferenceApplication implements Application {
 
   @Override
   public <T> T bean(Class<T> type) {
+    // The integration's own runner is no bean of the application's: it would count as replacing it.
+    if (type == MultiProjectionRunner.class && projectionRunner != null) {
+      return type.cast(projectionRunner);
+    }
     return beansOf(type).getFirst();
   }
 

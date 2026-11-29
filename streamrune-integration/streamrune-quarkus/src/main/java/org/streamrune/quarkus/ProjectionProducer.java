@@ -4,6 +4,7 @@ import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
+import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
@@ -12,7 +13,6 @@ import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.StreamSupport;
 import org.eclipse.microprofile.config.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -309,6 +309,8 @@ public class ProjectionProducer {
       Instance<StreamRuneMetrics> metricsInstance,
       StreamRuneTracing tracing) {
 
+    // Entered again while its discovery creates a projection: that one needs the bus.
+    requireNoInlineCycle();
     // Honor the auto-discovery kill switch for INLINE too. Without this,
     // INLINE @ProjectionConfig projections keep running (the interceptor is picked up by the
     // command bus) when the operator set auto-discovery.enabled=false — corrupting a read model
@@ -319,7 +321,7 @@ public class ProjectionProducer {
       return null;
     }
 
-    var entries = discover(projections, config, ProjectionConfig.Mode.INLINE);
+    var entries = discoverWhileTheBusIsBuilt(projections, config);
     if (entries.isEmpty()) {
       return null;
     }
@@ -464,63 +466,150 @@ public class ProjectionProducer {
         modes.add(mode);
       }
     }
-    return modes.isEmpty() ? 0 : discover(projections, config, modes).size();
+    return modes.isEmpty() ? 0 : discover(projections, config, modes, false).size();
   }
 
   private static List<DiscoveredEntry> discover(
       Instance<Projection> projections, Config config, ProjectionConfig.Mode mode) {
-    return discover(projections, config, EnumSet.of(mode));
+    return discover(projections, config, EnumSet.of(mode), false);
   }
 
+  /**
+   * The inline interceptor's discovery, which runs while the command bus is built: it marks each
+   * bean it creates (see {@link #CREATING_FOR_THE_BUS}).
+   */
+  private static List<DiscoveredEntry> discoverWhileTheBusIsBuilt(
+      Instance<Projection> projections, Config config) {
+    return discover(projections, config, EnumSet.of(ProjectionConfig.Mode.INLINE), true);
+  }
+
+  /**
+   * The projection bean the inline interceptor's discovery on this thread is creating, or {@code
+   * null}. Creating it can need the command bus, whose interceptors include the inline interceptor:
+   * the producer is then entered again on the same thread while it waits for that bean, and refuses
+   * the start, naming it, instead of recursing until the stack overflows.
+   */
+  private static final ThreadLocal<Bean<?>> CREATING_FOR_THE_BUS = new ThreadLocal<>();
+
+  /**
+   * The registrations of {@code modes}. A bean whose class shows its {@code @ProjectionConfig} is
+   * read from its class, and created only when that configuration is an enabled one of {@code
+   * modes}; a bean whose class does not show one is created to read it from the instance.
+   *
+   * @param createsForTheBus whether this is the inline interceptor's discovery, which marks the
+   *     beans it creates (see {@link #CREATING_FOR_THE_BUS})
+   */
   private static List<DiscoveredEntry> discover(
-      Instance<Projection> projections, Config config, Set<ProjectionConfig.Mode> modes) {
+      Instance<Projection> projections,
+      Config config,
+      Set<ProjectionConfig.Mode> modes,
+      boolean createsForTheBus) {
 
     var seen = new HashSet<String>();
     var entries = new ArrayList<DiscoveredEntry>();
 
-    StreamSupport.stream(projections.spliterator(), false)
-        .forEach(
-            bean -> {
-              ProjectionConfig pc = findProjectionConfig(bean.getClass());
-              if (pc == null) {
-                return;
-              }
+    for (Instance.Handle<Projection> handle : projections.handles()) {
+      // A bean of another mode, or a disabled one, is not created here: creating it would need
+      // what it injects, and the inline interceptor's discovery runs while the command bus is
+      // built, so a projection that injects the bus would need the bus first.
+      ProjectionConfig declared =
+          findProjectionConfig(CommandInterceptorBeans.implementationClass(handle.getBean()));
+      if (declared != null && !(modes.contains(declared.mode()) && enabled(config, declared))) {
+        // Check for duplicate names across ALL registrations BEFORE filtering by mode, so a
+        // cross-mode duplicate (e.g. a CONTINUOUS and a SCHEDULED projection both named "orders")
+        // fails loudly at boot instead of booting silently and sharing one checkpoint row —
+        // where whichever runner commits later advances the offset past events the other never
+        // processed. Matches the Spring/Micronaut order.
+        requireUniqueName(seen, declared.name());
+        continue;
+      }
+      Projection bean = create(handle, createsForTheBus);
+      if (bean == null) {
+        // A @Dependent producer that returned null: no projection.
+        continue;
+      }
+      // What the class shows decides, as for a bean left out above.
+      ProjectionConfig pc = declared != null ? declared : findProjectionConfig(bean.getClass());
+      if (pc == null) {
+        continue;
+      }
 
-              String name = pc.name();
+      String name = pc.name();
+      requireUniqueName(seen, name);
+      if (!modes.contains(pc.mode()) || !enabled(config, pc)) {
+        continue;
+      }
 
-              // Check for duplicate names across ALL registrations BEFORE filtering by mode,
-              // so a cross-mode duplicate (e.g. a CONTINUOUS and a SCHEDULED projection both named
-              // "orders") fails loudly at boot instead of booting silently and sharing one
-              // checkpoint row — where whichever runner commits later advances the offset past
-              // events the other never processed. Matches the Spring/Micronaut order.
-              if (!seen.add(name)) {
-                throw new IllegalStateException(ProjectionDiscoveryMessages.duplicateName(name));
-              }
+      ProjectionErrorStrategy strategy =
+          parseStrategy(
+              config
+                  .getOptionalValue(
+                      "streamrune.projections." + name + ".error-strategy", String.class)
+                  .orElse(null),
+              pc.errorStrategy(),
+              name);
 
-              if (!modes.contains(pc.mode())) {
-                return;
-              }
-
-              String prefix = "streamrune.projections." + name + ".";
-              boolean enabled =
-                  org.streamrune.integration.RelaxedBoolean.parse(
-                      config.getOptionalValue(prefix + "enabled", String.class).orElse(null), true);
-              if (!enabled) {
-                return;
-              }
-
-              ProjectionErrorStrategy strategy =
-                  parseStrategy(
-                      config.getOptionalValue(prefix + "error-strategy", String.class).orElse(null),
-                      pc.errorStrategy(),
-                      name);
-
-              entries.add(
-                  new DiscoveredEntry(
-                      name, bean, pc.cron(), strategy, pc.deliveryMode(), pc.readModelStore()));
-            });
+      entries.add(
+          new DiscoveredEntry(
+              name, bean, pc.cron(), strategy, pc.deliveryMode(), pc.readModelStore()));
+    }
 
     return entries;
+  }
+
+  /** Whether {@code streamrune.projections.<name>.enabled} leaves the projection enabled. */
+  private static boolean enabled(Config config, ProjectionConfig pc) {
+    return org.streamrune.integration.RelaxedBoolean.parse(
+        config
+            .getOptionalValue("streamrune.projections." + pc.name() + ".enabled", String.class)
+            .orElse(null),
+        true);
+  }
+
+  private static void requireUniqueName(Set<String> seen, String name) {
+    if (!seen.add(name)) {
+      throw new IllegalStateException(ProjectionDiscoveryMessages.duplicateName(name));
+    }
+  }
+
+  /**
+   * Creates a projection bean (for a normal-scoped bean, its client proxy). The inline
+   * interceptor's discovery marks the bean it creates; see {@link #CREATING_FOR_THE_BUS}.
+   */
+  private static Projection create(Instance.Handle<Projection> handle, boolean createsForTheBus) {
+    if (!createsForTheBus) {
+      return handle.get();
+    }
+    CREATING_FOR_THE_BUS.set(handle.getBean());
+    try {
+      return handle.get();
+    } finally {
+      CREATING_FOR_THE_BUS.remove();
+    }
+  }
+
+  /**
+   * Refuses the start when the inline interceptor is produced again while its discovery on this
+   * thread creates a projection bean: that bean needs the command bus.
+   */
+  private static void requireNoInlineCycle() {
+    Bean<?> creating = CREATING_FOR_THE_BUS.get();
+    if (creating == null) {
+      return;
+    }
+    Class<?> type = CommandInterceptorBeans.implementationClass(creating);
+    ProjectionConfig declared = findProjectionConfig(type);
+    throw new IllegalStateException(
+        declared != null
+            ? ProjectionDiscoveryMessages.dependsOnWhatRunsIt(
+                declared.name(),
+                ProjectionConfig.Mode.INLINE,
+                "CommandBus",
+                "make the projection a normal-scoped bean (@ApplicationScoped), whose client proxy"
+                    + " creates it when it is first used, or inject Instance<CommandBus>")
+            // A client proxy of a type that does not show the configuration would hide it too.
+            : ProjectionDiscoveryMessages.undeclaredProjectionNeedsTheCommandBus(
+                type.getName(), creating.getBeanClass().getName(), "inject Instance<CommandBus>"));
   }
 
   /**

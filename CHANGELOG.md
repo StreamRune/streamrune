@@ -455,6 +455,31 @@ Unreleased fixes to the startup line (Fixed):
   counted. `StreamRuneStartupLogger`'s public constructor on Quarkus also takes the `Config` and the
   `BeanManager`.
 
+Unreleased fixes to projection discovery (Fixed):
+
+- **An `INLINE` projection that needs the command bus refuses the start.** The command bus is built
+  from its inline projections, so an `INLINE` projection bean that injects `CommandBus`, directly
+  or through another bean, can be built neither before nor after the bus. On Spring the context
+  started without it, so the projection never ran; on Quarkus (a `@Singleton` or `@Dependent`
+  projection) and on Micronaut the creation recursed until a `StackOverflowError`. All three refuse
+  the start with a message that names the projection and how to resolve the bus when the projection
+  uses it: `ObjectProvider<CommandBus>` or a `@Lazy CommandBus` on Spring, an `@ApplicationScoped`
+  projection or `Instance<CommandBus>` on Quarkus, `Provider<CommandBus>` or
+  `BeanProvider<CommandBus>` on Micronaut. On Spring a `CONTINUOUS` or `SCHEDULED` projection that
+  needs its own runner (`MultiProjectionRunner`, `ScheduledProjectionRunner`) is refused the same
+  way.
+- **A projection of another mode that injects the command bus starts on Quarkus and Micronaut.**
+  The inline interceptor's discovery runs while the command bus is built, and it creates no
+  projection bean whose declared type shows another mode in its `@ProjectionConfig`, so such a
+  projection starts on its runner, as on Spring. Nor does it create a bean whose declared type shows
+  a disabled configuration. The inline discovery reads the configuration a declared type shows, on
+  Quarkus every discovery does. Micronaut's inline interceptor collects the projection beans as
+  `getBeansOfType` does: a bean its factory disables is absent (when it was the only enabled one
+  of its mode, the interceptor or runner is absent too), a `List<Projection>` bean gives its
+  elements, and `@Order` or `Ordered` orders them. Its factory method,
+  `ProjectionFactory.inlineProjectionInterceptor`, takes the `ApplicationContext` in place of the
+  list of projection beans.
+
 ### Modules
 
 Eighteen published artifacts, one per Gradle project in `settings.gradle.kts` except the three

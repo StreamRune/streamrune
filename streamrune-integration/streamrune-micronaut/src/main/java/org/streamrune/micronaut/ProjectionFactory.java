@@ -9,15 +9,20 @@ import io.micronaut.context.annotation.Secondary;
 import io.micronaut.context.condition.Condition;
 import io.micronaut.context.condition.ConditionContext;
 import io.micronaut.context.env.Environment;
+import io.micronaut.context.exceptions.DisabledBeanException;
 import io.micronaut.core.annotation.Nullable;
+import io.micronaut.core.order.OrderUtil;
+import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
@@ -179,6 +184,8 @@ public class ProjectionFactory {
    * @param env the Micronaut environment for property access
    * @param tracing the tracing it starts its spans through
    * @return a new runner
+   * @throws io.micronaut.context.exceptions.DisabledBeanException if no enabled CONTINUOUS
+   *     projection is found: the bean is then absent
    * @throws IllegalStateException if the store set is invalid or a registration cannot be routed
    *     ({@link ProjectionStoreRouting#route})
    * @hidden
@@ -228,7 +235,9 @@ public class ProjectionFactory {
 
     var entries = discover(projections, env, ProjectionConfig.Mode.CONTINUOUS);
     if (entries.isEmpty()) {
-      throw new IllegalStateException("No enabled CONTINUOUS projections found");
+      // The condition read a bean's declared type, and the container disabled the bean when the
+      // factory created it: as for any bean its factory disables, this one is absent.
+      throw new DisabledBeanException("No enabled CONTINUOUS projections found");
     }
 
     // streamrune.polling-interval / polling-jitter drive the catch-up polling cadence of each
@@ -312,6 +321,8 @@ public class ProjectionFactory {
    * @param env the Micronaut environment for property access
    * @param tracing the tracing it starts its spans through
    * @return a new runner
+   * @throws io.micronaut.context.exceptions.DisabledBeanException if no enabled SCHEDULED
+   *     projection is found: the bean is then absent
    * @throws IllegalStateException if a projection has no cron, the store set is invalid, or a
    *     registration cannot be routed ({@link ProjectionStoreRouting#route})
    * @hidden
@@ -340,7 +351,9 @@ public class ProjectionFactory {
 
     var entries = discover(projections, env, ProjectionConfig.Mode.SCHEDULED);
     if (entries.isEmpty()) {
-      throw new IllegalStateException("No enabled SCHEDULED projections found");
+      // The condition read a bean's declared type, and the container disabled the bean when the
+      // factory created it: as for any bean its factory disables, this one is absent.
+      throw new DisabledBeanException("No enabled SCHEDULED projections found");
     }
 
     var builder = ScheduledProjectionRunner.builder().eventStore(eventStore).tracing(tracing);
@@ -405,11 +418,13 @@ public class ProjectionFactory {
    * each one is logged once at INFO and recorded on the {@code delivery_mode} gauge when a metrics
    * bean exists.
    *
-   * @param projections all {@link Projection} beans in the context
+   * @param context the context whose {@link Projection} beans it discovers
    * @param env the Micronaut environment for property access
    * @param metrics optional metrics collector
    * @param tracing the tracing it starts its spans through
    * @return a new interceptor
+   * @throws io.micronaut.context.exceptions.DisabledBeanException if no enabled INLINE projection
+   *     is found: the bean is then absent
    */
   @Singleton
   @Secondary
@@ -424,14 +439,39 @@ public class ProjectionFactory {
   @Requires(missingBeans = InlineProjectionInterceptor.class)
   @Requires(condition = HasInlineProjections.class)
   public InlineProjectionInterceptor inlineProjectionInterceptor(
-      List<Projection> projections,
+      ApplicationContext context,
       Environment env,
       @Nullable StreamRuneMetrics metrics,
       StreamRuneTracing tracing) {
 
-    var entries = discover(projections, env, ProjectionConfig.Mode.INLINE);
+    // Entered again while its condition or discovery creates a projection: that one needs the bus.
+    requireNoInlineCycle();
+    return buildInlineProjectionInterceptor(
+        candidatesWhileTheBusIsBuilt(context), env, metrics, tracing);
+  }
+
+  /**
+   * As {@link #inlineProjectionInterceptor(ApplicationContext, Environment, StreamRuneMetrics,
+   * StreamRuneTracing)}, over projection beans already created.
+   */
+  InlineProjectionInterceptor inlineProjectionInterceptorOf(
+      List<Projection> projections,
+      Environment env,
+      @Nullable StreamRuneMetrics metrics,
+      StreamRuneTracing tracing) {
+    return buildInlineProjectionInterceptor(candidates(projections), env, metrics, tracing);
+  }
+
+  private static InlineProjectionInterceptor buildInlineProjectionInterceptor(
+      List<Candidate> candidates,
+      Environment env,
+      @Nullable StreamRuneMetrics metrics,
+      StreamRuneTracing tracing) {
+    var entries = discoverCandidates(candidates, env, EnumSet.of(ProjectionConfig.Mode.INLINE));
     if (entries.isEmpty()) {
-      throw new IllegalStateException("No enabled INLINE projections found");
+      // The condition read a bean's declared type, and the container disabled the bean when the
+      // factory created it: as for any bean its factory disables, this one is absent.
+      throw new DisabledBeanException("No enabled INLINE projections found");
     }
 
     var builder = InlineProjectionInterceptor.builder();
@@ -587,8 +627,10 @@ public class ProjectionFactory {
 
   /**
    * Condition that matches when at least one enabled {@link ProjectionConfig}-annotated {@link
-   * Projection} bean of the given mode exists. Uses the same discovery rules as the factory
-   * methods, so condition and bean creation cannot disagree.
+   * Projection} bean of the given mode exists, by the rules of the factory methods' discovery. It
+   * reads a bean's declared type without creating the bean; a factory method that finds no enabled
+   * projection after all (the container disabled a bean when the factory created it) disables its
+   * own bean, as the container disables any bean its factory refuses.
    *
    * <p>The mode is a method, not a field: Micronaut instantiates a condition into the bean
    * definition's compile-time annotation metadata, which a GraalVM native image keeps in its image
@@ -608,19 +650,27 @@ public class ProjectionFactory {
         return false;
       }
       ProjectionConfig.Mode mode = mode();
-      for (Projection projection : applicationContext.getBeansOfType(Projection.class)) {
-        ProjectionConfig pc = findProjectionConfig(projection.getClass());
-        if (pc == null || pc.mode() != mode) {
+      boolean whileTheBusIsBuilt = mode == ProjectionConfig.Mode.INLINE;
+      if (whileTheBusIsBuilt) {
+        // Entered again while it creates a projection: that one needs the bus.
+        requireNoInlineCycle();
+      }
+      // The configuration the declared type shows decides without creating the bean, which can
+      // need the command bus that this condition's bean is collected into; only a bean whose type
+      // does not show one is created to read it.
+      for (Candidate candidate : candidates(applicationContext, whileTheBusIsBuilt)) {
+        if (candidate.declared() != null) {
+          if (candidate.declared().mode() == mode
+              && enabled(applicationContext, candidate.declared())) {
+            return true;
+          }
           continue;
         }
-        boolean enabled =
-            org.streamrune.integration.RelaxedBoolean.parse(
-                applicationContext
-                    .getProperty(PROJECTION_PROPERTY_PREFIX + pc.name() + ".enabled", String.class)
-                    .orElse(null),
-                true);
-        if (enabled) {
-          return true;
+        for (ProjectionInOrder bean : candidate.beans().get()) {
+          ProjectionConfig pc = findProjectionConfig(bean.projection().getClass());
+          if (pc != null && pc.mode() == mode && enabled(applicationContext, pc)) {
+            return true;
+          }
         }
       }
       return false;
@@ -681,48 +731,203 @@ public class ProjectionFactory {
 
   private static List<DiscoveredEntry> discover(
       List<Projection> projections, Environment env, Set<ProjectionConfig.Mode> modes) {
+    return discoverCandidates(candidates(projections), env, modes);
+  }
+
+  /** How an application breaks the cycle {@link #CREATING_FOR_THE_BUS} detects. */
+  private static final String INLINE_CYCLE_REMEDY =
+      "inject Provider<CommandBus> or BeanProvider<CommandBus>";
+
+  /**
+   * The projection bean definition the inline interceptor's condition or discovery on this thread
+   * is creating, or {@code null}. Creating it can need the command bus, whose interceptors include
+   * the inline interceptor: its condition or its factory method is then entered again on the same
+   * thread while it waits for that bean, and refuses the start, naming it, instead of recursing
+   * until the stack overflows.
+   */
+  private static final ThreadLocal<BeanDefinition<?>> CREATING_FOR_THE_BUS = new ThreadLocal<>();
+
+  /**
+   * A projection bean discovery may register: the {@code @ProjectionConfig} its declared type
+   * shows, if it shows one, and how to get the bean, or the beans of a container bean, each with
+   * its order. The inline discovery does not create a bean whose declared type shows a disabled
+   * configuration or another mode, and reads the configuration a declared type shows rather than
+   * its instance's.
+   */
+  private record Candidate(
+      @Nullable ProjectionConfig declared, Supplier<List<ProjectionInOrder>> beans) {}
+
+  /** A discovered registration and the order of its bean. */
+  private record EntryInOrder(int order, DiscoveredEntry entry) {}
+
+  /** A projection bean and its order: {@code @Order} on its definition, or {@code Ordered}. */
+  private record ProjectionInOrder(Projection projection, int order) {}
+
+  /** The candidates of beans the container has created already, in their order in the list. */
+  private static List<Candidate> candidates(List<Projection> projections) {
+    return projections.stream()
+        .map(p -> new Candidate(null, () -> List.of(new ProjectionInOrder(p, 0))))
+        .toList();
+  }
+
+  /**
+   * The candidates of every projection bean definition, for the inline interceptor's discovery,
+   * which runs while the command bus is built: each bean it creates is marked (see {@link
+   * #CREATING_FOR_THE_BUS}).
+   */
+  private static List<Candidate> candidatesWhileTheBusIsBuilt(ApplicationContext context) {
+    return candidates(context, true);
+  }
+
+  /**
+   * The candidates of every projection bean definition. Their beans are collected as {@code
+   * getBeansOfType} collects them: a definition the container disables when it creates the bean
+   * ({@code DisabledBeanException}) has none, a container definition (a {@code List<Projection>}
+   * bean) has its elements, and each has the order of its definition's {@code @Order} or of its
+   * {@code Ordered} instance.
+   *
+   * @param whileTheBusIsBuilt whether the inline interceptor's condition or discovery asks, which
+   *     mark each bean they create (see {@link #CREATING_FOR_THE_BUS})
+   */
+  private static List<Candidate> candidates(
+      ApplicationContext context, boolean whileTheBusIsBuilt) {
+    return context.getBeanDefinitions(Projection.class).stream()
+        .map(
+            definition ->
+                new Candidate(
+                    findProjectionConfig(definition.getBeanType()),
+                    () -> create(context, definition, whileTheBusIsBuilt)))
+        .toList();
+  }
+
+  /** The projections a definition gives: its bean, a container bean's elements, or none. */
+  private static List<ProjectionInOrder> create(
+      ApplicationContext context,
+      BeanDefinition<Projection> definition,
+      boolean whileTheBusIsBuilt) {
+    if (whileTheBusIsBuilt) {
+      CREATING_FOR_THE_BUS.set(definition);
+    }
+    Object bean;
+    try {
+      bean = context.getBean(definition);
+    } catch (DisabledBeanException disabled) {
+      // As getBeansOfType: a bean its factory disables is absent.
+      return List.of();
+    } finally {
+      if (whileTheBusIsBuilt) {
+        CREATING_FOR_THE_BUS.remove();
+      }
+    }
+    var projections = new ArrayList<ProjectionInOrder>();
+    if (definition.isContainerType() && bean instanceof Iterable<?> elements) {
+      elements.forEach(element -> addProjection(projections, definition, element));
+    } else if (definition.isContainerType() && bean instanceof Object[] elements) {
+      for (Object element : elements) {
+        addProjection(projections, definition, element);
+      }
+    } else {
+      addProjection(projections, definition, bean);
+    }
+    return projections;
+  }
+
+  private static void addProjection(
+      List<ProjectionInOrder> projections,
+      BeanDefinition<Projection> definition,
+      @Nullable Object bean) {
+    if (bean instanceof Projection projection) {
+      projections.add(
+          new ProjectionInOrder(
+              projection, OrderUtil.getOrder(definition.getAnnotationMetadata(), bean)));
+    }
+  }
+
+  /**
+   * Refuses the start when the inline interceptor's condition or factory method is entered while
+   * one of them creates a projection bean on this thread: that bean needs the command bus.
+   */
+  private static void requireNoInlineCycle() {
+    BeanDefinition<?> creating = CREATING_FOR_THE_BUS.get();
+    if (creating == null) {
+      return;
+    }
+    Class<?> type = creating.getBeanType();
+    ProjectionConfig declared = findProjectionConfig(type);
+    throw new IllegalStateException(
+        declared != null
+            ? ProjectionDiscoveryMessages.dependsOnWhatRunsIt(
+                declared.name(), ProjectionConfig.Mode.INLINE, "CommandBus", INLINE_CYCLE_REMEDY)
+            : ProjectionDiscoveryMessages.undeclaredProjectionNeedsTheCommandBus(
+                type.getName(),
+                creating.getDeclaringType().orElse(type).getName(),
+                INLINE_CYCLE_REMEDY));
+  }
+
+  private static List<DiscoveredEntry> discoverCandidates(
+      List<Candidate> candidates, Environment env, Set<ProjectionConfig.Mode> modes) {
 
     var seen = new HashSet<String>();
-    var entries = new ArrayList<DiscoveredEntry>();
+    var ordered = new ArrayList<EntryInOrder>();
 
-    for (Projection bean : projections) {
-      ProjectionConfig pc = findProjectionConfig(bean.getClass());
-      if (pc == null) {
+    for (Candidate candidate : candidates) {
+      ProjectionConfig declared = candidate.declared();
+      if (declared != null && !(modes.contains(declared.mode()) && enabled(env, declared))) {
+        requireUniqueName(seen, declared.name());
         continue;
       }
+      for (ProjectionInOrder bean : candidate.beans().get()) {
+        ProjectionConfig pc =
+            declared != null ? declared : findProjectionConfig(bean.projection().getClass());
+        if (pc == null) {
+          continue;
+        }
 
-      String name = pc.name();
+        String name = pc.name();
+        requireUniqueName(seen, name);
+        if (!enabled(env, pc) || !modes.contains(pc.mode())) {
+          continue;
+        }
 
-      if (!seen.add(name)) {
-        throw new IllegalStateException(ProjectionDiscoveryMessages.duplicateName(name));
+        ProjectionErrorStrategy strategy =
+            parseStrategy(
+                env.getProperty(PROJECTION_PROPERTY_PREFIX + name + ".error-strategy", String.class)
+                    .orElse(null),
+                pc.errorStrategy(),
+                name);
+
+        ordered.add(
+            new EntryInOrder(
+                bean.order(),
+                new DiscoveredEntry(
+                    name,
+                    bean.projection(),
+                    pc.cron(),
+                    strategy,
+                    pc.deliveryMode(),
+                    pc.readModelStore())));
       }
-
-      boolean enabled =
-          org.streamrune.integration.RelaxedBoolean.parse(
-              env.getProperty(PROJECTION_PROPERTY_PREFIX + name + ".enabled", String.class)
-                  .orElse(null),
-              true);
-      if (!enabled) {
-        continue;
-      }
-
-      if (!modes.contains(pc.mode())) {
-        continue;
-      }
-
-      ProjectionErrorStrategy strategy =
-          parseStrategy(
-              env.getProperty(PROJECTION_PROPERTY_PREFIX + name + ".error-strategy", String.class)
-                  .orElse(null),
-              pc.errorStrategy(),
-              name);
-
-      entries.add(
-          new DiscoveredEntry(
-              name, bean, pc.cron(), strategy, pc.deliveryMode(), pc.readModelStore()));
     }
 
-    return entries;
+    // A stable sort: beans of one order keep the order of their definitions.
+    ordered.sort(Comparator.comparingInt(EntryInOrder::order));
+    return ordered.stream().map(EntryInOrder::entry).toList();
+  }
+
+  /** Whether {@code streamrune.projections.<name>.enabled} leaves the projection enabled. */
+  private static boolean enabled(
+      io.micronaut.core.value.PropertyResolver properties, ProjectionConfig pc) {
+    return org.streamrune.integration.RelaxedBoolean.parse(
+        properties
+            .getProperty(PROJECTION_PROPERTY_PREFIX + pc.name() + ".enabled", String.class)
+            .orElse(null),
+        true);
+  }
+
+  private static void requireUniqueName(Set<String> seen, String name) {
+    if (!seen.add(name)) {
+      throw new IllegalStateException(ProjectionDiscoveryMessages.duplicateName(name));
+    }
   }
 
   /**

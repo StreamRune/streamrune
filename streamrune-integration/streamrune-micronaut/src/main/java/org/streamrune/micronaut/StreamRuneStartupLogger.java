@@ -23,8 +23,9 @@ import org.streamrune.core.crypto.CryptoEngine;
  * it only with that interceptor.
  *
  * <p>Disabled with {@code streamrune.startup-log=false}. The event store and crypto checks use bean
- * definitions. The projection count evaluates the projection factory's bean conditions, which look
- * up the projection beans.
+ * definitions. The projection count evaluates the projection factory's bean conditions, which read
+ * each projection bean's configuration from its declared type, creating only a bean whose type does
+ * not show it.
  */
 @Singleton
 @Requires(property = "streamrune.startup-log", notEquals = "false")

@@ -149,7 +149,7 @@ final class CommandInterceptorBeans {
   }
 
   /** The class of the bean's instances: a producer's return type, else the bean class. */
-  private static Class<?> implementationClass(Bean<?> bean) {
+  static Class<?> implementationClass(Bean<?> bean) {
     if (bean instanceof InjectableBean<?> injectable
         && injectable.getImplementationClass() != null) {
       return injectable.getImplementationClass();
