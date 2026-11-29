@@ -1760,9 +1760,13 @@ class ProjectionProducerTest {
             defaultConfig(),
             org.streamrune.core.tracing.StreamRuneTracing.NOOP);
 
-    var field = ScheduledProjectionRunner.class.getDeclaredField("metrics");
+    // The runner records through its ProjectionRunnerMetrics, which holds the sink.
+    var holderField = ScheduledProjectionRunner.class.getDeclaredField("runnerMetrics");
+    holderField.setAccessible(true);
+    var holder = holderField.get(runner);
+    var field = holder.getClass().getDeclaredField("metrics");
     field.setAccessible(true);
-    assertSame(metrics, field.get(runner));
+    assertSame(metrics, field.get(holder));
     runner.close();
   }
 }

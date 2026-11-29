@@ -87,7 +87,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   private volatile RegistrationCheckpoints pair;
   private final ProjectionErrorStrategy errorStrategy;
   private final ProjectionDeadLetterStore deadLetterStore;
-  private final StreamRuneMetrics metrics;
+  private final ProjectionRunnerMetrics runnerMetrics;
   private final SubscriptionLeadership leadership;
   private final ProjectionErrorClassifier classifier;
   private final SubscriptionHealthContributor healthContributor;
@@ -109,11 +109,6 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   private final AtomicReference<ProjectionState> state =
       new AtomicReference<>(ProjectionState.PENDING);
   private final AtomicReference<String> lastError = new AtomicReference<>();
-  // Set false the first time countPending() throws UnsupportedOperationException (a
-  // store that does not support counting), so the projection dead-letter depth gauge degrades
-  // gracefully without retrying every cycle — mirrors
-  // DeadLetterRetryRunner.backlogSamplingSupported.
-  private volatile boolean deadLetterBacklogSamplingSupported = true;
   // Tells a commit rejection the re-read resolves from one that repeats at an unchanged checkpoint.
   private final CommitRejectionTracker commitRejections = new CommitRejectionTracker();
 
@@ -214,7 +209,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     this.pair = ownPair;
     this.errorStrategy = errorStrategy != null ? errorStrategy : ProjectionErrorStrategy.HALT;
     this.deadLetterStore = deadLetterStore;
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.runnerMetrics = new ProjectionRunnerMetrics(metrics, deadLetterStore, logger);
     this.leadership = Objects.requireNonNull(leadership, "leadership is required");
     this.classifier = classifier != null ? classifier : ProjectionErrorClassifier.DEFAULT;
     this.healthContributor =
@@ -390,7 +385,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // Sample the dead-letter backlog at the phase transition too, so a leader that
         // takes over with a pre-existing backlog reports it before its first page, not only once
         // it eventually goes live.
-        sampleDeadLetterBacklog();
+        runnerMetrics.sampleDeadLetterBacklog();
         catchUp(projectionName, projection, mode);
         if (!isRunning()) {
           continue; // stopped during catch-up
@@ -524,7 +519,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // The backlog is a global read-only count, so every replica samples it — otherwise a standby
       // would hold the gauge at whatever it last read as leader (or never emit it at all), the
       // same "every replica, before the leadership gate" rule DeadLetterRetryRunner applies.
-      sampleDeadLetterBacklog();
+      runnerMetrics.sampleDeadLetterBacklog();
       if (!sleepQuietly(standbyMillis)) {
         return Optional.empty(); // interrupted during standby wait
       }
@@ -1068,7 +1063,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // Sampled only from the LIVE wait loop, the gauge would be blind
         // through exactly the phase in which a mass dead-lettering happens. Sample right after the
         // write.
-        sampleDeadLetterBacklog();
+        runnerMetrics.sampleDeadLetterBacklog();
         return advanceCheckpointPastError(
             projectionName,
             chunk.getLast().globalOffset(),
@@ -1227,7 +1222,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
             time.instant());
     try {
       deadLetterStore.save(entry);
-      recordDeadLettered(projectionName);
+      runnerMetrics.recordDeadLettered(projectionName);
       logger.error(
           "DLQ: Projection '{}' failed batch [{}-{}] written to dead letter store. Continuing past"
               + " the range.",
@@ -1331,37 +1326,12 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
                       batch, mode.writesInCheckpointTransaction() ? txRepository : null),
               current.checkpoints());
       commitRejections.reset();
-      recordProcessed(projectionName, batch.size());
+      runnerMetrics.recordProcessed(projectionName, batch.size());
     } catch (RuntimeException e) {
-      recordFailed(projectionName);
+      runnerMetrics.recordFailed(projectionName);
       throw e;
     } finally {
-      recordDuration(projectionName, time.nanoTime() - start);
-    }
-  }
-
-  /**
-   * Records {@code count} processed events; metric failures never disrupt projection processing.
-   */
-  private void recordProcessed(ProjectionName projectionName, int count) {
-    try {
-      for (int i = 0; i < count; i++) {
-        metrics.recordProjectionProcessed(projectionName);
-      }
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionProcessed failed for projection '{}'",
-          projectionName.value(),
-          e);
-    }
-  }
-
-  private void recordFailed(ProjectionName projectionName) {
-    try {
-      metrics.recordProjectionFailed(projectionName);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionFailed failed for projection '{}'", projectionName.value(), e);
+      runnerMetrics.recordDuration(projectionName, time.nanoTime() - start);
     }
   }
 
@@ -1379,35 +1349,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         mode,
         pair.processorLabel(),
         verdict.describe());
-    try {
-      metrics.recordProjectionDeliveryMode(projectionName, mode);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDeliveryMode failed for projection '{}'",
-          LogSanitizer.sanitizeForLog(projectionName.value()),
-          e);
-    }
-  }
-
-  /** Records a dead-letter; metric failures never disrupt projection processing. */
-  private void recordDeadLettered(ProjectionName projectionName) {
-    try {
-      metrics.recordProjectionDeadLettered(projectionName);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDeadLettered failed for projection '{}'",
-          projectionName.value(),
-          e);
-    }
-  }
-
-  private void recordDuration(ProjectionName projectionName, long durationNanos) {
-    try {
-      metrics.recordProjectionDuration(projectionName, durationNanos);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDuration failed for projection '{}'", projectionName.value(), e);
-    }
+    runnerMetrics.recordDeliveryMode(projectionName, mode);
   }
 
   private void subscribeToLiveEvents(
@@ -1489,7 +1431,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // the projection analog of DeadLetterRetryRunner.sampleObservability. The runner advances
         // its checkpoint past dead-lettered ranges and stays health-UP, so this gauge is the only
         // standing signal that N ranges are un-replayed after a failure burst.
-        sampleDeadLetterBacklog();
+        runnerMetrics.sampleDeadLetterBacklog();
         // Leadership loss in live mode: stop the subscription and return so the outer loop drops to
         // STANDBY (do NOT error — a failover is expected). Returning here closes the subscription
         // via the finally block; the next leader resumes from the last committed checkpoint. NOOP
@@ -1585,36 +1527,6 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    */
   private void recordHealthError(ProjectionName projectionName) {
     healthContributor.recordError(consumerName(projectionName));
-  }
-
-  /**
-   * Samples the projection dead-letter backlog gauge ({@code
-   * streamrune.projections.dead_letter_backlog}) — the projection analog of {@code
-   * DeadLetterRetryRunner.sampleObservability}. Called once per LIVE wait cycle, once per STANDBY
-   * poll, on entering catch-up, and right after every successful dead-letter write on both the
-   * catch-up and live paths (with the live loop as the sole call site the gauge would be blind
-   * through the whole catch-up phase). Skipped when no metrics or no dead-letter store is wired,
-   * and the sample is disabled after the first {@link UnsupportedOperationException} from a store
-   * that does not support {@code countPending()}. A transient count failure is logged and swallowed
-   * so it never disturbs the projection loop; the gauge simply holds its last value.
-   */
-  private void sampleDeadLetterBacklog() {
-    if (metrics == StreamRuneMetrics.NOOP
-        || deadLetterStore == null
-        || !deadLetterBacklogSamplingSupported) {
-      return;
-    }
-    try {
-      metrics.recordProjectionDeadLetterBacklog(deadLetterStore.countPending());
-    } catch (UnsupportedOperationException _) {
-      deadLetterBacklogSamplingSupported = false;
-      logger.debug(
-          "ProjectionDeadLetterStore {} does not support countPending(); projection dead-letter"
-              + " backlog gauge disabled",
-          deadLetterStore.getClass().getSimpleName());
-    } catch (RuntimeException e) {
-      logger.warn("Failed to sample projection dead-letter backlog this cycle: {}", e.getMessage());
-    }
   }
 
   /**
@@ -2029,7 +1941,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           }
           // Make the backlog gauge reflect this write immediately rather than at the
           // live loop's next 1 s tick.
-          sampleDeadLetterBacklog();
+          runnerMetrics.sampleDeadLetterBacklog();
           // Advance the checkpoint past the dead-lettered batch through the EPOCH-FENCED
           // empty-batch commit: a fence rejection stands by without advancing; on
           // success the subscription's own saveOffset to the same offset is a monotonic no-op.

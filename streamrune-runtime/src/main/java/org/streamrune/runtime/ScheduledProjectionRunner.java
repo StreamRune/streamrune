@@ -83,7 +83,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   private final int fetchSize;
   private final int batchSize;
   private final ProjectionDeadLetterStore deadLetterStore;
-  private final StreamRuneMetrics metrics;
+  private final ProjectionRunnerMetrics runnerMetrics;
   private final SubscriptionLeadership leadership;
   private final ProjectionErrorClassifier classifier;
   private final SubscriptionHealthContributor healthContributor;
@@ -133,10 +133,6 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   // start() through, and the reset's own release would then clear a running runner's flag.
   private final Object resetLock = new Object();
   private final AtomicBoolean stopping = new AtomicBoolean(false);
-  // Set false the first time countPending() throws UnsupportedOperationException, so the
-  // projection dead-letter depth gauge degrades gracefully without retrying every tick — mirrors
-  // DeadLetterRetryRunner.backlogSamplingSupported.
-  private volatile boolean deadLetterBacklogSamplingSupported = true;
 
   private ScheduledProjectionRunner(Builder b) {
     // Each projection is decorated once, here, so every drain processes it inside its span when the
@@ -160,7 +156,8 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     this.fetchSize = b.fetchSize;
     this.batchSize = b.batchSize;
     this.deadLetterStore = b.deadLetterStore;
-    this.metrics = b.metrics;
+    // One instance for the runner, so its projection threads share one backlog-sampling flag.
+    this.runnerMetrics = new ProjectionRunnerMetrics(b.metrics, b.deadLetterStore, logger);
     this.leadership = b.leadership;
     this.classifier = b.classifier != null ? b.classifier : ProjectionErrorClassifier.DEFAULT;
     this.healthContributor = b.healthContributor;
@@ -220,7 +217,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           reg.deliveryMode(),
           pair.processorLabel(),
           verdict.describe());
-      recordDeliveryMode(reg.name(), reg.deliveryMode());
+      runnerMetrics.recordDeliveryMode(reg.name(), reg.deliveryMode());
       interrupts.put(reg.name(), new InterruptDeferral());
       // Published before it starts, so the thread finds itself in the map (runHeldFromStop).
       Thread t =
@@ -343,7 +340,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         // leadership gate so any replica reports it (the backlog is a shared-store depth, and a
         // non-leader replica is exactly where an operator may look). Mirrors the saga sweeper,
         // which samples its faulted backlog ahead of its own leadership gate.
-        sampleDeadLetterBacklog();
+        runnerMetrics.sampleDeadLetterBacklog();
 
         // Single-active-consumer gate: only the leader for this name drains this tick. A non-leader
         // skips entirely (no read/process/advance) and re-checks on the next fire — takes over on
@@ -737,7 +734,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
                 return null;
               });
           commitRejectionsFor(reg.name()).reset();
-          recordProcessed(reg.name(), chunk.size());
+          runnerMetrics.recordProcessed(reg.name(), chunk.size());
           recordHealthSuccess(reg.name());
           batches++;
           // A chunk advanced cleanly — clear the per-chunk transient budget so the next chunk
@@ -768,7 +765,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         } catch (ProjectionCheckpointSaveException saveFailed) {
           // Applied, not checkpointed, store unavailable. End this drain without advancing and
           // without the error strategy; the next tick re-reads from the checkpoint.
-          recordFailed(reg.name());
+          runnerMetrics.recordFailed(reg.name());
           recordHealthError(reg.name());
           logger.warn(
               "Projection '{}' applied the batch up to {} but the checkpoint save failed; the next"
@@ -778,7 +775,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
               String.valueOf(saveFailed.getCause()));
           return batches;
         } catch (RuntimeException e) {
-          recordFailed(reg.name());
+          runnerMetrics.recordFailed(reg.name());
           recordHealthError(reg.name());
           // Per-CHUNK transient budget: the count is scoped to THIS chunk's start
           // offset, NOT to the tick-level counter. Read the accumulated count for this chunk (0 for
@@ -809,7 +806,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
           // chunk gets its OWN full budget instead of inheriting this chunk's.
           chunkTransientStates.remove(reg.name());
         } finally {
-          recordDuration(reg.name(), time.nanoTime() - start);
+          runnerMetrics.recordDuration(reg.name(), time.nanoTime() - start);
         }
       }
 
@@ -1008,7 +1005,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
               reg.name().value());
           throw dlqError;
         }
-        recordDeadLettered(reg.name());
+        runnerMetrics.recordDeadLettered(reg.name());
         // Fence the checkpoint-only advance (empty-batch executeAtomically) so a stale
         // leader cannot forward-jump the checkpoint past events a newer leader has not applied. If
         // fenced out, the dead-letter stays (idempotent upsert on (projection_name, from_offset),
@@ -1147,91 +1144,6 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
             + " read again on the next start",
         LogSanitizer.sanitizeForLog(name.value()));
     return false;
-  }
-
-  /**
-   * Records {@code count} processed events; metric failures never disrupt projection processing.
-   */
-  private void recordProcessed(ProjectionName projectionName, int count) {
-    try {
-      for (int i = 0; i < count; i++) {
-        metrics.recordProjectionProcessed(projectionName);
-      }
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionProcessed failed for projection '{}'",
-          projectionName.value(),
-          e);
-    }
-  }
-
-  private void recordFailed(ProjectionName projectionName) {
-    try {
-      metrics.recordProjectionFailed(projectionName);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionFailed failed for projection '{}'", projectionName.value(), e);
-    }
-  }
-
-  /** Records the delivery-mode gauge; metric failures never disrupt projection processing. */
-  private void recordDeliveryMode(ProjectionName projectionName, ProjectionDeliveryMode mode) {
-    try {
-      metrics.recordProjectionDeliveryMode(projectionName, mode);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDeliveryMode failed for projection '{}'",
-          LogSanitizer.sanitizeForLog(projectionName.value()),
-          e);
-    }
-  }
-
-  /** Records a dead-letter; metric failures never disrupt projection processing. */
-  private void recordDeadLettered(ProjectionName projectionName) {
-    try {
-      metrics.recordProjectionDeadLettered(projectionName);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDeadLettered failed for projection '{}'",
-          projectionName.value(),
-          e);
-    }
-  }
-
-  /**
-   * Samples the fleet-wide projection dead-letter backlog gauge ({@code
-   * streamrune.projections.dead_letter_backlog}) once per tick — the projection analog of {@code
-   * DeadLetterRetryRunner.sampleObservability}. Skipped when no metrics or no dead-letter store is
-   * wired, and the sample is disabled after the first {@link UnsupportedOperationException} from a
-   * store that does not support {@code countPending()}. A transient count failure is logged and
-   * swallowed so it never disturbs the tick; the gauge simply holds its last value.
-   */
-  private void sampleDeadLetterBacklog() {
-    if (metrics == StreamRuneMetrics.NOOP
-        || deadLetterStore == null
-        || !deadLetterBacklogSamplingSupported) {
-      return;
-    }
-    try {
-      metrics.recordProjectionDeadLetterBacklog(deadLetterStore.countPending());
-    } catch (UnsupportedOperationException _) {
-      deadLetterBacklogSamplingSupported = false;
-      logger.debug(
-          "ProjectionDeadLetterStore {} does not support countPending(); projection dead-letter"
-              + " backlog gauge disabled",
-          deadLetterStore.getClass().getSimpleName());
-    } catch (RuntimeException e) {
-      logger.warn("Failed to sample projection dead-letter backlog this cycle: {}", e.getMessage());
-    }
-  }
-
-  private void recordDuration(ProjectionName projectionName, long durationNanos) {
-    try {
-      metrics.recordProjectionDuration(projectionName, durationNanos);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDuration failed for projection '{}'", projectionName.value(), e);
-    }
   }
 
   /** Feeds a clean chunk advance to the health contributor (resets the error count). */
