@@ -911,7 +911,10 @@ public final class SagaRunner<S extends SagaState> {
       try {
         pageAccounting.endPage(pageGauges);
       } catch (Error metricsError) {
-        metricsError.addSuppressed(runFailed);
+        // the JVM can throw one preallocated OutOfMemoryError from both: never suppressed on itself
+        if (metricsError != runFailed) {
+          metricsError.addSuppressed(runFailed);
+        }
         throw metricsError;
       }
       throw runFailed;

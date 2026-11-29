@@ -411,6 +411,27 @@ Unreleased fixes to the SQLite backend (Fixed):
   nor is one refused because the connection is in manual-commit mode or already has a transaction
   open: that transaction is not the store's.
 
+Unreleased fixes to failure reporting (Fixed):
+
+- **One `Error` thrown twice stays that `Error`.** When the same `Error` instance comes from two
+  places at once — the JVM throws one preallocated `OutOfMemoryError` — a saga page whose worker
+  thread cannot start while its gauges fail, and a command whose aggregate lock and lock-wait meter
+  both fail, propagate that `Error`, not an `IllegalArgumentException("Self-suppression not
+  permitted")` in its place.
+- **A failing metrics backend is reported with the tracing failure.** When `GuardedTracing`
+  catches a failure of the tracing and `recordTracingFailure` throws as well, the WARN that reports
+  the tracing failure carries the metrics failure as suppressed; the traced work goes on
+  either way. An `Error` thrown by the tracing's `toString()` propagates; a `RuntimeException`
+  there still gives `GuardedTracing`.
+- **A cleanup failure does not hide the original failure.** When `PgAdvisoryLocker` fails to take
+  a lock and the connection's `rollback()` or `close()` throws a `RuntimeException` (a proxying or
+  instrumented pool), the acquisition's own failure propagates with the cleanup failure suppressed
+  on it, and the connection is closed. When releasing a held lock fails to commit and the
+  connection's `close()` throws too, the commit failure propagates with the close failure
+  suppressed on it. When `OpenTelemetryTracing` cannot hand a started span's scope to the caller, a
+  failure to close that scope or end the span is suppressed on the original failure, and the span
+  ends although the scope fails to close.
+
 ### Modules
 
 Eighteen published artifacts, one per Gradle project in `settings.gradle.kts` except the three

@@ -476,10 +476,18 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
                   commitFailure.addSuppressed(rollbackFailure);
                 }
               }
+              // The connection goes back to the pool however the rollback fared, and a close that
+              // fails is suppressed on the commit failure, which stays the one thrown.
+              try {
+                conn.close();
+              } catch (SQLException | RuntimeException closeFailure) {
+                if (closeFailure != commitFailure) {
+                  commitFailure.addSuppressed(closeFailure);
+                }
+              }
               throw commitFailure;
-            } finally {
-              conn.close();
             }
+            conn.close();
           };
       try {
         conn.setAutoCommit(false);
@@ -512,7 +520,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
     } catch (Throwable t) {
       // The connection was checked out; release it before propagating, whatever the throwable
       // (LockException from the inner catches, an escaped RuntimeException, or an Error).
-      closeQuietly(conn);
+      closeAfterFailure(conn, t);
       throw t;
     }
 
@@ -570,24 +578,39 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
     }
   }
 
-  private void closeQuietly(Connection conn) {
+  /**
+   * Rolls back and closes {@code conn} after {@code failure}, which the caller then throws. A
+   * runtime exception of either call (a proxying or instrumented pool) is suppressed on {@code
+   * failure} rather than thrown in its place.
+   */
+  private static void closeAfterFailure(Connection conn, Throwable failure) {
     if (conn == null) {
       return;
     }
-    // close() must ALWAYS run, even when rollback() throws on a dead connection. Putting both
-    // in one try meant a throwing rollback() (broken-connection failure path) skipped close(),
-    // permanently leaking the pool slot until the process restarted. The finally guarantees the
-    // connection is returned to the pool regardless of how rollback() fares.
+    // close() must ALWAYS run, even when rollback() throws on a dead connection: a skipped close()
+    // keeps the pool slot checked out until the process restarts. The finally returns the
+    // connection to the pool however rollback() fares.
     try {
       conn.rollback(); // Release any held locks before closing
     } catch (SQLException _) {
       // The connection is being discarded; a failed rollback is expected on a dead connection.
+    } catch (RuntimeException rollbackFailure) {
+      suppressOn(failure, rollbackFailure);
     } finally {
       try {
         conn.close();
       } catch (SQLException _) {
         // best effort — the pool evicts a connection that fails to close
+      } catch (RuntimeException closeFailure) {
+        suppressOn(failure, closeFailure);
       }
+    }
+  }
+
+  /** Suppresses {@code other} on {@code primary}, never a throwable on itself. */
+  private static void suppressOn(Throwable primary, Throwable other) {
+    if (other != primary) {
+      primary.addSuppressed(other);
     }
   }
 

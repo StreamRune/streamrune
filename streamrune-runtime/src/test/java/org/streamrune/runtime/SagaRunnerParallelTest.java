@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
@@ -1082,6 +1083,36 @@ class SagaRunnerParallelTest {
     // whatever the started worker ran before the page stopped, the gauges end at 0
     assertThat(metrics.lastGauge(MetricNames.SAGA_STEPS_IN_FLIGHT)).hasValue(0);
     assertThat(metrics.lastGauge(MetricNames.SAGA_PAGE_PENDING)).hasValue(0);
+  }
+
+  @Test
+  void theSameErrorFromAWorkerStartAndFromTheGaugesLeavesTheListenerAsThatError() {
+    // one Error instance from both places, as the JVM throws its preallocated OutOfMemoryError
+    // (an AssertionError here: the test engine treats an OutOfMemoryError as fatal)
+    AssertionError shared = new AssertionError("shared");
+    AtomicBoolean workerFailed = new AtomicBoolean();
+    var throwing =
+        new org.streamrune.test.RecordingStreamRuneMetrics() {
+          @Override
+          public void recordSagaStepsInFlight(String sagaType, int inFlight, int pending) {
+            if (workerFailed.get()) {
+              throw shared;
+            }
+          }
+        };
+    var runner =
+        builder()
+            .metrics(throwing)
+            .parallelism(2)
+            .workerThreads(
+                (n, task) -> {
+                  workerFailed.set(true);
+                  throw shared;
+                })
+            .build();
+
+    assertThatThrownBy(() -> runner.asEventListener().onEvents(page(1, started(sagas("s", 4)))))
+        .isSameAs(shared);
   }
 
   @Test

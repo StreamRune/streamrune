@@ -2367,6 +2367,37 @@ class VirtualThreadCommandBusTest {
         2, dlq.entries.getFirst().attempts(), "all retry attempts were used before dead-lettering");
   }
 
+  @Test
+  void theSameErrorFromTheLockAndFromTheLockWaitMetricPropagatesAsThatError() {
+    // one Error instance from both places, as the JVM throws its preallocated OutOfMemoryError
+    // (an AssertionError here: the test engine treats an OutOfMemoryError as fatal)
+    AssertionError shared = new AssertionError("shared");
+    AggregateLocker failing =
+        (streamId, timeout) -> {
+          throw shared;
+        };
+    StreamRuneMetrics throwingMetrics =
+        new StreamRuneMetrics() {
+          @Override
+          public void recordLockWait(long durationNanos) {
+            throw shared;
+          }
+        };
+    var bus =
+        counterBusBuilder(new InMemoryEventStore())
+            .locker(failing)
+            .metrics(throwingMetrics)
+            .build();
+
+    runWithContext(
+        () ->
+            assertSame(
+                shared,
+                assertThrows(
+                    Throwable.class,
+                    () -> bus.execute(new CounterCommand.Inc("counter-lock-shared-error")))));
+  }
+
   // === DLQ replay tests ===
 
   @Test

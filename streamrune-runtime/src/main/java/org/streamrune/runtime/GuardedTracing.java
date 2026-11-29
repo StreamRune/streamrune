@@ -334,7 +334,7 @@ public final class GuardedTracing implements StreamRuneTracing {
   public String toString() {
     try {
       return delegate.toString();
-    } catch (Throwable _) {
+    } catch (Exception _) {
       return "GuardedTracing";
     }
   }
@@ -371,10 +371,13 @@ public final class GuardedTracing implements StreamRuneTracing {
       // Thrown past a signature that does not declare it; the JVM cleared the flag with it.
       Thread.currentThread().interrupt();
     }
+    Throwable metricsFailure = null;
     try {
       metrics.recordTracingFailure(operation);
-    } catch (Throwable _) {
-      // A metrics backend that throws must not fail the traced work either.
+    } catch (Throwable t) {
+      // A metrics backend that throws must not fail the traced work either: the WARN of the
+      // tracing failure carries it.
+      metricsFailure = t;
     }
     try {
       reporting.count();
@@ -382,6 +385,7 @@ public final class GuardedTracing implements StreamRuneTracing {
       if (unlogged == 0) {
         return; // logged within the interval, or by another thread
       }
+      attachMetricsFailure(failure, metricsFailure);
       LOG.warn(
           "Tracing failed in {} ({} failure(s) since the last report); the traced work continues"
               + " without it. A StreamRuneTracing must not throw: check the tracing"
@@ -394,6 +398,26 @@ public final class GuardedTracing implements StreamRuneTracing {
     } catch (Throwable _) {
       // Reporting a tracing failure must not fail the traced work either.
     }
+  }
+
+  /**
+   * Attaches {@code metricsFailure} to {@code failure} as suppressed, so the WARN that logs {@code
+   * failure} shows it; nothing when there is none, or when it is {@code failure} itself. A tracing
+   * that throws one exception instance again and again, with a metrics backend that keeps failing,
+   * would otherwise collect one suppressed entry per report: {@code failure} carries at most one
+   * suppressed throwable of each class, so nothing is attached when it already carries one of the
+   * class of {@code metricsFailure} (that instance itself included).
+   */
+  private static void attachMetricsFailure(Throwable failure, Throwable metricsFailure) {
+    if (metricsFailure == null || metricsFailure == failure) {
+      return;
+    }
+    for (Throwable already : failure.getSuppressed()) {
+      if (already.getClass() == metricsFailure.getClass()) {
+        return;
+      }
+    }
+    failure.addSuppressed(metricsFailure);
   }
 
   /** One invocation of a propagated task. */

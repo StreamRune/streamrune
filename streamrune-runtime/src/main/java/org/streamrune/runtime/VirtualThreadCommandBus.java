@@ -606,7 +606,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       throw e;
     } catch (Error e) {
       throw e; // counted where every Error that leaves the command is, by the caller
-    } catch (Throwable undeclared) {
+    } catch (Exception undeclared) {
       // A checked exception the id extractor does not declare: counted and wrapped like any
       // other failure of user code. No stream is known yet, so it is not a
       // CommandExecutionException, which names one.
@@ -647,7 +647,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       throw e;
     } catch (Error e) {
       throw e; // handled where every Error that leaves the command is, by the caller
-    } catch (Throwable undeclared) {
+    } catch (Exception undeclared) {
       // A checked exception before() does not declare (code compiled from another language, a
       // generic rethrow). It is a failure like any other: the interceptors whose before()
       // completed get their onError(), and the caller gets it wrapped, as it gets the decider's
@@ -954,7 +954,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
         interceptor.after(ctx);
       } catch (Error e) {
         error = firstError(error, e);
-      } catch (Throwable e) {
+      } catch (Exception e) {
         // An exception, declared or not: a checked one let out undeclared is logged like any
         // other, and the remaining interceptors still get their after().
         restoreInterrupt(e);
@@ -1047,7 +1047,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
         if (e != error) {
           callbackError = firstError(callbackError, e);
         }
-      } catch (Throwable e) {
+      } catch (Exception e) {
         // An exception, declared or not: logged, and the remaining interceptors still get
         // their onError().
         restoreInterrupt(e);
@@ -1692,7 +1692,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       try {
         recordLockWait(startNanos);
       } catch (Error metricsError) {
-        notAcquired.addSuppressed(metricsError);
+        suppressOn(notAcquired, metricsError);
       }
       throw notAcquired;
     }
