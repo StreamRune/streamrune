@@ -122,14 +122,15 @@ class StreamEventSubscriptionTest {
   void pollOnceReturnsZeroWhenNoEvents() {
     var store = new InMemoryEventStore(TYPES);
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("empty-sub"),
-            StreamId.of(TYPE, AggregateId.of("empty-stream")),
-            store,
-            new InMemoryOffsetStore(),
-            e -> {},
-            fastConfig(),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("empty-sub"))
+            .streamId(StreamId.of(TYPE, AggregateId.of("empty-stream")))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(e -> {})
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
     assertEquals(0, sub.pollOnce());
   }
 
@@ -145,14 +146,15 @@ class StreamEventSubscriptionTest {
     var received = new CopyOnWriteArrayList<EventEnvelope>();
     var offsetStore = new InMemoryOffsetStore();
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("target-sub"),
-            target,
-            store,
-            offsetStore,
-            received::addAll,
-            fastConfig(),
-            2);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("target-sub"))
+            .streamId(target)
+            .eventStore(store)
+            .offsetStore(offsetStore)
+            .listener(received::addAll)
+            .config(fastConfig())
+            .fetchSize(2)
+            .build();
 
     // The first page contains only foreign events. The checkpoint MUST advance past them,
     // otherwise the subscription stalls on this page forever — and the cycle
@@ -190,14 +192,15 @@ class StreamEventSubscriptionTest {
     var received = new CopyOnWriteArrayList<EventEnvelope>();
     var offsetStore = new InMemoryOffsetStore();
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("drain-target-sub"),
-            target,
-            store,
-            offsetStore,
-            received::addAll,
-            fastConfig(),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("drain-target-sub"))
+            .streamId(target)
+            .eventStore(store)
+            .offsetStore(offsetStore)
+            .listener(received::addAll)
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
 
     // One cycle must reach the head. One page per cycle would deliver 0 here and make
     // this subscription's latency proportional to the GLOBAL write rate, not to its own stream's.
@@ -220,17 +223,19 @@ class StreamEventSubscriptionTest {
     var offsetStore = new InMemoryOffsetStore();
     var subRef = new StreamEventSubscription[1];
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("close-target-sub"),
-            target,
-            store,
-            offsetStore,
-            events -> {
-              received.addAll(events);
-              subRef[0].close();
-            },
-            fastConfig(),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("close-target-sub"))
+            .streamId(target)
+            .eventStore(store)
+            .offsetStore(offsetStore)
+            .listener(
+                events -> {
+                  received.addAll(events);
+                  subRef[0].close();
+                })
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
     subRef[0] = sub;
 
     assertEquals(10, sub.pollOnce());
@@ -246,16 +251,18 @@ class StreamEventSubscriptionTest {
 
     var offsetStore = new InMemoryOffsetStore();
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("fail-sub"),
-            s,
-            store,
-            offsetStore,
-            e -> {
-              throw new RuntimeException("listener failure");
-            },
-            fastConfig(),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("fail-sub"))
+            .streamId(s)
+            .eventStore(store)
+            .offsetStore(offsetStore)
+            .listener(
+                e -> {
+                  throw new RuntimeException("listener failure");
+                })
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
 
     assertThrows(RuntimeException.class, sub::pollOnce);
     assertEquals(
@@ -273,19 +280,21 @@ class StreamEventSubscriptionTest {
     var received = new CopyOnWriteArrayList<EventEnvelope>();
     var failuresLeft = new java.util.concurrent.atomic.AtomicInteger(2);
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("resilient-sub"),
-            s,
-            store,
-            new InMemoryOffsetStore(),
-            events -> {
-              if (failuresLeft.getAndDecrement() > 0) {
-                throw new RuntimeException("transient failure");
-              }
-              received.addAll(events);
-            },
-            new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ofMillis(1)),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("resilient-sub"))
+            .streamId(s)
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(
+                events -> {
+                  if (failuresLeft.getAndDecrement() > 0) {
+                    throw new RuntimeException("transient failure");
+                  }
+                  received.addAll(events);
+                })
+            .config(new SubscriptionConfig(false, Duration.ofMillis(10), Duration.ofMillis(1)))
+            .fetchSize(10)
+            .build();
 
     sub.start();
     try (sub) {
@@ -313,14 +322,15 @@ class StreamEventSubscriptionTest {
 
     var received = new CopyOnWriteArrayList<EventEnvelope>();
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("filter-sub"),
-            target,
-            store,
-            new InMemoryOffsetStore(),
-            received::addAll,
-            fastConfig(),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("filter-sub"))
+            .streamId(target)
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(received::addAll)
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
 
     int delivered = sub.pollOnce();
     assertEquals(1, delivered);
@@ -332,14 +342,15 @@ class StreamEventSubscriptionTest {
   void startCloseToggleRunning() throws Exception {
     var store = new InMemoryEventStore(TYPES);
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("toggle-sub"),
-            StreamId.of(TYPE, AggregateId.of("cart-1")),
-            store,
-            new InMemoryOffsetStore(),
-            e -> {},
-            fastConfig(),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("toggle-sub"))
+            .streamId(StreamId.of(TYPE, AggregateId.of("cart-1")))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(e -> {})
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
 
     assertFalse(sub.isRunning());
     sub.start();
@@ -357,14 +368,15 @@ class StreamEventSubscriptionTest {
   void startTwiceThrows() {
     var store = new InMemoryEventStore(TYPES);
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("twice-sub"),
-            StreamId.of(TYPE, AggregateId.of("cart-1")),
-            store,
-            new InMemoryOffsetStore(),
-            e -> {},
-            fastConfig(),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("twice-sub"))
+            .streamId(StreamId.of(TYPE, AggregateId.of("cart-1")))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(e -> {})
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
     try (sub) {
       sub.start();
       assertThrows(IllegalStateException.class, sub::start);
@@ -375,19 +387,20 @@ class StreamEventSubscriptionTest {
   void streamIdAccessor() {
     var store = new InMemoryEventStore(TYPES);
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("accessor-sub"),
-            StreamId.of(TYPE, AggregateId.of("cart-77")),
-            store,
-            new InMemoryOffsetStore(),
-            e -> {},
-            fastConfig(),
-            1);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("accessor-sub"))
+            .streamId(StreamId.of(TYPE, AggregateId.of("cart-77")))
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(e -> {})
+            .config(fastConfig())
+            .fetchSize(1)
+            .build();
     assertEquals("cart:cart-77", sub.streamId().value());
   }
 
   @Test
-  void constructorRejectsInvalidArguments() {
+  void buildRejectsInvalidArguments() {
     var store = new InMemoryEventStore(TYPES);
     var os = new InMemoryOffsetStore();
     EventListener listener = e -> {};
@@ -396,70 +409,89 @@ class StreamEventSubscriptionTest {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new StreamEventSubscription(
-                null, StreamId.of(TYPE, AggregateId.of("a")), store, os, listener, cfg, 10));
-    // A blank subscription name never reaches the constructor: SubscriptionName rejects it first.
+            StreamEventSubscription.builder()
+                .subscriptionName(null)
+                .streamId(StreamId.of(TYPE, AggregateId.of("a")))
+                .eventStore(store)
+                .offsetStore(os)
+                .listener(listener)
+                .config(cfg)
+                .fetchSize(10)
+                .build());
+    // A blank subscription name never reaches the builder: SubscriptionName rejects it first.
     assertThrows(IllegalArgumentException.class, () -> SubscriptionName.of("  "));
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new StreamEventSubscription(
-                SubscriptionName.of("sub"), null, store, os, listener, cfg, 10));
+            StreamEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("sub"))
+                .streamId(null)
+                .eventStore(store)
+                .offsetStore(os)
+                .listener(listener)
+                .config(cfg)
+                .fetchSize(10)
+                .build());
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new StreamEventSubscription(
-                SubscriptionName.of("sub"),
-                StreamId.of(TYPE, AggregateId.of("a")),
-                null,
-                os,
-                listener,
-                cfg,
-                10));
+            StreamEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("sub"))
+                .streamId(StreamId.of(TYPE, AggregateId.of("a")))
+                .eventStore(null)
+                .offsetStore(os)
+                .listener(listener)
+                .config(cfg)
+                .fetchSize(10)
+                .build());
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new StreamEventSubscription(
-                SubscriptionName.of("sub"),
-                StreamId.of(TYPE, AggregateId.of("a")),
-                store,
-                null,
-                listener,
-                cfg,
-                10));
+            StreamEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("sub"))
+                .streamId(StreamId.of(TYPE, AggregateId.of("a")))
+                .eventStore(store)
+                .offsetStore(null)
+                .listener(listener)
+                .config(cfg)
+                .fetchSize(10)
+                .build());
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new StreamEventSubscription(
-                SubscriptionName.of("sub"),
-                StreamId.of(TYPE, AggregateId.of("a")),
-                store,
-                os,
-                null,
-                cfg,
-                10));
+            StreamEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("sub"))
+                .streamId(StreamId.of(TYPE, AggregateId.of("a")))
+                .eventStore(store)
+                .offsetStore(os)
+                .listener(null)
+                .config(cfg)
+                .fetchSize(10)
+                .build());
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new StreamEventSubscription(
-                SubscriptionName.of("sub"),
-                StreamId.of(TYPE, AggregateId.of("a")),
-                store,
-                os,
-                listener,
-                null,
-                10));
+            StreamEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("sub"))
+                .streamId(StreamId.of(TYPE, AggregateId.of("a")))
+                .eventStore(store)
+                .offsetStore(os)
+                .listener(listener)
+                .config(null)
+                .fetchSize(10)
+                .build());
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new StreamEventSubscription(
-                SubscriptionName.of("sub"),
-                StreamId.of(TYPE, AggregateId.of("a")),
-                store,
-                os,
-                listener,
-                cfg,
-                0));
+            StreamEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of("sub"))
+                .streamId(StreamId.of(TYPE, AggregateId.of("a")))
+                .eventStore(store)
+                .offsetStore(os)
+                .listener(listener)
+                .config(cfg)
+                .fetchSize(0)
+                .build());
   }
 
   @Test
@@ -500,23 +532,25 @@ class StreamEventSubscriptionTest {
     var receivedA = new CopyOnWriteArrayList<EventEnvelope>();
     var receivedB = new CopyOnWriteArrayList<EventEnvelope>();
     var subA =
-        new StreamEventSubscription(
-            SubscriptionName.of("audit-listener"),
-            s,
-            store,
-            offsetStore,
-            receivedA::addAll,
-            fastConfig(),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("audit-listener"))
+            .streamId(s)
+            .eventStore(store)
+            .offsetStore(offsetStore)
+            .listener(receivedA::addAll)
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
     var subB =
-        new StreamEventSubscription(
-            SubscriptionName.of("email-listener"),
-            s,
-            store,
-            offsetStore,
-            receivedB::addAll,
-            fastConfig(),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("email-listener"))
+            .streamId(s)
+            .eventStore(store)
+            .offsetStore(offsetStore)
+            .listener(receivedB::addAll)
+            .config(fastConfig())
+            .fetchSize(10)
+            .build();
 
     // A polls first and advances ITS checkpoint; B must still see every event — with a shared
     // checkpoint (the old streamId-keyed behavior) B would find nothing to read.
@@ -536,14 +570,15 @@ class StreamEventSubscriptionTest {
 
     var received = new CopyOnWriteArrayList<EventEnvelope>();
     var sub =
-        new StreamEventSubscription(
-            SubscriptionName.of("bg-sub"),
-            s,
-            store,
-            new InMemoryOffsetStore(),
-            received::addAll,
-            new SubscriptionConfig(false, Duration.ofMillis(20), Duration.ofMillis(5)),
-            10);
+        StreamEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("bg-sub"))
+            .streamId(s)
+            .eventStore(store)
+            .offsetStore(new InMemoryOffsetStore())
+            .listener(received::addAll)
+            .config(new SubscriptionConfig(false, Duration.ofMillis(20), Duration.ofMillis(5)))
+            .fetchSize(10)
+            .build();
 
     sub.start();
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);

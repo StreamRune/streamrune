@@ -742,8 +742,6 @@ public static interface org.streamrune.runtime.SseEventPublisher$SseSubscriber
   public abstract void send(org.streamrune.core.EventEnvelope)
 
 public final class org.streamrune.runtime.StreamEventSubscription implements org.streamrune.core.subscription.StreamSubscription, org.streamrune.runtime.ReadPoisonAware
-  public <init>(org.streamrune.core.types.SubscriptionName, org.streamrune.core.types.StreamId, org.streamrune.core.EventStore, org.streamrune.core.projection.OffsetStore, org.streamrune.core.subscription.EventListener, org.streamrune.core.subscription.SubscriptionConfig, int)
-  public <init>(org.streamrune.core.types.SubscriptionName, org.streamrune.core.types.StreamId, org.streamrune.core.EventStore, org.streamrune.core.projection.OffsetStore, org.streamrune.core.subscription.EventListener, org.streamrune.core.subscription.SubscriptionConfig, int, org.streamrune.core.StreamRuneMetrics)
   public boolean isRunning()
   public int consecutiveFailures()
   public org.streamrune.core.types.StreamId streamId()
