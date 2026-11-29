@@ -241,7 +241,9 @@ final class RecordingDataSource implements DataSource {
         case "hashCode" -> {
           return System.identityHashCode(proxy);
         }
-        default -> {}
+        default -> {
+          /* every other method only delegates */
+        }
       }
       return RecordingDataSource.invoke(real, method, args);
     }

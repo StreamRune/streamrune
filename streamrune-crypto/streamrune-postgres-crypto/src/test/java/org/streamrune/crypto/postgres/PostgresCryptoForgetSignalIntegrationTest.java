@@ -143,9 +143,12 @@ class PostgresCryptoForgetSignalIntegrationTest {
     broken.setUrl("jdbc:postgresql://127.0.0.1:1/nonexistent");
     broken.setConnectTimeout(1);
     var channel = new PostgresCryptoForgetSignal(broken);
-    try (channel) {
-      channel.publish("some-opaque-token");
-    }
+    assertDoesNotThrow(
+        () -> {
+          try (channel) {
+            channel.publish("some-opaque-token");
+          }
+        });
   }
 
   @Test
@@ -206,15 +209,12 @@ class PostgresCryptoForgetSignalIntegrationTest {
     String urlWithCredentials =
         jdbcUrlNamed(name) + "&user=" + PG.getUsername() + "&password=" + PG.getPassword();
     var minimal = new UrlOnlyDataSource(urlWithCredentials);
-    var channel = new PostgresCryptoForgetSignal(minimal);
-    try {
+    try (var channel = new PostgresCryptoForgetSignal(minimal)) {
       BlockingQueue<String> received = new LinkedBlockingQueue<>();
       channel.subscribe(received::add);
       awaitListening(name);
       channel.publish("url-only-branch-token");
       assertEquals("url-only-branch-token", received.poll(15, TimeUnit.SECONDS));
-    } finally {
-      channel.close();
     }
   }
 
