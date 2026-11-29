@@ -113,7 +113,7 @@ class AfterCommitActionsTest {
   }
 
   @Test
-  void anErrorIsSuppressedOnTheInFlightFailure() {
+  void anErrorCarriesTheInFlightCommitFailure() {
     AfterCommitActions actions = actions();
     var error = new AssertionError("eviction error");
     actions.add(record("a"));
@@ -125,21 +125,44 @@ class AfterCommitActionsTest {
     actions.commitIssued();
     var inFlight = new RuntimeException("commit failed");
 
-    actions.runIfCommitIssued(inFlight);
+    assertThat(catchThrowable(() -> actions.runIfCommitIssued(inFlight))).isSameAs(error);
 
     assertThat(ran).containsExactly("a");
-    assertThat(inFlight.getSuppressed()).containsExactly(error);
+    assertThat(error.getSuppressed()).containsExactly(inFlight);
+    assertThat(inFlight.getSuppressed()).isEmpty();
     assertThat(store.all()).isEmpty();
 
     // The same Error instance in flight (a preallocated JVM Error) is not suppressed on itself.
-    AfterCommitActions again = actions();
-    again.add(
+    var again = new StackOverflowError("preallocated");
+    AfterCommitActions twice = actions();
+    twice.add(
         () -> {
-          throw error;
+          throw again;
         });
-    again.commitIssued();
-    again.runIfCommitIssued(error);
-    assertThat(error.getSuppressed()).isEmpty();
+    twice.commitIssued();
+    twice.runIfCommitIssued(again);
+    assertThat(again.getSuppressed()).isEmpty();
+  }
+
+  @Test
+  void anInFlightErrorStaysPrimary() {
+    AfterCommitActions actions = actions();
+    var actionError = new AssertionError("eviction error");
+    actions.add(
+        () -> {
+          throw actionError;
+        });
+    actions.add(record("after the error"));
+    actions.commitIssued();
+    var inFlight = new OutOfMemoryError("the transaction's own Error");
+
+    // Nothing is thrown here: the caller goes on throwing the first Error, which carries the
+    // action's.
+    actions.runIfCommitIssued(inFlight);
+
+    assertThat(ran).isEmpty();
+    assertThat(inFlight.getSuppressed()).containsExactly(actionError);
+    assertThat(actionError.getSuppressed()).isEmpty();
   }
 
   @Test
@@ -214,9 +237,9 @@ class AfterCommitActionsTest {
     assertThat(thrown).isSameAs(commitFailure);
     assertThat(ran).containsExactly("after an unknown outcome");
 
-    // An Error from an action rides on the failure in flight, which stays the one thrown.
+    // An Error from an action is thrown in place of the COMMIT failure, carrying it.
     var error = new AssertionError("eviction error");
-    var closeFailure = new IllegalStateException("close failed");
+    var commitFailed = new IllegalStateException("commit failed, outcome unknown");
     thrown =
         catchThrowable(
             () ->
@@ -229,26 +252,28 @@ class AfterCommitActionsTest {
                             throw error;
                           });
                       a.commitIssued();
-                      throw closeFailure;
-                    }));
-    assertThat(thrown).isSameAs(closeFailure);
-    assertThat(closeFailure.getSuppressed()).containsExactly(error);
-
-    // After a clean commit the Error propagates.
-    thrown =
-        catchThrowable(
-            () ->
-                AfterCommitActions.runCheckpointTransaction(
-                    P,
-                    LoggerFactory.getLogger(STORE_CATEGORY),
-                    a -> {
-                      a.add(
-                          () -> {
-                            throw error;
-                          });
-                      a.commitIssued();
+                      throw commitFailed;
                     }));
     assertThat(thrown).isSameAs(error);
+    assertThat(error.getSuppressed()).containsExactly(commitFailed);
+
+    // After a clean commit the Error propagates.
+    var cleanError = new AssertionError("eviction error after a clean commit");
+    thrown =
+        catchThrowable(
+            () ->
+                AfterCommitActions.runCheckpointTransaction(
+                    P,
+                    LoggerFactory.getLogger(STORE_CATEGORY),
+                    a -> {
+                      a.add(
+                          () -> {
+                            throw cleanError;
+                          });
+                      a.commitIssued();
+                    }));
+    assertThat(thrown).isSameAs(cleanError);
+    assertThat(cleanError.getSuppressed()).isEmpty();
     assertThat(helper.all()).isEmpty();
   }
 

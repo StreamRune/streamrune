@@ -31,13 +31,15 @@ import org.streamrune.core.types.ProjectionName;
  *       the remaining actions still run. It never fails the batch: the batch is committed, and
  *       reporting it as failed would make the runner retry it, have the overlap guard reject the
  *       retry, and drop the projection to standby.
- *   <li>An action throws an {@link Error}: the actions after it do not run. After a clean commit
- *       the Error propagates; the batch and its checkpoint stay committed. When the COMMIT threw,
- *       that exception is already in flight and stays the one thrown, with the Error added as
- *       suppressed: it reports the commit's unknown outcome, which the runner's retry resolves (the
- *       overlap guard rejects it if the database committed), and an Error from cache-eviction code
- *       must not hide it. A failure to close the connection after a COMMIT that returned is not in
- *       flight: the repository logs it and the transaction succeeds ({@link CommittedWrites}).
+ *   <li>An action throws an {@link Error}: the actions after it do not run, and the Error is never
+ *       demoted. After a clean commit it propagates; the batch and its checkpoint stay committed.
+ *       When the COMMIT threw, the Error propagates with the COMMIT's exception added to it as
+ *       suppressed, and the runner stops on it: a restart reads the checkpoint again, and resumes
+ *       after the batch if the COMMIT landed, or applies the batch again under the fence if it did
+ *       not. When what the transaction threw is itself an Error, that first Error stays the one
+ *       thrown and carries the action's. A failure to close the connection after a COMMIT that
+ *       returned is not in flight: the repository logs it and the transaction succeeds ({@link
+ *       CommittedWrites}).
  *   <li>The process dies between the commit and the actions: the batch is committed and the
  *       checkpoint advanced, and the actions are lost. For the query cache that is safe: the cache
  *       lives in the same process's memory and dies with it, so the restarted process reads the
@@ -80,8 +82,8 @@ public final class AfterCommitActions {
   /**
    * Runs {@code commitUnderLock} with a new instance and then the after-commit actions it
    * registered: also when the COMMIT failed after it was issued. A transaction that rolled back
-   * discards them. The actions run with the transaction's exception in flight, and an Error from
-   * one rides on it as suppressed instead of replacing it.
+   * discards them. The actions run with the transaction's exception in flight; an Error from one is
+   * thrown in its place, carrying it as suppressed, unless that exception is itself an Error.
    *
    * @param projectionName the projection
    * @param log the repository's logger
@@ -94,6 +96,7 @@ public final class AfterCommitActions {
     try {
       commitUnderLock.accept(afterCommitActions);
     } catch (Throwable inFlight) {
+      // An action's Error leaves from here, carrying inFlight; otherwise inFlight goes on.
       afterCommitActions.runIfCommitIssued(inFlight);
       throw inFlight;
     }
@@ -123,6 +126,9 @@ public final class AfterCommitActions {
    *
    * @param inFlight the exception the transaction is throwing (the COMMIT failed after it was
    *     issued), or {@code null} after a clean commit
+   * @throws Error an action's Error: as it is after a clean commit, and with {@code inFlight}
+   *     suppressed on it when {@code inFlight} is an exception; under an {@code inFlight} that is
+   *     an Error, the action's Error is suppressed on {@code inFlight} and nothing is thrown here
    */
   public void runIfCommitIssued(Throwable inFlight) {
     if (!commitIssued) {
@@ -134,17 +140,13 @@ public final class AfterCommitActions {
         runGuarded(action);
       }
     } catch (Error actionError) {
-      // An Error ends the run. With nothing in flight it propagates, as it always has.
-      // With the batch's exception in flight it must not replace it: that exception reports the
-      // commit's unknown outcome, so the Error rides on it as suppressed. The JVM can throw one
-      // preallocated Error instance more than once, and suppressing an exception on itself throws
-      // an IllegalArgumentException that would replace the one in flight.
+      // An Error ends the run and is never demoted. With nothing in flight it propagates. Under
+      // the COMMIT's exception it propagates carrying that exception; under an Error the first
+      // Error stays primary; the same instance thrown twice stays itself (the shared rule).
       if (inFlight == null) {
         throw actionError;
       }
-      if (actionError != inFlight) {
-        inFlight.addSuppressed(actionError);
-      }
+      CommittedWrites.cleanupFailedOnFailure(inFlight, actionError);
     }
     queued.clear();
   }

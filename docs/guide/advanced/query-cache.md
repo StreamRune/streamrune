@@ -127,7 +127,7 @@ A query that is still loading when an eviction runs does not keep its answer: it
 
 If the wrapped projection throws, the invalidator is not called — nothing was written, so there is nothing to invalidate. `CacheAwareProjection` forwards `process(batch, repository)` and `processDeadLetterReplay(batch, repository)` to its delegate (a dead-letter replay invalidates only when the delegate reports it applied something, and after the replay transaction's commit when it is handed a repository), so it is safe to wrap a transactional or self-fencing projection.
 
-The returned invalidator inspects each event's type and evicts every per-query-type cache whose `@Cacheable.invalidateOn` includes that type (or a supertype). It swallows all runtime exceptions and logs a warning, so a runtime failure in invalidation never propagates back into event processing. An `Error` is not swallowed: it propagates, and the projection runner stops and reports it as it would an `Error` from the projection itself.
+The returned invalidator inspects each event's type and evicts every per-query-type cache whose `@Cacheable.invalidateOn` includes that type (or a supertype). It swallows all runtime exceptions and logs a warning, so a runtime failure in invalidation never propagates back into event processing. An `Error` is not swallowed: it propagates, and the projection runner stops and reports it as it would an `Error` from the projection itself. That holds when the batch's COMMIT failed too (its outcome unknown): the `Error` is still the one thrown, carrying the commit's failure as a suppressed exception. A restart reads the checkpoint again: it resumes after the batch if the COMMIT landed, and applies the batch again under the fence if it did not.
 
 ## Manual eviction
 

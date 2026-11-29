@@ -442,6 +442,11 @@ Unreleased fixes to failure reporting (Fixed):
   purge, the crypto key stores and forgotten-subject stores — and the appends, which log the WARN
   as well. A failure of the COMMIT itself throws (its outcome is unknown), and an `Error` from the
   cleanup propagates.
+- **An after-commit action's `Error` is never demoted.** When a projection batch's COMMIT failed
+  (its outcome unknown) and an action registered with `ProjectionRepository.afterCommit` then
+  throws an `Error`, the `Error` is thrown, carrying the COMMIT's failure as suppressed, and the
+  runner stops on it, as it does after a clean commit; a restart reads the checkpoint again. When
+  the transaction's own failure is an `Error`, that first `Error` stays the one thrown.
 - **One `Error` thrown twice stays that `Error`.** When the same `Error` instance comes from two
   places at once — the JVM throws one preallocated `OutOfMemoryError` — a saga page whose worker
   thread cannot start while its gauges fail, and a command whose aggregate lock and lock-wait meter

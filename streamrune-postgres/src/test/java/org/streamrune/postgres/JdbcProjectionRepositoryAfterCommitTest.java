@@ -56,9 +56,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * throws after the server committed still runs it (an unknown outcome counts as committed); a
  * failing action neither fails the committed batch nor skips the actions after it; an action
  * registered once the transaction is over runs at once after a commit and is discarded after a
- * rollback; an {@link Error} from an action propagates after a clean commit and rides, suppressed,
- * on the batch's exception when the commit threw. A process that dies between the commit and the
- * eviction loses the in-memory cache with it, so nothing has to be evicted at startup.
+ * rollback; an {@link Error} from an action propagates after a clean commit, and when the commit
+ * threw it propagates carrying the batch's exception as suppressed. A process that dies between the
+ * commit and the eviction loses the in-memory cache with it, so nothing has to be evicted at
+ * startup.
  */
 @Testcontainers
 class JdbcProjectionRepositoryAfterCommitTest {
@@ -261,15 +262,14 @@ class JdbcProjectionRepositoryAfterCommitTest {
   }
 
   /**
-   * The actions run while {@code executeAtomically} is already throwing when {@code commit()} threw
-   * (or closing the connection failed after it). An {@link Error} from an action escaped the {@code
-   * finally} that runs them and replaced the batch's {@link EventStoreException}: the runner saw a
-   * {@code StackOverflowError} from cache-eviction code instead of the in-doubt commit, and the
-   * commit failure was lost. The commit failure stays the exception, carrying the action's Error as
-   * suppressed; the Error ends the run, as it does after a clean commit.
+   * The actions run while {@code executeAtomically} is already throwing when {@code commit()}
+   * threw. An {@link Error} from an action is never demoted: it is thrown, carrying the batch's
+   * {@link EventStoreException} (the in-doubt commit) as suppressed, and it ends the run, as it
+   * does after a clean commit. The runner stops on it; a restart reads the checkpoint the commit
+   * did or did not advance.
    */
   @Test
-  void anErrorFromAnAfterCommitAction_whenTheCommitThrew_isSuppressedOnTheBatchFailure() {
+  void anErrorFromAnAfterCommitAction_whenTheCommitThrew_carriesTheBatchFailure() {
     var failNextCommit = new AtomicBoolean();
     var repo = new JdbcProjectionRepository(commitThenFail(dataSource, failNextCommit));
     var name = ProjectionName.of("after_commit_error_in_flight");
@@ -278,7 +278,7 @@ class JdbcProjectionRepositoryAfterCommitTest {
 
     var thrown =
         assertThrows(
-            EventStoreException.class,
+            StackOverflowError.class,
             () ->
                 repo.executeAtomically(
                     name,
@@ -297,11 +297,11 @@ class JdbcProjectionRepositoryAfterCommitTest {
                     },
                     null));
 
-    assertInstanceOf(SQLException.class, thrown.getCause(), "the commit failure is reported");
-    assertArrayEquals(
-        new Throwable[] {actionError},
-        thrown.getSuppressed(),
-        "the action's Error rides on the commit failure instead of replacing it");
+    assertSame(actionError, thrown, "the action's Error is the outcome");
+    assertEquals(1, thrown.getSuppressed().length, "it carries the commit failure");
+    EventStoreException commitFailure =
+        assertInstanceOf(EventStoreException.class, thrown.getSuppressed()[0]);
+    assertInstanceOf(SQLException.class, commitFailure.getCause(), "the commit failure is kept");
     assertEquals(List.of("first"), ran, "an Error ends the after-commit run");
     assertEquals(1, repo.findAll(name, OrderView.class).size(), "the server did commit");
   }
