@@ -330,13 +330,14 @@ class SagaCrashResumeE2EIT extends E2ETestBase {
 
     // A real subscription drives the whole loop off the global event stream.
     var subscription =
-        new PollingEventSubscription(
-            SubscriptionName.of("saga-e2e"),
-            store,
-            offsetStore,
-            runner.asEventListener(),
-            fastConfig(),
-            50);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of("saga-e2e"))
+            .eventStore(store)
+            .offsetStore(offsetStore)
+            .listener(runner.asEventListener())
+            .config(fastConfig())
+            .fetchSize(50)
+            .build();
 
     // Publish the start event. The subscription picks it up → the saga starts → ReserveStock fails
     // → claim-first COMPENSATING → CancelOrder succeeds → COMPENSATED.

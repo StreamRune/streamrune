@@ -400,13 +400,14 @@ class SqliteEndToEndIT {
               .commandBus(commandBus)
               .build();
       sagaSubscription =
-          new PollingEventSubscription(
-              SubscriptionName.of(WELCOME_SUBSCRIPTION),
-              eventStore,
-              stores.offsetStore(),
-              sagaRunner.asEventListener(),
-              polling,
-              50);
+          PollingEventSubscription.builder()
+              .subscriptionName(SubscriptionName.of(WELCOME_SUBSCRIPTION))
+              .eventStore(eventStore)
+              .offsetStore(stores.offsetStore())
+              .listener(sagaRunner.asEventListener())
+              .config(polling)
+              .fetchSize(50)
+              .build();
 
       projectionRunner.start();
       sagaSubscription.start();

@@ -323,13 +323,14 @@ class ProjectionRunnerShutdownTest {
     var offsets = new InterruptSensitiveOffsetStore();
     var projection = new HeldProjection();
     var subscription =
-        new PollingEventSubscription(
-            SubscriptionName.of(NAME.value()),
-            storeWithOneEvent(),
-            offsets,
-            projection::process,
-            FAST,
-            10);
+        PollingEventSubscription.builder()
+            .subscriptionName(SubscriptionName.of(NAME.value()))
+            .eventStore(storeWithOneEvent())
+            .offsetStore(offsets)
+            .listener(projection::process)
+            .config(FAST)
+            .fetchSize(10)
+            .build();
     subscription.start();
 
     stopWhileHeld(subscription::close, projection);

@@ -1221,21 +1221,23 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
     fresh();
     try (Node node = new Node(Faults.none(), true);
         PollingEventSubscription sagaSubscription =
-            new PollingEventSubscription(
-                SubscriptionName.of(SAGA_SUBSCRIPTION),
-                node.store,
-                node.offsets,
-                node.runner.asEventListener(),
-                fastConfig(),
-                50);
+            PollingEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of(SAGA_SUBSCRIPTION))
+                .eventStore(node.store)
+                .offsetStore(node.offsets)
+                .listener(node.runner.asEventListener())
+                .config(fastConfig())
+                .fetchSize(50)
+                .build();
         PollingEventSubscription listenerSubscription =
-            new PollingEventSubscription(
-                SubscriptionName.of(LISTENER_SUBSCRIPTION),
-                node.store,
-                node.offsets,
-                node.processManager(),
-                fastConfig(),
-                50)) {
+            PollingEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of(LISTENER_SUBSCRIPTION))
+                .eventStore(node.store)
+                .offsetStore(node.offsets)
+                .listener(node.processManager())
+                .config(fastConfig())
+                .fetchSize(50)
+                .build()) {
       sagaSubscription.start();
       listenerSubscription.start();
 

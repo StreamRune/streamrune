@@ -376,8 +376,6 @@ public final class org.streamrune.runtime.OutboxRetentionSweeper implements org.
   public void start()
 
 public final class org.streamrune.runtime.PollingEventSubscription implements org.streamrune.core.subscription.SubscriptionLifecycle, org.streamrune.runtime.ReadPoisonAware, org.streamrune.runtime.LeaseRoleAware
-  public <init>(org.streamrune.core.types.SubscriptionName, org.streamrune.core.EventStore, org.streamrune.core.projection.OffsetStore, org.streamrune.core.subscription.EventListener, org.streamrune.core.subscription.SubscriptionConfig, int)
-  public <init>(org.streamrune.core.types.SubscriptionName, org.streamrune.core.EventStore, org.streamrune.core.projection.OffsetStore, org.streamrune.core.subscription.EventListener, org.streamrune.core.subscription.SubscriptionConfig, int, org.streamrune.core.StreamRuneMetrics)
   public boolean isRunning()
   public int consecutiveFailures()
   public int triggerImmediatePoll()

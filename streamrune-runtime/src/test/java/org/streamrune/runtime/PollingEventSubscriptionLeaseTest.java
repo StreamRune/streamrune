@@ -8,11 +8,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -362,18 +364,20 @@ class PollingEventSubscriptionLeaseTest {
 
   @Test
   void aLeaseIsRequired() {
+    // A saga runner is the one source that can hand the subscription no lease: its own lease().
+    SagaRunner<?> runner = mock(SagaRunner.class);
+    EventListener listener = delivered::addAll;
+    when(runner.asEventListener()).thenReturn(listener);
     assertThatThrownBy(
             () ->
-                new PollingEventSubscription(
-                    org.streamrune.core.types.SubscriptionName.of(NAME),
-                    eventStore,
-                    offsetStore,
-                    delivered::addAll,
-                    SubscriptionConfig.pollingOnly(POLLING),
-                    10,
-                    null,
-                    0,
-                    null))
+                PollingEventSubscription.builder()
+                    .subscriptionName(SubscriptionName.of(NAME))
+                    .eventStore(eventStore)
+                    .offsetStore(offsetStore)
+                    .sagaRunner(runner)
+                    .config(SubscriptionConfig.pollingOnly(POLLING))
+                    .fetchSize(10)
+                    .build())
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("lease is required");
   }
