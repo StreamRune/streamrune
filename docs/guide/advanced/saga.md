@@ -446,6 +446,8 @@ timeouts.start();
 // on shutdown: timeouts.close() — the runner is AutoCloseable, like the other background components
 ```
 
+Where an application closes it, and the subscription whose lease it follows, is in [Stopping on shutdown](subscription-lifecycle.md#stopping-on-shutdown).
+
 **With the forward fence on (the default), no forward command of a step is stored after a compensation claimed under that step.** A saga's deadline can pass while a delivery is dispatching that saga's forward commands — an event arrives at the deadline, or a retry-later outage ends in the attempt that straddles it. A claim made at that moment compensates from the state the row holds, which does not include that step — a start event's genesis-pending row included. Two mechanisms keep the step's commands on the right side of that compensation. In one process the step lock below makes the claim wait for the step, so the compensation includes it. On any number of processes the forward fence (described after the lock) refuses every forward command the step dispatches once the claim is written: the step stores nothing more and resumes the episode.
 
 *In one process* a timeout runner built with `sagaRunner(runner)` does not make that claim. `SagaRunner` holds an in-memory lock per saga (`SagaStepLock`, keyed by saga type and saga id) around every step — from before its read of the row to after its write, for a live delivery and for a replay feed — and the timeout runner takes the same lock around its own read of the row and its claim:
