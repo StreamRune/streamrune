@@ -58,6 +58,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.runtime.jdbc.AfterCommitActions;
+import org.streamrune.runtime.jdbc.CommittedWrites;
 import org.streamrune.runtime.jdbc.ReadModelRules;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 
@@ -379,6 +380,7 @@ public final class SqliteProjectionRepository
     long now = now();
     SqliteTransactions.write(
         dataSource,
+        log,
         "projection save",
         "save of projection " + ReadModelRules.shown(projectionName, id),
         SAVE_FAILED_PREFIX + ReadModelRules.shown(projectionName, id),
@@ -476,6 +478,7 @@ public final class SqliteProjectionRepository
     ensureTableExists(projectionName);
     SqliteTransactions.write(
         dataSource,
+        log,
         "projection delete",
         "delete of projection " + ReadModelRules.shown(projectionName, id),
         "Failed to delete projection: " + ReadModelRules.shown(projectionName, id),
@@ -706,6 +709,7 @@ public final class SqliteProjectionRepository
     IndexOutcome outcome =
         SqliteTransactions.write(
             dataSource,
+            log,
             "projection index creation",
             "creation of projection index " + name,
             "Failed to create projection index: " + name,
@@ -865,6 +869,7 @@ public final class SqliteProjectionRepository
     int updated =
         SqliteTransactions.write(
             dataSource,
+            log,
             "projection versioned save",
             "versioned save of projection " + ReadModelRules.shown(projectionName, id),
             SAVE_CHECKED_FAILED_PREFIX + ReadModelRules.shown(projectionName, id),
@@ -1126,6 +1131,7 @@ public final class SqliteProjectionRepository
       }
       SqliteTransactions.write(
           dataSource,
+          log,
           "projection table creation",
           "creation of projection table " + table,
           "Failed to create projection table: " + table,
@@ -1433,11 +1439,10 @@ public final class SqliteProjectionRepository
 
   /**
    * Runs {@code body} in one write transaction and then the after-commit actions it registered,
-   * also when the {@code COMMIT} or closing the connection failed after the {@code COMMIT} was
-   * issued. A transaction that rolled back discards them. The actions run with the transaction's
-   * exception in flight, and an Error from one rides on it as suppressed instead of replacing it.
-   * {@link AfterCommitActions} runs them and lists the crash and failure points; a failing action
-   * is logged on this repository's logger.
+   * also when the {@code COMMIT} failed after it was issued. A transaction that rolled back
+   * discards them. The actions run with the transaction's exception in flight, and an Error from
+   * one rides on it as suppressed instead of replacing it. {@link AfterCommitActions} runs them and
+   * lists the crash and failure points; a failing action is logged on this repository's logger.
    */
   private void runCheckpointTransaction(
       ProjectionName projectionName, CheckpointTransaction kind, CheckpointTransactionBody body) {
@@ -1448,14 +1453,16 @@ public final class SqliteProjectionRepository
   /**
    * One {@link SqliteTransactions#inTransaction} on one borrowed connection: {@code body} (the
    * fence first), then the {@code COMMIT}; every exit without the commit rolls back there. Then the
-   * tables the transaction created are remembered.
+   * tables the transaction created are remembered. Once the {@code COMMIT} returned the transaction
+   * succeeded: a {@link SQLException} or {@link RuntimeException} from closing the connection is
+   * logged at WARN and the tables are remembered all the same.
    */
   private void commitUnderWriteLock(
       ProjectionName projectionName,
       CheckpointTransaction kind,
       CheckpointTransactionBody body,
       AfterCommitActions afterCommitActions) {
-    BatchTransaction committed;
+    BatchTransaction committed = null;
     try (Connection conn = dataSource.getConnection()) {
       try {
         committed =
@@ -1477,7 +1484,16 @@ public final class SqliteProjectionRepository
         throw lockFailure != null ? lockFailure : new EventStoreException(kind.bodyFailure, e);
       }
     } catch (SQLException e) {
-      throw new EventStoreException(kind.connectionFailure, e);
+      // Once committed is set, only closing the connection can throw.
+      if (committed == null) {
+        throw new EventStoreException(kind.connectionFailure, e);
+      }
+      CommittedWrites.cleanupFailed(log, kind.label, CommittedWrites.Cleanup.CLOSE, e);
+    } catch (RuntimeException e) {
+      if (committed == null) {
+        throw e;
+      }
+      CommittedWrites.cleanupFailed(log, kind.label, CommittedWrites.Cleanup.CLOSE, e);
     }
     // Tables created inside the transaction exist only now that it committed.
     tablesChecked.addAll(committed.tablesCreatedInTransaction);

@@ -17,6 +17,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.backend.OutboxOptions;
@@ -77,6 +79,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * keeps its statements, binds, write transactions, the JVM clock and the claim order.
  */
 public final class SqliteOutboxStore implements OutboxStore {
+
+  private static final Logger log = LoggerFactory.getLogger(SqliteOutboxStore.class);
 
   // created_at is the store clock's instant; entry.createdAt() is ignored, as on Postgres.
   private static final String INSERT =
@@ -799,7 +803,7 @@ public final class SqliteOutboxStore implements OutboxStore {
 
   private <T> T write(
       String transaction, String what, String failureMessage, SqliteTransactions.Work<T> work) {
-    return SqliteTransactions.write(dataSource, transaction, what, failureMessage, work);
+    return SqliteTransactions.write(dataSource, log, transaction, what, failureMessage, work);
   }
 
   /** An entry id rendered for a message: caller text, so sanitized. */

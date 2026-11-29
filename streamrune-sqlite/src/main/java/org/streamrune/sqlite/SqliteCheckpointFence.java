@@ -8,6 +8,8 @@ import java.time.Clock;
 import java.util.Objects;
 import java.util.OptionalLong;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionEpochRegressionException;
@@ -83,6 +85,8 @@ import org.streamrune.runtime.jdbc.CheckpointFenceRules;
  * fence is built, and the projection name is always a bind parameter.
  */
 final class SqliteCheckpointFence {
+
+  private static final Logger log = LoggerFactory.getLogger(SqliteCheckpointFence.class);
 
   // The statement templates; %1$s is the checkpoint table's name, and nothing else is spliced in.
 
@@ -310,6 +314,7 @@ final class SqliteCheckpointFence {
     OptionalLong unstamped =
         SqliteTransactions.write(
             ds,
+            log,
             "projection fencing stamp",
             "fencing stamp of projection " + CheckpointFenceRules.shown(name),
             "Failed to stamp fencing epoch "
@@ -442,6 +447,7 @@ final class SqliteCheckpointFence {
       DataSource ds, ProjectionName name, String what, SqliteTransactions.Work<Integer> work) {
     SqliteTransactions.write(
         ds,
+        log,
         "projection offset " + what,
         "offset " + what + " of projection " + CheckpointFenceRules.shown(name),
         "Failed to " + what + " offset for projection: " + CheckpointFenceRules.shown(name),

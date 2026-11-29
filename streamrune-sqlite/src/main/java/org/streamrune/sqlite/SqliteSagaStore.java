@@ -14,6 +14,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.ConnectionFailureClassifier;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.OptimisticLockException;
@@ -123,6 +125,8 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * transaction returns, never inside it.
  */
 public final class SqliteSagaStore implements SagaStore {
+
+  private static final Logger log = LoggerFactory.getLogger(SqliteSagaStore.class);
 
   // The three creates insert at version 1 and do nothing when the id exists (0 rows: the conflict
   // is resolved by reading the stored type in the same transaction). The episode stamp of a row
@@ -877,6 +881,7 @@ public final class SqliteSagaStore implements SagaStore {
       SagaId sagaId, String transaction, String failureMessage, SqliteTransactions.Work<T> work) {
     return SqliteTransactions.write(
         dataSource,
+        log,
         transaction,
         transaction + " of saga " + SagaRows.forLog(sagaId),
         failureMessage + SagaRows.forLog(sagaId),

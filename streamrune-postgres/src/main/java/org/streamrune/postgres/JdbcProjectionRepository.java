@@ -1144,11 +1144,11 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
 
   /**
    * Runs {@code body} in a checkpoint transaction and then the after-commit actions it registered:
-   * after the connection is back in the pool, and also when {@code commit()} or closing the
-   * connection failed after the COMMIT was issued. A transaction that rolled back discards them.
-   * The actions run with the transaction's exception in flight, and an Error from one rides on it
-   * as suppressed instead of replacing it ({@link AfterCommitActions#runCheckpointTransaction}). A
-   * failing action is logged at WARN on this repository's logger.
+   * after the connection is back in the pool, and also when {@code commit()} failed after the
+   * COMMIT was issued. A transaction that rolled back discards them. The actions run with the
+   * transaction's exception in flight, and an Error from one rides on it as suppressed instead of
+   * replacing it ({@link AfterCommitActions#runCheckpointTransaction}). A failing action is logged
+   * at WARN on this repository's logger.
    */
   private void runCheckpointTransaction(
       ProjectionName projectionName, CheckpointTransaction kind, CheckpointTransactionBody body) {

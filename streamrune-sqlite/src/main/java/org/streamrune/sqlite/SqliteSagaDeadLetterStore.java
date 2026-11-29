@@ -10,6 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
@@ -76,6 +78,8 @@ import org.streamrune.runtime.jdbc.RetentionBatches;
  * any I/O.
  */
 public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
+
+  private static final Logger log = LoggerFactory.getLogger(SqliteSagaDeadLetterStore.class);
 
   private static final String PUBLISH_OPERATION = "saga dead-letter publish";
 
@@ -670,7 +674,8 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
 
   /** Runs {@code work} as one write transaction, through {@link SqliteTransactions#write}. */
   private <T> T write(String transaction, String failureMessage, SqliteTransactions.Work<T> work) {
-    return SqliteTransactions.write(dataSource, transaction, transaction, failureMessage, work);
+    return SqliteTransactions.write(
+        dataSource, log, transaction, transaction, failureMessage, work);
   }
 
   private static SagaDeadLetterEntry fromRow(ResultSet rs) throws SQLException {

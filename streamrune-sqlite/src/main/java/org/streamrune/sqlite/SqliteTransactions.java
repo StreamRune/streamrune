@@ -18,6 +18,7 @@ import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.Internal;
 import org.streamrune.runtime.jdbc.Causes;
+import org.streamrune.runtime.jdbc.CommittedWrites;
 
 /**
  * How the SQLite stores run a write transaction on a borrowed connection: with SQL statements, on a
@@ -174,8 +175,9 @@ public final class SqliteTransactions {
 
   /**
    * The one way a SQLite store runs a write: borrows a connection from {@code dataSource}, runs
-   * {@code work} in one write transaction on it ({@link #inTransaction}) and returns it. The work
-   * reports its outcome (a row count, a stale view) as its result, never as an exception.
+   * {@code work} in one write transaction on it ({@link #inTransaction}) and returns it ({@link
+   * #inTransactionOnBorrowed}). The work reports its outcome (a row count, a stale view) as its
+   * result, never as an exception.
    *
    * <p>Failures, the same for every store that calls it:
    *
@@ -189,15 +191,18 @@ public final class SqliteTransactions {
    *       a same-connection lock ({@code SQLITE_LOCKED}): an {@link EventStoreException} whose
    *       message names {@code what} and the cause ({@link SqliteEventStore#lockFailure});
    *   <li>any other {@link SQLException} or {@link RuntimeException}, from borrowing the
-   *       connection, the work or closing it: an {@link EventStoreException} with {@code
+   *       connection, the work or the {@code COMMIT}: an {@link EventStoreException} with {@code
    *       failureMessage}.
    * </ul>
    *
-   * Every failure before the commit rolls the transaction back (see {@link #inTransaction}).
+   * Every failure before the commit rolls the transaction back (see {@link #inTransaction}). Once
+   * the {@code COMMIT} returned, the write succeeded: a failure to close the connection is logged
+   * on {@code storeLog} and the work's result returned.
    *
    * @param dataSource the pool to borrow from
-   * @param transaction what the work is, for the log record of a failed rollback (a constant, never
-   *     an id)
+   * @param storeLog the store's logger, for the WARN of a close that fails after the commit
+   * @param transaction what the work is, for the log records of a failed rollback or close (a
+   *     constant, never an id)
    * @param what what the write is, for the message of a lock failure (may name an id, sanitized)
    * @param failureMessage the message of any other failure (may name an id, sanitized)
    * @param work the work to run in the transaction
@@ -207,18 +212,63 @@ public final class SqliteTransactions {
    * @throws EventStoreException if the write fails
    */
   static <T> T write(
-      DataSource dataSource, String transaction, String what, String failureMessage, Work<T> work) {
-    try (Connection conn = dataSource.getConnection()) {
-      if (conn.getAutoCommit()) {
-        return inTransaction(conn, transaction, work);
-      }
+      DataSource dataSource,
+      Logger storeLog,
+      String transaction,
+      String what,
+      String failureMessage,
+      Work<T> work) {
+    try {
+      return inTransactionOnBorrowed(dataSource, storeLog, transaction, work);
     } catch (SQLException e) {
       EventStoreException lockFailure = SqliteEventStore.lockFailure(e, what);
       throw lockFailure != null ? lockFailure : new EventStoreException(failureMessage, e);
+    } catch (IllegalStateException e) {
+      if (MANUAL_COMMIT_CONNECTION.equals(e.getMessage())) {
+        throw e;
+      }
+      throw new EventStoreException(failureMessage, e);
     } catch (RuntimeException e) {
       throw new EventStoreException(failureMessage, e);
     }
-    throw new IllegalStateException(MANUAL_COMMIT_CONNECTION);
+  }
+
+  /**
+   * Borrows a connection from {@code dataSource}, runs {@code work} in one write transaction on it
+   * ({@link #inTransaction}) and closes it. Once the {@code COMMIT} returned, the write succeeded
+   * and its result is returned: a {@link SQLException} or {@link RuntimeException} from closing the
+   * connection afterwards is logged at WARN on {@code storeLog} and suppressed, because the caller
+   * would otherwise act on a write that is in the database. An {@link Error} from the close
+   * propagates. Every failure before that, the {@code COMMIT}'s included, propagates unchanged,
+   * with a failure of the close added to it as suppressed.
+   *
+   * @param dataSource the pool to borrow from
+   * @param storeLog the store's logger, for the WARN of a close that fails after the commit
+   * @param transaction what the work is, for the log records of a failed rollback or close (a
+   *     constant, never an id)
+   * @param work the work to run in the transaction
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws IllegalStateException if the borrowed connection is in manual-commit mode, before
+   *     anything is written
+   * @throws SQLException if borrowing the connection fails, or as {@link #inTransaction} throws
+   */
+  public static <T> T inTransactionOnBorrowed(
+      DataSource dataSource, Logger storeLog, String transaction, Work<T> work)
+      throws SQLException {
+    boolean committed = false;
+    T result = null;
+    try (Connection conn = dataSource.getConnection()) {
+      result = inTransaction(conn, transaction, work);
+      committed = true;
+    } catch (SQLException | RuntimeException failure) {
+      // Once committed is set, only closing the connection can throw.
+      if (!committed) {
+        throw failure;
+      }
+      CommittedWrites.cleanupFailed(storeLog, transaction, CommittedWrites.Cleanup.CLOSE, failure);
+    }
+    return result;
   }
 
   /**

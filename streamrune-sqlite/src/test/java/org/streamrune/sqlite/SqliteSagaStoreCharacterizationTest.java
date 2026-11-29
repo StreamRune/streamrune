@@ -3,6 +3,8 @@ package org.streamrune.sqlite;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
 import com.fasterxml.jackson.annotation.JacksonInject;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -1083,32 +1085,50 @@ class SqliteSagaStoreCharacterizationTest {
   }
 
   /**
-   * A write whose connection fails to close after its COMMIT surfaces as a storage failure, though
-   * the row was written.
+   * A write whose connection fails to close after its COMMIT returned succeeds: the close failure
+   * is logged at WARN on the store's logger, and a stale view in that position stays the stale
+   * view.
    */
   @Test
-  void closeFailureAfterCommit_isAStorageFailureOfAWrittenRow() {
-    recorder.failNextCloseAfterCommit();
+  void closeFailureAfterCommit_returnsTheWrite_andAStaleViewStaysAStaleView() {
+    try (LogCapture storeLog = LogCapture.attach(SqliteSagaStore.class)) {
+      recorder.failNextCloseAfterCommit();
+
+      store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false);
+
+      assertThat(recorder.transcript()).containsExactly(write(INSERT_NEW));
+      assertThat(store.load(S, TYPE, ProbeState.class).orElseThrow().version()).isEqualTo(1L);
+
+      recorder.failNextCloseAfterCommit();
+      Throwable stale = catchThrowable(() -> store.update(S, TYPE, RUNNING, SagaStatus.RUNNING, 5));
+      assertThat(stale)
+          .isExactlyInstanceOf(OptimisticLockException.class)
+          .hasMessage("Stale view of saga s (expectedVersion=5)");
+
+      assertThat(storeLog.events(Level.WARN))
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .containsExactly(
+              closeFailedAfterCommit("saga create"), closeFailedAfterCommit("saga update"));
+    }
+  }
+
+  /** An Error from closing the connection after the COMMIT is not suppressed. */
+  @Test
+  void closeErrorAfterCommitPropagates() {
+    recorder.failNextCloseAfterCommitWith(new AssertionError("injected close error"));
 
     Throwable thrown =
         catchThrowable(() -> store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false));
 
-    assertThat(thrown)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("Failed to create saga state: s");
-    assertThat(thrown.getCause())
-        .isExactlyInstanceOf(SQLException.class)
-        .hasMessage("injected close failure");
-    assertThat(recorder.transcript()).containsExactly(write(INSERT_NEW));
+    assertThat(thrown).isExactlyInstanceOf(AssertionError.class).hasMessage("injected close error");
     assertThat(store.load(S, TYPE, ProbeState.class).orElseThrow().version()).isEqualTo(1L);
+  }
 
-    // A stale view whose close fails after its COMMIT is that storage failure, not the stale view.
-    recorder.failNextCloseAfterCommit();
-    Throwable stale = catchThrowable(() -> store.update(S, TYPE, RUNNING, SagaStatus.RUNNING, 5));
-    assertThat(stale)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("Failed to update saga state: s");
-    assertThat(stale.getCause()).hasMessage("injected close failure");
+  private static String closeFailedAfterCommit(String transaction) {
+    return "The "
+        + transaction
+        + " transaction committed, then closing its connection failed; the write stands and its"
+        + " result is returned: java.sql.SQLException: injected close failure";
   }
 
   @Test

@@ -32,11 +32,12 @@ import org.streamrune.core.types.ProjectionName;
  *       reporting it as failed would make the runner retry it, have the overlap guard reject the
  *       retry, and drop the projection to standby.
  *   <li>An action throws an {@link Error}: the actions after it do not run. After a clean commit
- *       the Error propagates; the batch and its checkpoint stay committed. When the COMMIT or
- *       closing the connection threw, that exception is already in flight and stays the one thrown,
- *       with the Error added as suppressed: it reports the commit's unknown outcome, which the
- *       runner's retry resolves (the overlap guard rejects it if the database committed), and an
- *       Error from cache-eviction code must not hide it.
+ *       the Error propagates; the batch and its checkpoint stay committed. When the COMMIT threw,
+ *       that exception is already in flight and stays the one thrown, with the Error added as
+ *       suppressed: it reports the commit's unknown outcome, which the runner's retry resolves (the
+ *       overlap guard rejects it if the database committed), and an Error from cache-eviction code
+ *       must not hide it. A failure to close the connection after a COMMIT that returned is not in
+ *       flight: the repository logs it and the transaction succeeds ({@link CommittedWrites}).
  *   <li>The process dies between the commit and the actions: the batch is committed and the
  *       checkpoint advanced, and the actions are lost. For the query cache that is safe: the cache
  *       lives in the same process's memory and dies with it, so the restarted process reads the
@@ -78,9 +79,9 @@ public final class AfterCommitActions {
 
   /**
    * Runs {@code commitUnderLock} with a new instance and then the after-commit actions it
-   * registered: also when the COMMIT or closing the connection failed after the COMMIT was issued.
-   * A transaction that rolled back discards them. The actions run with the transaction's exception
-   * in flight, and an Error from one rides on it as suppressed instead of replacing it.
+   * registered: also when the COMMIT failed after it was issued. A transaction that rolled back
+   * discards them. The actions run with the transaction's exception in flight, and an Error from
+   * one rides on it as suppressed instead of replacing it.
    *
    * @param projectionName the projection
    * @param log the repository's logger
@@ -120,8 +121,8 @@ public final class AfterCommitActions {
   /**
    * Runs the queued actions, in registration order, if the COMMIT was issued.
    *
-   * @param inFlight the exception the transaction is throwing (the COMMIT or closing the connection
-   *     failed after the COMMIT was issued), or {@code null} after a clean commit
+   * @param inFlight the exception the transaction is throwing (the COMMIT failed after it was
+   *     issued), or {@code null} after a clean commit
    */
   public void runIfCommitIssued(Throwable inFlight) {
     if (!commitIssued) {

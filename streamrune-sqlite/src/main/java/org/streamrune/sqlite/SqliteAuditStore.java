@@ -3,6 +3,8 @@ package org.streamrune.sqlite;
 import java.sql.PreparedStatement;
 import java.util.Objects;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditStore;
@@ -31,6 +33,8 @@ import org.streamrune.core.types.LogSanitizer;
  * refused with {@link NullPointerException}, as the interface says.
  */
 public final class SqliteAuditStore implements AuditStore {
+
+  private static final Logger log = LoggerFactory.getLogger(SqliteAuditStore.class);
 
   private static final String INSERT =
       "INSERT INTO audit_log "
@@ -68,6 +72,7 @@ public final class SqliteAuditStore implements AuditStore {
         LogSanitizer.sanitizeForLog(entry.commandId() != null ? entry.commandId().value() : null);
     SqliteTransactions.write(
         dataSource,
+        log,
         "audit log save",
         "audit log save of " + shown,
         "Failed to save audit entry: " + shown,

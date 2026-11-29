@@ -43,6 +43,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.core.upcasting.UpcasterChain;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.Causes;
+import org.streamrune.runtime.jdbc.CommittedWrites;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
 import org.streamrune.runtime.jdbc.EventAppendSupport.JsonGuard;
@@ -522,6 +523,7 @@ public final class SqliteEventStore implements EventStore {
       // Static analysis reports this guard as always false; it is reachable, because closing a
       // pooled connection can throw after the commit.
       if (committed) {
+        CommittedWrites.cleanupFailed(log, "append", CommittedWrites.Cleanup.CLOSE, e);
         return result;
       }
       RuntimeException mapped =
@@ -530,6 +532,12 @@ public final class SqliteEventStore implements EventStore {
       throw mapped != null
           ? mapped
           : new EventStoreException("Failed to append events to stream: " + shownStream, e);
+    } catch (RuntimeException e) {
+      if (committed) {
+        CommittedWrites.cleanupFailed(log, "append", CommittedWrites.Cleanup.CLOSE, e);
+        return result;
+      }
+      throw e;
     }
   }
 
@@ -708,9 +716,15 @@ public final class SqliteEventStore implements EventStore {
       // Static analysis reports this guard as always false; it is reachable, because closing a
       // pooled connection can throw after the commit.
       if (committed) {
+        CommittedWrites.cleanupFailed(log, "keyed append", CommittedWrites.Cleanup.CLOSE, e);
         return result;
       }
       throw EventAppendSupport.keyedAppendFailure(e, SqliteAppendFailures.INSTANCE, shownStream);
+    } catch (RuntimeException e) {
+      if (!committed) {
+        throw e;
+      }
+      CommittedWrites.cleanupFailed(log, "keyed append", CommittedWrites.Cleanup.CLOSE, e);
     }
     if (claimLost) {
       // Fails closed unless the recorded row is this command's on this stream (see the interface).
@@ -977,7 +991,10 @@ public final class SqliteEventStore implements EventStore {
     // One statement in autocommit: SQLite runs it as one transaction of its own, which takes the
     // write lock when the statement starts (waiting at most busy_timeout) and commits all of it or
     // nothing. It queues with the other writers of the process first, on the file's write mutex.
-    int written;
+    int written = 0;
+    // Set the moment the statement returned: it committed on its own, and a failure to close the
+    // connection after it does not make the save a failure.
+    boolean committed = false;
     try (var conn = dataSource.getConnection()) {
       written =
           SqliteTransactions.writeStatement(
@@ -994,12 +1011,22 @@ public final class SqliteEventStore implements EventStore {
                   return ps.executeUpdate();
                 }
               });
+      committed = true;
     } catch (SQLException e) {
-      EventStoreException lockFailure = lockFailure(e, "snapshot save of stream " + shownStream);
-      if (lockFailure != null) {
-        throw lockFailure;
+      if (committed) {
+        CommittedWrites.cleanupFailed(log, "snapshot save", CommittedWrites.Cleanup.CLOSE, e);
+      } else {
+        EventStoreException lockFailure = lockFailure(e, "snapshot save of stream " + shownStream);
+        if (lockFailure != null) {
+          throw lockFailure;
+        }
+        throw new EventStoreException("Failed to save snapshot for stream: " + shownStream, e);
       }
-      throw new EventStoreException("Failed to save snapshot for stream: " + shownStream, e);
+    } catch (RuntimeException e) {
+      if (!committed) {
+        throw e;
+      }
+      CommittedWrites.cleanupFailed(log, "snapshot save", CommittedWrites.Cleanup.CLOSE, e);
     }
     if (written == 0) {
       return support.snapshotNotStored(shownStream, version, snapshotPurgeGeneration);

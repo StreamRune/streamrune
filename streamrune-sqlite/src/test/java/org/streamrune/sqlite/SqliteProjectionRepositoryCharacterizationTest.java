@@ -14,15 +14,18 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
@@ -33,10 +36,15 @@ import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.Versioned;
 import org.streamrune.core.crypto.Encrypted;
 import org.streamrune.core.projection.FieldEquals;
+import org.streamrune.core.projection.Projection;
+import org.streamrune.core.projection.ProjectionDeadLetterEntry;
+import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.ProjectionDeadLetterReplayer;
+import org.streamrune.test.InMemoryProjectionDeadLetterStore;
 
 /**
  * Characterization of the SQLite projection repository: the statements and connections of the table
@@ -578,31 +586,103 @@ class SqliteProjectionRepositoryCharacterizationTest {
   }
 
   @Test
-  void tablesCreatedInABatchWhoseCloseFailsAfterTheCommit_areNotRecorded() {
-    recorder.failNextCloseAfterCommit();
+  void tablesCreatedInABatchWhoseCloseFailsAfterTheCommit_areRecorded_andTheBatchSucceeds() {
+    try (LogCapture log = LogCapture.attach(SqliteProjectionRepository.class)) {
+      recorder.failNextCloseAfterCommit();
+
+      batch(1, handed -> handed.save(Q, "a", new Item("x", 1)));
+
+      assertThat(log.events(Level.WARN))
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .containsExactly(closeFailedAfterCommit("projection batch"));
+    }
+    assertThat(checkpoints.getLastOffset(P)).isEqualTo(GlobalOffset.of(1));
+
+    // The batch committed and the table was remembered: the next read goes straight to it.
+    recorder.clear();
+    assertThat(repo.findById(Q, "a", Item.class)).contains(new Item("x", 1));
+    assertThat(recorder.transcript())
+        .containsExactly("open #1", "#1 prepare " + selectById("q_view"), "#1 close");
+  }
+
+  /**
+   * A dead-letter replay whose connection fails to close after its COMMIT returned succeeds, so the
+   * replayer discards the entry and the range is applied once.
+   */
+  @Test
+  void aReplayWhoseCloseFailsAfterItsCommitIsNotReplayedAgain() {
+    batch(1, handed -> handed.save(P, "seed", new Item("seed", 0)));
+    var deadLetters = new InMemoryProjectionDeadLetterStore();
+    deadLetters.save(
+        new ProjectionDeadLetterEntry(
+            P,
+            GlobalOffset.of(2),
+            GlobalOffset.of(2),
+            1,
+            "java.lang.RuntimeException",
+            "boom",
+            1,
+            Instant.parse("2026-01-01T00:00:00Z")));
+    var applied = new AtomicInteger();
+    var projection =
+        new Projection() {
+          @Override
+          public void process(List<EventEnvelope> batch) {
+            throw new UnsupportedOperationException("replayed through the repository only");
+          }
+
+          @Override
+          public void process(List<EventEnvelope> batch, ProjectionRepository repository) {
+            applied.incrementAndGet();
+            repository.save(P, "a", new Item("x", 1));
+          }
+
+          @Override
+          public boolean writesThroughRepository() {
+            return true;
+          }
+        };
+    var replayer =
+        new ProjectionDeadLetterReplayer(
+            SqliteProjectionRepositoryAbortTest.eventStoreHolding(2), deadLetters, repo);
+
+    try (LogCapture log = LogCapture.attach(SqliteProjectionRepository.class)) {
+      recorder.failNextCloseAfterCommit();
+
+      assertThat(replayer.replay(P, projection, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL, 10))
+          .isEqualTo(new ProjectionDeadLetterReplayer.ReplayResult(1, 0, 0));
+
+      assertThat(log.events(Level.WARN))
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .containsExactly(closeFailedAfterCommit("projection dead-letter replay"));
+    }
+    assertThat(deadLetters.all()).isEmpty();
+
+    // The rerun finds nothing to replay: the range was applied once.
+    assertThat(replayer.replay(P, projection, ProjectionDeliveryMode.TRANSACTIONAL_LOCAL, 10))
+        .isEqualTo(new ProjectionDeadLetterReplayer.ReplayResult(0, 0, 0));
+    assertThat(applied).hasValue(1);
+    assertThat(repo.findById(P, "a", Item.class)).contains(new Item("x", 1));
+    assertThat(checkpoints.getLastOffset(P)).isEqualTo(GlobalOffset.of(1));
+  }
+
+  /** An Error from closing the connection after the COMMIT is not suppressed. */
+  @Test
+  void closeErrorAfterCommitPropagates() {
+    recorder.failNextCloseAfterCommitWith(new AssertionError("injected close error"));
 
     Throwable thrown =
         catchThrowable(() -> batch(1, handed -> handed.save(Q, "a", new Item("x", 1))));
 
-    assertThat(thrown)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("Failed to process projection batch atomically");
-    assertThat(thrown.getCause())
-        .isExactlyInstanceOf(SQLException.class)
-        .hasMessage("injected close failure");
+    assertThat(thrown).isExactlyInstanceOf(AssertionError.class).hasMessage("injected close error");
+    assertThat(checkpoints.getLastOffset(P)).isEqualTo(GlobalOffset.of(1));
+  }
 
-    // The batch committed, but the table was not remembered: the next read probes again and finds
-    // it (no creation).
-    recorder.clear();
-    assertThat(repo.findById(Q, "a", Item.class)).contains(new Item("x", 1));
-    assertThat(recorder.transcript())
-        .containsExactly(
-            "open #1",
-            "#1 prepare " + TABLE_EXISTS,
-            "#1 close",
-            "open #2",
-            "#2 prepare " + selectById("q_view"),
-            "#2 close");
+  private static String closeFailedAfterCommit(String transaction) {
+    return "The "
+        + transaction
+        + " transaction committed, then closing its connection failed; the write stands and its"
+        + " result is returned: java.sql.SQLException: injected close failure";
   }
 
   @Test
@@ -946,7 +1026,7 @@ class SqliteProjectionRepositoryCharacterizationTest {
   void afterCommitError_isSuppressedOnTheInFlightFailure() {
     var ran = new ArrayList<String>();
     Error error = new Error("action error");
-    recorder.failNextCloseAfterCommit();
+    recorder.failNextCommitAfterItCommitted();
 
     try (LogCapture log = LogCapture.attach(SqliteProjectionRepository.class)) {
       Throwable thrown =
@@ -969,10 +1049,10 @@ class SqliteProjectionRepositoryCharacterizationTest {
 
       assertThat(thrown)
           .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("Failed to process projection batch atomically");
+          .hasMessage("Transaction failed during projection update");
       assertThat(thrown.getCause())
           .isExactlyInstanceOf(SQLException.class)
-          .hasMessage("injected close failure");
+          .hasMessage("injected commit failure");
       assertThat(thrown.getSuppressed()).containsExactly(error);
       assertThat(ran).isEmpty();
       assertThat(log.events(Level.WARN)).hasSize(1);

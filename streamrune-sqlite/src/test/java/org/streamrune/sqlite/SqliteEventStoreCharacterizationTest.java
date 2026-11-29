@@ -1037,23 +1037,64 @@ class SqliteEventStoreCharacterizationTest {
   @Test
   void closeFailureAfterCommit_stillReturnsTheAppend() {
     SqliteEventStore store = wired();
-    recorder.failNextCloseAfterCommit();
+    try (LogCapture logs = LogCapture.attach(SqliteEventStore.class)) {
+      recorder.failNextCloseAfterCommit();
 
-    AppendResult result = store.append(A, events(A, 2), Version.initial());
+      AppendResult result = store.append(A, events(A, 2), Version.initial());
 
-    assertThat(result.globalOffsets()).containsExactly(GlobalOffset.of(1), GlobalOffset.of(2));
-    assertThat(result.finalVersion()).isEqualTo(new Version(2));
-    assertThat(recorder.transcript()).endsWith("#1 execute COMMIT", "#1 close");
+      assertThat(result.globalOffsets()).containsExactly(GlobalOffset.of(1), GlobalOffset.of(2));
+      assertThat(result.finalVersion()).isEqualTo(new Version(2));
+      assertThat(recorder.transcript()).endsWith("#1 execute COMMIT", "#1 close");
+      assertThat(store.load(A).events()).hasSize(2);
+
+      // An unchecked close failure after the commit is suppressed the same way.
+      recorder.failNextCloseAfterCommitWith(new IllegalStateException("injected close failure"));
+      assertThat(store.append(A, events(A, 1), new Version(2)).finalVersion())
+          .isEqualTo(new Version(3));
+
+      assertThat(logs.events(Level.WARN))
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .containsExactly(
+              closeFailedAfterCommit("append", "java.sql.SQLException"),
+              closeFailedAfterCommit("append", "java.lang.IllegalStateException"));
+    }
+  }
+
+  /** An Error from closing the connection after the COMMIT is not suppressed. */
+  @Test
+  void closeErrorAfterCommitPropagates() {
+    SqliteEventStore store = wired();
+    recorder.failNextCloseAfterCommitWith(new AssertionError("injected close error"));
+
+    Throwable thrown = catchThrowable(() -> store.append(A, events(A, 2), Version.initial()));
+
+    assertThat(thrown).isExactlyInstanceOf(AssertionError.class).hasMessage("injected close error");
     assertThat(store.load(A).events()).hasSize(2);
+  }
+
+  private static String closeFailedAfterCommit(String transaction, String failureType) {
+    return "The "
+        + transaction
+        + " transaction committed, then closing its connection failed; the write stands and its"
+        + " result is returned: "
+        + failureType
+        + ": injected close failure";
   }
 
   @Test
   void closeFailureAfterCommit_stillReturnsTheKeyedAppend() {
     SqliteEventStore store = wired();
+    LogCapture logs = LogCapture.attach(SqliteEventStore.class);
     recorder.failNextCloseAfterCommit();
 
-    IdempotentAppendResult result =
-        store.appendWithKey(A, events(A, 2), Version.initial(), IdempotencyKey.of("k"), COMMAND);
+    IdempotentAppendResult result;
+    try (logs) {
+      result =
+          store.appendWithKey(A, events(A, 2), Version.initial(), IdempotencyKey.of("k"), COMMAND);
+      assertThat(logs.events(Level.WARN))
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .containsExactly(closeFailedAfterCommit("keyed append", "java.sql.SQLException"));
+    }
 
     assertThat(result)
         .isEqualTo(

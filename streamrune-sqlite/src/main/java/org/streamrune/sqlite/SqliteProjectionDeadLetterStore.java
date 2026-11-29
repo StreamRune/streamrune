@@ -7,6 +7,8 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.projection.ProjectionDeadLetterEntry;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
@@ -39,6 +41,8 @@ import org.streamrune.core.types.ProjectionName;
  * I/O.
  */
 public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLetterStore {
+
+  private static final Logger log = LoggerFactory.getLogger(SqliteProjectionDeadLetterStore.class);
 
   private static final String COLUMNS =
       "projection_name, from_offset, to_offset, batch_size, error_type, error_message, attempts, "
@@ -211,7 +215,8 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
 
   /** Runs {@code work} as one write transaction, through {@link SqliteTransactions#write}. */
   private <T> T write(String transaction, String failureMessage, SqliteTransactions.Work<T> work) {
-    return SqliteTransactions.write(dataSource, transaction, transaction, failureMessage, work);
+    return SqliteTransactions.write(
+        dataSource, log, transaction, transaction, failureMessage, work);
   }
 
   private static void requirePositiveLimit(int limit) {
