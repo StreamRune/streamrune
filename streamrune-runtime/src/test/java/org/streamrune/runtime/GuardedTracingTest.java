@@ -1058,4 +1058,100 @@ class GuardedTracingTest {
 
     assertThat(runs.get()).isEqualTo(1);
   }
+
+  /** Where reporting a failure of the tracing throws. */
+  enum Reporting {
+    METRICS,
+    LOGGING
+  }
+
+  /**
+   * Runs {@code task} through a guard over {@code wrapper} whose reporting throws {@code fatal}
+   * where {@code where} says, and gives what the run threw.
+   */
+  private static Throwable runReportingFatally(
+      Reporting where,
+      VirtualMachineError fatal,
+      java.util.function.UnaryOperator<Runnable> wrapper,
+      Runnable task) {
+    org.streamrune.core.StreamRuneMetrics metrics =
+        where == Reporting.METRICS
+            ? new org.streamrune.core.StreamRuneMetrics() {
+              @Override
+              public void recordTracingFailure(String operation) {
+                throw fatal;
+              }
+            }
+            : org.streamrune.core.StreamRuneMetrics.NOOP;
+    Logger logger = (Logger) LoggerFactory.getLogger(GuardedTracing.class);
+    ch.qos.logback.core.AppenderBase<ILoggingEvent> failing =
+        new ch.qos.logback.core.AppenderBase<>() {
+          @Override
+          protected void append(ILoggingEvent event) {
+            throw fatal;
+          }
+        };
+    failing.setContext(logger.getLoggerContext());
+    failing.start();
+    if (where == Reporting.LOGGING) {
+      logger.addAppender(failing);
+    }
+    try {
+      GuardedTracing.of(propagatingThrough(wrapper), metrics).propagating(task).run();
+      return null;
+    } catch (Throwable t) {
+      return t;
+    } finally {
+      logger.detachAppender(failing);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Reporting.class)
+  void aVirtualMachineErrorReportingAWrapperFailureBeforeTheTask_runsTheTaskOnce_thenPropagates(
+      Reporting where) {
+    AtomicInteger runs = new AtomicInteger();
+    OutOfMemoryError fatal = new OutOfMemoryError("reporting ran out of memory");
+
+    Throwable thrown =
+        runReportingFatally(
+            where,
+            fatal,
+            task ->
+                () -> {
+                  throw new IllegalStateException("the context cannot be made current");
+                },
+            runs::incrementAndGet);
+
+    assertThat(thrown).isSameAs(fatal);
+    assertThat(runs.get()).as("the task is not dropped").isEqualTo(1);
+    assertThat(fatal.getSuppressed()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Reporting.class)
+  void aVirtualMachineErrorReportingAWrapperThatReplacedTheTasksFailure_carriesTheTasksFailure(
+      Reporting where) {
+    StackOverflowError fatal = new StackOverflowError("reporting ran out of stack");
+    IllegalArgumentException own = new IllegalArgumentException("the task's own");
+
+    Throwable thrown =
+        runReportingFatally(
+            where,
+            fatal,
+            task ->
+                () -> {
+                  try {
+                    task.run();
+                  } finally {
+                    throw new IllegalStateException("the scope could not be closed");
+                  }
+                },
+            () -> {
+              throw own;
+            });
+
+    assertThat(thrown).isSameAs(fatal);
+    assertThat(fatal.getSuppressed()).containsExactly(own);
+  }
 }

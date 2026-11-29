@@ -423,10 +423,12 @@ Unreleased fixes to failure reporting (Fixed):
   `VirtualMachineError` (`OutOfMemoryError`, `StackOverflowError`, `InternalError`,
   `UnknownError`): one thrown by the tracing, its scopes, the metrics backend counting the failure
   or the logging propagates to the caller as it is, neither counted nor logged. A propagated task
-  whose wrapper throws one before running it is run once first, and a task failure the wrapper
-  replaced is suppressed on the error. An `executeAsync` that such an error, or an `Error` of the
-  `asyncTaskWrapper`, refuses at submission frees its admission slot and is not waited for by
-  `close()`; the `Error` reaches the caller.
+  is run once before such an error propagates when its wrapper failed before running it, whether
+  the error came from the wrapper or from reporting the wrapper's failure, and a task failure the
+  wrapper replaced is suppressed on the error. An `executeAsync` refused at submission — by such
+  an error, by an `Error` of the `asyncTaskWrapper`, or by a command thread that cannot be started
+  — frees its admission slot and is not waited for by `close()`; an `Error` there is thrown from
+  `executeAsync` itself.
 - **A failing metrics backend is reported with the tracing failure.** When `GuardedTracing`
   catches a failure of the tracing and `recordTracingFailure` throws as well, the WARN that reports
   the tracing failure carries the metrics failure as suppressed; the traced work goes on

@@ -306,10 +306,11 @@ public final class GuardedTracing implements StreamRuneTracing {
    * throwable of the task itself passes through. A wrapper that returns normally is taken at its
    * word, whether the task ran on this thread or not: the guard never runs a task a second time.
    *
-   * <p>A {@link VirtualMachineError} the wrapper throws, not the task's own, propagates: after the
-   * task has run, as the fallback above runs it, when the wrapper threw before reaching it, with
-   * the task's failure, if any, suppressed on it; after a task that returned normally, as it is;
-   * and in place of a task failure the wrapper replaced, with that failure suppressed on it.
+   * <p>A {@link VirtualMachineError} the wrapper throws, not the task's own, propagates, and so
+   * does one that counting or logging the wrapper's other failure throws: after the task has run,
+   * as the fallback above runs it, when the wrapper threw before reaching it, with the task's
+   * failure, if any, suppressed on it; after a task that returned normally, as it is; and in place
+   * of a task failure the wrapper replaced, with that failure suppressed on it.
    */
   private void runPropagated(PropagatedTask tracked, Runnable wrapped) {
     PropagatedRun outer = CURRENT_RUN.get();
@@ -324,7 +325,13 @@ public final class GuardedTracing implements StreamRuneTracing {
       if (t instanceof VirtualMachineError fatal) {
         throw wrapperFailedFatally(tracked, run, outer, fatal);
       }
-      failed(OP_PROPAGATING, t);
+      try {
+        failed(OP_PROPAGATING, t);
+      } catch (VirtualMachineError fatal) {
+        // Counting or logging the wrapper's failure hit a fatal error: it goes on as one the
+        // wrapper threw would, and the task is still neither dropped nor its failure lost.
+        throw wrapperFailedFatally(tracked, run, outer, fatal);
+      }
       if (run.taskFailure != null) {
         // The wrapper replaced the task's failure with its own: the task's is the outcome.
         throw sneaky(run.taskFailure);
@@ -340,8 +347,9 @@ public final class GuardedTracing implements StreamRuneTracing {
 
   /**
    * What {@link #runPropagated} throws when the wrapper threw {@code fatal}, a {@link
-   * VirtualMachineError} that is not the task's own: {@code fatal}, with the task's failure, if
-   * any, suppressed on it. A task the wrapper never started is run first.
+   * VirtualMachineError} that is not the task's own, or when reporting the wrapper's failure threw
+   * it: {@code fatal}, with the task's failure, if any, suppressed on it. A task the wrapper never
+   * started is run first.
    */
   private static VirtualMachineError wrapperFailedFatally(
       PropagatedTask tracked, PropagatedRun run, PropagatedRun outer, VirtualMachineError fatal) {

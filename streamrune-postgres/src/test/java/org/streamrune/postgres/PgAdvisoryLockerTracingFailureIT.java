@@ -198,6 +198,43 @@ class PgAdvisoryLockerTracingFailureIT {
   }
 
   /**
+   * A {@link VirtualMachineError} of the tracing after the lock was acquired is not swallowed by
+   * the guard: it reaches the caller, and the advisory lock and its connection are released first.
+   */
+  @org.junit.jupiter.api.Test
+  void aVirtualMachineErrorOfTheTracingReachesTheCaller_andTheLockIsReleased() throws Exception {
+    StackOverflowError fatal = new StackOverflowError("in the span's end");
+    BrokenTracing broken = new BrokenTracing(Fault.CLOSE, () -> fatal);
+    try (PgAdvisoryLocker replicaA =
+            PgAdvisoryLocker.withDedicatedPool(
+                    PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(), 2)
+                .traced(broken);
+        PgAdvisoryLocker replicaB =
+            PgAdvisoryLocker.withDedicatedPool(
+                PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(), 2)) {
+
+      // Three times the pool: a connection lost per failure would exhaust it.
+      for (int i = 0; i < 6; i++) {
+        Throwable seen = null;
+        try (AutoCloseable lock = replicaA.acquireLock(order(i % 3), Duration.ofMillis(500))) {
+          assertThat(lock).isNull();
+        } catch (Throwable t) {
+          seen = t;
+        }
+        assertThat(seen).as("acquisition %s", i).isSameAs(fatal);
+        assertThat(advisoryLocksHeld()).as("released before the error propagated").isZero();
+      }
+      assertThat(sessionsIdleInTransaction()).isZero();
+
+      for (int i = 0; i < 3; i++) {
+        try (AutoCloseable lock = replicaB.acquireLock(order(i), Duration.ofSeconds(1))) {
+          assertThat(lock).as("the other replica locks o-%s", i).isNotNull();
+        }
+      }
+    }
+  }
+
+  /**
    * An acquisition that fails for a reason of its own — here a timeout the locker rejects — records
    * its exception on the span; a tracing that throws there does not replace it.
    */

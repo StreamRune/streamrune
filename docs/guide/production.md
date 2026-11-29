@@ -665,7 +665,8 @@ a deployment switches an area without a rebuild.
   `UnknownError`) that the tracing throws, or that counting or logging a failure of the tracing
   throws: it reaches the caller as it is, neither counted nor logged, since work in a JVM in that
   state cannot be said to go on. A task the tracing was to run under the caller's trace context
-  and never started is still run, once, before that error is thrown. Every other `Error`, a
+  and never started is still run, once, before that error is thrown, whether the error came from
+  the tracing or from reporting its failure. Every other `Error`, a
   `NoClassDefFoundError` in the tracing say, is caught like an exception. Each failure is counted in
   `streamrune.tracing.failures`, tagged by the operation that threw, wherever the component has
   metrics to count in: the integrations hand every component the tracing bound to the metrics

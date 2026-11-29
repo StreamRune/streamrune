@@ -1101,6 +1101,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * until it finishes. If the {@link Builder#asyncTaskWrapper(UnaryOperator) asyncTaskWrapper}'s
    * runnable throws before running the command, the future fails with that throwable.
    *
+   * <p>A failure while the command is handed to its thread — in the {@link
+   * Builder#asyncTaskWrapper(UnaryOperator) asyncTaskWrapper} itself, in the tracing's {@link
+   * StreamRuneTracing#propagating(Runnable)}, or in starting the thread — releases the command's
+   * slot and takes it out of the count {@link #close()} waits for, and the command is not run. A
+   * {@link RuntimeException} there gives a future failed with it; an {@link Error} (a {@link
+   * VirtualMachineError} the guarded tracing lets through, an {@code Error} of the wrapper) is
+   * thrown from this method itself.
+   *
    * <p>Caller context that does not cross {@code Thread.start()} is captured at submission: {@link
    * StreamRuneContext#CURRENT}, {@code DLQ_REPLAY}, {@link StreamRuneContext#SAGA_OWNED} and {@link
    * StreamRuneContext#CAUSE} are re-bound on the new thread, the trace context is carried by the
@@ -1136,27 +1144,43 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     var slot = new AdmissionSlot(asyncAdmission);
     inFlightCommands.incrementAndGet();
     if (closed.get()) {
-      inFlightCommands.decrementAndGet();
-      slot.release();
+      refuseAtSubmission(slot);
       return CompletableFuture.failedFuture(
           new CommandBusClosedException("Command bus is closed, cannot accept new commands"));
     }
     var future = new CompletableFuture<CommandResult>();
-    Runnable task;
     try {
-      task = prepareAsyncTask(command, future, slot);
+      startCommandThread(command, prepareAsyncTask(command, future, slot), future, slot);
     } catch (RuntimeException e) {
-      inFlightCommands.decrementAndGet();
-      slot.release();
+      refuseAtSubmission(slot);
       return CompletableFuture.failedFuture(e);
     } catch (Throwable t) {
-      // An Error (a VirtualMachineError the tracing lets through, or one the asyncTaskWrapper
-      // throws) goes to the caller, but the command it refused must not hold its slot or keep
-      // close() waiting for it.
-      inFlightCommands.decrementAndGet();
-      slot.release();
+      // An Error (a VirtualMachineError the tracing lets through, one the asyncTaskWrapper
+      // throws, or a thread that cannot be started) goes to the caller, but the command it
+      // refused must not hold its slot or keep close() waiting for it.
+      refuseAtSubmission(slot);
       throw t;
     }
+    return future;
+  }
+
+  /**
+   * Gives back what a command that never reached its thread held: its slot and its place in the
+   * in-flight count. Only called when no command thread was started, so the thread's own release
+   * and decrement never run for it.
+   */
+  private void refuseAtSubmission(AdmissionSlot slot) {
+    inFlightCommands.decrementAndGet();
+    slot.release();
+  }
+
+  /**
+   * Starts the virtual thread that runs {@code task}, the command's prepared runnable. Once the
+   * thread is started it alone frees the slot and the in-flight count; when {@code start} throws,
+   * the thread never runs and the caller gives them back.
+   */
+  private <C extends Command> void startCommandThread(
+      C command, Runnable task, CompletableFuture<CommandResult> future, AdmissionSlot slot) {
     Thread.ofVirtual()
         .name("streamrune-cmd-" + command.getClass().getSimpleName())
         .start(
@@ -1186,7 +1210,6 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
                 inFlightCommands.decrementAndGet();
               }
             });
-    return future;
   }
 
   /**
