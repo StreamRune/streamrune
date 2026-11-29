@@ -1385,15 +1385,15 @@ public final class InMemoryEventStore implements EventStore {
   public List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount) {
     Objects.requireNonNull(afterOffset, "afterOffset is required");
     requireMaxCount(maxCount);
-    boolean traced = traced();
-    Instant started = traced ? Instant.now() : null;
+    boolean spanned = traced();
+    Instant started = spanned ? Instant.now() : null;
     return readEvents(
         globalStream.stream()
             .filter(e -> e.globalOffset().value() > afterOffset.value())
             .sorted(Comparator.comparingLong(e -> e.globalOffset().value()))
             .limit(maxCount),
         "GLOBAL",
-        traced,
+        spanned,
         started);
   }
 
@@ -1402,15 +1402,15 @@ public final class InMemoryEventStore implements EventStore {
     Objects.requireNonNull(streamId, "streamId is required");
     Objects.requireNonNull(afterVersion, "afterVersion is required");
     requireMaxCount(maxCount);
-    boolean traced = traced();
-    Instant started = traced ? Instant.now() : null;
+    boolean spanned = traced();
+    Instant started = spanned ? Instant.now() : null;
     return readEvents(
         streams.getOrDefault(streamId, List.<StoredEvent>of()).stream()
             .filter(e -> e.version().value() > afterVersion.value())
             .sorted(Comparator.comparingLong(e -> e.version().value()))
             .limit(maxCount),
         "STREAM",
-        traced,
+        spanned,
         started);
   }
 

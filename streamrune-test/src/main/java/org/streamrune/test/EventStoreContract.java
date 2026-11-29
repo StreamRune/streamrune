@@ -668,10 +668,10 @@ public abstract class EventStoreContract {
   @Test
   public void globalOffsetsIncreaseAcrossStreamsInAppendOrder() {
     AppendResult first = store.append(A, events(A, 1, 2), Version.initial());
-    AppendResult second = store.append(B, events(B, 1, 2), Version.initial());
+    AppendResult secondAppend = store.append(B, events(B, 1, 2), Version.initial());
 
     assertTrue(
-        second.globalOffsets().getFirst().value() > first.globalOffsets().getLast().value(),
+        secondAppend.globalOffsets().getFirst().value() > first.globalOffsets().getLast().value(),
         "a later append has greater offsets, whichever stream it writes");
   }
 
@@ -826,7 +826,7 @@ public abstract class EventStoreContract {
       start.countDown();
       int winners = 0;
       for (var outcome : outcomes) {
-        if (outcome.get(60, TimeUnit.SECONDS)) {
+        if (Boolean.TRUE.equals(outcome.get(60, TimeUnit.SECONDS))) {
           winners++;
         }
       }
@@ -1209,9 +1209,10 @@ public abstract class EventStoreContract {
   public void readGlobalStreamReadsStrictlyAfterTheGivenOffset() {
     store.append(A, events(A, 1, 2), Version.initial());
     store.append(B, events(B, 1, 2), Version.initial());
-    GlobalOffset second = global().get(1).globalOffset();
+    GlobalOffset secondOffset = global().get(1).globalOffset();
 
-    assertEquals(List.of("order-B@1", "order-B@2"), values(store.readGlobalStream(second, 100)));
+    assertEquals(
+        List.of("order-B@1", "order-B@2"), values(store.readGlobalStream(secondOffset, 100)));
   }
 
   @Test
@@ -2237,11 +2238,11 @@ public abstract class EventStoreContract {
     assumeTrue(supportsIdempotentAppend(), "the store has no command inbox");
 
     var first = appendWithKey(A, 0, 1, IdempotencyKey.of("key-one"), COMMAND_TYPE);
-    var second = appendWithKey(A, 1, 1, IdempotencyKey.of("key-two"), COMMAND_TYPE);
+    var secondApply = appendWithKey(A, 1, 1, IdempotencyKey.of("key-two"), COMMAND_TYPE);
 
     assertFalse(first.alreadyApplied());
-    assertFalse(second.alreadyApplied());
-    assertEquals(new Version(2), second.finalVersion());
+    assertFalse(secondApply.alreadyApplied());
+    assertEquals(new Version(2), secondApply.finalVersion());
     assertEquals(List.of(1L, 2L), versions(stored(A)));
   }
 
@@ -2687,7 +2688,7 @@ public abstract class EventStoreContract {
   @Test
   public void aReopenedStoreSeesTheStoredEvents() {
     AppendResult first = store.append(A, events(A, 1, 2), Version.initial());
-    AppendResult second = store.append(B, events(B, 1, 1), Version.initial());
+    AppendResult secondAppend = store.append(B, events(B, 1, 1), Version.initial());
 
     EventStore reopened = reopen(store, Setup.defaults());
 
@@ -2701,7 +2702,7 @@ public abstract class EventStoreContract {
         List.of(
             first.globalOffsets().get(0),
             first.globalOffsets().get(1),
-            second.globalOffsets().getFirst()),
+            secondAppend.globalOffsets().getFirst()),
         offsets(all));
   }
 
