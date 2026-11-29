@@ -522,6 +522,11 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
     }
   }
 
+  /**
+   * Stops listening and closes the dedicated LISTEN pool. When the listen thread has ended on an
+   * {@link Error} and is itself closing the pool, this method finds no pool and returns without
+   * waiting for that close to finish: the pool is released best-effort by the ending thread.
+   */
   @Override
   public void close() {
     running.set(false);
