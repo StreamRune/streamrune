@@ -171,6 +171,35 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
   }
 
   /**
+   * With {@code streamrune.runner-lifecycle-enabled=false} nothing starts the integration's
+   * projection runners, so the startup line counts no runner projection; the inline projection
+   * still runs in the command bus.
+   */
+  @Test
+  void theStartupLineLeavesOutTheRunnersNothingStartsWithTheLifecycleOff() {
+    try (Application application =
+        start(
+            null,
+            Map.of(
+                "streamrune.runner-lifecycle-enabled",
+                "false",
+                "streamrune.subscription.single-active-consumer.enabled",
+                "false"),
+            Set.of(
+                ContractBeans.ContractProjection.class,
+                ContractBeans.ContractScheduledProjection.class,
+                ContractBeans.ContractInlineProjection.class))) {
+      assertTrue(application.started(), application::startupFailureMessage);
+      List<String> lines =
+          application.startupLogLines().stream()
+              .filter(line -> line.contains("| Projections: "))
+              .toList();
+      assertEquals(1, lines.size(), () -> String.join("\n", application.startupLogLines()));
+      assertTrue(lines.getFirst().endsWith("| Projections: 1 active"), lines::getFirst);
+    }
+  }
+
+  /**
    * The property that declares the {@link ApplicationBeans#lookupProjection} of a start: a
    * constructor-injected bean of the single-instance scenario.
    */

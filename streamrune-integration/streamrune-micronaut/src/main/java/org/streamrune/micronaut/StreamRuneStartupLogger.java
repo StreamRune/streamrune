@@ -15,11 +15,15 @@ import org.streamrune.core.crypto.CryptoEngine;
  * of the Spring integration's {@code StreamRuneStartupLogger}.
  *
  * <p>{@code Projections: <n> active} counts the {@link org.streamrune.core.ProjectionConfig}
- * projections the integration runs: not a disabled one, none while auto-discovery is off, and none
- * of a mode whose runner or inline interceptor the application declares itself.
+ * projections the integration runs: not a disabled one, none while auto-discovery is off, none of a
+ * mode whose runner or inline interceptor the application declares itself, and no {@code
+ * CONTINUOUS} or {@code SCHEDULED} one with {@code streamrune.runner-lifecycle-enabled=false},
+ * which leaves the runners unstarted. An {@code INLINE} one is registered on the integration's
+ * interceptor: a command bus the application builds itself runs it only with that interceptor.
  *
- * <p>Disabled with {@code streamrune.startup-log=false}. Presence checks use bean definitions; the
- * projection beans are looked up only for a mode the integration runs, which looks them up itself.
+ * <p>Disabled with {@code streamrune.startup-log=false}. The event store and crypto checks use bean
+ * definitions. The projection count evaluates the projection factory's bean conditions, which look
+ * up the projection beans.
  */
 @Singleton
 @Requires(property = "streamrune.startup-log", notEquals = "false")

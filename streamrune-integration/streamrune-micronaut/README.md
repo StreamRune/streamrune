@@ -123,6 +123,8 @@ streamrune:
   runner-lifecycle-enabled: false
 ```
 
+The startup line's `Projections: <n> active` then counts no `CONTINUOUS` or `SCHEDULED` projection.
+
 **A refused start.** Some startup checks run after the runners started: the saga parallelism check,
 at `Ordered.LOWEST_PRECEDENCE`, and a `StartupEvent` listener of your own ordered after the
 framework's lifecycles (`getOrder()` above 1100) that throws. Micronaut then leaves the context neither

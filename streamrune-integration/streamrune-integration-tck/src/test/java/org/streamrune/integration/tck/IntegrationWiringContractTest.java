@@ -142,6 +142,8 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case SINGLE_INSTANCE_REFUSES_A_LEASE -> this::healthCarriesTheDocumentedNameAndKeys;
       case STARTUP_LINE_COUNTS_RUNNING_PROJECTIONS ->
           this::theStartupLineCountsTheProjectionsTheIntegrationRuns;
+      case STARTUP_LINE_LEAVES_OUT_REPLACED_MODES ->
+          this::theStartupLineLeavesOutTheModeTheApplicationReplaced;
     };
   }
 

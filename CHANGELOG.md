@@ -432,6 +432,17 @@ Unreleased fixes to failure reporting (Fixed):
   failure to close that scope or end the span is suppressed on the original failure, and the span
   ends although the scope fails to close.
 
+Unreleased fixes to the startup line (Fixed):
+
+- **`Projections: <n> active` counts the projections the integration runs.** On Spring, Quarkus and
+  Micronaut it counts `@ProjectionConfig` projections, leaving out one that
+  `streamrune.projections.<name>.enabled=false` disables, all of them while projection
+  auto-discovery is off, and those of a mode whose runner or inline interceptor the application
+  declares itself; on Micronaut also the `CONTINUOUS` and `SCHEDULED` ones with
+  `streamrune.runner-lifecycle-enabled=false`. A `Projection` bean without `@ProjectionConfig` is not
+  counted. `StreamRuneStartupLogger`'s public constructor on Quarkus also takes the `Config` and the
+  `BeanManager`.
+
 ### Modules
 
 Eighteen published artifacts, one per Gradle project in `settings.gradle.kts` except the three

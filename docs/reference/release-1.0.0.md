@@ -1387,7 +1387,8 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   transaction (see the outbox section), so no separate inbox-wiring validator exists. A startup banner
   (`streamrune.startup-log`) reports the active configuration; its projection count covers the
   `@ProjectionConfig` projections the integration runs, not a disabled one or one of a mode whose
-  runner or inline interceptor the application declares itself.
+  runner or inline interceptor the application declares itself (the
+  [configuration reference](../guide/configuration.md) states the rule).
 - Health: Spring Boot Actuator `streamRune` (`StreamRuneHealthIndicator`), Quarkus `@Readiness`
   `streamrune` (`StreamRuneHealthCheck`, always listed in `/q/health/ready`), Micronaut `streamrune`
   (`StreamRuneHealthIndicator`): `DOWN` when the database refuses a connection, when any subscription

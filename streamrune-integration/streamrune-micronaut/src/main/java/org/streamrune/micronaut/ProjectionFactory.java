@@ -14,8 +14,10 @@ import io.micronaut.inject.qualifiers.Qualifiers;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
@@ -628,23 +630,28 @@ public class ProjectionFactory {
   // === discovery + property override ===
 
   /**
-   * How many projections the integration runs, for the startup line: for each mode whose runner or
-   * interceptor this factory defines in the context, the projections {@link #discover} registers on
-   * it. The factory defines none of them while auto-discovery is off, and not the one of a mode
-   * whose runner or interceptor the application declares itself. No runner or interceptor is
-   * created.
+   * How many projections the integration runs, for the startup line: those {@link #discover}
+   * registers in each mode whose runner or interceptor this factory defines in the context, a
+   * runner only while the {@link StreamRuneLifecycle} that starts it is there too ({@code
+   * streamrune.runner-lifecycle-enabled}). The factory defines none of them while auto-discovery is
+   * off, and not the one of a mode whose runner or interceptor the application declares itself. No
+   * runner or interceptor is created.
    */
   static int runningProjectionCount(ApplicationContext context) {
-    int running = 0;
+    boolean startsRunners = context.containsBean(StreamRuneLifecycle.class);
+    var modes = EnumSet.noneOf(ProjectionConfig.Mode.class);
     for (var mode : ProjectionConfig.Mode.values()) {
-      boolean defined =
+      boolean runs =
           switch (mode) {
             case CONTINUOUS ->
-                context.containsBean(
-                    MultiProjectionRunner.class, Qualifiers.byName(FRAMEWORK_MULTI_RUNNER));
+                startsRunners
+                    && context.containsBean(
+                        MultiProjectionRunner.class, Qualifiers.byName(FRAMEWORK_MULTI_RUNNER));
             case SCHEDULED ->
-                context.containsBean(
-                    ScheduledProjectionRunner.class, Qualifiers.byName(FRAMEWORK_SCHEDULED_RUNNER));
+                startsRunners
+                    && context.containsBean(
+                        ScheduledProjectionRunner.class,
+                        Qualifiers.byName(FRAMEWORK_SCHEDULED_RUNNER));
             case INLINE ->
                 context.getBeanDefinitions(InlineProjectionInterceptor.class).stream()
                     .anyMatch(
@@ -654,20 +661,26 @@ public class ProjectionFactory {
                                 .filter(ProjectionFactory.class::equals)
                                 .isPresent());
           };
-      if (defined) {
-        running +=
-            discover(
-                    List.copyOf(context.getBeansOfType(Projection.class)),
-                    context.getEnvironment(),
-                    mode)
-                .size();
+      if (runs) {
+        modes.add(mode);
       }
     }
-    return running;
+    return modes.isEmpty()
+        ? 0
+        : discover(
+                List.copyOf(context.getBeansOfType(Projection.class)),
+                context.getEnvironment(),
+                modes)
+            .size();
   }
 
   private static List<DiscoveredEntry> discover(
       List<Projection> projections, Environment env, ProjectionConfig.Mode mode) {
+    return discover(projections, env, EnumSet.of(mode));
+  }
+
+  private static List<DiscoveredEntry> discover(
+      List<Projection> projections, Environment env, Set<ProjectionConfig.Mode> modes) {
 
     var seen = new HashSet<String>();
     var entries = new ArrayList<DiscoveredEntry>();
@@ -693,7 +706,7 @@ public class ProjectionFactory {
         continue;
       }
 
-      if (pc.mode() != mode) {
+      if (!modes.contains(pc.mode())) {
         continue;
       }
 

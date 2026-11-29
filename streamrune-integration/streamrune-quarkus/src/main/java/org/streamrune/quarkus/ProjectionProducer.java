@@ -8,8 +8,10 @@ import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.StreamSupport;
 import org.eclipse.microprofile.config.Config;
 import org.slf4j.Logger;
@@ -434,17 +436,17 @@ public class ProjectionProducer {
 
   /**
    * How many projections the integration runs, for the startup line: none while auto-discovery is
-   * off; otherwise, for each mode whose runner or interceptor the application does not replace, the
-   * projections {@link #discover} registers on it. A runner is replaced by the rule {@link
-   * StreamRuneLifecycle} starts it by, the inline interceptor by the rule the command bus collects
-   * its interceptors by ({@link CommandInterceptorBeans}). No runner or interceptor is created.
+   * off; otherwise those {@link #discover} registers in each mode whose runner or interceptor the
+   * application does not replace. A runner is replaced by the rule {@link StreamRuneLifecycle}
+   * starts it by, the inline interceptor by the rule the command bus collects its interceptors by
+   * ({@link CommandInterceptorBeans}). No runner or interceptor is created.
    */
   static int runningProjectionCount(
       Instance<Projection> projections, Config config, BeanManager beanManager) {
     if (!autoDiscoveryEnabled(config)) {
       return 0;
     }
-    int running = 0;
+    var modes = EnumSet.noneOf(ProjectionConfig.Mode.class);
     for (var mode : ProjectionConfig.Mode.values()) {
       boolean replaced =
           switch (mode) {
@@ -459,14 +461,19 @@ public class ProjectionProducer {
                     beanManager, InlineProjectionInterceptor.class);
           };
       if (!replaced) {
-        running += discover(projections, config, mode).size();
+        modes.add(mode);
       }
     }
-    return running;
+    return modes.isEmpty() ? 0 : discover(projections, config, modes).size();
   }
 
   private static List<DiscoveredEntry> discover(
       Instance<Projection> projections, Config config, ProjectionConfig.Mode mode) {
+    return discover(projections, config, EnumSet.of(mode));
+  }
+
+  private static List<DiscoveredEntry> discover(
+      Instance<Projection> projections, Config config, Set<ProjectionConfig.Mode> modes) {
 
     var seen = new HashSet<String>();
     var entries = new ArrayList<DiscoveredEntry>();
@@ -490,7 +497,7 @@ public class ProjectionProducer {
                 throw new IllegalStateException(ProjectionDiscoveryMessages.duplicateName(name));
               }
 
-              if (pc.mode() != mode) {
+              if (!modes.contains(pc.mode())) {
                 return;
               }
 
