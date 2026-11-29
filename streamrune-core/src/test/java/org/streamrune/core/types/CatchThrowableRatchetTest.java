@@ -80,6 +80,7 @@ class CatchThrowableRatchetTest {
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/DeadLetterRetryRunner.java",
               1),
+          entry("streamrune-runtime/src/main/java/org/streamrune/runtime/GuardedMetrics.java", 2),
           entry("streamrune-runtime/src/main/java/org/streamrune/runtime/GuardedTracing.java", 20),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/HealthTrackingEventListener.java",
@@ -100,7 +101,7 @@ class CatchThrowableRatchetTest {
               1),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/ResilientPollLoop.java", 1),
-          entry("streamrune-runtime/src/main/java/org/streamrune/runtime/SagaRunner.java", 6),
+          entry("streamrune-runtime/src/main/java/org/streamrune/runtime/SagaRunner.java", 5),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/SagaTimeoutRunner.java", 3),
           entry(
@@ -120,13 +121,13 @@ class CatchThrowableRatchetTest {
               1),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/VirtualThreadCommandBus.java",
-              13),
+              10),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/gdpr/ExportSubjectDataService.java",
               1),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/gdpr/ForgetSubjectService.java",
-              8),
+              7),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/jdbc/AfterCommitActions.java",
               2),

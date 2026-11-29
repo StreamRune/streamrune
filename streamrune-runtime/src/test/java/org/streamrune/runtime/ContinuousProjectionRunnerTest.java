@@ -3377,24 +3377,23 @@ class ContinuousProjectionRunnerTest {
   }
 
   /**
-   * The {@code catch (RuntimeException)} added to {@link SubscriptionHealthContributor#register}
-   * deliberately matches the projection stack's metrics convention and therefore does NOT swallow
-   * an {@link Error}. Layer (b) — moving {@code registerStandbyHealthView} inside run()'s {@code
-   * try} — is what makes that residual case safe: the throw still propagates to the caller, but it
-   * now flows through run()'s catch(Throwable)/finally, so state is ERROR, the projection is marked
-   * terminally DOWN, the runDone latch is counted down (close() returns promptly) and {@code
-   * running} is reset (the runner is not permanently "already running"). Before the fix this path
-   * skipped all of it.
+   * The guarded metrics of {@link SubscriptionHealthContributor#register} let only a {@link
+   * VirtualMachineError} through. {@code registerStandbyHealthView} runs inside run()'s {@code try}
+   * so that residual case is safe: the throw still propagates to the caller, but it flows through
+   * run()'s catch(Throwable)/finally, so state is ERROR, the projection is marked terminally DOWN,
+   * the runDone latch is counted down (close() returns promptly) and {@code running} is reset (the
+   * runner is not permanently "already running").
    */
   @Test
-  void erroringLagGaugeRegistration_stillRunsRunFinallyBookkeeping() throws Exception {
+  void aVirtualMachineErrorOfTheLagGaugeRegistration_stillRunsRunFinallyBookkeeping()
+      throws Exception {
     var metrics =
         new org.streamrune.core.StreamRuneMetrics() {
           @Override
           public void registerSubscriptionLagGauge(
               org.streamrune.core.types.SubscriptionName subscriptionName,
               java.util.function.LongSupplier lagSupplier) {
-            throw new AssertionError("registry blew up with an Error, not a RuntimeException");
+            throw new StackOverflowError("registry blew up with a VirtualMachineError");
           }
         };
     var health = new SubscriptionHealthContributor(eventStore, offsetStore, metrics);

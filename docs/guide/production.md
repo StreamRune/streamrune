@@ -351,6 +351,23 @@ The details are:
 Provided by Micrometer via `StreamRuneMetrics` (`org.streamrune.core.metrics.MetricNames` is the
 single source of truth — the table below tracks it):
 
+Recording a sample is best effort, like tracing. When the `StreamRuneMetrics` throws (a meter
+filter or a tag limit of the registry, a `NoClassDefFoundError` after a bad deployment, a
+defect in an implementation of your own), the runtime's components (the command bus, the
+projection and saga runners, the subscriptions, the outbox poller, the sweepers and the query
+buses) lose the sample and the work goes on with its true outcome: a committed command returns
+its result, so a caller does not retry it and append its events twice. The one exception is a
+`VirtualMachineError` (`OutOfMemoryError`, `StackOverflowError`, `InternalError`,
+`UnknownError`), which reaches the caller; when the work is already failing with an exception
+it carries that exception as suppressed, and when the work is failing with an `Error` the work's
+`Error` stays the one thrown. Each failure is logged at `WARN` by
+`org.streamrune.runtime.GuardedMetrics`: the first at once, then at most once per five minutes
+per component, with the number of failures since. An `Error` that still leaves a committed
+command (one thrown by an interceptor's `after()`, or by a lock release) is the outcome the
+caller sees, and the bus logs one `ERROR` naming the stream and the version the command reached:
+what the command committed stays committed, and a caller that retries it without an idempotency
+key appends its events again.
+
 | Metric name | Type | Description |
 |---|---|---|
 | `streamrune.commands.dispatched` | Counter | Total commands submitted |

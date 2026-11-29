@@ -159,7 +159,8 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     this.listener = traced;
     this.config = builder.config;
     this.fetchSize = builder.fetchSize;
-    this.metrics = Objects.requireNonNull(builder.metrics, "metrics is required");
+    this.metrics =
+        GuardedMetrics.of(Objects.requireNonNull(builder.metrics, "metrics is required"));
     this.readPoisonStreak = new ReadPoisonStreak(builder.readPoisonBound);
     Duration maxBackoff =
         this.config.pollingInterval().compareTo(MAX_FAILURE_BACKOFF) > 0
@@ -434,14 +435,10 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
    * logged and never disrupt event delivery (delivery has already happened).
    */
   private void recordDelivery(int count, long latencyNanos) {
-    try {
-      for (int i = 0; i < count; i++) {
-        metrics.recordSubscriptionEventReceived(subscriptionName);
-      }
-      metrics.recordSubscriptionDeliveryLatency(subscriptionName, latencyNanos);
-    } catch (RuntimeException e) {
-      logger.warn("Metrics recording failed for subscription '{}'", subscriptionName.value(), e);
+    for (int i = 0; i < count; i++) {
+      metrics.recordSubscriptionEventReceived(subscriptionName);
     }
+    metrics.recordSubscriptionDeliveryLatency(subscriptionName, latencyNanos);
   }
 
   /**

@@ -72,7 +72,7 @@ public final class InboxRetentionSweeper implements RetentionSweeper {
     this.inbox = inbox;
     this.maxAge = maxAge;
     this.clock = clock;
-    this.metrics = metrics;
+    this.metrics = GuardedMetrics.of(metrics);
     this.loop =
         new RetentionSweepLoop(
             InboxRetentionSweeper.class.getSimpleName(), NAME, interval, this::sweepOnce);
@@ -142,13 +142,9 @@ public final class InboxRetentionSweeper implements RetentionSweeper {
           "Command inbox retention swept {} processed rows{}",
           deleted,
           RetentionSweepLoop.stoppedSuffix(stop));
-      // Guarded — was bare; the delete already committed, but an unguarded throw here
-      // would still escape sweepOnce(StopSignal) and could kill whatever periodic driver calls it.
-      try {
-        metrics.recordInboxSwept(deleted);
-      } catch (RuntimeException e) {
-        LOG.warn("Metrics recordInboxSwept failed", e);
-      }
+      // The metrics are guarded: the delete already committed, and a metrics failure must not
+      // escape sweepOnce(StopSignal) and kill the periodic driver that calls it.
+      metrics.recordInboxSwept(deleted);
     }
   }
 

@@ -82,7 +82,7 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
     this.maxAge = maxAge;
     this.skippedMaxAge = skippedMaxAge;
     this.clock = clock;
-    this.metrics = metrics;
+    this.metrics = GuardedMetrics.of(metrics);
     this.loop =
         new RetentionSweepLoop(
             OutboxRetentionSweeper.class.getSimpleName(), NAME, interval, this::sweepOnce);
@@ -162,13 +162,9 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
             "Outbox retention swept {} delivered entries{}",
             deleted,
             RetentionSweepLoop.stoppedSuffix(stop));
-        // Guarded — was bare; the delete already committed, but an unguarded throw here
-        // would still escape sweepOnce(StopSignal), skipping the SKIPPED sweep below entirely.
-        try {
-          metrics.recordOutboxSwept(deleted);
-        } catch (RuntimeException e) {
-          LOG.warn("Metrics recordOutboxSwept failed", e);
-        }
+        // The metrics are guarded: the delete already committed, and a metrics failure must not
+        // escape sweepOnce(StopSignal) and skip the SKIPPED sweep below.
+        metrics.recordOutboxSwept(deleted);
       }
     }
     if (skippedRetentionEnabled() && !stop.stopRequested()) {
@@ -179,11 +175,7 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
             "Outbox retention swept {} SKIPPED entries{}",
             deleted,
             RetentionSweepLoop.stoppedSuffix(stop));
-        try {
-          metrics.recordOutboxSkippedSwept(deleted);
-        } catch (RuntimeException e) {
-          LOG.warn("Metrics recordOutboxSkippedSwept failed", e);
-        }
+        metrics.recordOutboxSkippedSwept(deleted);
       }
     }
   }

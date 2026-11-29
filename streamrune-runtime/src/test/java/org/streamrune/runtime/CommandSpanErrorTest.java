@@ -360,6 +360,42 @@ class CommandSpanErrorTest {
     }
   }
 
+  @Test
+  void anErrorLeavingACommittedCommandIsLoggedOnceWithItsStreamAndVersion() {
+    CommandInterceptor failing =
+        new CommandInterceptor() {
+          @Override
+          public void after(CommandContext ctx) {
+            throw new AssertionError("after failed an assertion");
+          }
+        };
+    ch.qos.logback.classic.Logger busLog =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(VirtualThreadCommandBus.class);
+    ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+        new ch.qos.logback.core.read.ListAppender<>();
+    appender.start();
+    busLog.addAppender(appender);
+    try (VirtualThreadCommandBus bus = bus(new CountingMetrics(), failing)) {
+      assertThatThrownBy(() -> bus.execute(new Switch("l-9", false)))
+          .isInstanceOf(AssertionError.class)
+          .hasMessage("after failed an assertion");
+      assertThat(appender.list)
+          .filteredOn(e -> e.getLevel() == ch.qos.logback.classic.Level.ERROR)
+          .singleElement()
+          .satisfies(
+              error -> {
+                assertThat(error.getFormattedMessage())
+                    .startsWith("Command Switch on stream lamp:l-9 completed at version 1, then an")
+                    .contains("what the command committed stays committed");
+                assertThat(error.getThrowableProxy().getMessage())
+                    .isEqualTo("after failed an assertion");
+              });
+    } finally {
+      busLog.detachAppender(appender);
+    }
+  }
+
   // ── a checked exception a callback lets out without declaring it ───────────────────────────
 
   @SuppressWarnings("unchecked")
@@ -512,17 +548,17 @@ class CommandSpanErrorTest {
   // ── an Error of the metrics backend on the way out ─────────────────────────────────────────
 
   @Test
-  void anErrorOfTheMetricsBackendDoesNotReplaceTheWorksError() {
+  void aVirtualMachineErrorOfTheMetricsBackendDoesNotReplaceTheWorksError() {
     org.streamrune.core.StreamRuneMetrics broken =
         new org.streamrune.core.StreamRuneMetrics() {
           @Override
           public void recordCommandFailed() {
-            throw new NoClassDefFoundError("a class of the metrics backend is missing");
+            throw new OutOfMemoryError("a class of the metrics backend is missing");
           }
 
           @Override
           public void recordCommandDuration(long durationNanos) {
-            throw new NoClassDefFoundError("a class of the metrics backend is missing (duration)");
+            throw new OutOfMemoryError("a class of the metrics backend is missing (duration)");
           }
         };
     try (VirtualThreadCommandBus bus =
@@ -545,12 +581,65 @@ class CommandSpanErrorTest {
   }
 
   @Test
-  void anErrorOfTheMetricsBackendAfterACommittedCommandIsTheOutcome() {
+  void anErrorOfTheMetricsBackendAfterACommittedCommandIsLoggedAndTheResultStands() {
+    org.streamrune.core.StreamRuneMetrics broken =
+        new org.streamrune.core.StreamRuneMetrics() {
+          @Override
+          public void recordCommandSucceeded() {
+            throw new NoClassDefFoundError("a class of the metrics backend is missing");
+          }
+
+          @Override
+          public void recordCommandDuration(long durationNanos) {
+            throw new NoClassDefFoundError("a class of the metrics backend is missing (duration)");
+          }
+        };
+    InMemoryEventStore store = new InMemoryEventStore(TYPES);
+    InMemoryDeadLetterQueue deadLetters = new InMemoryDeadLetterQueue();
+    ch.qos.logback.classic.Logger guardLog =
+        (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(GuardedMetrics.class);
+    ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+        new ch.qos.logback.core.read.ListAppender<>();
+    appender.start();
+    guardLog.addAppender(appender);
+    try (VirtualThreadCommandBus bus =
+        VirtualThreadCommandBus.builder()
+            .eventStore(store)
+            .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
+            .deadLetterQueue(deadLetters)
+            .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper())
+            .metrics(broken)
+            .build()) {
+      // Telemetry is best effort: the committed command returns its result, so a caller does not
+      // retry it and append its events a second time.
+      assertThat(bus.execute(new Switch("l-2", false)).events()).hasSize(1);
+      assertThat(
+              store.readStream(
+                  org.streamrune.core.types.StreamId.of(LAMP, AggregateId.of("l-2")),
+                  org.streamrune.core.types.Version.initial(),
+                  10))
+          .as("the command committed")
+          .hasSize(1);
+      assertThat(deadLetters.all()).as("the command is not dead-lettered").isEmpty();
+      assertThat(appender.list)
+          .singleElement()
+          .satisfies(
+              warn -> {
+                assertThat(warn.getLevel()).isEqualTo(ch.qos.logback.classic.Level.WARN);
+                assertThat(warn.getFormattedMessage()).startsWith("Metrics failed in ");
+              });
+    } finally {
+      guardLog.detachAppender(appender);
+    }
+  }
+
+  @Test
+  void aVirtualMachineErrorOfTheMetricsBackendAfterACommittedCommandIsTheOutcome() {
     org.streamrune.core.StreamRuneMetrics broken =
         new org.streamrune.core.StreamRuneMetrics() {
           @Override
           public void recordCommandDuration(long durationNanos) {
-            throw new NoClassDefFoundError("a class of the metrics backend is missing (duration)");
+            throw new OutOfMemoryError("the metrics backend ran out of memory (duration)");
           }
         };
     InMemoryEventStore store = new InMemoryEventStore(TYPES);
@@ -563,11 +652,11 @@ class CommandSpanErrorTest {
             .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper())
             .metrics(broken)
             .build()) {
-      // The bus never swallows an Error, not even after the commit: the caller sees it in place of
-      // the result, and the command is not dead-lettered.
+      // A VirtualMachineError is never swallowed, not even after the commit: the caller sees it in
+      // place of the result, and the command is not dead-lettered.
       assertThatThrownBy(() -> bus.execute(new Switch("l-2", false)))
-          .isInstanceOf(NoClassDefFoundError.class)
-          .hasMessage("a class of the metrics backend is missing (duration)")
+          .isInstanceOf(OutOfMemoryError.class)
+          .hasMessage("the metrics backend ran out of memory (duration)")
           .satisfies(thrown -> assertThat(thrown.getSuppressed()).isEmpty());
       assertThat(
               store.readStream(
@@ -617,7 +706,8 @@ class CommandSpanErrorTest {
   // ── the lock between its grant and the caller's ownership ──────────────────────────────────
 
   @Test
-  void anErrorOfTheMetricsBackendRightAfterTheLockWasGrantedReleasesTheLock() throws Exception {
+  void aVirtualMachineErrorOfTheMetricsBackendRightAfterTheLockWasGrantedReleasesTheLock()
+      throws Exception {
     java.util.concurrent.atomic.AtomicInteger thrown =
         new java.util.concurrent.atomic.AtomicInteger();
     org.streamrune.core.StreamRuneMetrics breaksOnce =
@@ -625,7 +715,7 @@ class CommandSpanErrorTest {
           @Override
           public void recordLockWait(long durationNanos) {
             if (thrown.getAndIncrement() == 0) {
-              throw new NoClassDefFoundError("a class of the metrics backend is missing");
+              throw new StackOverflowError("the metrics backend recursed too deep");
             }
           }
         };
@@ -637,8 +727,8 @@ class CommandSpanErrorTest {
             .metrics(breaksOnce)
             .build()) {
       assertThatThrownBy(() -> bus.execute(new Switch("l-1", false)))
-          .isInstanceOf(NoClassDefFoundError.class)
-          .hasMessage("a class of the metrics backend is missing");
+          .isInstanceOf(StackOverflowError.class)
+          .hasMessage("the metrics backend recursed too deep");
 
       // Another thread takes the same aggregate at once: the lock did not stay with this one.
       java.util.concurrent.atomic.AtomicReference<Throwable> other =

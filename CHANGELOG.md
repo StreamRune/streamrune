@@ -442,6 +442,17 @@ Unreleased fixes to failure reporting (Fixed):
   purge, the crypto key stores and forgotten-subject stores — and the appends, which log the WARN
   as well. A failure of the COMMIT itself throws (its outcome is unknown), and an `Error` from the
   cleanup propagates.
+- **Telemetry never fails a command, a batch or a runner.** Every component of
+  `streamrune-runtime` that records metrics wraps its `StreamRuneMetrics` in one guard, built like
+  `GuardedTracing`: an exception or an `Error` the metrics throw (a meter filter, a tag limit, a
+  `NoClassDefFoundError` after a bad deployment) is logged at WARN by
+  `org.streamrune.runtime.GuardedMetrics`, the first at once and then at most once per five
+  minutes, and the work goes on with its true outcome. A committed command returns its result
+  instead of an `Error` of the metrics, so a caller does not retry it and append its events twice.
+  Only a `VirtualMachineError` propagates: it carries an exception the work is already throwing as
+  suppressed, and when the work is throwing an `Error`, that first `Error` stays the one thrown.
+  An `Error` that still leaves a committed command (an interceptor's `after()`, a lock release)
+  is logged once at ERROR with the stream and the version the command reached.
 - **An after-commit action's `Error` is never demoted.** When a projection batch's COMMIT failed
   (its outcome unknown) and an action registered with `ProjectionRepository.afterCommit` then
   throws an `Error`, the `Error` is thrown, carrying the COMMIT's failure as suppressed, and the

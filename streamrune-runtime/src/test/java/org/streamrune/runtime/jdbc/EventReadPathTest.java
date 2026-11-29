@@ -55,6 +55,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.core.upcasting.UpcasterChain;
+import org.streamrune.runtime.GuardedMetricsLog;
 import org.streamrune.runtime.jdbc.EventReadPath.GlobalContiguity;
 import org.streamrune.runtime.jdbc.EventReadPath.RawEventRow;
 import org.streamrune.runtime.jdbc.EventReadPath.StoredSnapshot;
@@ -481,7 +482,7 @@ class EventReadPathTest {
   }
 
   @Test
-  void metricFailureIsWarnedNotThrown() {
+  void metricFailureIsWarnedByTheGuardNotThrown() {
     var failingMetrics =
         new RecordingStreamRuneMetrics() {
           @Override
@@ -492,17 +493,21 @@ class EventReadPathTest {
     EventReadPath path = path(UpcasterChain.empty(), noMigrations(), failingMetrics, null, false);
     var snapshot = new StoredSnapshot(true, "{not json", CounterState.class, v(2), -1, 0);
 
-    AggregateHistory history =
-        path.assembleHistory(STREAM, snapshot, List.of(), 0, after -> List.of(row(1, 1)));
+    try (GuardedMetricsLog guard = GuardedMetricsLog.attach()) {
+      AggregateHistory history =
+          path.assembleHistory(STREAM, snapshot, List.of(), 0, after -> List.of(row(1, 1)));
 
-    assertThat(history.version()).isEqualTo(v(1));
-    List<ILoggingEvent> warnings = store.events(Level.WARN);
-    assertThat(warnings).hasSize(1);
-    assertThat(warnings.getFirst().getMessage())
-        .isEqualTo("Metrics recordSnapshotDiscarded({}) failed for stream {}");
-    assertThat(warnings.getFirst().getArgumentArray())
-        .containsExactly("deserialize_failure", SHOWN);
-    assertThat(warnings.getFirst().getThrowableProxy().getMessage()).isEqualTo("registry closed");
+      assertThat(history.version()).isEqualTo(v(1));
+      assertThat(guard.warns())
+          .singleElement()
+          .satisfies(
+              warning -> {
+                assertThat(warning.getFormattedMessage())
+                    .startsWith("Metrics failed in recordSnapshotDiscarded");
+                assertThat(warning.getThrowableProxy().getMessage()).isEqualTo("registry closed");
+              });
+    }
+    assertThat(store.events(Level.WARN)).isEmpty();
   }
 
   @Test
@@ -764,7 +769,8 @@ class EventReadPathTest {
     contiguity.admits(3);
 
     assertThat(store.events(Level.ERROR)).hasSize(1);
-    assertThat(store.events(Level.WARN)).hasSize(3);
+    // The metrics failure is the metrics guard's line, not the read path's.
+    assertThat(store.events(Level.WARN)).hasSize(2);
     assertThat(own.all()).isEmpty();
   }
 

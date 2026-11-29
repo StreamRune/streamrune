@@ -68,7 +68,7 @@ public final class OutboxFailedReplayer {
    */
   public OutboxFailedReplayer(OutboxStore store, StreamRuneMetrics metrics) {
     this.store = Objects.requireNonNull(store, "store is required");
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
   }
 
   /**
@@ -226,21 +226,13 @@ public final class OutboxFailedReplayer {
         : LogSanitizer.sanitizeForLog(entry.streamId().value());
   }
 
-  // Guarded — the store writes above already committed; a throwing metrics backend must not
-  // turn a successful operation into an exception for the caller.
+  // The metrics are guarded: the store writes above already committed, and a throwing metrics
+  // backend must not turn a successful operation into an exception for the caller.
   private void recordReplayed(int rows) {
-    try {
-      metrics.recordOutboxReplayed(rows);
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recordOutboxReplayed failed", e);
-    }
+    metrics.recordOutboxReplayed(rows);
   }
 
   private void recordSkipped() {
-    try {
-      metrics.recordOutboxSkipped();
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recordOutboxSkipped failed", e);
-    }
+    metrics.recordOutboxSkipped();
   }
 }

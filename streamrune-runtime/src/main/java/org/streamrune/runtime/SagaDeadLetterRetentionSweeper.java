@@ -106,7 +106,7 @@ public final class SagaDeadLetterRetentionSweeper implements RetentionSweeper {
     this.store = store;
     this.maxAge = maxAge;
     this.clock = clock;
-    this.metrics = metrics;
+    this.metrics = GuardedMetrics.of(metrics);
     this.loop =
         new RetentionSweepLoop(
             SagaDeadLetterRetentionSweeper.class.getSimpleName(), NAME, interval, this::sweepOnce);
@@ -177,13 +177,9 @@ public final class SagaDeadLetterRetentionSweeper implements RetentionSweeper {
           "Saga dead-letter retention swept {} rows{}",
           deleted,
           RetentionSweepLoop.stoppedSuffix(stop));
-      // Guarded — was bare; the delete already committed, but an unguarded throw here
-      // would still escape sweepOnce(StopSignal) and could kill whatever periodic driver calls it.
-      try {
-        metrics.recordSagaDeadLetterSwept(deleted);
-      } catch (RuntimeException e) {
-        LOG.warn("Metrics recordSagaDeadLetterSwept failed", e);
-      }
+      // The metrics are guarded: the delete already committed, and a metrics failure must not
+      // escape sweepOnce(StopSignal) and kill the periodic driver that calls it.
+      metrics.recordSagaDeadLetterSwept(deleted);
     }
   }
 

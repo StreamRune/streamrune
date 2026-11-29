@@ -3,7 +3,6 @@ package org.streamrune.runtime;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,11 +18,11 @@ import org.streamrune.core.types.SagaType;
  * {@code page.failed} sample, every time, and the page WARN: the first, then at most once per
  * {@value FailureLogLimiter#INTERVAL_MINUTES} minutes with the number of pages since.
  *
- * <p>A metrics backend or classifier that throws an exception is logged and dropped, so it never
- * replaces the page's failure; an {@link Error} passes. The gauge is reported at every step start
- * and end, under the page executor's lock: its failures are only counted there, and logged by
- * {@link #endPage} on the delivering thread — the first, then at most once per {@value
- * FailureLogLimiter#INTERVAL_MINUTES} minutes ({@link FailureLogLimiter}).
+ * <p>The metrics are guarded ({@link GuardedMetrics}): a backend that throws is logged by the
+ * guard, the first failure and then at most once per {@value FailureLogLimiter#INTERVAL_MINUTES}
+ * minutes, and never replaces the page's failure; only a {@link VirtualMachineError} passes. A
+ * classifier that throws an exception is logged and dropped; an {@link Error} passes. The gauge is
+ * reported at every step start and end, under the page executor's lock.
  *
  * <p>Logs through the logger of {@link SagaRunner}: these are the runner's lines.
  */
@@ -34,15 +33,12 @@ final class SagaPageAccounting {
   private final SagaType sagaType;
   private final StreamRuneMetrics metrics;
   private final SagaPageStopRule stopRule;
-  private final FailureLogLimiter gaugeFailures = new FailureLogLimiter();
 
   /**
    * The pages that were not acknowledged: the page WARN is written for the first, then at most once
    * per interval with the number of pages since; {@code page.failed} counts every one.
    */
   private final FailureLogLimiter pageWarnings;
-
-  private final AtomicReference<RuntimeException> lastGaugeFailure = new AtomicReference<>();
 
   SagaPageAccounting(SagaType sagaType, StreamRuneMetrics metrics, SagaPageStopRule stopRule) {
     this(sagaType, metrics, stopRule, System::nanoTime);
@@ -55,7 +51,7 @@ final class SagaPageAccounting {
       SagaPageStopRule stopRule,
       LongSupplier nanoTime) {
     this.sagaType = Objects.requireNonNull(sagaType, "sagaType is required");
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
     this.stopRule = Objects.requireNonNull(stopRule, "stopRule is required");
     this.pageWarnings = new FailureLogLimiter(Objects.requireNonNull(nanoTime, "nanoTime"));
   }
@@ -94,21 +90,15 @@ final class SagaPageAccounting {
     }
   }
 
-  /** Reports the totals; a failing backend is counted. The caller holds the gauge lock. */
+  /** Reports the totals. The caller holds the gauge lock. */
   private void reportGauges() {
-    try {
-      metrics.recordSagaStepsInFlight(sagaType.value(), inFlightTotal, pendingTotal);
-    } catch (RuntimeException e) {
-      gaugeFailures.count();
-      lastGaugeFailure.set(e);
-    }
+    metrics.recordSagaStepsInFlight(sagaType.value(), inFlightTotal, pendingTotal);
   }
 
   /**
    * After a page (the page executor reports no end of page), also after a page that stopped or
    * could not start its workers: removes what {@code page} still holds from the runner-wide gauges,
-   * leaving the other pages' counts as they are; then the gauge failures, if any, are logged as the
-   * limiter allows.
+   * leaving the other pages' counts as they are.
    */
   void endPage(Page page) {
     synchronized (gaugeLock) {
@@ -117,17 +107,6 @@ final class SagaPageAccounting {
       page.inFlight = 0;
       page.pending = 0;
       reportGauges();
-    }
-    long unlogged = gaugeFailures.claim();
-    if (unlogged > 0) {
-      LOG.warn(
-          "Saga type {}: recording the saga steps in flight failed {} time(s) since the last"
-              + " report; the steps go on without it. Further failures are reported at most once"
-              + " per {} minutes.",
-          sagaType.value(),
-          unlogged,
-          FailureLogLimiter.INTERVAL_MINUTES,
-          lastGaugeFailure.getAndSet(null));
     }
   }
 
@@ -142,9 +121,7 @@ final class SagaPageAccounting {
   void afterPage(PageResult result, List<SagaWorkItem> items) {
     if (result.groups() >= 2 && result.wallNanos() > 0) {
       double effective = (double) result.stepNanos() / result.wallNanos();
-      record(
-          () -> metrics.recordSagaPageEffectiveParallelism(sagaType.value(), effective),
-          "recordSagaPageEffectiveParallelism");
+      metrics.recordSagaPageEffectiveParallelism(sagaType.value(), effective);
     }
     Optional<String> stop = stopTagOf(result);
     if (stop.isPresent()) {
@@ -193,7 +170,7 @@ final class SagaPageAccounting {
   }
 
   private void recordPageFailed(String stop) {
-    record(() -> metrics.recordSagaPageFailed(sagaType.value(), stop), "recordSagaPageFailed");
+    metrics.recordSagaPageFailed(sagaType.value(), stop);
   }
 
   /** What the page WARN says about the pages it does not report. */
@@ -265,14 +242,5 @@ final class SagaPageAccounting {
               ? "the page stopped when its stop rule or its step observer failed"
               : "the other sagas of the page ran to their end";
     };
-  }
-
-  /** Runs a metrics call; an exception of the backend is logged and dropped, an Error passes. */
-  private static void record(Runnable metricCall, String metricName) {
-    try {
-      metricCall.run();
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for {}", metricName, e);
-    }
   }
 }

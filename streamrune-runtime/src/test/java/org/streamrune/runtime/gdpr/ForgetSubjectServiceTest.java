@@ -843,10 +843,10 @@ class ForgetSubjectServiceTest {
 
   /** Crash point 4. The metrics backend throws an Error while a purge failure is being counted. */
   @Test
-  void forget_purgeFailedMetricThrowsAnError_stillAuditsTheFailureAndRunsTheRemainingPurgers() {
+  void forget_purgeFailedMetricThrowsAVirtualMachineError_stillAuditsAndRunsTheOtherPurgers() {
     var crypto = mock(CryptoEngine.class);
     var audit = mock(AuditStore.class);
-    var metricError = new AssertionError("meter registry invariant broken");
+    var metricError = new OutOfMemoryError("meter registry out of memory");
     org.streamrune.core.StreamRuneMetrics throwingMetrics =
         new org.streamrune.core.StreamRuneMetrics() {
           @Override
@@ -870,7 +870,7 @@ class ForgetSubjectServiceTest {
 
     var thrown =
         assertThrows(
-            AssertionError.class,
+            OutOfMemoryError.class,
             () -> service.forget(SubjectId.of("user-1"), UserId.of("admin-1")));
 
     assertSame(metricError, thrown);

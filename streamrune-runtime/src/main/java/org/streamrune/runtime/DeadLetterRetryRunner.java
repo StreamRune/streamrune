@@ -350,7 +350,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     this.commandTypeRegistry = Map.copyOf(commandTypeRegistry);
     this.clock = clock;
     this.leadership = Objects.requireNonNull(leadership, "leadership is required");
-    this.metrics = Objects.requireNonNull(metrics, METRICS_REQUIRED);
+    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, METRICS_REQUIRED));
     // Zero or negative is the inbox retention sweeper's "pruning disabled": no key ever goes stale,
     // so the guard has nothing to protect and is inert — the same normalization as
     // SagaDeadLetterReplayer. Comparing ages against a zero-width window would refuse every keyed
@@ -1006,10 +1006,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     if (metrics == StreamRuneMetrics.NOOP) {
       return;
     }
-    // Guarded like its sibling below — a throwing backend must not abort the cycle.
-    recordMetric(
-        "recordDlqRetryDegradation",
-        () -> metrics.recordDlqRetryDegradation(consecutiveFailures()));
+    // The metrics are guarded: a throwing backend must not abort the cycle.
+    metrics.recordDlqRetryDegradation(consecutiveFailures());
     sampleAwaitingOperator();
     if (!backlogSamplingSupported) {
       return;
@@ -1056,13 +1054,13 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       keyedBefore = staleKeyedCutoff(clock.instant());
     }
     if (!operatorOnly && keyedBefore == null) {
-      recordMetric("recordDlqAwaitingOperator", () -> metrics.recordDlqAwaitingOperator(0));
+      metrics.recordDlqAwaitingOperator(0);
       return;
     }
     try {
       long awaiting =
           deadLetterQueue.countAwaitingOperator(policy.maxRetries(), operatorOnly, keyedBefore);
-      recordMetric("recordDlqAwaitingOperator", () -> metrics.recordDlqAwaitingOperator(awaiting));
+      metrics.recordDlqAwaitingOperator(awaiting);
     } catch (UnsupportedOperationException _) {
       awaitingSamplingSupported = false;
       LOG.debug(
@@ -1073,21 +1071,6 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       LOG.warn(
           "Failed to sample the command DLQ entries awaiting an operator this cycle: {}",
           LogSanitizer.sanitizeFreeText(e.getMessage()));
-    }
-  }
-
-  /**
-   * Runs one metrics call, logging and swallowing any {@link RuntimeException} from the backend.
-   * {@link StreamRuneMetrics} is a pluggable sink — a Micrometer implementation registers meters
-   * lazily and can throw against a closed or misconfigured registry — and a failure there must
-   * never abort a poll cycle or a terminal state transition. Same guard the projection runners,
-   * {@code PollingEventSubscription} and {@code SagaTimeoutRunner} apply.
-   */
-  private void recordMetric(String metricName, Runnable call) {
-    try {
-      call.run();
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for {}", metricName, e);
     }
   }
 
@@ -1215,9 +1198,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           entry.commandType(),
           entry.firstAttemptAt(),
           inboxRetentionMaxAge);
-      recordMetric(
-          "recordDeadLetterStaleReplayBlocked",
-          () -> metrics.recordDeadLetterStaleReplayBlocked(simpleTypeName(entry.commandType())));
+      metrics.recordDeadLetterStaleReplayBlocked(simpleTypeName(entry.commandType()));
       return RetryOutcome.STALE_REPLAY_BLOCKED;
     }
     LOG.warn(
@@ -1455,9 +1436,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // DEBUG on the schedule, which meets the same entries on every poll of the rollout and
     // states them in one line per batch (processBatch).
     EventSchemaAheadException behind = schemaAheadCause(e);
-    recordMetric(
-        "recordDeadLetterReaderBehind",
-        () -> metrics.recordDeadLetterReaderBehind(simpleTypeName(entry.commandType())));
+    metrics.recordDeadLetterReaderBehind(simpleTypeName(entry.commandType()));
     if (readerBehind != null) {
       readerBehind.add(simpleTypeName(entry.commandType()), behind);
     }
@@ -1990,12 +1969,10 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       // written). The FQN is persisted only so DLQ REPLAY resolves the class — it is not a
       // metric-grouping key, and letting exhausted drift to the FQN silently breaks
       // published↔exhausted dashboards.
-      // Guarded — this runs AFTER updateAttempts has crossed maxRetries, and
-      // readRetryable never re-reads the entry, so a throwing backend must not be allowed to
-      // skip the discard and the terminal ERROR below (the only remaining signal of the loss).
-      recordMetric(
-          "recordDeadLetterExhausted",
-          () -> metrics.recordDeadLetterExhausted(simpleTypeName(entry.commandType())));
+      // The metrics are guarded: this runs AFTER updateAttempts has crossed maxRetries, and
+      // readRetryable never re-reads the entry, so a throwing backend must not skip the discard
+      // and the terminal ERROR below (the only remaining signal of the loss).
+      metrics.recordDeadLetterExhausted(simpleTypeName(entry.commandType()));
       if (policy.discardAfterMaxRetries()) {
         deadLetterQueue.discard(entry.commandId());
         LOG.error(

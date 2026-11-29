@@ -246,7 +246,8 @@ class QuarkusMetricsSingletonWiringTest {
   private static StreamRuneMetrics metricsOf(SimpleQueryBus queryBus) throws Exception {
     Field field = SimpleQueryBus.class.getDeclaredField("metrics");
     field.setAccessible(true);
-    return (StreamRuneMetrics) field.get(queryBus);
+    return org.streamrune.runtime.GuardedMetrics.delegateOf(
+        (StreamRuneMetrics) field.get(queryBus));
   }
 
   // ── @ConfigMapping binding (the real StreamRuneQuarkusProperties interface) ──────────────────

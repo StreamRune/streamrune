@@ -124,7 +124,7 @@ class OutboxMetricsWiringAutoConfigurationTest {
   private static StreamRuneMetrics metricsOf(OutboxPoller poller) throws Exception {
     Field f = OutboxPoller.class.getDeclaredField("metrics");
     f.setAccessible(true);
-    return (StreamRuneMetrics) f.get(poller);
+    return org.streamrune.runtime.GuardedMetrics.delegateOf((StreamRuneMetrics) f.get(poller));
   }
 
   private static RetryPolicy retryPolicyOf(OutboxPoller poller) throws Exception {

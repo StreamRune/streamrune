@@ -173,7 +173,7 @@ public final class SubscriptionHealthContributor {
     this.eventStore = eventStore;
     this.offsetStore = offsetStore;
     this.lagThreshold = lagThreshold;
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
   }
 
   /**
@@ -262,33 +262,17 @@ public final class SubscriptionHealthContributor {
     // subscriptions map, and returns 0 defensively on any failure, so it is safe to call before the
     // map entry exists. Idempotent per name (the metrics impl registers the meter once).
     //
-    // Log-and-continue on a registry failure — this sits BEFORE subscriptions.put.
+    // The metrics are guarded (GuardedMetrics) — this sits BEFORE subscriptions.put.
     // registerSubscriptionLagGauge performs live registry operations (MicrometerStreamRuneMetrics
-    // does registry.remove + Gauge.builder(...).register(registry)) that genuinely throw in
-    // production: a PrometheusMeterRegistry rejects a meter whose id collides with an existing
-    // collector using different label keys (classic when the app also emits
-    // streamrune.subscriptions.lag), a user MeterFilter can throw, and a registry mid-shutdown
-    // throws IllegalStateException. Propagating would publish NO health entry for the projection
-    // and, because ContinuousProjectionRunner.run() calls this from its standby-view registration
-    // inside its try, would end the run through its catch/finally: state ERROR, a synthetic
-    // terminal-DOWN entry from markTerminalError, the lease resigned — a projection that could
+    // does registry.remove + Gauge.builder(...).register(registry)) that can throw: a
+    // PrometheusMeterRegistry rejects a meter whose id collides with an existing collector using
+    // different label keys, a user MeterFilter can throw, and a registry mid-shutdown throws
+    // IllegalStateException. Propagating would publish NO health entry for the projection and end
+    // ContinuousProjectionRunner.run(), which registers inside its try: a projection that could
     // process everything reported DOWN because a meter could not be registered. Health tracking
-    // must degrade to "no lag meter", never to "no entry" or to a dead projection. Catches
-    // RuntimeException, matching every other metrics call site in the runners ("metric failures
-    // never disrupt projection processing"); an Error still propagates, and run() registers inside
-    // its try so even that hits the finally bookkeeping.
-    // registerSubscriptionLagGauge is not the only metrics call of the projection stack that needs
-    // this guard: computeHealth()'s recordSubscriptionLag below is guarded the same way.
-    try {
-      metrics.registerSubscriptionLagGauge(name, () -> currentLag(name));
-    } catch (RuntimeException e) {
-      log.warn(
-          "Metrics registerSubscriptionLagGauge failed for subscription '{}' — the subscription is"
-              + " still registered for health, but streamrune.subscriptions.lag will not be"
-              + " emitted for it",
-          name,
-          e);
-    }
+    // degrades to "no lag meter". Only a VirtualMachineError leaves the guard, and run() registers
+    // inside its try so even that hits the finally bookkeeping.
+    metrics.registerSubscriptionLagGauge(name, () -> currentLag(name));
     // A fresh registration replaces any prior entry, clearing a previous terminal-error marking so
     // a restarted/reset projection starts healthy again.
     subscriptions.put(
@@ -296,7 +280,6 @@ public final class SubscriptionHealthContributor {
         new SubscriptionEntry(
             subscription,
             new AtomicInteger(0),
-            new AtomicBoolean(false),
             new AtomicBoolean(false),
             new AtomicBoolean(false),
             new AtomicBoolean(false)));
@@ -346,7 +329,6 @@ public final class SubscriptionHealthContributor {
             existing.errorCount(),
             existing.terminalError(),
             existing.pushPathDeadWarned(),
-            existing.lagMetricFailedWarned(),
             existing.checkpointAheadWarned()));
   }
 
@@ -438,7 +420,6 @@ public final class SubscriptionHealthContributor {
                 new AtomicInteger(0),
                 new AtomicBoolean(true),
                 new AtomicBoolean(false),
-                new AtomicBoolean(false),
                 new AtomicBoolean(false));
           }
           existing.terminalError().set(true);
@@ -507,25 +488,11 @@ public final class SubscriptionHealthContributor {
     String store = source == null ? null : source.store();
     LagSample sample = computeLag(name);
     long lag = sample.lag();
-    // Guarded — was bare, and computeHealth() runs once per subscription for EVERY
-    // health() call, so a throw here failed the WHOLE /health scrape (not just this
-    // subscription's entry) — the entire endpoint down over a metrics-backend hiccup that has
-    // nothing to do with subscription health itself.
-    //
-    // A PERSISTENTLY throwing sink must not WARN-with-stack-trace on every single call —
-    // i.e. once per subscription, every health() scrape — flooding the log at scrape cadence x N
-    // subscriptions. One-shot latch per subscription, mirroring the class's own pushPathDeadWarned
-    // / registration guard: warn once when the sink starts failing, stay
-    // quiet while it keeps failing, and re-arm the moment a call succeeds again so a flapping sink
-    // is visible as repeated warnings rather than either one lost line or an unbounded flood.
-    try {
-      metrics.recordSubscriptionLag(name, lag);
-      entry.lagMetricFailedWarned().set(false);
-    } catch (RuntimeException e) {
-      if (entry.lagMetricFailedWarned().compareAndSet(false, true)) {
-        log.warn("Metrics recordSubscriptionLag failed for subscription '{}'", name, e);
-      }
-    }
+    // The metrics are guarded (GuardedMetrics): computeHealth() runs once per subscription for
+    // EVERY health() call, and a metrics-backend hiccup must not fail the whole /health scrape.
+    // The guard logs the first failure and then at most once per interval, so a persistently
+    // throwing sink does not flood the log at scrape cadence.
+    metrics.recordSubscriptionLag(name, lag);
     if (entry.terminalError().get()) {
       // Definitively halted projection: report DOWN regardless of lag/error-count, and do not
       // require a live subscription — it may already be gone after the runner thread exited.
@@ -707,9 +674,6 @@ public final class SubscriptionHealthContributor {
    * @param pushPathDeadWarned one-shot latch so the dead-push-path WARN fires once per transition
    *     rather than once per health scrape; cleared whenever the push path is observed live (or not
    *     configured) again, so a flapping listener warns per episode.
-   * @param lagMetricFailedWarned one-shot latch, same shape as {@code pushPathDeadWarned}, so a
-   *     persistently throwing {@code metrics.recordSubscriptionLag} WARNs once per failure episode
-   *     instead of once per health scrape; cleared on the next successful call.
    * @param checkpointAheadWarned one-shot latch, same shape, so a checkpoint found ahead of the
    *     stream head WARNs once per episode; cleared when a sample finds it at or behind the head.
    */
@@ -718,6 +682,5 @@ public final class SubscriptionHealthContributor {
       AtomicInteger errorCount,
       AtomicBoolean terminalError,
       AtomicBoolean pushPathDeadWarned,
-      AtomicBoolean lagMetricFailedWarned,
       AtomicBoolean checkpointAheadWarned) {}
 }

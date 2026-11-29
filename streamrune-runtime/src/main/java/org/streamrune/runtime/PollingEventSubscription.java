@@ -158,7 +158,8 @@ public final class PollingEventSubscription
             this.subscriptionName);
     this.config = builder.config;
     this.fetchSize = builder.fetchSize;
-    this.metrics = Objects.requireNonNull(builder.metrics, "metrics is required");
+    this.metrics =
+        GuardedMetrics.of(Objects.requireNonNull(builder.metrics, "metrics is required"));
     this.readPoisonStreak = new ReadPoisonStreak(builder.readPoisonBound);
     // Backoff starts at the polling interval and is capped at MAX_FAILURE_BACKOFF (or the
     // polling interval itself when that is already larger).
@@ -608,14 +609,10 @@ public final class PollingEventSubscription
    * logged and never disrupt event delivery (delivery has already happened).
    */
   private void recordDelivery(int count, long latencyNanos) {
-    try {
-      for (int i = 0; i < count; i++) {
-        metrics.recordSubscriptionEventReceived(subscriptionName);
-      }
-      metrics.recordSubscriptionDeliveryLatency(subscriptionName, latencyNanos);
-    } catch (RuntimeException e) {
-      logger.warn("Metrics recording failed for subscription '{}'", subscriptionName.value(), e);
+    for (int i = 0; i < count; i++) {
+      metrics.recordSubscriptionEventReceived(subscriptionName);
     }
+    metrics.recordSubscriptionDeliveryLatency(subscriptionName, latencyNanos);
   }
 
   /**
