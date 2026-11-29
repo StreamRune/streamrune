@@ -288,19 +288,20 @@ public final class SqliteEventStoreFactory implements EventStoreFactory {
       requireCryptoTables(cryptoTables);
     }
 
-    return new SqliteEventStore(
-        database,
-        StoreObjectMappers.eventsAndSagas(cryptoEngine, metrics),
-        typeRegistry,
-        upcasterChain,
-        migrationChain,
-        metrics,
-        GuardedTracing.of(tracing, metrics),
-        clock,
-        outboxStore,
-        outboxEventMapper,
-        commandInbox,
-        eventAuditStore);
+    return SqliteEventStore.builder()
+        .database(database)
+        .objectMapper(StoreObjectMappers.eventsAndSagas(cryptoEngine, metrics))
+        .typeRegistry(typeRegistry)
+        .upcasterChain(upcasterChain)
+        .snapshotMigrations(migrationChain)
+        .metrics(metrics)
+        .tracing(GuardedTracing.of(tracing, metrics))
+        .clock(clock)
+        .outboxStore(outboxStore)
+        .outboxEventMapper(outboxEventMapper)
+        .commandInbox(commandInbox)
+        .eventAuditStore(eventAuditStore)
+        .build();
   }
 
   /**
