@@ -9,9 +9,9 @@ import org.springframework.context.ApplicationContext;
  * Logs a single startup summary line after all StreamRune beans have been initialized. {@code
  * Projections: <n> active} counts the {@link org.streamrune.core.ProjectionConfig} projections the
  * integration runs: not a disabled one, none while auto-discovery is off, and none of a mode whose
- * runner or inline interceptor the application declares itself. An {@code INLINE} one is registered
- * on the integration\'s interceptor: a command bus the application builds itself runs it only with
- * that interceptor.
+ * runner or inline interceptor the application declares itself. The line counts an {@code INLINE}
+ * projection registered on the integration's interceptor, also where the application builds its own
+ * command bus, which runs it only with that interceptor.
  */
 public class StreamRuneStartupLogger implements SmartInitializingSingleton {
 

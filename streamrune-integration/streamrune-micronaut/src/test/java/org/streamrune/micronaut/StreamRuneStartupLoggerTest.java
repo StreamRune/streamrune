@@ -26,7 +26,7 @@ class StreamRuneStartupLoggerTest {
   }
 
   @Test
-  void logsSummaryOnAContextWithoutStreamRuneBeans() {
+  void logsSummaryOnAContextWithoutAnEventStoreOrProjections() {
     try (var ctx = ApplicationContext.run()) {
       var logger = ctx.getBean(StreamRuneStartupLogger.class);
       assertDoesNotThrow(() -> logger.onApplicationEvent(new StartupEvent(ctx)));

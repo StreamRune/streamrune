@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,6 +29,7 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.CommandInterceptor;
@@ -830,7 +832,12 @@ public abstract class IntegrationWiringContract {
       if (subscriptions == null) {
         return;
       }
-      for (String name : List.of(ContractProjection.NAME, ContractScheduledProjection.NAME)) {
+      // The expected ones first: a runner's subscription may appear a moment after the start, so
+      // the absent ones are read once the others are there.
+      for (String name :
+          Stream.of(ContractProjection.NAME, ContractScheduledProjection.NAME)
+              .sorted(Comparator.comparing(subscriptions::contains).reversed())
+              .toList()) {
         String detail = "subscription." + name + ".";
         Predicate<Map<String, Object>> reported =
             details -> details.keySet().stream().anyMatch(key -> key.startsWith(detail));

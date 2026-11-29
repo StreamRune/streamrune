@@ -18,9 +18,9 @@ import org.streamrune.core.projection.Projection;
  *
  * <p>{@code Projections: <n> active} counts the {@link org.streamrune.core.ProjectionConfig}
  * projections the integration runs: not a disabled one, none while auto-discovery is off, and none
- * of a mode whose runner or inline interceptor the application declares itself. An {@code INLINE}
- * one is registered on the integration\'s interceptor: a command bus the application builds itself
- * runs it only with that interceptor.
+ * of a mode whose runner or inline interceptor the application declares itself. The line counts an
+ * {@code INLINE} projection registered on the integration's interceptor, also where the application
+ * builds its own command bus, which runs it only with that interceptor.
  *
  * <p>Controlled by {@code streamrune.startup-log} (default {@code true}). The flag is checked at
  * runtime so it can be flipped per environment without a rebuild.

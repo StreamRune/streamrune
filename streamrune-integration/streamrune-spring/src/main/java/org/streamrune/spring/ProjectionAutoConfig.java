@@ -112,7 +112,7 @@ public class ProjectionAutoConfig {
    *
    * @hidden
    */
-  @Bean
+  @Bean(MULTI_RUNNER)
   @ConditionalOnMissingBean
   @org.streamrune.core.Internal
   public MultiProjectionRunner streamRuneMultiProjectionRunner(
@@ -209,7 +209,7 @@ public class ProjectionAutoConfig {
    *
    * @hidden
    */
-  @Bean
+  @Bean(SCHEDULED_RUNNER)
   @ConditionalOnMissingBean
   @org.streamrune.core.Internal
   public ScheduledProjectionRunner streamRuneScheduledProjectionRunner(
@@ -297,7 +297,7 @@ public class ProjectionAutoConfig {
    * decorated with a {@link TracingProjectionDecorator} over the {@link StreamRuneTracing} bean, so
    * its batch starts {@code projection/{name}/process} under the command's span.
    */
-  @Bean
+  @Bean(INLINE_INTERCEPTOR)
   @org.springframework.core.annotation.Order(
       org.streamrune.runtime.CommandInterceptorOrdering.ORDER_INLINE_PROJECTION)
   @ConditionalOnMissingBean
