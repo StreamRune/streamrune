@@ -404,7 +404,7 @@ class SqliteEndToEndIT {
               .subscriptionName(SubscriptionName.of(WELCOME_SUBSCRIPTION))
               .eventStore(eventStore)
               .offsetStore(stores.offsetStore())
-              .listener(sagaRunner.asEventListener())
+              .sagaRunner(sagaRunner)
               .config(polling)
               .fetchSize(50)
               .build();

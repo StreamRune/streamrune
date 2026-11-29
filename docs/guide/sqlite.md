@@ -512,7 +512,7 @@ PollingEventSubscription sagas = PollingEventSubscription.builder()
     .subscriptionName(SubscriptionName.of("welcome-saga"))
     .eventStore(eventStore)
     .offsetStore(stores.offsetStore())
-    .sagaRunner(sagaRunner)   // the runner's listener and lease
+    .sagaRunner(sagaRunner)   // the runner's listener and its lease (ungated: SQLite has no leadership)
     .config(polling)
     .fetchSize(50)
     .build();

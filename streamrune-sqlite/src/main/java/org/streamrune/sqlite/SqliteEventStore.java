@@ -1093,9 +1093,9 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * The settings of one store, filled by {@link SqliteEventStoreFactory#create()}. Each setting
-   * without a default is required except the outbox store and its mapper (set together), the
-   * command inbox and the event audit store, which are {@code null} for none.
+   * The settings of one store, filled by {@link SqliteEventStoreFactory#create()}. Each setting is
+   * required except the outbox store and its mapper (set together), the command inbox and the event
+   * audit store, which are {@code null} for none.
    */
   static final class Builder {
     private SqliteDatabase database;

@@ -364,7 +364,7 @@ class PollingEventSubscriptionLeaseTest {
 
   @Test
   void aLeaseIsRequired() {
-    // A saga runner is the one source that can hand the subscription no lease: its own lease().
+    // Only a stubbed saga runner can hand the subscription no lease: its lease() returns null.
     SagaRunner<?> runner = mock(SagaRunner.class);
     EventListener listener = delivered::addAll;
     when(runner.asEventListener()).thenReturn(listener);

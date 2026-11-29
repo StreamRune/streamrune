@@ -1869,9 +1869,11 @@ public final class PostgresEventStore implements EventStore {
     }
 
     /**
-     * {@link #build()} for {@link PostgresEventStoreFactory#create()}, which has already run the
-     * {@code @Encrypted} check ({@link EventAppendSupport#validateCryptoConfig}) before it touched
-     * the database; running it again would only repeat its warnings.
+     * {@link #build()} for {@link PostgresEventStoreFactory#create()} and {@link
+     * PostgresEventStore#create(DataSource, EventTypeRegistry, CryptoEngine, List,
+     * StreamRuneMetrics)}, which have already run the {@code @Encrypted} check ({@link
+     * EventAppendSupport#validateCryptoConfig}) before they touched the database; running it again
+     * would only repeat its warnings.
      */
     PostgresEventStore buildAfterCryptoCheck() {
       return build(false);
@@ -1879,7 +1881,8 @@ public final class PostgresEventStore implements EventStore {
 
     /**
      * The mapper of events and snapshot states, in place of the one derived from the crypto engine
-     * and the metrics. Package-private: tests hand the store a mapper of their own, used as given;
+     * and the metrics. Package-private: tests hand the store a mapper of their own, used as given,
+     * and build with {@link #buildAfterCryptoCheck()}, since the check is about the derived mapper;
      * one without the crypto module writes every {@code @Encrypted} component as plaintext.
      */
     Builder objectMapper(ObjectMapper mapper) {
