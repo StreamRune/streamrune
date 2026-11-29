@@ -141,9 +141,9 @@ class StreamRuneReflectionConfigTest {
     List<String> constructors = new java.util.ArrayList<>();
     for (JsonNode entry : metadata.path("reflection")) {
       if (entry.path("type").asText().startsWith("org.streamrune.")) {
-        assertThat(entry.path("methods").toString())
+        assertThat(entry.path("methods"))
             .as("constructor only: %s", entry)
-            .isEqualTo("[{\"name\":\"<init>\",\"parameterTypes\":[]}]");
+            .hasToString("[{\"name\":\"<init>\",\"parameterTypes\":[]}]");
         constructors.add(entry.path("type").asText());
       }
     }

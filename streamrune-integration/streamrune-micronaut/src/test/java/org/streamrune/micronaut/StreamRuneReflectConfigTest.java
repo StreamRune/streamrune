@@ -71,9 +71,9 @@ class StreamRuneReflectConfigTest {
     for (var entry : mapper.readTree(readReflectConfig())) {
       String name = entry.path("name").asText();
       if (name.startsWith("org.streamrune.sqlite.") || name.startsWith("org.streamrune.crypto.")) {
-        assertThat(entry.path("methods").toString())
+        assertThat(entry.path("methods"))
             .as("constructor only: %s", entry)
-            .isEqualTo("[{\"name\":\"<init>\",\"parameterTypes\":[]}]");
+            .hasToString("[{\"name\":\"<init>\",\"parameterTypes\":[]}]");
         assertThat(Class.forName(name).getConstructor()).isNotNull();
         constructors.add(name);
       }

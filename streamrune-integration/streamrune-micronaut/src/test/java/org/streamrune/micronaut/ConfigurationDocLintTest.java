@@ -1,6 +1,7 @@
 package org.streamrune.micronaut;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -155,7 +156,7 @@ class ConfigurationDocLintTest {
 
   private static Map<String, String> metadata() {
     var json = ConfigurationDocLintTest.class.getClassLoader().getResourceAsStream(METADATA);
-    assertTrue(json != null, "the metadata must be on the classpath");
+    assertNotNull(json, "the metadata must be on the classpath");
     return ConfigurationDocs.metadataDefaults(json);
   }
 

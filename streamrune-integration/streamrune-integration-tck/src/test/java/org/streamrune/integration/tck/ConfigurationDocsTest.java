@@ -392,7 +392,7 @@ class ConfigurationDocsTest {
   private static void assertThrowsUnchecked(Runnable action) {
     try {
       action.run();
-    } catch (UncheckedIOException expected) {
+    } catch (UncheckedIOException _) {
       return;
     }
     throw new AssertionError("expected an UncheckedIOException");

@@ -1,6 +1,6 @@
 package org.streamrune.micronaut;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -108,9 +108,9 @@ class OpenTelemetryModuleTest {
   @Test
   void openTelemetryIsOnThisClasspath() {
     assertTrue(StreamRuneMicronautModule.openTelemetryOnTheClasspath());
-    assertFalse(
-        StreamRuneMicronautModule.tracingSettings(StreamRuneMicronautProperties.withDefaults())
-            .equals(org.streamrune.runtime.TracingSettings.disabled()));
+    assertNotEquals(
+        org.streamrune.runtime.TracingSettings.disabled(),
+        StreamRuneMicronautModule.tracingSettings(StreamRuneMicronautProperties.withDefaults()));
   }
 
   @Test

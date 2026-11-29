@@ -304,7 +304,7 @@ class SseLiveFeedTest {
                 started.getApplicationContext().getBean(SseEventFeed.class).isRunning());
           }
         };
-    try (ConfigurableApplicationContext _ =
+    try (var _ =
         new SpringApplicationBuilder(SseApplication.class)
             .web(WebApplicationType.SERVLET)
             .registerShutdownHook(false)

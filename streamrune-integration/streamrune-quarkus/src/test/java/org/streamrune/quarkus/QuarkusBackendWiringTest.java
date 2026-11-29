@@ -610,7 +610,7 @@ class QuarkusBackendWiringTest {
         Field field = type.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(target);
-      } catch (NoSuchFieldException e) {
+      } catch (NoSuchFieldException _) {
         // up the hierarchy
       }
     }

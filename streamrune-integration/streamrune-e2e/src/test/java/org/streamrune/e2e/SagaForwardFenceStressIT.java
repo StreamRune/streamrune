@@ -432,7 +432,7 @@ class SagaForwardFenceStressIT extends SagaForwardFenceNodes {
   private static void awaitQuietly(CompletableFuture<Void> thread) {
     try {
       thread.get(PATIENCE_SECONDS, TimeUnit.SECONDS);
-    } catch (Exception ended) {
+    } catch (Exception _) {
       // its outcome is asserted after the load when the load got that far
     }
   }
@@ -457,7 +457,7 @@ class SagaForwardFenceStressIT extends SagaForwardFenceNodes {
     }
     try {
       TimeUnit.MILLISECONDS.sleep(pauses.nextInt(MAX_PAUSE_MILLIS + 1));
-    } catch (InterruptedException interrupted) {
+    } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
       throw new IllegalStateException("interrupted in the pause before a forward command");
     }

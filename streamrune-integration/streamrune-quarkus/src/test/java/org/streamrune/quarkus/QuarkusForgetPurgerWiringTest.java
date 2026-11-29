@@ -3,6 +3,7 @@ package org.streamrune.quarkus;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 import io.quarkus.arc.All;
 import io.quarkus.runtime.StartupEvent;
@@ -141,7 +142,7 @@ class QuarkusForgetPurgerWiringTest {
     @ApplicationScoped
     public SubjectDataPurger customerSnapshotPurger() {
       return new org.streamrune.postgres.PostgresSnapshotStorePurger(
-          org.mockito.Mockito.mock(javax.sql.DataSource.class), subjectId -> List.of());
+          mock(javax.sql.DataSource.class), subjectId -> List.of());
     }
   }
 

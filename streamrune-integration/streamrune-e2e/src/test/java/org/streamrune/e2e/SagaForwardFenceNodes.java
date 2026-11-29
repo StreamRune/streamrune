@@ -251,8 +251,8 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
       SagaCommand reserve = SagaCommand.of(new Reserve(order), AggregateId.of(order));
       SagaCommand ship = SagaCommand.of(new Ship(order), AggregateId.of(order));
       return switch (event.event()) {
-        case Opened opened -> startAlsoShips ? List.of(reserve, ship) : List.of(reserve);
-        case Advanced advanced -> List.of(ship);
+        case Opened _ -> startAlsoShips ? List.of(reserve, ship) : List.of(reserve);
+        case Advanced _ -> List.of(ship);
         default -> List.of();
       };
     }
@@ -583,7 +583,7 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
         if (!helper.getAutoCommit()) {
           helper.rollback();
         }
-      } catch (SQLException ignored) {
+      } catch (SQLException _) {
         // closing below is what matters
       }
       helper.close();

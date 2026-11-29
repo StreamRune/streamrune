@@ -484,7 +484,7 @@ class MicronautRequestContextBindingTest {
       try {
         commandBus.execute(new ProbeCommand.Promote(id));
         promote = "allowed";
-      } catch (AuthorizationException denied) {
+      } catch (AuthorizationException _) {
         promote = "denied";
       }
       commandBus.executeAsync(new ProbeCommand.Touch(asyncId)).join();

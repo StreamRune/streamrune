@@ -124,8 +124,8 @@ class QuickstartSamplesTest {
     public OrderState evolve(OrderState state, OrderEvent event) {
       return switch (event) {
         case OrderPlaced e -> new OrderState(e.orderId(), true, false, false);
-        case OrderConfirmed e -> new OrderState(state.orderId(), true, true, state.cancelled());
-        case OrderCancelled e -> new OrderState(state.orderId(), true, state.confirmed(), true);
+        case OrderConfirmed _ -> new OrderState(state.orderId(), true, true, state.cancelled());
+        case OrderCancelled _ -> new OrderState(state.orderId(), true, state.confirmed(), true);
       };
     }
   }

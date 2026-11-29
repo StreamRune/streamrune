@@ -3,6 +3,7 @@ package org.streamrune.micronaut;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import ch.qos.logback.classic.Logger;
@@ -136,7 +137,7 @@ class MicronautSqliteSelectionTest {
 
   @Test
   void anotherProcessHoldingTheFileFailsTheStart() throws Exception {
-    try (var holder = SqliteGuardHolder.hold(dir.resolve("app.db"))) {
+    try (var _ = SqliteGuardHolder.hold(dir.resolve("app.db"))) {
       assertThatThrownBy(() -> ApplicationContext.run(commandsOnly()).close())
           .hasStackTraceContaining("is in use by another process")
           .hasStackTraceContaining("app.db");
@@ -322,7 +323,7 @@ class MicronautSqliteSelectionTest {
 
         @Override
         public BackendStores open(BackendContext context) {
-          BackendStores stores = org.mockito.Mockito.spy(real.open(context));
+          BackendStores stores = spy(real.open(context));
           org.mockito.Mockito.doAnswer(
                   invocation -> {
                     SHUTDOWN.add("bundle with " + OPEN_CONNECTIONS.get() + " connections out");

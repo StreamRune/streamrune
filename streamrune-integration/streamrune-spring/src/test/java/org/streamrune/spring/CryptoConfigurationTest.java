@@ -593,7 +593,7 @@ class CryptoConfigurationTest {
     java.lang.reflect.Field field;
     try {
       field = holder.getClass().getDeclaredField("metrics");
-    } catch (NoSuchFieldException e) {
+    } catch (NoSuchFieldException _) {
       java.lang.reflect.Field verified = holder.getClass().getDeclaredField("verified");
       verified.setAccessible(true);
       holder = verified.get(holder);

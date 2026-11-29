@@ -201,7 +201,7 @@ class SagaEventPathRetentionWiringTest {
 
   private static List<Report> reportsOf(Runnable startup) {
     List<Report> reports = new java.util.ArrayList<>();
-    try (var mocked =
+    try (var _ =
         mockStatic(
             SagaLeaseWiring.class,
             invocation -> {

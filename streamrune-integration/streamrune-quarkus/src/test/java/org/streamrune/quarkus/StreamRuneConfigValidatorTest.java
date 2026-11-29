@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.quarkus.runtime.StartupEvent;
@@ -595,8 +597,8 @@ class StreamRuneConfigValidatorTest {
 
     validator.validate(mock(StartupEvent.class));
 
-    org.mockito.Mockito.verify(handle).close();
-    org.mockito.Mockito.verify(inbox, org.mockito.Mockito.never()).get();
+    verify(handle).close();
+    verify(inbox, never()).get();
   }
 
   @Test

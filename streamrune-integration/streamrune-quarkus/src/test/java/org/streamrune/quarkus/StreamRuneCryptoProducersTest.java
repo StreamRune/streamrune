@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
 import io.quarkus.arc.properties.IfBuildProperty;
@@ -226,11 +227,10 @@ class StreamRuneCryptoProducersTest {
     var signal = mock(org.streamrune.crypto.CryptoForgetSignal.class);
     var dataSource = mock(DataSource.class);
     var metrics = mock(org.streamrune.core.StreamRuneMetrics.class);
-    org.mockito.Mockito.when(
-            cryptoBackend.keyStoreEngine(
-                org.mockito.ArgumentMatchers.same(dataSource), org.mockito.ArgumentMatchers.any()))
+    when(cryptoBackend.keyStoreEngine(
+            org.mockito.ArgumentMatchers.same(dataSource), org.mockito.ArgumentMatchers.any()))
         .thenReturn(keyStore);
-    org.mockito.Mockito.when(cryptoBackend.forgetSignal(dataSource)).thenReturn(signal);
+    when(cryptoBackend.forgetSignal(dataSource)).thenReturn(signal);
 
     var engine =
         producers.buildPostgresCryptoEngine(
@@ -708,7 +708,7 @@ class StreamRuneCryptoProducersTest {
     java.lang.reflect.Field field;
     try {
       field = holder.getClass().getDeclaredField("metrics");
-    } catch (NoSuchFieldException e) {
+    } catch (NoSuchFieldException _) {
       java.lang.reflect.Field verified = holder.getClass().getDeclaredField("verified");
       verified.setAccessible(true);
       holder = verified.get(holder);

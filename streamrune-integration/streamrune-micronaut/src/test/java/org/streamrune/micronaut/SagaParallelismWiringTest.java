@@ -1,6 +1,7 @@
 package org.streamrune.micronaut;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -141,7 +142,7 @@ class SagaParallelismWiringTest {
 
     @Singleton
     EventStore eventStore() {
-      return org.mockito.Mockito.mock(EventStore.class);
+      return mock(EventStore.class);
     }
   }
 
@@ -526,15 +527,25 @@ class SagaParallelismWiringTest {
 
     var list =
         yaml(
-            "streamrune:\n  saga:\n    subscriptions:\n      - order-saga:\n"
-                + "          parallelism: 8\n");
+            """
+            streamrune:
+              saga:
+                subscriptions:
+                  - order-saga:
+                      parallelism: 8
+            """);
     assertThat(failureOf(app(list)))
         .contains(notAProperty("streamrune.saga.subscriptions[0].order-saga.parallelism"));
 
     var leafList =
         yaml(
-            "streamrune:\n  saga:\n    subscriptions:\n      order-saga:\n"
-                + "        parallelism: [8]\n");
+            """
+            streamrune:
+              saga:
+                subscriptions:
+                  order-saga:
+                    parallelism: [8]
+            """);
     assertThat(failureOf(app(leafList)))
         .contains(notAProperty("streamrune.saga.subscriptions.order-saga.parallelism[0]"));
   }
@@ -654,8 +665,13 @@ class SagaParallelismWiringTest {
     // A list under the prefix is still refused as an indexed spelling.
     var list =
         yaml(
-            "streamrune:\n  saga:\n    subscriptions:\n      - order-saga:\n"
-                + "          parallelism: 8\n");
+            """
+            streamrune:
+              saga:
+                subscriptions:
+                  - order-saga:
+                      parallelism: 8
+            """);
     list.put("streamrune.saga.note", "${no.such.note}");
     assertThat(failureOf(app(list)))
         .contains(notAProperty("streamrune.saga.subscriptions[0].order-saga.parallelism"));
@@ -928,8 +944,15 @@ class SagaParallelismWiringTest {
         write(
             dir,
             "saga.yml",
-            "streamrune:\n  saga:\n    subscriptions:\n      other-saga:\n        parallelism: 7\n"
-                + "      order-saga:\n        parallelism: 8\n");
+            """
+            streamrune:
+              saga:
+                subscriptions:
+                  other-saga:
+                    parallelism: 7
+                  order-saga:
+                    parallelism: 8
+            """);
     write(
         dir,
         "application.yml",

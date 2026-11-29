@@ -55,7 +55,7 @@ class QuarkusRefusedStartTest {
     Map<Long, String> started = startedThreads();
     // The framework's runners had started when the check refused the start: the projection runner
     // runs both enabled projections, each on a thread of its own.
-    assertThat(started.values()).contains("projection-orders", "projection-order-totals");
+    assertThat(started).containsValues("projection-orders", "projection-order-totals");
 
     long deadline = System.nanoTime() + SETTLE.toNanos();
     Map<Long, String> alive = alive(started);

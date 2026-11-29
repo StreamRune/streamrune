@@ -14,7 +14,6 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.opentest4j.AssertionFailedError;
-import org.streamrune.integration.tck.SingleInstanceMultiReadModelStoreScenario.SecondaryFile;
 
 /**
  * {@link SingleInstanceMultiReadModelStoreScenario} run against {@link SqliteReferenceApplication},
@@ -54,7 +53,7 @@ class SingleInstanceMultiReadModelStoreScenarioTest
         "the guard counts hard links on POSIX file systems only");
     try (var databases = new SqliteTestDatabases(directory)) {
       DataSource pool = databases.create();
-      try (Connection connection = pool.getConnection()) {
+      try (Connection _ = pool.getConnection()) {
         // the file exists once a connection opened it
       }
       Path file = databases.fileOf(pool);
