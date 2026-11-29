@@ -293,8 +293,8 @@ class PostgresCheckpointFenceCharacterizationTest {
   private static String closeFailedAfterCommit(String transaction) {
     return "The "
         + transaction
-        + " transaction committed, then closing its connection failed; the write stands and its"
-        + " result is returned: java.sql.SQLException: injected close failure";
+        + " transaction committed, then closing its connection failed; its result is returned:"
+        + " java.sql.SQLException: injected close failure";
   }
 
   @Test

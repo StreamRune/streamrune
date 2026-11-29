@@ -678,11 +678,28 @@ class SqliteProjectionRepositoryCharacterizationTest {
     assertThat(checkpoints.getLastOffset(P)).isEqualTo(GlobalOffset.of(1));
   }
 
+  @Test
+  void uncheckedCloseFailureAfterTheCommit_isAWarnAndTheBatchSucceeds() {
+    try (LogCapture log = LogCapture.attach(SqliteProjectionRepository.class)) {
+      recorder.failNextCloseAfterCommitWith(new IllegalStateException("injected close failure"));
+
+      batch(1, handed -> handed.save(Q, "a", new Item("x", 1)));
+
+      assertThat(log.events(Level.WARN))
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .containsExactly(
+              "The projection batch transaction committed, then closing its connection failed;"
+                  + " its result is returned: java.lang.IllegalStateException: injected close"
+                  + " failure");
+    }
+    assertThat(checkpoints.getLastOffset(P)).isEqualTo(GlobalOffset.of(1));
+  }
+
   private static String closeFailedAfterCommit(String transaction) {
     return "The "
         + transaction
-        + " transaction committed, then closing its connection failed; the write stands and its"
-        + " result is returned: java.sql.SQLException: injected close failure";
+        + " transaction committed, then closing its connection failed; its result is returned:"
+        + " java.sql.SQLException: injected close failure";
   }
 
   @Test

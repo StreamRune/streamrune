@@ -51,7 +51,8 @@ import javax.sql.DataSource;
  * SQLiteConnection} (for the in-process write mutex and the physical close after a failed
  * rollback). What a caller does on the unwrapped connection is not recorded. The SQLite stores
  * commit with a {@code COMMIT} statement, not with {@link Connection#commit()}: a connection counts
- * as committed for {@link #failNextCloseAfterCommit()} when either succeeded on it.
+ * as committed for {@link #failNextCloseAfterCommit()} when either succeeded on it, or when a
+ * prepared write ran on it outside a {@code BEGIN} ... {@code COMMIT} (in autocommit).
  */
 final class RecordingDataSource implements DataSource {
 
@@ -71,6 +72,9 @@ final class RecordingDataSource implements DataSource {
 
   /** What the next close of a connection that committed throws; {@code null} for nothing. */
   private final AtomicReference<Throwable> closeFailureAfterCommit = new AtomicReference<>();
+
+  /** What the next close of any connection throws; {@code null} for nothing. */
+  private final AtomicReference<Throwable> closeFailure = new AtomicReference<>();
 
   /** Whether the next {@code COMMIT} statement throws once the database committed. */
   private final AtomicBoolean failNextCommitAfterItCommitted = new AtomicBoolean();
@@ -140,6 +144,14 @@ final class RecordingDataSource implements DataSource {
   }
 
   /**
+   * The next {@link Connection#close()} of any connection, committed or not, closes the real
+   * connection and then throws {@code failure}.
+   */
+  void failNextClose(Throwable failure) {
+    closeFailure.set(failure);
+  }
+
+  /**
    * As {@link #failNextCloseAfterCommit()}, but the close throws {@code failure} (an unchecked
    * exception or an {@link Error}).
    */
@@ -198,6 +210,8 @@ final class RecordingDataSource implements DataSource {
     private final Connection real;
     private final AtomicBoolean committed = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
+    // Whether a BEGIN recorded on this connection has not been ended by a COMMIT or ROLLBACK yet.
+    private final AtomicBoolean inTransaction = new AtomicBoolean();
     // The recorded connection itself, which a statement's getConnection() returns.
     private Connection proxy;
 
@@ -272,6 +286,9 @@ final class RecordingDataSource implements DataSource {
         openConnections.decrementAndGet();
       }
       Throwable failure = committed.get() ? closeFailureAfterCommit.getAndSet(null) : null;
+      if (failure == null) {
+        failure = closeFailure.getAndSet(null);
+      }
       if (failure != null) {
         throw failure;
       }
@@ -326,11 +343,26 @@ final class RecordingDataSource implements DataSource {
           if (arity >= 1 && args[0] instanceof String sql) {
             record("#" + n + " execute " + sql);
             Object result = invokeOn(real, method, args);
-            if (sql.strip().toUpperCase(Locale.ROOT).equals("COMMIT")) {
+            String statement = sql.strip().toUpperCase(Locale.ROOT);
+            if (statement.startsWith("BEGIN")) {
+              connection.inTransaction.set(true);
+            } else if (statement.equals("ROLLBACK")) {
+              connection.inTransaction.set(false);
+            } else if (statement.equals("COMMIT")) {
+              connection.inTransaction.set(false);
               connection.committed.set(true);
               if (failNextCommitAfterItCommitted.compareAndSet(true, false)) {
                 throw new SQLException("injected commit failure");
               }
+            }
+            return result;
+          }
+          if (arity == 0 && !name.equals("executeQuery")) {
+            // A prepared write outside BEGIN ... COMMIT runs in autocommit: it is a transaction of
+            // its own, committed when it returns.
+            Object result = invokeOn(real, method, args);
+            if (!connection.inTransaction.get()) {
+              connection.committed.set(true);
             }
             return result;
           }

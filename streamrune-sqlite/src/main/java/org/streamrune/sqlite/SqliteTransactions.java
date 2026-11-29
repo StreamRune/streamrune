@@ -223,24 +223,17 @@ public final class SqliteTransactions {
     } catch (SQLException e) {
       EventStoreException lockFailure = SqliteEventStore.lockFailure(e, what);
       throw lockFailure != null ? lockFailure : new EventStoreException(failureMessage, e);
-    } catch (IllegalStateException e) {
-      if (MANUAL_COMMIT_CONNECTION.equals(e.getMessage())) {
+    } catch (RuntimeException e) {
+      if (e instanceof IllegalStateException && MANUAL_COMMIT_CONNECTION.equals(e.getMessage())) {
         throw e;
       }
-      throw new EventStoreException(failureMessage, e);
-    } catch (RuntimeException e) {
       throw new EventStoreException(failureMessage, e);
     }
   }
 
   /**
    * Borrows a connection from {@code dataSource}, runs {@code work} in one write transaction on it
-   * ({@link #inTransaction}) and closes it. Once the {@code COMMIT} returned, the write succeeded
-   * and its result is returned: a {@link SQLException} or {@link RuntimeException} from closing the
-   * connection afterwards is logged at WARN on {@code storeLog} and suppressed, because the caller
-   * would otherwise act on a write that is in the database. An {@link Error} from the close
-   * propagates. Every failure before that, the {@code COMMIT}'s included, propagates unchanged,
-   * with a failure of the close added to it as suppressed.
+   * ({@link #inTransaction}) and closes it, under the rule of {@link #onBorrowed}.
    *
    * @param dataSource the pool to borrow from
    * @param storeLog the store's logger, for the WARN of a close that fails after the commit
@@ -256,17 +249,72 @@ public final class SqliteTransactions {
   public static <T> T inTransactionOnBorrowed(
       DataSource dataSource, Logger storeLog, String transaction, Work<T> work)
       throws SQLException {
-    boolean committed = false;
-    T result = null;
-    try (Connection conn = dataSource.getConnection()) {
-      result = inTransaction(conn, transaction, work);
-      committed = true;
-    } catch (SQLException | RuntimeException failure) {
-      // Once committed is set, only closing the connection can throw.
-      if (!committed) {
-        throw failure;
+    return onBorrowed(
+        dataSource, storeLog, transaction, conn -> inTransaction(conn, transaction, work));
+  }
+
+  /**
+   * Borrows a connection from {@code dataSource}, runs {@code statement}, one write in autocommit,
+   * on it ({@link #writeStatement}) and closes it, under the rule of {@link #onBorrowed}: once the
+   * statement returned it committed, and a failure to close the connection does not fail it.
+   *
+   * @param dataSource the pool to borrow from
+   * @param storeLog the store's logger, for the WARN of a close that fails after the statement
+   * @param transaction what the write is, for the log record of a failed close (a constant, never
+   *     an id)
+   * @param statement the statement
+   * @param <T> the statement's result
+   * @return the statement's result
+   * @throws IllegalStateException if the borrowed connection is in manual-commit mode, before
+   *     anything is written
+   * @throws SQLException if borrowing the connection fails, or as {@link #writeStatement} throws
+   */
+  static <T> T writeStatementOnBorrowed(
+      DataSource dataSource, Logger storeLog, String transaction, Work<T> statement)
+      throws SQLException {
+    return onBorrowed(dataSource, storeLog, transaction, conn -> writeStatement(conn, statement));
+  }
+
+  /**
+   * Borrows a connection from {@code dataSource}, runs {@code work} on it and closes it, for a work
+   * that commits its writes itself and returns only once they are committed (or once it found it
+   * has nothing to write). Once the work returned, its result is returned: a {@link SQLException}
+   * or {@link RuntimeException} from closing the connection afterwards is logged at WARN on {@code
+   * storeLog} and suppressed, because the caller would otherwise act on a write that is in the
+   * database ({@link CommittedWrites}). An {@link Error} from that close propagates.
+   *
+   * <p>When the work failed, its failure propagates and a failure of the close is handled by {@link
+   * CommittedWrites#cleanupFailedOnFailure}: added to it as suppressed, unless it is the same
+   * throwable, or an {@link Error} under a failure that is not one, which is thrown in its place.
+   *
+   * @param dataSource the pool to borrow from
+   * @param storeLog the store's logger, for the WARN of a close that fails after the commit
+   * @param transaction what the work is, for the log record of a failed close (a constant, never an
+   *     id)
+   * @param work the work, which commits its writes before it returns
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws SQLException if borrowing the connection or the work fails
+   */
+  static <T> T onBorrowed(DataSource dataSource, Logger storeLog, String transaction, Work<T> work)
+      throws SQLException {
+    Connection conn = dataSource.getConnection();
+    T result;
+    try {
+      result = work.run(conn);
+    } catch (Throwable workFailure) {
+      try {
+        conn.close();
+      } catch (Throwable closeFailure) {
+        CommittedWrites.cleanupFailedOnFailure(workFailure, closeFailure);
       }
-      CommittedWrites.cleanupFailed(storeLog, transaction, CommittedWrites.Cleanup.CLOSE, failure);
+      throw workFailure;
+    }
+    try {
+      conn.close();
+    } catch (SQLException | RuntimeException closeFailure) {
+      CommittedWrites.cleanupFailed(
+          storeLog, transaction, CommittedWrites.Cleanup.CLOSE, closeFailure);
     }
     return result;
   }

@@ -57,8 +57,8 @@ import org.streamrune.core.types.ProjectionName;
  *       that dies there leaves the same state: the server rolls the open transaction back, and the
  *       next leader re-applies the batch from the stored checkpoint.
  *   <li>After the commit: the checkpoint is advanced and its epoch is {@code GREATEST(stored,
- *       fencingEpoch)}. A failure to give the connection back is reported as a {@link
- *       ProjectionCheckpointSaveException} too, and resolves the same way.
+ *       fencingEpoch)}. A failure to give the connection back is logged at WARN and the batch
+ *       succeeds: it is committed, and nothing is left to resolve.
  * </ul>
  */
 public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatchProcessor {
@@ -102,8 +102,7 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
    * @param offsetStore ignored: the checkpoint is saved in this processor's transaction
    * @throws ProjectionCommitFencedException if a guard rejects the batch
    * @throws ProjectionCheckpointSaveException if the save or the commit failed after the updater
-   *     returned, or giving the connection back failed after the commit (the checkpoint then did
-   *     advance)
+   *     returned
    * @throws EventStoreException if the transaction failed before the updater ran
    * @throws IllegalArgumentException if {@code projectionName} is {@code null}
    */

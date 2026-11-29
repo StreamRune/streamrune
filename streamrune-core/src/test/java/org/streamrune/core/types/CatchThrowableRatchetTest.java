@@ -49,6 +49,9 @@ class CatchThrowableRatchetTest {
               "streamrune-crypto/streamrune-postgres-crypto/src/main/java/org/streamrune/crypto/postgres/PostgresCryptoForgetSignal.java",
               2),
           entry(
+              "streamrune-crypto/streamrune-postgres-crypto/src/main/java/org/streamrune/crypto/postgres/PostgresCryptoTransactions.java",
+              2),
+          entry(
               "streamrune-integration/streamrune-micronaut/src/main/java/org/streamrune/micronaut/SseController.java",
               3),
           entry(
@@ -68,6 +71,9 @@ class CatchThrowableRatchetTest {
           entry(
               "streamrune-postgres/src/main/java/org/streamrune/postgres/PostgresNotificationSubscription.java",
               1),
+          entry(
+              "streamrune-postgres/src/main/java/org/streamrune/postgres/PostgresTransactions.java",
+              2),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/ContinuousProjectionRunner.java",
               1),
@@ -130,7 +136,7 @@ class CatchThrowableRatchetTest {
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/jdbc/EventReadPath.java", 4),
           entry("streamrune-sqlite/src/main/java/org/streamrune/sqlite/FlockFileLock.java", 4),
-          entry("streamrune-sqlite/src/main/java/org/streamrune/sqlite/SqliteTransactions.java", 2),
+          entry("streamrune-sqlite/src/main/java/org/streamrune/sqlite/SqliteTransactions.java", 4),
           entry(
               "streamrune-test/src/main/java/org/streamrune/test/AtomicBatchProcessorContract.java",
               3),

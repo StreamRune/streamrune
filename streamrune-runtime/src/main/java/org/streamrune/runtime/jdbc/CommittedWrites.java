@@ -15,7 +15,9 @@ import org.streamrune.core.Internal;
  * act on a write that is in the database: a dead-lettered range replayed a second time, an outbox
  * entry published again, a stale compare-and-set reported as a storage failure instead of as the
  * stale view it is. So the store logs it at WARN through {@link #cleanupFailed} and returns. A
- * failing close usually says something about the pool or the network, which is why it is logged.
+ * failing close usually says something about the pool or the network, which is why it is logged. A
+ * cleanup that fails after the work or its COMMIT failed goes through {@link
+ * #cleanupFailedOnFailure}.
  *
  * <p>What stays a failure: anything before the COMMIT (rolled back), the COMMIT itself (its outcome
  * is unknown, and the caller's rerun resolves it), and an {@link Error} from the cleanup, which
@@ -58,10 +60,33 @@ public final class CommittedWrites {
   public static void cleanupFailed(
       Logger log, String transaction, Cleanup cleanup, Exception failure) {
     log.warn(
-        "The {} transaction committed, then {} failed; the write stands and its result is"
-            + " returned: {}",
+        "The {} transaction committed, then {} failed; its result is returned: {}",
         transaction,
         cleanup.shown,
         failure.toString());
+  }
+
+  /**
+   * Decides what a cleanup failure does when the work or its COMMIT failed first: {@code inFlight}
+   * stays the failure thrown, with {@code cleanupFailure} added to it as suppressed, except in two
+   * cases. The same throwable thrown twice (the JVM throws one preallocated {@link
+   * OutOfMemoryError} from both places) stays itself and nothing is added, because suppressing a
+   * throwable on itself throws an {@link IllegalArgumentException} that would replace it. An {@link
+   * Error} from the cleanup is never demoted under a failure that is not an {@code Error}: it is
+   * thrown, with {@code inFlight} added to it as suppressed.
+   *
+   * @param inFlight the failure of the work or of its COMMIT
+   * @param cleanupFailure the failure of the cleanup that followed it
+   * @throws Error {@code cleanupFailure}, when it is an {@code Error} and {@code inFlight} is not
+   */
+  public static void cleanupFailedOnFailure(Throwable inFlight, Throwable cleanupFailure) {
+    if (cleanupFailure == inFlight) {
+      return;
+    }
+    if (cleanupFailure instanceof Error error && !(inFlight instanceof Error)) {
+      error.addSuppressed(inFlight);
+      throw error;
+    }
+    inFlight.addSuppressed(cleanupFailure);
   }
 }

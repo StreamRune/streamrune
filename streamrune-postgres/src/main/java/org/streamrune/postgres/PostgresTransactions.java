@@ -89,10 +89,13 @@ final class PostgresTransactions {
    * succeeded and its result is returned: a {@link SQLException} or {@link RuntimeException} from
    * closing the connection afterwards is logged at WARN on {@code storeLog} and suppressed, because
    * the caller would otherwise act on a write that is in the database ({@link CommittedWrites}). An
-   * {@link Error} from the close propagates. Every failure before that, the {@code commit()}'s
-   * included, propagates unchanged, with a failure of the close added to it as suppressed.
+   * {@link Error} from the close propagates. A failure before that, the {@code commit()}'s
+   * included, propagates as {@link #runAndClose} describes.
    *
-   * <p>The work prepares and closes its own statements, so they are closed before the commit.
+   * <p>The work prepares and closes its own statements. On a connection in manual commit they are
+   * closed before the commit; on one in autocommit each statement committed when it returned, so a
+   * failing statement close after it fails the work (pgjdbc closes a statement without a round
+   * trip).
    *
    * @param dataSource the pool to borrow from
    * @param storeLog the store's logger, for the WARN of a close that fails after the commit
@@ -116,8 +119,10 @@ final class PostgresTransactions {
    * after the commit is part of the work). Once the work returned, its result is returned: a {@link
    * SQLException} or {@link RuntimeException} from closing the connection afterwards is logged at
    * WARN on {@code storeLog} and suppressed ({@link CommittedWrites}); an {@link Error} from the
-   * close propagates. A failure of the work propagates unchanged, with a failure of the close added
-   * to it as suppressed.
+   * close propagates. When the work failed, its failure propagates and a failure of the close is
+   * handled by {@link CommittedWrites#cleanupFailedOnFailure}: added to it as suppressed, unless it
+   * is the same throwable, or an {@link Error} under a failure that is not one, which is thrown in
+   * its place.
    *
    * @param dataSource the pool to borrow from
    * @param storeLog the store's logger, for the WARN of a close that fails after the commit
@@ -131,17 +136,23 @@ final class PostgresTransactions {
   static <T> T runAndClose(
       DataSource dataSource, Logger storeLog, String transaction, ConnectionWork<T> work)
       throws SQLException {
-    boolean committed = false;
-    T result = null;
-    try (Connection conn = dataSource.getConnection()) {
+    Connection conn = dataSource.getConnection();
+    T result;
+    try {
       result = work.run(conn);
-      committed = true;
-    } catch (SQLException | RuntimeException failure) {
-      // Once committed is set, only closing the connection can throw.
-      if (!committed) {
-        throw failure;
+    } catch (Throwable workFailure) {
+      try {
+        conn.close();
+      } catch (Throwable closeFailure) {
+        CommittedWrites.cleanupFailedOnFailure(workFailure, closeFailure);
       }
-      CommittedWrites.cleanupFailed(storeLog, transaction, CommittedWrites.Cleanup.CLOSE, failure);
+      throw workFailure;
+    }
+    try {
+      conn.close();
+    } catch (SQLException | RuntimeException closeFailure) {
+      CommittedWrites.cleanupFailed(
+          storeLog, transaction, CommittedWrites.Cleanup.CLOSE, closeFailure);
     }
     return result;
   }

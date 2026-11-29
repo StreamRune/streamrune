@@ -37,6 +37,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.saga.LoadedSaga;
+import org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStateSerializationException;
@@ -46,6 +47,7 @@ import org.streamrune.core.saga.SagaStore.CompensatingSaga;
 import org.streamrune.core.saga.SagaStore.RowFacts;
 import org.streamrune.core.saga.SagaTypeCollisionException;
 import org.streamrune.core.types.EventId;
+import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.test.EventStoreContract;
@@ -1030,9 +1032,12 @@ class PostgresSagaStoreCharacterizationTest {
     assertThat(recorder.openConnections()).isZero();
   }
 
-  /** On an autoCommit=false pool markFaulted's stale view is thrown inside, and rolled back. */
+  /**
+   * On an autoCommit=false pool markFaulted's stale view is thrown once the transaction, which
+   * wrote nothing, committed and the connection is closed.
+   */
   @Test
-  void staleView_markFaultedOnAManualCommitPool_rollsBack() {
+  void staleView_markFaultedOnAManualCommitPool_isThrownAfterTheCommit() {
     useManualCommitPool();
     store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false);
     recorder.clear();
@@ -1050,7 +1055,7 @@ class PostgresSagaStoreCharacterizationTest {
             "#1 prepare " + MARK_FAULTED,
             "#1 queryTimeout=driver",
             "#1 execute " + IDLE_BOUND,
-            "#1 rollback",
+            "#1 commit",
             "#1 close");
   }
 
@@ -1802,11 +1807,117 @@ class PostgresSagaStoreCharacterizationTest {
     assertThat(store.load(S, TYPE, ProbeState.class).orElseThrow().version()).isEqualTo(2L);
   }
 
+  /**
+   * A stale markFaulted whose close fails after its statement reports the stale view and a WARN.
+   */
+  @Test
+  void closeFailureAfterAStaleMarkFaulted_isTheStaleViewAndAWarn() {
+    store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false);
+    try (LogCapture storeLog = LogCapture.attach(PostgresSagaStore.class)) {
+      recorder.failNextCloseAfterCommit();
+
+      Throwable thrown = catchThrowable(() -> store.markFaulted(S, TYPE, 7));
+
+      assertThat(thrown)
+          .isExactlyInstanceOf(OptimisticLockException.class)
+          .hasMessage("Stale view of saga s (expectedVersion=7)")
+          .hasNoCause();
+      assertThat(thrown.getSuppressed()).isEmpty();
+      assertThat(storeLog.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
+          .containsExactly(closeFailedAfterCommit("saga mark faulted"));
+    }
+  }
+
+  /**
+   * A commit that fails and a close that throws an Error after it: the Error is thrown, with the
+   * commit's failure suppressed on it.
+   */
+  @Test
+  void anErrorFromTheCloseAfterAFailedCommit_isThrownWithTheCommitFailureSuppressed() {
+    store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false);
+    AssertionError error = new AssertionError("injected close error");
+    recorder.failNextCommitAfterItCommitted();
+    recorder.failNextCloseAfterCommitWith(error);
+
+    Throwable thrown =
+        catchThrowable(() -> store.claimCompensating(S, TYPE, COMPENSATING, 1, null));
+
+    assertThat(thrown).isSameAs(error);
+    assertThat(error.getSuppressed())
+        .singleElement()
+        .satisfies(
+            commitFailure ->
+                assertThat(commitFailure)
+                    .isExactlyInstanceOf(SQLException.class)
+                    .hasMessage("injected commit failure"));
+  }
+
+  /** One Error thrown by the work and again by the close stays that Error. */
+  @Test
+  void theSameErrorFromTheWorkAndTheClose_staysThatError() {
+    store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false);
+    AssertionError error = new AssertionError("injected error");
+    recorder.beforePrepare(
+        SET_DEAD_LETTER_PENDING,
+        c -> {
+          throw error;
+        });
+    recorder.failNextClose(error);
+
+    Throwable thrown = catchThrowable(() -> store.setDeadLetterPending(S, TYPE, true));
+
+    assertThat(thrown).isSameAs(error);
+    assertThat(error.getSuppressed()).isEmpty();
+  }
+
+  /**
+   * A fence-changing write and a saga dead-letter shield transaction whose autoCommit restore fails
+   * after the commit return, with one WARN each on the store's logger.
+   */
+  @Test
+  void autoCommitRestoreFailureAfterTheCommit_returnsTheWrite() {
+    store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false);
+    var deadLetters = new PostgresSagaDeadLetterStore(recorder);
+    try (LogCapture storeLog = LogCapture.attach(PostgresSagaStore.class);
+        LogCapture deadLetterLog = LogCapture.attach(PostgresSagaDeadLetterStore.class)) {
+      recorder.failNextAutoCommitRestoreAfterCommit(new SQLException("injected restore failure"));
+      store.claimCompensating(S, TYPE, COMPENSATING, 1, null);
+      assertThat(store.load(S, TYPE, ProbeState.class).orElseThrow().status())
+          .isEqualTo(SagaStatus.COMPENSATING);
+
+      recorder.failNextAutoCommitRestoreAfterCommit(
+          new IllegalStateException("injected restore failure"));
+      deadLetters.publishShielded(
+          new SagaDeadLetterEntry(
+              S,
+              TYPE,
+              GlobalOffset.of(3),
+              new EventType("Happened"),
+              "java.lang.RuntimeException",
+              "boom",
+              Instant.parse("2026-01-01T00:00:00Z"),
+              Instant.parse("2026-01-01T00:00:00Z")));
+      assertThat(deadLetters.findBySaga(S)).hasSize(1);
+      assertThat(store.loadRowFacts(S, TYPE).orElseThrow().deadLetterPending()).isTrue();
+
+      assertThat(storeLog.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
+          .containsExactly(
+              "The saga update transaction committed, then restoring its connection's autoCommit"
+                  + " failed; its result is returned: java.sql.SQLException: injected restore"
+                  + " failure");
+      assertThat(deadLetterLog.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
+          .containsExactly(
+              "The saga dead-letter transaction committed, then restoring its connection's"
+                  + " autoCommit failed; its result is returned: java.lang.IllegalStateException:"
+                  + " injected restore failure");
+    }
+  }
+
   private static String closeFailedAfterCommit(String transaction) {
     return "The "
         + transaction
-        + " transaction committed, then closing its connection failed; the write stands and its"
-        + " result is returned: java.sql.SQLException: injected close failure";
+        + " transaction committed, then closing its connection failed; its result is returned:"
+        + " java.sql.SQLException: injected close failure";
   }
 
   // ── Row assembly, the episode rule and timestamps ───────────────────────────────────────────

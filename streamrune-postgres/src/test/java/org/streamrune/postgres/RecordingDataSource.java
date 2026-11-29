@@ -72,6 +72,12 @@ final class RecordingDataSource implements DataSource {
   /** What the next close of a connection that committed throws; {@code null} for nothing. */
   private Throwable closeFailureAfterCommit;
 
+  /** What the next close of any connection throws; {@code null} for nothing. */
+  private Throwable closeFailure;
+
+  /** What the next {@code setAutoCommit(true)} after a commit throws; {@code null} for nothing. */
+  private Throwable restoreFailureAfterCommit;
+
   /** Whether the next {@code commit()} throws once the real commit returned. */
   private boolean failNextCommitAfterItCommitted;
 
@@ -134,6 +140,34 @@ final class RecordingDataSource implements DataSource {
    */
   synchronized void failNextCloseAfterCommit() {
     closeFailureAfterCommit = new SQLException("injected close failure");
+  }
+
+  /**
+   * Makes the next {@code close()} of any connection, committed or not, throw {@code failure} after
+   * the real close ran. One-shot.
+   */
+  synchronized void failNextClose(Throwable failure) {
+    closeFailure = failure;
+  }
+
+  /**
+   * Makes the next {@code setAutoCommit(true)} on a connection that committed throw {@code failure}
+   * after the real call ran (the flag is restored). One-shot.
+   */
+  synchronized void failNextAutoCommitRestoreAfterCommit(Throwable failure) {
+    restoreFailureAfterCommit = failure;
+  }
+
+  private synchronized Throwable consumeAnyCloseFailure() {
+    Throwable failure = closeFailure;
+    closeFailure = null;
+    return failure;
+  }
+
+  private synchronized Throwable consumeRestoreFailure() {
+    Throwable failure = restoreFailureAfterCommit;
+    restoreFailureAfterCommit = null;
+    return failure;
   }
 
   /**
@@ -285,6 +319,13 @@ final class RecordingDataSource implements DataSource {
             throw new SQLException("injected commit failure");
           }
         }
+        case "setAutoCommit" -> {
+          Throwable failure =
+              committed && Boolean.TRUE.equals(args[0]) ? consumeRestoreFailure() : null;
+          if (failure != null) {
+            throw failure;
+          }
+        }
         case "createStatement", "prepareStatement", "prepareCall" -> {
           return wrapStatement((Statement) result, (Connection) proxy, method.getReturnType());
         }
@@ -307,6 +348,9 @@ final class RecordingDataSource implements DataSource {
         closed(n);
       }
       Throwable failure = committed ? consumeCloseFailure() : null;
+      if (failure == null) {
+        failure = consumeAnyCloseFailure();
+      }
       if (failure != null) {
         throw failure;
       }

@@ -38,10 +38,7 @@ enum CheckpointTransaction {
   /** The message of a failure inside the transaction: a body statement or the commit. */
   private final String bodyFailure;
 
-  /**
-   * The message of a failure of the connection: getting it, autocommit off, or closing it before
-   * the commit.
-   */
+  /** The message of a failure of the connection: getting it or switching autocommit off. */
   private final String connectionFailure;
 
   CheckpointTransaction(String label, String bodyFailure, String connectionFailure) {

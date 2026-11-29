@@ -66,6 +66,7 @@ final class RecordingDataSource implements DataSource {
   private Error injectedError;
   private Throwable rollbackFailure;
   private Throwable closeFailure;
+  private java.sql.SQLException commitFailure;
   private Throwable autoCommitRestoreFailure;
   private java.sql.SQLException abortFailure;
   private boolean agroalReturn;
@@ -188,6 +189,11 @@ final class RecordingDataSource implements DataSource {
   /** The next {@code rollback()} throws {@code failure} and leaves the transaction open. */
   void failNextRollback(Throwable failure) {
     this.rollbackFailure = failure;
+  }
+
+  /** The next {@code commit()} throws {@code failure} and keeps nothing of the transaction. */
+  void failNextCommit(java.sql.SQLException failure) {
+    this.commitFailure = failure;
   }
 
   /** The next {@code close()} closes the connection and then throws {@code failure}. */
@@ -372,6 +378,11 @@ final class RecordingDataSource implements DataSource {
               return null;
             }
             case "commit" -> {
+              if (ds.commitFailure != null) {
+                java.sql.SQLException failure = ds.commitFailure;
+                ds.commitFailure = null;
+                throw failure;
+              }
               if (manualCommit[0]) {
                 txStart[0] = ds.snapshot();
               }

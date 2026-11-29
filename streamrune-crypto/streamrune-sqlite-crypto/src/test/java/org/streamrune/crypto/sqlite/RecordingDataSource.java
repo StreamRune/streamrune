@@ -60,6 +60,8 @@ final class RecordingDataSource implements DataSource {
   private int nextConnection = 1;
   private Fault fault;
   private SQLException connectionFailure;
+  private Throwable closeFailureAfterCommit;
+  private final Set<Integer> committed = Collections.synchronizedSet(new java.util.HashSet<>());
 
   RecordingDataSource(DataSource delegate) {
     this.delegate = delegate;
@@ -121,6 +123,23 @@ final class RecordingDataSource implements DataSource {
    */
   synchronized void failAfter(String sqlPrefix, Throwable failure) {
     fault = new Fault(sqlPrefix, failure, true);
+  }
+
+  /**
+   * The next {@code close()} of a connection on which a {@code COMMIT} statement succeeded closes
+   * the real connection and then throws {@code failure}. Fires once.
+   */
+  synchronized void failNextCloseAfterCommit(Throwable failure) {
+    closeFailureAfterCommit = failure;
+  }
+
+  private synchronized Throwable takeCloseFailure(int number) {
+    if (closeFailureAfterCommit == null || !committed.contains(number)) {
+      return null;
+    }
+    Throwable failure = closeFailureAfterCommit;
+    closeFailureAfterCommit = null;
+    return failure;
   }
 
   /** From now on every {@link #getConnection()} throws {@code failure}, as an outage does. */
@@ -227,10 +246,19 @@ final class RecordingDataSource implements DataSource {
           return proxy(Statement.class, new StatementHandler(number, statement));
         }
         case "setAutoCommit" -> calls.add(new Call(number, "setAutoCommit(" + args[0] + ")"));
-        case "commit", "rollback", "close" -> {
+        case "commit", "rollback" -> {
           if (args == null) {
             calls.add(new Call(number, method.getName()));
           }
+        }
+        case "close" -> {
+          calls.add(new Call(number, "close"));
+          RecordingDataSource.invoke(real, method, args);
+          Throwable failure = takeCloseFailure(number);
+          if (failure != null) {
+            throw failure;
+          }
+          return null;
         }
         case "toString" -> {
           return "RecordingConnection#" + number + "[" + real + "]";
@@ -260,8 +288,13 @@ final class RecordingDataSource implements DataSource {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-      if (RUNS.contains(method.getName()) && args != null && args[0] instanceof String) {
-        calls.add(new Call(number, "execute " + args[0]));
+      if (RUNS.contains(method.getName()) && args != null && args[0] instanceof String sql) {
+        calls.add(new Call(number, "execute " + sql));
+        Object result = RecordingDataSource.invoke(real, method, args);
+        if (sql.strip().equalsIgnoreCase("COMMIT")) {
+          committed.add(number);
+        }
+        return result;
       }
       return RecordingDataSource.invoke(real, method, args);
     }

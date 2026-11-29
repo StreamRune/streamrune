@@ -1276,11 +1276,60 @@ class PostgresEventStoreCharacterizationTest {
     assertThat(store.load(A).events()).hasSize(2);
   }
 
+  /** An unchecked close failure after the commit returns both appends, with one WARN each. */
+  @Test
+  void uncheckedCloseFailureAfterCommit_stillReturnsBothAppends() {
+    PostgresEventStore store = wired();
+    try (LogCapture logs = LogCapture.attach(PostgresEventStore.class)) {
+      recorder.failNextCloseAfterCommitWith(new IllegalStateException("injected close failure"));
+      assertThat(store.append(A, events(A, 1), Version.initial()).finalVersion())
+          .isEqualTo(new Version(1));
+      recorder.failNextCloseAfterCommitWith(new IllegalStateException("injected close failure"));
+      assertThat(
+              store
+                  .appendWithKey(A, events(A, 1), new Version(1), IdempotencyKey.of("k"), COMMAND)
+                  .finalVersion())
+          .isEqualTo(new Version(2));
+
+      assertThat(messages(logs, Level.WARN))
+          .containsExactly(
+              "The append transaction committed, then closing its connection failed; its result"
+                  + " is returned: java.lang.IllegalStateException: injected close failure",
+              "The keyed append transaction committed, then closing its connection failed; its"
+                  + " result is returned: java.lang.IllegalStateException: injected close failure");
+    }
+  }
+
+  /**
+   * One Error thrown after the commit (from the NOTIFY) and again by the close stays that Error: it
+   * is neither turned into another exception nor taken for a close failure of a returned append.
+   */
+  @Test
+  void theSameErrorAfterTheCommitAndFromTheClose_staysThatError() {
+    PostgresEventStore store = wired();
+    AssertionError error = new AssertionError("injected error");
+    recorder.beforePrepare(
+        NOTIFY,
+        c -> {
+          throw error;
+        });
+    recorder.failNextCloseAfterCommitWith(error);
+
+    try (LogCapture logs = LogCapture.attach(PostgresEventStore.class)) {
+      Throwable thrown = catchThrowable(() -> store.append(A, events(A, 2), Version.initial()));
+
+      assertThat(thrown).isSameAs(error);
+      assertThat(error.getSuppressed()).isEmpty();
+      assertThat(logs.events(Level.WARN)).isEmpty();
+    }
+    assertThat(store.load(A).events()).hasSize(2);
+  }
+
   private static String closeFailedAfterCommit(String transaction) {
     return "The "
         + transaction
-        + " transaction committed, then closing its connection failed; the write stands and its"
-        + " result is returned: java.sql.SQLException: injected close failure";
+        + " transaction committed, then closing its connection failed; its result is returned:"
+        + " java.sql.SQLException: injected close failure";
   }
 
   /**
@@ -1304,7 +1353,7 @@ class PostgresEventStoreCharacterizationTest {
           .asString()
           .startsWith(
               "The append transaction committed, then restoring its connection's autoCommit"
-                  + " failed; the write stands and its result is returned: ");
+                  + " failed; its result is returned: ");
       assertThat(logs.events(Level.WARN).getFirst().getLoggerName())
           .isEqualTo(PostgresEventStore.class.getName());
       assertThat(logs.events(Level.DEBUG)).isEmpty();

@@ -646,8 +646,7 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
                   entry.firstFaultedAt() == null ? entry.faultedAt() : entry.firstFaultedAt();
               ps.setTimestamp(9, Timestamp.from(firstFaultedAt));
               // first_replay_started_at = COALESCE(oldest anchor among the type-matching set, the
-              // entry's
-              // own value — normally null).
+              // entry's own value — normally null).
               ps.setLong(10, offsetVal);
               ps.setString(11, typeVal);
               if (entry.firstReplayStartedAt() == null) {
@@ -656,8 +655,7 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
                 ps.setTimestamp(12, Timestamp.from(entry.firstReplayStartedAt()));
               }
               // target_saga_id = COALESCE(newest resolved target among the type-matching set, the
-              // entry's
-              // own value — normally null).
+              // entry's own value — normally null).
               ps.setLong(13, offsetVal);
               ps.setString(14, typeVal);
               ps.setString(15, entry.targetSagaId() == null ? null : entry.targetSagaId().value());

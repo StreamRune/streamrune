@@ -59,14 +59,57 @@ class CommittedWritesTest {
         .containsExactly(
             org.assertj.core.groups.Tuple.tuple(
                 Level.WARN,
-                "The outbox save transaction committed, then closing its connection failed; the"
-                    + " write stands and its result is returned: java.sql.SQLException: close"
+                "The outbox save transaction committed, then closing its connection failed; its"
+                    + " result is returned: java.sql.SQLException: close"
                     + " failed"),
             org.assertj.core.groups.Tuple.tuple(
                 Level.WARN,
                 "The saga update transaction committed, then restoring its connection's autoCommit"
-                    + " failed; the write stands and its result is returned:"
+                    + " failed; its result is returned:"
                     + " java.lang.IllegalStateException: restore failed"));
     assertThat(appender.list).allSatisfy(e -> assertThat(e.getThrowableProxy()).isNull());
+  }
+
+  @Test
+  void aCleanupFailureAfterAFailedWorkIsSuppressedOnTheWorksFailure() {
+    var inFlight = new SQLException("commit failed");
+    var cleanup = new IllegalStateException("close failed");
+
+    CommittedWrites.cleanupFailedOnFailure(inFlight, cleanup);
+
+    assertThat(inFlight.getSuppressed()).containsExactly(cleanup);
+  }
+
+  @Test
+  void anErrorFromTheCleanupIsThrownWithTheWorksFailureSuppressed() {
+    var inFlight = new SQLException("commit failed");
+    var cleanup = new AssertionError("close failed");
+
+    Throwable thrown =
+        org.assertj.core.api.Assertions.catchThrowable(
+            () -> CommittedWrites.cleanupFailedOnFailure(inFlight, cleanup));
+
+    assertThat(thrown).isSameAs(cleanup);
+    assertThat(cleanup.getSuppressed()).containsExactly(inFlight);
+    assertThat(inFlight.getSuppressed()).isEmpty();
+  }
+
+  @Test
+  void anErrorFromTheCleanupUnderAnErrorIsSuppressedOnIt() {
+    var inFlight = new OutOfMemoryError("work");
+    var cleanup = new AssertionError("close failed");
+
+    CommittedWrites.cleanupFailedOnFailure(inFlight, cleanup);
+
+    assertThat(inFlight.getSuppressed()).containsExactly(cleanup);
+  }
+
+  @Test
+  void theSameThrowableTwiceStaysItself() {
+    var error = new OutOfMemoryError("preallocated");
+
+    CommittedWrites.cleanupFailedOnFailure(error, error);
+
+    assertThat(error.getSuppressed()).isEmpty();
   }
 }

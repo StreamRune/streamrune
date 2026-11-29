@@ -16,7 +16,6 @@ import org.streamrune.core.gdpr.SnapshotPurger;
 import org.streamrune.core.gdpr.SubjectDataPurger;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
-import org.streamrune.runtime.jdbc.CommittedWrites;
 
 /**
  * The {@link SnapshotPurger} for {@link SqliteEventStore}: purges the snapshots of a subject's
@@ -129,14 +128,13 @@ public final class SqliteSnapshotStorePurger implements SnapshotPurger {
     // One statement in autocommit: SQLite runs it as one transaction of its own, which takes the
     // write lock when the statement starts (waiting at most busy_timeout) and purges every stream
     // or none. It queues with the other writers of the process first, on the file's write mutex.
-    // Set the moment the statement returned: it committed on its own, and a failure to close the
-    // connection after it does not make the purge a failure.
-    boolean committed = false;
-    int purged = 0;
-    try (var conn = database.dataSource().getConnection()) {
+    int purged;
+    try {
       purged =
-          SqliteTransactions.writeStatement(
-              conn,
+          SqliteTransactions.writeStatementOnBorrowed(
+              database.dataSource(),
+              log,
+              "snapshot purge",
               c -> {
                 try (var ps = c.prepareStatement(PURGE_SNAPSHOTS)) {
                   ps.setLong(1, createdAt);
@@ -144,22 +142,13 @@ public final class SqliteSnapshotStorePurger implements SnapshotPurger {
                   return ps.executeUpdate();
                 }
               });
-      committed = true;
     } catch (SQLException e) {
-      if (!committed) {
-        EventStoreException lockFailure =
-            SqliteEventStore.lockFailure(e, "purge of snapshot_store rows for subject");
-        if (lockFailure != null) {
-          throw lockFailure;
-        }
-        throw new EventStoreException("Failed to purge snapshot_store rows for subject", e);
+      EventStoreException lockFailure =
+          SqliteEventStore.lockFailure(e, "purge of snapshot_store rows for subject");
+      if (lockFailure != null) {
+        throw lockFailure;
       }
-      CommittedWrites.cleanupFailed(log, "snapshot purge", CommittedWrites.Cleanup.CLOSE, e);
-    } catch (RuntimeException e) {
-      if (!committed) {
-        throw e;
-      }
-      CommittedWrites.cleanupFailed(log, "snapshot purge", CommittedWrites.Cleanup.CLOSE, e);
+      throw new EventStoreException("Failed to purge snapshot_store rows for subject", e);
     }
     log.info(
         "GDPR forget: purged the snapshots of {} stream(s) in snapshot_store for subject-hash={}",

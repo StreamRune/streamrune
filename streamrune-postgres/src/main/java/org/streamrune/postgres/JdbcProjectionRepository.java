@@ -799,24 +799,39 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     ensureTableExists(projectionName);
     String json =
         toJson(readModel, "Failed to save projection with version check: ", projectionName, id);
+    int updated;
     try {
-      PostgresTransactions.onBorrowed(
-          dataSource,
-          log,
-          "projection versioned save",
-          c -> {
-            saveJsonOn(c, projectionName, id, json, expectedVersion);
-            return null;
-          });
+      updated =
+          PostgresTransactions.onBorrowed(
+              dataSource,
+              log,
+              "projection versioned save",
+              c -> updateVersionedOn(c, projectionName, id, json, expectedVersion));
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to save projection with version check: "
               + ReadModelRules.shown(projectionName, id),
           e);
     }
+    // Thrown after the connection is closed: a close failure after the commit cannot hide it.
+    if (updated == 0) {
+      throw ReadModelRules.optimisticLockConflict(projectionName, id, expectedVersion);
+    }
   }
 
   private void saveJsonOn(
+      Connection conn,
+      ProjectionName projectionName,
+      String id,
+      String json,
+      long expectedVersion) {
+    if (updateVersionedOn(conn, projectionName, id, json, expectedVersion) == 0) {
+      throw ReadModelRules.optimisticLockConflict(projectionName, id, expectedVersion);
+    }
+  }
+
+  /** The versioned update on {@code conn}; returns the rows it updated, 0 on a stale version. */
+  private static int updateVersionedOn(
       Connection conn,
       ProjectionName projectionName,
       String id,
@@ -827,10 +842,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       ps.setString(1, json);
       ps.setString(2, id);
       ps.setLong(3, expectedVersion);
-      int updated = ps.executeUpdate();
-      if (updated == 0) {
-        throw ReadModelRules.optimisticLockConflict(projectionName, id, expectedVersion);
-      }
+      return ps.executeUpdate();
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to save projection with version check: "
@@ -1006,10 +1018,10 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * ProjectionRepository#afterCommit} runs after the COMMIT, before this method returns, and is
    * discarded if the transaction rolls back. An action that throws a {@link RuntimeException} is
    * logged and never fails the committed batch. An action that throws an {@link Error} ends the
-   * run: after a clean commit the Error propagates from this method, and when {@code commit()} or
-   * closing the connection threw, it is added as suppressed to that exception, which stays the one
-   * thrown. {@code CacheAwareProjection} evicts the query cache this way. {@link
-   * AfterCommitActions} lists the crash and failure points.
+   * run: after a clean commit the Error propagates from this method, and when {@code commit()}
+   * threw, it is added as suppressed to that exception, which stays the one thrown. {@code
+   * CacheAwareProjection} evicts the query cache this way. {@link AfterCommitActions} lists the
+   * crash and failure points.
    *
    * <p>Implements {@link AtomicBatchProcessor#executeAtomically}. The {@code offsetStore} parameter
    * is ignored — the offset is saved internally, in {@code readmodel_checkpoint}, within the same

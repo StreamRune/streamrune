@@ -335,8 +335,8 @@ class PostgresSubscriptionCheckpointProcessorTest {
 
       assertEquals(
           List.of(
-              "The projection batch transaction committed, then closing its connection failed;"
-                  + " the write stands and its result is returned: java.sql.SQLException:"
+              "The projection batch transaction committed, then closing its connection failed; its"
+                  + " result is returned: java.sql.SQLException:"
                   + " injected close failure"),
           log.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage).toList());
     }

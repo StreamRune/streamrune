@@ -1124,4 +1124,50 @@ class SqliteCryptoCharacterizationTest {
     assertEquals(0, metrics.selfCheckFailures.get());
     assertEquals(List.of(), metrics.decryptRetries);
   }
+
+  // ── cleanup after a COMMIT that returned ────────────────────────────────────────────────────
+
+  @Test
+  void aCloseFailureAfterTheCommit_isAWarnAndTheWriteSucceeds() {
+    SqliteForgottenSubjectStore store = new SqliteForgottenSubjectStore(database);
+    try (LogCapture engineLog = LogCapture.attach(SqliteCryptoEngine.class);
+        LogCapture storeLog = LogCapture.attach(SqliteForgottenSubjectStore.class)) {
+      dataSource.failNextCloseAfterCommit(new SQLException("injected close failure"));
+      byte[] ciphertext = plainEngine.encrypt(S, PLAINTEXT);
+      assertArrayEquals(PLAINTEXT, plainEngine.decrypt(S, ciphertext));
+
+      dataSource.failNextCloseAfterCommit(new IllegalStateException("injected close failure"));
+      plainEngine.deleteKey(S);
+      assertFalse(plainEngine.isKeyAvailable(S), "the erasure is committed");
+
+      dataSource.failNextCloseAfterCommit(new SQLException("injected close failure"));
+      store.forget(SubjectId.of("other"));
+      assertTrue(store.isForgotten(SubjectId.of("other")), "the tombstone is committed");
+
+      assertEquals(
+          List.of(
+              "The crypto key-store write transaction committed, then closing its connection"
+                  + " failed; its result is returned: java.sql.SQLException: injected close"
+                  + " failure",
+              "The crypto key-store write transaction committed, then closing its connection"
+                  + " failed; its result is returned: java.lang.IllegalStateException: injected"
+                  + " close failure"),
+          engineLog.warnings().stream().map(ILoggingEvent::getFormattedMessage).toList());
+      assertEquals(
+          List.of(
+              "The forgotten-subject write transaction committed, then closing its connection"
+                  + " failed; its result is returned: java.sql.SQLException: injected close"
+                  + " failure"),
+          storeLog.warnings().stream().map(ILoggingEvent::getFormattedMessage).toList());
+    }
+  }
+
+  @Test
+  void anErrorFromTheCloseAfterTheCommitPropagates() {
+    AssertionError error = new AssertionError("injected close error");
+    dataSource.failNextCloseAfterCommit(error);
+
+    assertSame(error, assertThrows(AssertionError.class, () -> plainEngine.encrypt(S, PLAINTEXT)));
+    assertTrue(plainEngine.isKeyAvailable(S), "the minted key is committed");
+  }
 }

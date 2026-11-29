@@ -750,13 +750,13 @@ class PostgresOutboxStoreCharacterizationTest {
   }
 
   /**
-   * The refusal is thrown on the open connection, after the delete statement found no row and the
-   * existence check found one: exactly an IllegalStateException, never wrapped. Over an
+   * The refusal is thrown once the connection is closed, after the delete statement found no row
+   * and the existence check found one: exactly an IllegalStateException, never wrapped. Over an
    * autoCommit=false pool the delete is committed before the check; a close failure after that
    * commit is logged and leaves the refusal as it is.
    */
   @Test
-  void deleteRefusal_isIllegalStateOnTheOpenConnection() {
+  void deleteRefusal_isIllegalStateOutsideTheWrite() {
     failed("f", stream("a"));
     recorder.clear();
 
@@ -1751,11 +1751,11 @@ class PostgresOutboxStoreCharacterizationTest {
 
       assertThat(logs.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
           .containsExactly(
-              "The outbox save transaction committed, then closing its connection failed; the"
-                  + " write stands and its result is returned: java.sql.SQLException: injected"
+              "The outbox save transaction committed, then closing its connection failed; its"
+                  + " result is returned: java.sql.SQLException: injected"
                   + " close failure",
               "The outbox mark delivered (batch) transaction committed, then closing its"
-                  + " connection failed; the write stands and its result is returned:"
+                  + " connection failed; its result is returned:"
                   + " java.sql.SQLException: injected close failure");
     }
   }

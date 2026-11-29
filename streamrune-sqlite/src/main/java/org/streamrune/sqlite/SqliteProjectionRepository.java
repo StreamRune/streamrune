@@ -58,7 +58,6 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.runtime.jdbc.AfterCommitActions;
-import org.streamrune.runtime.jdbc.CommittedWrites;
 import org.streamrune.runtime.jdbc.ReadModelRules;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 
@@ -1268,9 +1267,10 @@ public final class SqliteProjectionRepository
    * rejection, and an exception or {@link Error} of the updater, propagates unchanged. A {@link
    * SQLException} of a statement or of the {@code COMMIT} becomes an {@link EventStoreException}
    * "Transaction failed during projection update" (one that is SQLite refusing the write lock
-   * within {@code busy_timeout}, or {@code SQLITE_LOCKED}, says so instead), one of borrowing or
-   * closing the connection "Failed to process projection batch atomically". A connection handed out
-   * in manual-commit mode is refused with {@link IllegalStateException} before anything runs.
+   * within {@code busy_timeout}, or {@code SQLITE_LOCKED}, says so instead), one of borrowing the
+   * connection "Failed to process projection batch atomically". A failure to close the connection
+   * after the {@code COMMIT} returned is logged at WARN and the batch succeeds. A connection handed
+   * out in manual-commit mode is refused with {@link IllegalStateException} before anything runs.
    *
    * <p><b>Crash points.</b> Killed before the {@code COMMIT}: SQLite rolls the transaction back
    * when the connection or the process dies, so neither the writes nor the advance (nor a table the
@@ -1421,7 +1421,7 @@ public final class SqliteProjectionRepository
     /** The message of a failed statement or {@code COMMIT} inside the transaction. */
     private final String bodyFailure;
 
-    /** The message of a failure to borrow or close the connection. */
+    /** The message of a failure to borrow the connection. */
     private final String connectionFailure;
 
     CheckpointTransaction(String label, String bodyFailure, String connectionFailure) {
@@ -1453,50 +1453,51 @@ public final class SqliteProjectionRepository
   /**
    * One {@link SqliteTransactions#inTransaction} on one borrowed connection: {@code body} (the
    * fence first), then the {@code COMMIT}; every exit without the commit rolls back there. Then the
-   * tables the transaction created are remembered. Once the {@code COMMIT} returned the transaction
-   * succeeded: a {@link SQLException} or {@link RuntimeException} from closing the connection is
-   * logged at WARN and the tables are remembered all the same.
+   * tables the transaction created are remembered, before the connection is closed. Once the {@code
+   * COMMIT} returned the transaction succeeded: a {@link SQLException} or {@link RuntimeException}
+   * from closing the connection is logged at WARN ({@link SqliteTransactions#onBorrowed}).
    */
   private void commitUnderWriteLock(
       ProjectionName projectionName,
       CheckpointTransaction kind,
       CheckpointTransactionBody body,
       AfterCommitActions afterCommitActions) {
-    BatchTransaction committed = null;
-    try (Connection conn = dataSource.getConnection()) {
-      try {
-        committed =
-            SqliteTransactions.inTransaction(
-                conn,
-                kind.label,
-                c -> {
-                  var batchTransaction = new BatchTransaction(c, afterCommitActions, now());
-                  body.run(c, batchTransaction);
-                  // From here on the outcome may be "committed" even if the COMMIT fails, so the
-                  // after-commit actions run whatever it reports.
-                  afterCommitActions.commitIssued();
-                  return batchTransaction;
-                });
-      } catch (SQLException e) {
-        EventStoreException lockFailure =
-            SqliteEventStore.lockFailure(
-                e, kind.label + " of projection " + ReadModelRules.shown(projectionName));
-        throw lockFailure != null ? lockFailure : new EventStoreException(kind.bodyFailure, e);
-      }
+    try {
+      SqliteTransactions.onBorrowed(
+          dataSource,
+          log,
+          kind.label,
+          conn -> {
+            BatchTransaction committed;
+            try {
+              committed =
+                  SqliteTransactions.inTransaction(
+                      conn,
+                      kind.label,
+                      c -> {
+                        var batchTransaction = new BatchTransaction(c, afterCommitActions, now());
+                        body.run(c, batchTransaction);
+                        // From here on the outcome may be "committed" even if the COMMIT fails, so
+                        // the after-commit actions run whatever it reports.
+                        afterCommitActions.commitIssued();
+                        return batchTransaction;
+                      });
+            } catch (SQLException e) {
+              EventStoreException lockFailure =
+                  SqliteEventStore.lockFailure(
+                      e, kind.label + " of projection " + ReadModelRules.shown(projectionName));
+              throw lockFailure != null
+                  ? lockFailure
+                  : new EventStoreException(kind.bodyFailure, e);
+            }
+            // Tables created inside the transaction exist only now that it committed.
+            tablesChecked.addAll(committed.tablesCreatedInTransaction);
+            return null;
+          });
     } catch (SQLException e) {
-      // Once committed is set, only closing the connection can throw.
-      if (committed == null) {
-        throw new EventStoreException(kind.connectionFailure, e);
-      }
-      CommittedWrites.cleanupFailed(log, kind.label, CommittedWrites.Cleanup.CLOSE, e);
-    } catch (RuntimeException e) {
-      if (committed == null) {
-        throw e;
-      }
-      CommittedWrites.cleanupFailed(log, kind.label, CommittedWrites.Cleanup.CLOSE, e);
+      // Only borrowing the connection throws a SQLException here: the body's are mapped above.
+      throw new EventStoreException(kind.connectionFailure, e);
     }
-    // Tables created inside the transaction exist only now that it committed.
-    tablesChecked.addAll(committed.tablesCreatedInTransaction);
   }
 
   /**

@@ -750,8 +750,8 @@ public final class PostgresOutboxStore implements OutboxStore {
                   ps.setInt(1, attempts);
                   ps.setString(2, error);
                   // DB-stamped: next_retry_at = NOW() + make_interval(secs => ?). The DB clock —
-                  // not the relay
-                  // JVM clock — decides eligibility, so backoff is immune to clock skew.
+                  // not the relay JVM clock — decides eligibility, so backoff is immune to clock
+                  // skew.
                   ps.setDouble(3, backoff.toMillis() / 1000.0);
                   ps.setString(4, id.value());
                   ps.setString(5, claimedBy);

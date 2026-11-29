@@ -980,6 +980,68 @@ class SqliteEventStoreCharacterizationTest {
     }
   }
 
+  /**
+   * A snapshot save whose connection fails to close after its statement committed returns its
+   * outcome, stored or refused, with the close failure logged at WARN on the store's logger.
+   */
+  @Test
+  void closeFailureAfterTheSnapshotStatement_returnsItsOutcome() throws SQLException {
+    SqliteEventStore store = plain();
+    store.append(A, events(A, 2), Version.initial());
+    try (LogCapture logs = LogCapture.attach(SqliteEventStore.class)) {
+      recorder.failNextCloseAfterCommit();
+      assertThat(store.saveSnapshot(A, new Version(1), new ContractState("s"), 1, 0)).isTrue();
+      assertThat(store.load(A).snapshotState()).isEqualTo(new ContractState("s"));
+
+      execute("UPDATE snapshot_store SET purge_generation = 1");
+      recorder.failNextCloseAfterCommitWith(new IllegalStateException("injected close failure"));
+      assertThat(store.saveSnapshot(A, new Version(2), new ContractState("t"), 1, 0)).isFalse();
+
+      assertThat(messages(logs, Level.WARN))
+          .containsExactly(
+              closeFailedAfterCommit("snapshot save", "java.sql.SQLException"),
+              closeFailedAfterCommit("snapshot save", "java.lang.IllegalStateException"));
+    }
+  }
+
+  /**
+   * A purge whose connection fails to close after its statement committed returns, the rows purged,
+   * with the close failure logged at WARN on the purger's logger; an Error from that close
+   * propagates.
+   */
+  @Test
+  void closeFailureAfterThePurgeStatement_returns_andAnErrorPropagates() {
+    SqliteEventStore store = plain();
+    store.append(A, events(A, 2), Version.initial());
+    store.saveSnapshot(A, new Version(1), new ContractState("s"));
+    var purger = new SqliteSnapshotStorePurger(database, subject -> List.of(A));
+    try (LogCapture logs = LogCapture.attach(SqliteSnapshotStorePurger.class)) {
+      recorder.failNextCloseAfterCommit();
+      purger.purge(SubjectId.of("subject"));
+
+      assertThat(store.load(A).snapshotState()).isNull();
+      assertThat(messages(logs, Level.WARN))
+          .containsExactly(closeFailedAfterCommit("snapshot purge", "java.sql.SQLException"));
+    }
+
+    AssertionError error = new AssertionError("injected close error");
+    recorder.failNextCloseAfterCommitWith(error);
+    assertThat(catchThrowable(() -> purger.purge(SubjectId.of("subject")))).isSameAs(error);
+  }
+
+  /** An Error from closing the connection after the snapshot statement is not suppressed. */
+  @Test
+  void closeErrorAfterTheSnapshotStatementPropagates() {
+    SqliteEventStore store = plain();
+    store.append(A, events(A, 1), Version.initial());
+    AssertionError error = new AssertionError("injected close error");
+    recorder.failNextCloseAfterCommitWith(error);
+
+    assertThat(catchThrowable(() -> store.saveSnapshot(A, new Version(1), new ContractState("s"))))
+        .isSameAs(error);
+    assertThat(store.load(A).snapshotState()).isEqualTo(new ContractState("s"));
+  }
+
   // ── Decryption never runs under a held connection ───────────────────────────────────────────
 
   @Test
@@ -1075,8 +1137,7 @@ class SqliteEventStoreCharacterizationTest {
   private static String closeFailedAfterCommit(String transaction, String failureType) {
     return "The "
         + transaction
-        + " transaction committed, then closing its connection failed; the write stands and its"
-        + " result is returned: "
+        + " transaction committed, then closing its connection failed; its result is returned: "
         + failureType
         + ": injected close failure";
   }
@@ -1108,6 +1169,14 @@ class SqliteEventStoreCharacterizationTest {
         .isEqualTo(
             new IdempotentAppendResult(
                 List.of(GlobalOffset.of(1), GlobalOffset.of(2)), new Version(2), true));
+
+    // An unchecked close failure after the commit returns the keyed append the same way.
+    recorder.failNextCloseAfterCommitWith(new IllegalStateException("injected close failure"));
+    assertThat(
+            store
+                .appendWithKey(A, events(A, 1), new Version(2), IdempotencyKey.of("k2"), COMMAND)
+                .finalVersion())
+        .isEqualTo(new Version(3));
   }
 
   // ── Lock failures ───────────────────────────────────────────────────────────────────────────

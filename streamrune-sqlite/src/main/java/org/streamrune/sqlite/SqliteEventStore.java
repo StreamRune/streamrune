@@ -43,7 +43,6 @@ import org.streamrune.core.types.Version;
 import org.streamrune.core.upcasting.UpcasterChain;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.Causes;
-import org.streamrune.runtime.jdbc.CommittedWrites;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
 import org.streamrune.runtime.jdbc.EventAppendSupport.JsonGuard;
@@ -496,48 +495,39 @@ public final class SqliteEventStore implements EventStore {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
 
-    // Set the moment the COMMIT returned: the events are durable from then on, and a failure of
-    // anything after it (closing the connection) must not report the append as failed: a retry of
-    // an unkeyed command would store its events twice.
-    boolean committed = false;
-    AppendResult result = null;
-    // Closing the open transaction is the single rollback point of every exit without a commit: a
-    // SQLException, the head check's OptimisticLockException, a failed outbox write, any other
-    // Throwable. It also releases the file's write mutex, before the connection is returned.
-    try (Connection conn = dataSource.getConnection();
-        SqliteTransactions.OpenTransaction transaction = SqliteTransactions.open(conn, "append")) {
-      List<GlobalOffset> offsets = insertEvents(conn, streamId, rows, expectedVersion);
-      if (!outboxEntries.isEmpty()) {
-        outboxStore.saveAll(outboxEntries, conn);
-      }
-      writeAuditEntries(conn, streamId, events, expectedVersion);
-      transaction.commit();
-      committed = true;
-      result =
-          new AppendResult(
-              List.copyOf(offsets), new Version(expectedVersion.value() + events.size()));
-      return result;
+    // Once the COMMIT returned the events are durable, and a failure to close the connection after
+    // it must not report the append as failed: a retry of an unkeyed command would store its events
+    // twice (SqliteTransactions.onBorrowed). Closing the open transaction is the single rollback
+    // point of every exit without a commit: a SQLException, the head check's
+    // OptimisticLockException, a failed outbox write, any other Throwable. It also releases the
+    // file's write mutex, before the connection is returned.
+    try {
+      return SqliteTransactions.onBorrowed(
+          dataSource,
+          log,
+          "append",
+          conn -> {
+            try (SqliteTransactions.OpenTransaction transaction =
+                SqliteTransactions.open(conn, "append")) {
+              List<GlobalOffset> offsets = insertEvents(conn, streamId, rows, expectedVersion);
+              if (!outboxEntries.isEmpty()) {
+                outboxStore.saveAll(outboxEntries, conn);
+              }
+              writeAuditEntries(conn, streamId, events, expectedVersion);
+              var result =
+                  new AppendResult(
+                      List.copyOf(offsets), new Version(expectedVersion.value() + events.size()));
+              transaction.commit();
+              return result;
+            }
+          });
     } catch (SQLException e) {
-      // Only an append that did not commit is mapped: one that committed and then failed to close
-      // returns its result here.
-      // Static analysis reports this guard as always false; it is reachable, because closing a
-      // pooled connection can throw after the commit.
-      if (committed) {
-        CommittedWrites.cleanupFailed(log, "append", CommittedWrites.Cleanup.CLOSE, e);
-        return result;
-      }
       RuntimeException mapped =
           EventAppendSupport.appendConflict(
               e, SqliteAppendFailures.INSTANCE, shownStream, expectedVersion);
       throw mapped != null
           ? mapped
           : new EventStoreException("Failed to append events to stream: " + shownStream, e);
-    } catch (RuntimeException e) {
-      if (committed) {
-        CommittedWrites.cleanupFailed(log, "append", CommittedWrites.Cleanup.CLOSE, e);
-        return result;
-      }
-      throw e;
     }
   }
 
@@ -680,53 +670,51 @@ public final class SqliteEventStore implements EventStore {
     }
 
     Version finalVersion = new Version(expectedVersion.value() + events.size());
-    // Set when the claim finds the key recorded: the transaction is rolled back and the connection
-    // returned before the recorded row is read.
-    boolean claimLost = false;
-    boolean committed = false;
-    IdempotentAppendResult result = null;
-    // Closing the open transaction is the single rollback point of every exit without a commit,
-    // the lost claim included; it also releases the file's write mutex.
-    try (Connection conn = dataSource.getConnection();
-        SqliteTransactions.OpenTransaction transaction =
-            SqliteTransactions.open(conn, "keyed append")) {
-      if (!commandInbox.tryClaim(idempotencyKey, commandType, streamId, finalVersion, conn)) {
-        claimLost = true;
-      } else {
-        // A refusal throws here before anything else is written; closing the transaction undoes
-        // the claim with the rest of it.
-        if (forwardOf != null) {
-          SagaFence.requireForward(conn, forwardOf);
-        }
-        // An empty command claims its key and appends nothing: like an empty append it does not
-        // consult the stream's head.
-        List<GlobalOffset> offsets =
-            rows.isEmpty() ? List.of() : insertEvents(conn, streamId, rows, expectedVersion);
-        commandInbox.backfillOffsets(idempotencyKey, offsets, conn);
-        if (!outboxEntries.isEmpty()) {
-          outboxStore.saveAll(outboxEntries, conn);
-        }
-        writeAuditEntries(conn, streamId, events, expectedVersion);
-        transaction.commit();
-        committed = true;
-        result = new IdempotentAppendResult(List.copyOf(offsets), finalVersion, false);
-      }
+    // null when the claim finds the key recorded: the transaction is rolled back and the connection
+    // returned before the recorded row is read. Closing the open transaction is the single rollback
+    // point of every exit without a commit, the lost claim included; it also releases the file's
+    // write mutex. A close failure after the COMMIT does not fail the append, as for the unkeyed
+    // one.
+    IdempotentAppendResult result;
+    try {
+      result =
+          SqliteTransactions.onBorrowed(
+              dataSource,
+              log,
+              "keyed append",
+              conn -> {
+                try (SqliteTransactions.OpenTransaction transaction =
+                    SqliteTransactions.open(conn, "keyed append")) {
+                  if (!commandInbox.tryClaim(
+                      idempotencyKey, commandType, streamId, finalVersion, conn)) {
+                    return null;
+                  }
+                  // A refusal throws here before anything else is written; closing the transaction
+                  // undoes the claim with the rest of it.
+                  if (forwardOf != null) {
+                    SagaFence.requireForward(conn, forwardOf);
+                  }
+                  // An empty command claims its key and appends nothing: like an empty append it
+                  // does not consult the stream's head.
+                  List<GlobalOffset> offsets =
+                      rows.isEmpty()
+                          ? List.of()
+                          : insertEvents(conn, streamId, rows, expectedVersion);
+                  commandInbox.backfillOffsets(idempotencyKey, offsets, conn);
+                  if (!outboxEntries.isEmpty()) {
+                    outboxStore.saveAll(outboxEntries, conn);
+                  }
+                  writeAuditEntries(conn, streamId, events, expectedVersion);
+                  var committed =
+                      new IdempotentAppendResult(List.copyOf(offsets), finalVersion, false);
+                  transaction.commit();
+                  return committed;
+                }
+              });
     } catch (SQLException e) {
-      // Only a keyed append that did not commit is mapped, as for the unkeyed append.
-      // Static analysis reports this guard as always false; it is reachable, because closing a
-      // pooled connection can throw after the commit.
-      if (committed) {
-        CommittedWrites.cleanupFailed(log, "keyed append", CommittedWrites.Cleanup.CLOSE, e);
-        return result;
-      }
       throw EventAppendSupport.keyedAppendFailure(e, SqliteAppendFailures.INSTANCE, shownStream);
-    } catch (RuntimeException e) {
-      if (!committed) {
-        throw e;
-      }
-      CommittedWrites.cleanupFailed(log, "keyed append", CommittedWrites.Cleanup.CLOSE, e);
     }
-    if (claimLost) {
+    if (result == null) {
       // Fails closed unless the recorded row is this command's on this stream (see the interface).
       return EventAppendSupport.replayLostClaim(
           commandInbox, idempotencyKey, commandType, streamId);
@@ -991,14 +979,13 @@ public final class SqliteEventStore implements EventStore {
     // One statement in autocommit: SQLite runs it as one transaction of its own, which takes the
     // write lock when the statement starts (waiting at most busy_timeout) and commits all of it or
     // nothing. It queues with the other writers of the process first, on the file's write mutex.
-    int written = 0;
-    // Set the moment the statement returned: it committed on its own, and a failure to close the
-    // connection after it does not make the save a failure.
-    boolean committed = false;
-    try (var conn = dataSource.getConnection()) {
+    int written;
+    try {
       written =
-          SqliteTransactions.writeStatement(
-              conn,
+          SqliteTransactions.writeStatementOnBorrowed(
+              dataSource,
+              log,
+              "snapshot save",
               c -> {
                 try (var ps = c.prepareStatement(UPSERT_SNAPSHOT_VERSIONED)) {
                   StreamKeys.bind(ps, 1, streamId);
@@ -1011,22 +998,12 @@ public final class SqliteEventStore implements EventStore {
                   return ps.executeUpdate();
                 }
               });
-      committed = true;
     } catch (SQLException e) {
-      if (committed) {
-        CommittedWrites.cleanupFailed(log, "snapshot save", CommittedWrites.Cleanup.CLOSE, e);
-      } else {
-        EventStoreException lockFailure = lockFailure(e, "snapshot save of stream " + shownStream);
-        if (lockFailure != null) {
-          throw lockFailure;
-        }
-        throw new EventStoreException("Failed to save snapshot for stream: " + shownStream, e);
+      EventStoreException lockFailure = lockFailure(e, "snapshot save of stream " + shownStream);
+      if (lockFailure != null) {
+        throw lockFailure;
       }
-    } catch (RuntimeException e) {
-      if (!committed) {
-        throw e;
-      }
-      CommittedWrites.cleanupFailed(log, "snapshot save", CommittedWrites.Cleanup.CLOSE, e);
+      throw new EventStoreException("Failed to save snapshot for stream: " + shownStream, e);
     }
     if (written == 0) {
       return support.snapshotNotStored(shownStream, version, snapshotPurgeGeneration);

@@ -847,8 +847,8 @@ class JdbcProjectionRepositoryCharacterizationTest {
   private static String closeFailedAfterCommit(String transaction) {
     return "The "
         + transaction
-        + " transaction committed, then closing its connection failed; the write stands and its"
-        + " result is returned: java.sql.SQLException: injected close failure";
+        + " transaction committed, then closing its connection failed; its result is returned:"
+        + " java.sql.SQLException: injected close failure";
   }
 
   /** An event store that re-reads the global stream of the events at offsets 1..{@code last}. */
@@ -1169,8 +1169,12 @@ class JdbcProjectionRepositoryCharacterizationTest {
     assertThat(repo.findById(P, "a", Item.class)).contains(new Item("x", 1));
   }
 
+  /**
+   * On an autoCommit=false pool the conflict is thrown once the transaction, which updated no row,
+   * committed and the connection is closed.
+   */
   @Test
-  void optimisticLock_isThrownInsideTheManualCommitAndRollsItBack() {
+  void optimisticLock_isThrownAfterTheManualCommit() {
     useManualCommitPool();
     repo.save(P, "a", new Item("x", 1));
     recorder.clear();
@@ -1185,9 +1189,45 @@ class JdbcProjectionRepositoryCharacterizationTest {
       assertThat(thrown.getSuppressed()).isEmpty();
       assertThat(recorder.transcript())
           .containsExactly(
-              "open #1", "#1 prepare " + versionedUpdate("p_view"), "#1 rollback", "#1 close");
+              "open #1", "#1 prepare " + versionedUpdate("p_view"), "#1 commit", "#1 close");
       assertNoLog(log);
     }
+  }
+
+  /** A stale versioned save whose close fails after its statement is the conflict and a WARN. */
+  @Test
+  void closeFailureAfterAStaleVersionedSave_isTheConflictAndAWarn() {
+    repo.save(P, "a", new Item("x", 1));
+
+    try (LogCapture log = LogCapture.attach(JdbcProjectionRepository.class)) {
+      recorder.failNextCloseAfterCommit();
+      Throwable thrown = catchThrowable(() -> repo.save(P, "a", new Item("y", 2), 3L));
+
+      assertThat(thrown)
+          .isExactlyInstanceOf(OptimisticLockException.class)
+          .hasMessage("Optimistic lock conflict on projection 'p/a': expected version 3")
+          .hasNoCause();
+      assertThat(thrown.getSuppressed()).isEmpty();
+      assertThat(log.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
+          .containsExactly(closeFailedAfterCommit("projection versioned save"));
+    }
+  }
+
+  /** A projection batch whose autoCommit restore fails after the commit succeeds with a WARN. */
+  @Test
+  void autoCommitRestoreFailureAfterTheCommit_isAWarnAndTheBatchSucceeds() throws SQLException {
+    try (LogCapture log = LogCapture.attach(JdbcProjectionRepository.class)) {
+      recorder.failNextAutoCommitRestoreAfterCommit(new SQLException("injected restore failure"));
+
+      batch(1, handed -> handed.save(Q, "a", new Item("x", 1)));
+
+      assertThat(log.events(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage))
+          .containsExactly(
+              "The projection batch transaction committed, then restoring its connection's"
+                  + " autoCommit failed; its result is returned: java.sql.SQLException: injected"
+                  + " restore failure");
+    }
+    assertThat(checkpoint(P)).isEqualTo(1L);
   }
 
   @Test

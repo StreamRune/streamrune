@@ -1176,11 +1176,11 @@ class SqliteOutboxStoreCharacterizationTest {
       assertThat(logs.events(Level.WARN))
           .extracting(e -> e.getFormattedMessage())
           .containsExactly(
-              "The outbox save transaction committed, then closing its connection failed; the"
-                  + " write stands and its result is returned: java.sql.SQLException: injected"
+              "The outbox save transaction committed, then closing its connection failed; its"
+                  + " result is returned: java.sql.SQLException: injected"
                   + " close failure",
               "The outbox mark delivered transaction committed, then closing its connection"
-                  + " failed; the write stands and its result is returned:"
+                  + " failed; its result is returned:"
                   + " java.sql.SQLException: injected close failure");
     }
   }

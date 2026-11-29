@@ -521,14 +521,14 @@ class PostgresCryptoCharacterizationTest {
 
       assertEquals(
           List.of(
-              "The crypto key mint transaction committed, then closing its connection failed; the"
-                  + " write stands and its result is returned: java.sql.SQLException: injected"
+              "The crypto key mint transaction committed, then closing its connection failed; its"
+                  + " result is returned: java.sql.SQLException: injected"
                   + " close failure",
               "The crypto key erasure transaction committed, then restoring its connection's"
-                  + " autoCommit failed; the write stands and its result is returned:"
+                  + " autoCommit failed; its result is returned:"
                   + " java.lang.IllegalStateException: injected restore failure",
-              "The crypto reinstate transaction committed, then closing its connection failed;"
-                  + " the write stands and its result is returned: java.sql.SQLException: injected"
+              "The crypto reinstate transaction committed, then closing its connection failed; its"
+                  + " result is returned: java.sql.SQLException: injected"
                   + " close failure"),
           engineLog.warnings().stream()
               .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
@@ -536,7 +536,7 @@ class PostgresCryptoCharacterizationTest {
       assertEquals(
           List.of(
               "The forgotten-subject write transaction committed, then closing its connection"
-                  + " failed; the write stands and its result is returned: java.sql.SQLException:"
+                  + " failed; its result is returned: java.sql.SQLException:"
                   + " injected close failure"),
           storeLog.warnings().stream()
               .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
@@ -551,6 +551,30 @@ class PostgresCryptoCharacterizationTest {
 
     assertSame(error, assertThrows(InjectedCrash.class, () -> plainEngine.encrypt(S, PLAINTEXT)));
     assertTrue(dataSource.containsKey(S.value()), "the minted key is committed");
+  }
+
+  @Test
+  void anErrorFromTheCloseAfterAFailedCommit_isThrownWithTheCommitFailureSuppressed() {
+    plainEngine.encrypt(S, PLAINTEXT);
+    InjectedCrash error = new InjectedCrash("from the close");
+    java.sql.SQLException commitFailure = new java.sql.SQLException("injected commit failure");
+    dataSource.failNextCommit(commitFailure);
+    dataSource.failNextClose(error);
+
+    assertSame(error, assertThrows(InjectedCrash.class, () -> plainEngine.deleteKey(S)));
+    assertEquals(List.of(commitFailure), List.of(error.getSuppressed()));
+    assertTrue(dataSource.containsKey(S.value()), "the failed erasure committed nothing");
+  }
+
+  @Test
+  void theSameErrorFromTheWorkAndTheClose_staysThatError() {
+    plainEngine.encrypt(S, PLAINTEXT);
+    InjectedCrash error = new InjectedCrash("from the work and the close");
+    dataSource.failAfter("INSERT INTO forgotten_subjects", error);
+    dataSource.failNextClose(error);
+
+    assertSame(error, assertThrows(InjectedCrash.class, () -> plainEngine.deleteKey(S)));
+    assertEquals(0, error.getSuppressed().length);
   }
 
   // ── key-buffer zeroing ──────────────────────────────────────────────────────────────────────

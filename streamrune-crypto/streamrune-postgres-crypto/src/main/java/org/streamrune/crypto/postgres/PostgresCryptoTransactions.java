@@ -125,8 +125,9 @@ final class PostgresCryptoTransactions {
    * Borrows a connection from {@code dataSource}, runs {@code work} on it and closes it, for a work
    * that returns only once its writes are committed. Once the work returned, its result is
    * returned: a {@link SQLException} or {@link RuntimeException} from closing the connection
-   * afterwards is logged at WARN on {@code storeLog} and suppressed; an {@link Error} propagates. A
-   * failure of the work propagates unchanged, with a failure of the close added as suppressed.
+   * afterwards is logged at WARN on {@code storeLog} and suppressed; an {@link Error} propagates.
+   * When the work failed, its failure propagates and a close failure is handled by {@link
+   * #closeFailedOnFailure}.
    *
    * @param dataSource the pool to borrow from
    * @param storeLog the store's logger
@@ -139,19 +140,42 @@ final class PostgresCryptoTransactions {
   static <T> T runAndClose(
       DataSource dataSource, Logger storeLog, String transaction, ConnectionWork<T> work)
       throws SQLException {
-    boolean committed = false;
-    T result = null;
-    try (Connection conn = dataSource.getConnection()) {
+    Connection conn = dataSource.getConnection();
+    T result;
+    try {
       result = work.run(conn);
-      committed = true;
-    } catch (SQLException | RuntimeException failure) {
-      // Once committed is set, only closing the connection can throw.
-      if (!committed) {
-        throw failure;
+    } catch (Throwable workFailure) {
+      try {
+        conn.close();
+      } catch (Throwable closeFailure) {
+        closeFailedOnFailure(workFailure, closeFailure);
       }
-      cleanupFailed(storeLog, transaction, "closing its connection", failure);
+      throw workFailure;
+    }
+    try {
+      conn.close();
+    } catch (SQLException | RuntimeException closeFailure) {
+      cleanupFailed(storeLog, transaction, "closing its connection", closeFailure);
     }
     return result;
+  }
+
+  /**
+   * What a close failure does when the work failed first: the work's failure stays the one thrown,
+   * with the close failure suppressed on it, except that the same throwable thrown twice stays
+   * itself, and an {@link Error} from the close is never demoted under a failure that is not one:
+   * it is thrown, with the work's failure suppressed on it. The rule of the event store's {@code
+   * CommittedWrites.cleanupFailedOnFailure}, kept here because this module does not depend on it.
+   */
+  private static void closeFailedOnFailure(Throwable workFailure, Throwable closeFailure) {
+    if (closeFailure == workFailure) {
+      return;
+    }
+    if (closeFailure instanceof Error error && !(workFailure instanceof Error)) {
+      error.addSuppressed(workFailure);
+      throw error;
+    }
+    workFailure.addSuppressed(closeFailure);
   }
 
   /**
@@ -171,8 +195,7 @@ final class PostgresCryptoTransactions {
   private static void cleanupFailed(
       Logger storeLog, String transaction, String cleanup, Exception failure) {
     storeLog.warn(
-        "The {} transaction committed, then {} failed; the write stands and its result is"
-            + " returned: {}",
+        "The {} transaction committed, then {} failed; its result is returned: {}",
         transaction,
         cleanup,
         failure.toString());

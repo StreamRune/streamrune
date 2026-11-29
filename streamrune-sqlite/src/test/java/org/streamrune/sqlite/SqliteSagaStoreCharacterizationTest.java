@@ -1124,11 +1124,53 @@ class SqliteSagaStoreCharacterizationTest {
     assertThat(store.load(S, TYPE, ProbeState.class).orElseThrow().version()).isEqualTo(1L);
   }
 
+  /**
+   * A COMMIT that fails and a close that throws an Error after it: the Error is thrown, with the
+   * COMMIT's failure suppressed on it.
+   */
+  @Test
+  void anErrorFromTheCloseAfterAFailedCommit_isThrownWithTheCommitFailureSuppressed() {
+    AssertionError error = new AssertionError("injected close error");
+    recorder.failNextCommitAfterItCommitted();
+    recorder.failNextCloseAfterCommitWith(error);
+
+    Throwable thrown =
+        catchThrowable(() -> store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false));
+
+    assertThat(thrown).isSameAs(error);
+    assertThat(error.getSuppressed())
+        .singleElement()
+        .satisfies(
+            commitFailure ->
+                assertThat(commitFailure)
+                    .isExactlyInstanceOf(SQLException.class)
+                    .hasMessage("injected commit failure"));
+  }
+
+  /** One Error thrown by the work and again by the close stays that Error. */
+  @Test
+  void theSameErrorFromTheWorkAndTheClose_staysThatError() {
+    AssertionError error = new AssertionError("injected error");
+    recorder.beforePrepare(
+        INSERT_NEW,
+        c -> {
+          throw error;
+        });
+    recorder.failNextClose(error);
+
+    Throwable thrown =
+        catchThrowable(() -> store.create(S, TYPE, RUNNING, SagaStatus.RUNNING, false));
+
+    assertThat(thrown).isSameAs(error);
+    assertThat(error.getSuppressed()).isEmpty();
+    assertThat(store.load(S, TYPE, ProbeState.class)).isEmpty();
+  }
+
   private static String closeFailedAfterCommit(String transaction) {
     return "The "
         + transaction
-        + " transaction committed, then closing its connection failed; the write stands and its"
-        + " result is returned: java.sql.SQLException: injected close failure";
+        + " transaction committed, then closing its connection failed; its result is returned:"
+        + " java.sql.SQLException: injected close failure";
   }
 
   @Test
