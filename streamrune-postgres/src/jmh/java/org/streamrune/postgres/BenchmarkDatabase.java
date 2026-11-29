@@ -4,8 +4,11 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.locks.LockSupport;
 import javax.sql.DataSource;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventTypeRegistry;
@@ -16,7 +19,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * The PostgreSQL database a benchmark trial runs against: a schema of its own, created empty when
  * the trial starts and migrated by the framework's own Flyway series through {@link
- * PostgresEventStoreFactory}, behind a small HikariCP pool.
+ * PostgresEventStoreFactory}, behind a HikariCP pool.
  *
  * <p><b>Which server.</b> When the environment variable {@value #URL_ENV} is set, the benchmarks
  * connect to that server as {@value #USER_ENV} with {@value #PASSWORD_ENV}; the nightly workflow
@@ -24,10 +27,16 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * every benchmark in a JVM of its own, which inherits the environment and not the system
  * properties. Without the URL the first trial of a JVM starts a Testcontainers {@code
  * PostgreSQLContainer} on {@link PostgresTestImage#NAME}, which every later trial of the same JVM
- * reuses. The container runs the server with its default settings, {@code fsync} on, like the
- * nightly service: Testcontainers starts PostgreSQL with {@code fsync=off} unless told otherwise,
- * and a commit that never waits for its WAL flush would hide the cost an append pays on a real
- * server.
+ * reuses.
+ *
+ * <p><b>A durable server.</b> Testcontainers starts PostgreSQL with {@code fsync=off} unless told
+ * otherwise, as the module's tests run it; the container here runs the server with its default
+ * settings, {@code fsync} on, like the nightly service. {@link #open(int, String)} refuses a server
+ * with {@code fsync} off, the container and a configured server alike: there a commit never waits
+ * for its WAL flush, and an append would measure less than it costs on a durable server. Every
+ * trial prints one line with the server version, {@code fsync}, {@code wal_sync_method}, the pool's
+ * {@code synchronous_commit} and the pool size, so a result can be read against the server that
+ * produced it.
  *
  * <p><b>A fresh schema per trial.</b> {@link #open()} drops and creates the schema {@value #SCHEMA}
  * and nothing else, so a server shared with other data keeps it; the pool's connections use that
@@ -56,6 +65,9 @@ final class BenchmarkDatabase implements AutoCloseable {
   /** The connections Flyway's migration holds at once: its lock, and the migration. */
   private static final int MIGRATION_CONNECTIONS = 2;
 
+  /** How long {@link #open(int, String)} waits for the pool to open all its connections. */
+  private static final Duration POOL_FILL_TIMEOUT = Duration.ofSeconds(30);
+
   /** The tables an append writes, emptied by {@link #clearEvents()}. */
   private static final String APPEND_TABLES =
       "event_stream, outbox_events, command_inbox, event_audit_log";
@@ -63,9 +75,11 @@ final class BenchmarkDatabase implements AutoCloseable {
   private static PostgreSQLContainer container;
 
   private final HikariDataSource dataSource;
+  private final int poolSize;
 
-  private BenchmarkDatabase(HikariDataSource dataSource) {
+  private BenchmarkDatabase(HikariDataSource dataSource, int poolSize) {
     this.dataSource = dataSource;
+    this.poolSize = poolSize;
   }
 
   /** Recreates {@value #SCHEMA} empty and opens a pool of two connections on it. */
@@ -74,9 +88,11 @@ final class BenchmarkDatabase implements AutoCloseable {
   }
 
   /**
-   * Recreates {@value #SCHEMA} empty and opens a pool of {@code poolSize} connections on it, all
-   * opened up front, and never fewer than two: the migration in the first {@code create()} of a
-   * trial holds Flyway's lock on one connection and migrates on a second.
+   * Recreates {@value #SCHEMA} empty and opens a pool of {@code poolSize} connections on it, and
+   * never fewer than two: the migration in the first {@code create()} of a trial holds Flyway's
+   * lock on one connection and migrates on a second. HikariCP opens the first connection when the
+   * pool starts and the others in the background; this method returns once all of them are open, so
+   * the first iteration does not pay for opening them.
    *
    * @param poolSize the connections the benchmark uses at once, at least one
    * @param synchronousCommit the {@code synchronous_commit} every connection of the pool sets when
@@ -84,6 +100,9 @@ final class BenchmarkDatabase implements AutoCloseable {
    *     remote_apply}), or {@code null} for the server's setting
    * @throws IllegalArgumentException if {@code poolSize} is below one or {@code synchronousCommit}
    *     is none of those values
+   * @throws IllegalStateException if the server runs with {@code fsync} off, or the pool cannot
+   *     open all its connections within 30 seconds (the server's {@code max_connections}, or a
+   *     limit of the role, is below what the pool needs)
    */
   static BenchmarkDatabase open(int poolSize, String synchronousCommit) {
     if (poolSize < 1) {
@@ -100,24 +119,41 @@ final class BenchmarkDatabase implements AutoCloseable {
     try (var connection =
             DriverManager.getConnection(server.url(), server.user(), server.password());
         var statement = connection.createStatement()) {
+      String fsync = show(statement, "fsync");
+      if (!"on".equals(fsync)) {
+        throw new IllegalStateException(
+            "The benchmark server runs with fsync="
+                + fsync
+                + ": a commit would not wait for its WAL flush, so an append would measure less"
+                + " than it costs on a durable server. Run the server with fsync on.");
+      }
       statement.execute("DROP SCHEMA IF EXISTS " + SCHEMA + " CASCADE");
       statement.execute("CREATE SCHEMA " + SCHEMA);
     } catch (SQLException e) {
       throw new IllegalStateException("Cannot recreate the benchmark schema " + SCHEMA, e);
     }
+    int connections = Math.max(poolSize, MIGRATION_CONNECTIONS);
     var config = new HikariConfig();
     config.setJdbcUrl(server.url());
     config.setUsername(server.user());
     config.setPassword(server.password());
     config.setSchema(SCHEMA);
-    int connections = Math.max(poolSize, MIGRATION_CONNECTIONS);
     config.setMaximumPoolSize(connections);
     config.setMinimumIdle(connections);
     if (synchronousCommit != null) {
       config.setConnectionInitSql("SET synchronous_commit = " + synchronousCommit);
     }
     config.setPoolName("streamrune-bench");
-    return new BenchmarkDatabase(new HikariDataSource(config));
+    var pool = new HikariDataSource(config);
+    try {
+      awaitConnections(pool, connections);
+    } catch (RuntimeException e) {
+      pool.close();
+      throw e;
+    }
+    var database = new BenchmarkDatabase(pool, connections);
+    System.out.println(database.describe());
+    return database;
   }
 
   /**
@@ -125,18 +161,10 @@ final class BenchmarkDatabase implements AutoCloseable {
    * the first call of a trial applies the migrations to the empty schema, every call validates it.
    */
   EventStore eventStore(EventTypeRegistry registry, List<EventUpcaster> upcasters) {
-    return factory(registry).upcasters(upcasters).create();
+    return new PostgresEventStoreFactory(dataSource, registry).upcasters(upcasters).create();
   }
 
-  /**
-   * A {@link PostgresEventStoreFactory} on the pool, for a benchmark that configures the store
-   * further (outbox, command inbox, event audit) before it calls {@code create()}.
-   */
-  PostgresEventStoreFactory factory(EventTypeRegistry registry) {
-    return new PostgresEventStoreFactory(dataSource, registry);
-  }
-
-  /** The pool, for the stores a benchmark hands to {@link #factory(EventTypeRegistry)}. */
+  /** The pool, for a benchmark that builds its stores on it. */
   DataSource dataSource() {
     return dataSource;
   }
@@ -153,7 +181,22 @@ final class BenchmarkDatabase implements AutoCloseable {
       statement.execute("TRUNCATE " + APPEND_TABLES);
       statement.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     } catch (SQLException e) {
-      throw new IllegalStateException("Cannot clear the benchmark event stream", e);
+      throw new IllegalStateException("Cannot clear the tables an append writes", e);
+    }
+  }
+
+  /** The connections the pool holds open, idle or in use. */
+  int openConnections() {
+    return dataSource.getHikariPoolMXBean().getTotalConnections();
+  }
+
+  /** A setting as one of the pool's connections sees it ({@code SHOW name}). */
+  String setting(String name) {
+    try (var connection = dataSource.getConnection();
+        var statement = connection.createStatement()) {
+      return show(statement, name);
+    } catch (SQLException e) {
+      throw new IllegalStateException("Cannot read the setting " + name, e);
     }
   }
 
@@ -169,15 +212,55 @@ final class BenchmarkDatabase implements AutoCloseable {
     }
   }
 
+  /** The line a trial prints: the server and the settings its numbers depend on. */
+  String describe() {
+    return "Benchmark database: PostgreSQL "
+        + setting("server_version")
+        + ", fsync "
+        + setting("fsync")
+        + ", wal_sync_method "
+        + setting("wal_sync_method")
+        + ", synchronous_commit "
+        + setting("synchronous_commit")
+        + " (pool), pool of "
+        + poolSize
+        + " connections";
+  }
+
   @Override
   public void close() {
     dataSource.close();
   }
 
+  private static void awaitConnections(HikariDataSource pool, int connections) {
+    long deadline = System.nanoTime() + POOL_FILL_TIMEOUT.toNanos();
+    while (pool.getHikariPoolMXBean().getTotalConnections() < connections) {
+      if (System.nanoTime() > deadline) {
+        throw new IllegalStateException(
+            "The benchmark pool opened "
+                + pool.getHikariPoolMXBean().getTotalConnections()
+                + " of its "
+                + connections
+                + " connections within "
+                + POOL_FILL_TIMEOUT.toSeconds()
+                + " seconds: the server's max_connections, or a connection limit of the role, is"
+                + " below what the benchmark needs");
+      }
+      LockSupport.parkNanos(Duration.ofMillis(10).toNanos());
+    }
+  }
+
+  private static String show(Statement statement, String name) throws SQLException {
+    try (var rows = statement.executeQuery("SHOW " + name)) {
+      rows.next();
+      return rows.getString(1);
+    }
+  }
+
   private static synchronized Server server() {
-    String url = setting(URL_ENV);
+    String url = environment(URL_ENV);
     if (url != null) {
-      return new Server(url, setting(USER_ENV), setting(PASSWORD_ENV));
+      return new Server(url, environment(USER_ENV), environment(PASSWORD_ENV));
     }
     if (container == null) {
       // The bare server command replaces Testcontainers' default "-c fsync=off".
@@ -188,7 +271,7 @@ final class BenchmarkDatabase implements AutoCloseable {
     return new Server(container.getJdbcUrl(), container.getUsername(), container.getPassword());
   }
 
-  private static String setting(String name) {
+  private static String environment(String name) {
     String value = System.getenv(name);
     return value == null || value.isBlank() ? null : value;
   }

@@ -8,11 +8,14 @@ name: Benchmarks
 #              streamrune-runtime (command bus, in-memory event store, decider, outbox mapping,
 #              projection runner, event deserialization and upcasting without a database),
 #              streamrune-postgres (PostgresEventStore append, load and load
-#              through an upcaster chain, against the PostgreSQL 18 service below) and
+#              through an upcaster chain, and appends from one and four threads at once with the
+#              round-trip and commit probes, against the PostgreSQL 18 service below) and
 #              streamrune-filesystem-crypto (crypto-shredding serialization on the AES-GCM engine).
 #              -PbenchCi gives every benchmark one mode and unit, average time per operation in
 #              microseconds, two forks of three warmup and five measurement iterations of a second,
-#              and leaves out PerfCandidatesBenchmark, whose A/B pairs are no regression baseline.
+#              leaves out PerfCandidatesBenchmark, whose A/B pairs are no regression baseline, and
+#              runs PostgresAppendContentionBenchmark's nightly subset (synchronousCommit=on,
+#              appendWrites plain and all, no 16- or 32-thread methods).
 #              The per-module JSON results are merged into one file, kept for 90 days as the
 #              `jmh-results` artifact of the run. Its token reads the repository and nothing more.
 #   record     Hands the merged file to github-action-benchmark, which appends it to the history

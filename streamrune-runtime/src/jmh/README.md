@@ -5,7 +5,7 @@ Micro-benchmarks for the framework's hot paths. Three modules have them, each in
 | Module | Benchmarks | Needs |
 | --- | --- | --- |
 | `streamrune-runtime` (this directory) | `StreamRuneBenchmark`, `TracingBenchmark`, `OutboxEventMapperBenchmark`, `ProjectionRunnerBenchmark`, `EventSerializationBenchmark`, `PerfCandidatesBenchmark` | nothing |
-| `streamrune-postgres` | `PostgresEventStoreBenchmark`: append, load, load through an upcaster chain | PostgreSQL: Docker, or a server named in `STREAMRUNE_BENCH_JDBC_URL` |
+| `streamrune-postgres` | `PostgresEventStoreBenchmark`: append, load, load through an upcaster chain; `PostgresAppendContentionBenchmark`: appends per second on 1 to 32 threads, with round-trip and commit probes | PostgreSQL: Docker, or a server named in `STREAMRUNE_BENCH_JDBC_URL` |
 | `streamrune-crypto/streamrune-filesystem-crypto` | `CryptoShreddingBenchmark`: serialization of `@Encrypted` fields on the AES-GCM engine | nothing |
 
 The README in each `src/jmh` describes its benchmarks.
@@ -15,7 +15,7 @@ The README in each `src/jmh` describes its benchmarks.
 ```bash
 ./gradlew :streamrune-runtime:jmh                                       # every benchmark of a module
 ./gradlew :streamrune-runtime:jmh -PjmhIncludes=ProjectionRunnerBenchmark  # those whose name matches a regex
-./gradlew :streamrune-postgres:jmh                 # starts a Testcontainers PostgreSQL
+./gradlew :streamrune-postgres:jmh                 # starts a Testcontainers PostgreSQL; about an hour
 ./gradlew :streamrune-crypto:streamrune-filesystem-crypto:jmh
 ```
 
@@ -26,7 +26,10 @@ forks and iterations of its own annotations.
 `-PbenchCi` gives every benchmark the settings of the nightly run: one mode and unit, average time
 per operation in microseconds, two forks of three warmup and five measurement iterations of one
 second each, and leaves out `PerfCandidatesBenchmark`, whose A/B pairs are evidence for decisions
-already taken, not a regression baseline. The root `build.gradle.kts` holds this setup for every
+already taken, not a regression baseline. It also narrows `PostgresAppendContentionBenchmark` to a
+subset sized for the nightly: the one- and four-thread append methods with `appendWrites` `plain`
+and `all`, and the two probes, all with `synchronousCommit=on` (see
+`streamrune-postgres/src/jmh/README.md`). The root `build.gradle.kts` holds this setup for every
 module in `jmhModules`; when one build runs the `jmh` tasks of several modules, they run one after
 another in that order.
 
