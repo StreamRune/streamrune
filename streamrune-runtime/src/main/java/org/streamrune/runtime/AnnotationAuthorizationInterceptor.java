@@ -72,7 +72,7 @@ import org.streamrune.core.types.UserId;
  *
  * <p>An entry can only reach the command dead letter queue after the command passed this
  * interceptor: {@code before()} throwing propagates straight out of {@code executeCounted} and
- * never reaches {@code executeInternal}, the only place that publishes; and {@code
+ * never reaches {@code executeWithRetry}, the only place that publishes; and {@code
  * VirtualThreadCommandBus.DEFAULT_DLQ_ELIGIBLE} excludes {@code DomainException} (which {@link
  * AuthorizationException} is) in any case. So a DLQ replay is the framework finishing a unit of
  * work whose authorization was already decided — not a fresh, unauthorized request. Re-deciding it
