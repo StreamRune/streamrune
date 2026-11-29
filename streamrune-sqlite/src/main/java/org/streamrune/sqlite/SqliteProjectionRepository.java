@@ -969,15 +969,7 @@ public final class SqliteProjectionRepository
     } catch (IOException | RuntimeException e) {
       throw new EventStoreException(what + ": " + NOT_JSON_REFUSAL, e);
     }
-    String reason =
-        exponentRefused
-            ? EXPONENT_REFUSAL
-            : holdsNul(tree)
-                ? "a string holds U+0000, which PostgreSQL jsonb cannot store"
-                : overflowsNumeric(tree)
-                    ? "a number has more digits than PostgreSQL's numeric stores (131072 before"
-                        + " the decimal point, 16383 after)"
-                    : null;
+    String reason = refusalReason(exponentRefused, tree);
     if (reason != null) {
       throw new EventStoreException(what + ": " + reason);
     }
@@ -1064,6 +1056,21 @@ public final class SqliteProjectionRepository
     return false;
   }
 
+  /** Why PostgreSQL jsonb would refuse the document, or {@code null} when it would store it. */
+  private static String refusalReason(boolean exponentRefused, JsonNode tree) {
+    if (exponentRefused) {
+      return EXPONENT_REFUSAL;
+    }
+    if (holdsNul(tree)) {
+      return "a string holds U+0000, which PostgreSQL jsonb cannot store";
+    }
+    if (overflowsNumeric(tree)) {
+      return "a number has more digits than PostgreSQL's numeric stores (131072 before"
+          + " the decimal point, 16383 after)";
+    }
+    return null;
+  }
+
   /**
    * {@code node} with every decimal replaced by its plain text as PostgreSQL prints a {@code
    * numeric}: no exponent, the scale it was written with, at least zero fraction digits ({@code
@@ -1073,10 +1080,12 @@ public final class SqliteProjectionRepository
   private static JsonNode plainNumbers(JsonNode node) {
     if (node.isBigDecimal()) {
       BigDecimal value = node.decimalValue();
-      BigDecimal plain =
-          value.signum() == 0
-              ? BigDecimal.ZERO.setScale(Math.max(0, value.scale()))
-              : value.scale() < 0 ? value.setScale(0) : value;
+      BigDecimal plain = value;
+      if (value.signum() == 0) {
+        plain = BigDecimal.ZERO.setScale(Math.max(0, value.scale()));
+      } else if (value.scale() < 0) {
+        plain = value.setScale(0);
+      }
       return JsonNodeFactory.instance.rawValueNode(new RawValue(plain.toPlainString()));
     }
     if (node instanceof ObjectNode object) {

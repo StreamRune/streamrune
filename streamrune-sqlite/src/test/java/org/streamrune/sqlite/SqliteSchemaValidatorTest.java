@@ -84,11 +84,12 @@ class SqliteSchemaValidatorTest {
     assertThatThrownBy(() -> db.validate(SqliteSchemaSeries.EVENT_STORE))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(
-            "Schema validation failed:"
-                + "\n  - [outbox_events] Missing column: span_id"
-                + "\n  - [outbox_events] Missing column: trace_id"
-                + "\n  - [projection_dead_letters] Required table missing"
-                + "\n  - [saga_dead_letters] Missing column: first_replay_started_at");
+            """
+            Schema validation failed:
+              - [outbox_events] Missing column: span_id
+              - [outbox_events] Missing column: trace_id
+              - [projection_dead_letters] Required table missing
+              - [saga_dead_letters] Missing column: first_replay_started_at""");
   }
 
   @Test

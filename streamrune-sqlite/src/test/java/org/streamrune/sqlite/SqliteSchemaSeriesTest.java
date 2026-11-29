@@ -424,7 +424,7 @@ class SqliteSchemaSeriesTest {
 
   @Test
   void aFailingDataSourceFailsTheMigrationNamingTheSeries() throws Exception {
-    try (SqliteDatabase _ = open()) {
+    try (var _ = open()) {
       DataSource broken = TestDatabases.url("jdbc:sqlite:" + dir.resolve("missing/dir/x.db"));
       assertThatThrownBy(
               () ->
