@@ -488,10 +488,10 @@ class OffRequestAuthorizationTest {
   /**
    * The invariant the DLQ-replay system principal rests on: a command REJECTED by authorization can
    * never enter the dead letter queue at all. The interceptor's {@code before()} throws before
-   * {@code executeInternal} — the only place that publishes — and {@code AuthorizationException} is
-   * a {@code DomainException}, which {@code DEFAULT_DLQ_ELIGIBLE} excludes anyway. So every entry
-   * in the queue is a command that already passed the authorization gate, which is exactly why
-   * completing one under the system principal is not an admission of new, unauthorized work.
+   * {@code executeWithRetry} — the only place that publishes — and {@code AuthorizationException}
+   * is a {@code DomainException}, which {@code DEFAULT_DLQ_ELIGIBLE} excludes anyway. So every
+   * entry in the queue is a command that already passed the authorization gate, which is exactly
+   * why completing one under the system principal is not an admission of new, unauthorized work.
    */
   @Test
   void anAuthorizationRejectedCommandIsNeverDeadLettered() {

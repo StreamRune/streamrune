@@ -211,59 +211,41 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   private final int maxInFlightAsyncCommands;
 
   private VirtualThreadCommandBus(
-      EventStore eventStore,
-      AggregateLocker locker,
-      RetryPolicy retryPolicy,
-      SnapshotPolicy snapshotPolicy,
-      Duration lockTimeout,
-      Map<Class<?>, DeciderRegistration<?, ? extends AggregateState, ? extends DomainEvent>>
-          registry,
-      ObjectMapper objectMapper,
-      DeadLetterQueue deadLetterQueue,
-      StreamRuneMetrics metrics,
-      List<CommandInterceptor> interceptors,
-      StreamRuneTracing tracing,
-      UnaryOperator<Runnable> asyncTaskWrapper,
-      Supplier<StreamRuneContext.RequestContext> unboundRequestContext,
-      Clock clock,
-      CommandInbox commandInbox,
-      Predicate<Throwable> dlqEligible,
-      int maxInFlightAsyncCommands,
-      DeadLetterRetryPolicy deadLetterRetryPolicy,
-      Duration inboxRetentionMaxAge,
-      boolean allowGraalJit) {
+      Builder builder, List<CommandInterceptor> interceptors, boolean allowGraalJit) {
     this.allowGraalJit = allowGraalJit;
-    this.eventStore = eventStore;
-    this.locker = locker;
-    this.retryPolicy = retryPolicy;
-    this.snapshotPolicy = snapshotPolicy;
-    this.lockTimeout = lockTimeout;
+    this.eventStore = builder.eventStore;
+    this.locker = builder.locker;
+    this.retryPolicy = builder.retryPolicy;
+    this.snapshotPolicy = builder.snapshotPolicy;
+    this.lockTimeout = builder.lockTimeout;
     // Insertion order is load-bearing: findRegistration() scans linearly and the first
     // registered assignable type must win deterministically. Map.copyOf would discard it.
-    this.registry = Collections.unmodifiableMap(new LinkedHashMap<>(registry));
-    this.objectMapper = objectMapper;
-    this.deadLetterQueue = deadLetterQueue;
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.registry = Collections.unmodifiableMap(new LinkedHashMap<>(builder.registry));
+    this.objectMapper = builder.objectMapper;
+    this.deadLetterQueue = builder.deadLetterQueue;
+    this.metrics = Objects.requireNonNull(builder.metrics, "metrics is required");
     this.interceptors = List.copyOf(interceptors);
     this.commandSpans = commandSpansOf(this.interceptors);
-    this.asyncTracing = commandSpans != null ? commandSpans.tracing() : tracing;
-    this.asyncTaskWrapper = asyncTaskWrapper;
-    this.unboundRequestContext = unboundRequestContext;
-    this.clock = clock != null ? clock : Clock.systemUTC();
-    this.commandInbox = commandInbox;
-    this.dlqEligible = dlqEligible != null ? dlqEligible : DEFAULT_DLQ_ELIGIBLE;
+    this.asyncTracing = commandSpans != null ? commandSpans.tracing() : builder.tracing;
+    this.asyncTaskWrapper = builder.asyncTaskWrapper;
+    this.unboundRequestContext = builder.unboundRequestContext;
+    this.clock = builder.clock != null ? builder.clock : Clock.systemUTC();
+    this.commandInbox = builder.commandInbox;
+    this.dlqEligible = builder.dlqEligible != null ? builder.dlqEligible : DEFAULT_DLQ_ELIGIBLE;
     this.deadLetterRetryPolicy =
-        deadLetterRetryPolicy != null ? deadLetterRetryPolicy : DeadLetterRetryPolicy.DEFAULT;
+        builder.deadLetterRetryPolicy != null
+            ? builder.deadLetterRetryPolicy
+            : DeadLetterRetryPolicy.DEFAULT;
     // Zero or negative is the inbox sweeper's "pruning disabled", which DeadLetterRetryRunner
     // normalizes the same way: no entry is ever too old.
     this.inboxRetentionMaxAge =
-        inboxRetentionMaxAge == null
-                || inboxRetentionMaxAge.isZero()
-                || inboxRetentionMaxAge.isNegative()
+        builder.inboxRetentionMaxAge == null
+                || builder.inboxRetentionMaxAge.isZero()
+                || builder.inboxRetentionMaxAge.isNegative()
             ? null
-            : inboxRetentionMaxAge;
-    this.asyncAdmission = new Semaphore(maxInFlightAsyncCommands, true);
-    this.maxInFlightAsyncCommands = maxInFlightAsyncCommands;
+            : builder.inboxRetentionMaxAge;
+    this.asyncAdmission = new Semaphore(builder.maxInFlightAsyncCommands, true);
+    this.maxInFlightAsyncCommands = builder.maxInFlightAsyncCommands;
     // A live gauge so the metrics endpoint always reads the CURRENT in-flight count on every
     // scrape, independent of whether anything happens to push a value in between (mirrors
     // registerSubscriptionLagGauge's rationale). inFlightCommands already counts both the
@@ -532,14 +514,10 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       CommandResult result;
       try {
         result =
-            executeInternal(
-                command,
+            executeWithRetry(
+                new CommandDispatch<>(
+                    command, commandId, streamId, commandTimestamp, key, dispatched),
                 reg,
-                commandId,
-                streamId,
-                commandTimestamp,
-                key,
-                dispatched,
                 // The after() phase, invoked from INSIDE executeWithRetry's
                 // try-with-resources — i.e. while the per-stream lock is still held; see that
                 // method's javadoc. notifyAfter() itself already swallows and logs every
@@ -696,7 +674,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       prior = commandInbox.find(key);
     } catch (RuntimeException e) {
       // The inbox pre-check is the only step between the before() chain and
-      // executeInternal() that was NOT guarded — a find() failure (e.g. an EventStoreException
+      // executeWithRetry() that was NOT guarded — a find() failure (e.g. an EventStoreException
       // on a transient DB outage) must route through the SAME error path as a handler failure.
       // Otherwise every interceptor whose before() completed leaks its resource (the OTel Scope
       // is never closed, the ThreadLocal-backed audit user is never cleaned, the circuit
@@ -1306,18 +1284,22 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     return asyncTracing.propagating(task);
   }
 
-  private <C extends Command> CommandResult executeInternal(
+  /**
+   * One dispatch of a command as {@link #executeWithRetry} runs it: the command, the ids and
+   * timestamp it was given, its idempotency key, and the saga dispatch that handed it over.
+   *
+   * @param key the idempotency key, or {@code null} for an unkeyed command
+   * @param dispatched the saga a saga dispatch handed this dispatch, compared with the bindings at
+   *     its start, or {@code null}: the events then carry its provenance ({@link EventProvenance})
+   *     and a fenced forward command is fenced against it ({@link #fenceOrigin})
+   */
+  private record CommandDispatch<C extends Command>(
       C command,
-      DeciderRegistration<C, ?, ?> reg,
       CommandId commandId,
       StreamId streamId,
       Instant commandTimestamp,
       IdempotencyKey key,
-      SagaDispatchOffer dispatched,
-      Consumer<CommandResult> postCommitAfterPhase) {
-    return executeWithRetry(
-        command, reg, commandId, streamId, commandTimestamp, key, dispatched, postCommitAfterPhase);
-  }
+      SagaDispatchOffer dispatched) {}
 
   /**
    * Executes the command with retry on optimistic-lock/lock-acquisition conflicts, holding the
@@ -1364,9 +1346,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * the same lock timeout, so a stuck after() callback still fails through the existing {@link
    * LockException}/retry path rather than hanging indefinitely.
    *
-   * @param dispatched the saga a saga dispatch handed this dispatch, compared with the bindings at
-   *     its start, or {@code null}: the events then carry its provenance ({@link EventProvenance})
-   *     and a fenced forward command is fenced against it ({@link #fenceOrigin})
+   * @param dispatch the command, its ids and timestamp, idempotency key and saga dispatch
+   * @param reg the registration whose decider handles the command
    * @param postCommitAfterPhase invoked, still under the stream lock, with the {@link
    *     CommandResult} of every attempt that reaches a return statement inside the locked section
    *     (a committed append, a keyed zero-event no-op, a keyed duplicate answered from the inbox,
@@ -1375,14 +1356,15 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   private <C extends Command, S extends AggregateState, E extends DomainEvent>
       CommandResult executeWithRetry(
-          C command,
+          CommandDispatch<C> dispatch,
           DeciderRegistration<C, S, E> reg,
-          CommandId commandId,
-          StreamId streamId,
-          Instant commandTimestamp,
-          IdempotencyKey key,
-          SagaDispatchOffer dispatched,
           Consumer<CommandResult> postCommitAfterPhase) {
+    C command = dispatch.command();
+    CommandId commandId = dispatch.commandId();
+    StreamId streamId = dispatch.streamId();
+    Instant commandTimestamp = dispatch.commandTimestamp();
+    IdempotencyKey key = dispatch.key();
+    SagaDispatchOffer dispatched = dispatch.dispatched();
     Decider<C, S, E> decider = reg.decider();
     String commandType = command.getClass().getSimpleName();
 
@@ -3051,27 +3033,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             reg.commandType().getSimpleName(),
             registry.size());
       }
-      return new VirtualThreadCommandBus(
-          eventStore,
-          locker,
-          retryPolicy,
-          snapshotPolicy,
-          lockTimeout,
-          registry,
-          objectMapper,
-          deadLetterQueue,
-          metrics,
-          tracedInterceptors(),
-          tracing,
-          asyncTaskWrapper,
-          unboundRequestContext,
-          clock,
-          commandInbox,
-          dlqEligible,
-          maxInFlightAsyncCommands,
-          deadLetterRetryPolicy,
-          inboxRetentionMaxAge,
-          graalJitAllowed);
+      return new VirtualThreadCommandBus(this, tracedInterceptors(), graalJitAllowed);
     }
   }
 }
