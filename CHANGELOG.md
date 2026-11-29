@@ -366,6 +366,9 @@ Changed
   `EventAuditQuery`, `ComplianceReportQuery`, the crypto key store and `ForgottenSubjectStore`, and
   extends `ProjectionRepositoryQueryContract` with the text semantics of numbers, booleans, `null`
   and mixed types. Each runs on PostgreSQL, SQLite and the in-memory stores where they exist.
+- **Subscriptions are built through their builders.** `PollingEventSubscription`,
+  `StreamEventSubscription` and `HybridEventSubscription` have no public constructor; build each
+  with its `builder()`.
 
 Unreleased changes to crypto erasure on PostgreSQL (Changed):
 
