@@ -28,8 +28,10 @@ import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.runtime.ProjectionReadPoisonException;
 import org.streamrune.runtime.ReadPoisonAware;
 import org.streamrune.runtime.ReadPoisonClassifier;
+import org.streamrune.runtime.ReadPoisonStreak;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SubscriptionLease;
+import org.streamrune.runtime.SubscriptionSources;
 import org.streamrune.runtime.TracingEventListener;
 
 /**
@@ -136,19 +138,15 @@ public final class PostgresNotificationSubscription implements EventSubscription
   private final ListenConnectionProbe probe;
 
   /**
-   * Consecutive deterministic poison reads at the same checkpoint tolerated before this
-   * subscription stops itself terminally. {@code 0} disables the bound (the standalone default).
+   * The consecutive deterministic poison reads at one checkpoint, against the bound of reads
+   * tolerated before this subscription stops itself terminally. A bound of {@code 0} disables it
+   * (the standalone default). Touched only from pollAndDeliver, which runs solely on the single
+   * listen thread, so its plain fields suffice.
    */
-  private final int readPoisonBound;
+  private final ReadPoisonStreak readPoisonStreak;
 
   /** The terminal read-poison error that stopped this subscription; {@code null} otherwise. */
   private final AtomicReference<ProjectionReadPoisonException> readPoison = new AtomicReference<>();
-
-  // Read-poison streak state. Touched only from pollAndDeliver, which runs solely on the single
-  // listen thread, so plain fields suffice (mirrors PollingEventSubscription's under-pollLock
-  // fields).
-  private GlobalOffset readPoisonCheckpoint;
-  private int readPoisonFailures;
 
   private final AtomicBoolean running = new AtomicBoolean(false);
 
@@ -215,7 +213,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
     this.lease = builder.resolvedLease();
     this.config = builder.config;
     this.fetchSize = builder.fetchSize;
-    this.readPoisonBound = Math.max(0, builder.readPoisonBound);
+    this.readPoisonStreak = new ReadPoisonStreak(builder.readPoisonBound);
     this.probe =
         new ListenConnectionProbe(builder.livenessProbeIntervalMs, builder.livenessProbeTimeoutMs);
   }
@@ -404,44 +402,12 @@ public final class PostgresNotificationSubscription implements EventSubscription
 
     /** Refuses one setting named twice: a saga runner sets the listener and the lease. */
     private void refuseTwoSources(String prefix) {
-      if (sagaRunner != null && listener != null) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": sagaRunner(...) and listener(...) are both set — sagaRunner(runner) delivers"
-                + " to runner.asEventListener(); name one of them");
-      }
-      if (sagaRunner != null && lease != null) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": sagaRunner(...) and lease(...) are both set — sagaRunner(runner) takes"
-                + " runner.lease(); name one of them");
-      }
-      if (sagaRunner != null && leadership != SubscriptionLeadership.NOOP) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": sagaRunner(...) and leadership(...) are both set — sagaRunner(runner) takes"
-                + " runner.lease(); name one of them");
-      }
-      if (lease != null && leadership != SubscriptionLeadership.NOOP) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": lease(...) and leadership(...) are both set — leadership(l) is"
-                + " lease(SubscriptionLease.of(l, subscriptionName)); name one of them");
-      }
+      SubscriptionSources.refuseTwoSources(prefix, sagaRunner, listener, lease, leadership);
     }
 
     /** The saga runner's lease, else the one named, else one over the leadership, else none. */
     private SubscriptionLease resolvedLease() {
-      if (sagaRunner != null) {
-        return sagaRunner.lease();
-      }
-      if (lease != null) {
-        return lease;
-      }
-      if (leadership != SubscriptionLeadership.NOOP && subscriptionName != null) {
-        return SubscriptionLease.of(leadership, subscriptionName);
-      }
-      return SubscriptionLease.ungated();
+      return SubscriptionSources.resolvedLease(sagaRunner, lease, leadership, subscriptionName);
     }
   }
 
@@ -811,20 +777,10 @@ public final class PostgresNotificationSubscription implements EventSubscription
    * permanently kills the subscription.
    */
   private boolean recordReadFailure(GlobalOffset checkpoint, RuntimeException readError) {
-    if (readPoisonBound <= 0 || !ReadPoisonClassifier.isDeterministicReadPoison(readError)) {
-      resetReadPoison();
+    var poison = readPoisonStreak.record(subscriptionName.value(), checkpoint, readError);
+    if (poison == null) {
       return false;
     }
-    if (!checkpoint.equals(readPoisonCheckpoint)) {
-      readPoisonCheckpoint = checkpoint;
-      readPoisonFailures = 0;
-    }
-    readPoisonFailures++;
-    if (readPoisonFailures < readPoisonBound) {
-      return false;
-    }
-    var poison =
-        new ProjectionReadPoisonException(subscriptionName.value(), readPoisonFailures, readError);
     readPoison.set(poison);
     // Stop the LISTEN loop. isRunning() now reports false, which is what the owning
     // ContinuousProjectionRunner polls for; it then reads readPoisonError() and HALTs the
@@ -834,17 +790,14 @@ public final class PostgresNotificationSubscription implements EventSubscription
         "Subscription '{}' stopping terminally: a read/deserialization poison failed"
             + " deterministically {} time(s) at checkpoint {} and can never be read on retry",
         subscriptionName.value(),
-        readPoisonFailures,
+        readPoisonStreak.failures(),
         checkpoint.value(),
         poison);
     return true;
   }
 
   private void resetReadPoison() {
-    if (readPoisonBound > 0) {
-      readPoisonCheckpoint = null;
-      readPoisonFailures = 0;
-    }
+    readPoisonStreak.reset();
   }
 
   /**

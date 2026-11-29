@@ -26,6 +26,7 @@ import org.streamrune.runtime.ReadPoisonAware;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 import org.streamrune.runtime.SubscriptionLease;
+import org.streamrune.runtime.SubscriptionSources;
 import org.streamrune.runtime.TracingEventListener;
 
 /**
@@ -742,44 +743,12 @@ public final class HybridEventSubscription
 
     /** Refuses one setting named twice: a saga runner sets the listener and the lease. */
     private void refuseTwoSources(String prefix) {
-      if (sagaRunner != null && listener != null) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": sagaRunner(...) and listener(...) are both set — sagaRunner(runner) delivers"
-                + " to runner.asEventListener(); name one of them");
-      }
-      if (sagaRunner != null && lease != null) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": sagaRunner(...) and lease(...) are both set — sagaRunner(runner) takes"
-                + " runner.lease(); name one of them");
-      }
-      if (sagaRunner != null && leadership != SubscriptionLeadership.NOOP) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": sagaRunner(...) and leadership(...) are both set — sagaRunner(runner) takes"
-                + " runner.lease(); name one of them");
-      }
-      if (lease != null && leadership != SubscriptionLeadership.NOOP) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": lease(...) and leadership(...) are both set — leadership(l) is"
-                + " lease(SubscriptionLease.of(l, subscriptionName)); name one of them");
-      }
+      SubscriptionSources.refuseTwoSources(prefix, sagaRunner, listener, lease, leadership);
     }
 
     /** The saga runner's lease, else the one named, else one over the leadership, else none. */
     private SubscriptionLease resolvedLease() {
-      if (sagaRunner != null) {
-        return sagaRunner.lease();
-      }
-      if (lease != null) {
-        return lease;
-      }
-      if (leadership != SubscriptionLeadership.NOOP && subscriptionName != null) {
-        return SubscriptionLease.of(leadership, subscriptionName);
-      }
-      return SubscriptionLease.ungated();
+      return SubscriptionSources.resolvedLease(sagaRunner, lease, leadership, subscriptionName);
     }
   }
 }

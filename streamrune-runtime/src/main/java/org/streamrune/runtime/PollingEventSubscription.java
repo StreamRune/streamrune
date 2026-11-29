@@ -64,18 +64,16 @@ public final class PollingEventSubscription
   private final SubscriptionConfig config;
   private final int fetchSize;
   private final StreamRuneMetrics metrics;
-  // Consecutive deterministic read-poison reads at the same checkpoint
+  // The consecutive deterministic read-poison reads at one checkpoint, against the bound of reads
   // tolerated before this subscription stops itself terminally, so the owning projection runner can
-  // HALT (health DOWN) instead of the resilient loop retrying an unreadable event forever. 0 =
-  // disabled (standalone subscriptions retain their unbounded-retry behavior); the projection
-  // runner sets it to its own maxReadPoisonRetries to mirror the catch-up bound.
-  private final int readPoisonBound;
+  // HALT (health DOWN) instead of the resilient loop retrying an unreadable event forever. A bound
+  // of 0 disables it (standalone subscriptions retain their unbounded-retry behavior); the
+  // projection runner sets it to its own maxReadPoisonRetries to mirror the catch-up bound. The
+  // streak is mutated only under pollLock, so its plain fields suffice.
+  private final ReadPoisonStreak readPoisonStreak;
   // The terminal read-poison error that stopped this subscription (null otherwise); read by the
   // owning runner to surface a distinct read-poison ERROR. Only the poll thread writes it.
   private final AtomicReference<ProjectionReadPoisonException> readPoison = new AtomicReference<>();
-  // Read-poison streak state — mutated only under pollLock, so plain fields suffice.
-  private GlobalOffset readPoisonCheckpoint;
-  private int readPoisonFailures;
   private final AtomicReference<SubscriptionLifecycleState> lifecycleState =
       new AtomicReference<>(SubscriptionLifecycleState.CREATED);
   private final ResilientPollLoop pollLoop;
@@ -324,7 +322,7 @@ public final class PollingEventSubscription
     this.config = config;
     this.fetchSize = fetchSize;
     this.metrics = Objects.requireNonNull(metrics, "metrics is required");
-    this.readPoisonBound = Math.max(0, readPoisonBound);
+    this.readPoisonStreak = new ReadPoisonStreak(readPoisonBound);
     // Backoff starts at the polling interval and is capped at MAX_FAILURE_BACKOFF (or the
     // polling interval itself when that is already larger).
     Duration maxBackoff =
@@ -743,19 +741,8 @@ public final class PollingEventSubscription
    * == 0} (standalone subscriptions retry every read forever, unchanged).
    */
   private void onReadFailure(GlobalOffset checkpoint, RuntimeException readError) {
-    if (readPoisonBound <= 0 || !ReadPoisonClassifier.isDeterministicReadPoison(readError)) {
-      resetReadPoison();
-      return;
-    }
-    if (!checkpoint.equals(readPoisonCheckpoint)) {
-      readPoisonCheckpoint = checkpoint;
-      readPoisonFailures = 0;
-    }
-    readPoisonFailures++;
-    if (readPoisonFailures >= readPoisonBound) {
-      var poison =
-          new ProjectionReadPoisonException(
-              subscriptionName.value(), readPoisonFailures, readError);
+    var poison = readPoisonStreak.record(subscriptionName.value(), checkpoint, readError);
+    if (poison != null) {
       readPoison.set(poison);
       // Leave RUNNING so the loop exits and the owning runner observes a non-running subscription
       // and HALTs terminally. set() (not CAS) — this terminal stop must win.
@@ -765,10 +752,7 @@ public final class PollingEventSubscription
   }
 
   private void resetReadPoison() {
-    if (readPoisonBound > 0) {
-      readPoisonCheckpoint = null;
-      readPoisonFailures = 0;
-    }
+    readPoisonStreak.reset();
   }
 
   /**
@@ -1081,44 +1065,12 @@ public final class PollingEventSubscription
 
     /** Refuses one setting named twice: a saga runner sets the listener and the lease. */
     private void refuseTwoSources(String prefix) {
-      if (sagaRunner != null && listener != null) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": sagaRunner(...) and listener(...) are both set — sagaRunner(runner) delivers"
-                + " to runner.asEventListener(); name one of them");
-      }
-      if (sagaRunner != null && lease != null) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": sagaRunner(...) and lease(...) are both set — sagaRunner(runner) takes"
-                + " runner.lease(); name one of them");
-      }
-      if (sagaRunner != null && leadership != SubscriptionLeadership.NOOP) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": sagaRunner(...) and leadership(...) are both set — sagaRunner(runner) takes"
-                + " runner.lease(); name one of them");
-      }
-      if (lease != null && leadership != SubscriptionLeadership.NOOP) {
-        throw new IllegalArgumentException(
-            prefix
-                + ": lease(...) and leadership(...) are both set — leadership(l) is"
-                + " lease(SubscriptionLease.of(l, subscriptionName)); name one of them");
-      }
+      SubscriptionSources.refuseTwoSources(prefix, sagaRunner, listener, lease, leadership);
     }
 
     /** The saga runner's lease, else the one named, else one over the leadership, else none. */
     private SubscriptionLease resolvedLease() {
-      if (sagaRunner != null) {
-        return sagaRunner.lease();
-      }
-      if (lease != null) {
-        return lease;
-      }
-      if (leadership != SubscriptionLeadership.NOOP && subscriptionName != null) {
-        return SubscriptionLease.of(leadership, subscriptionName);
-      }
-      return SubscriptionLease.ungated();
+      return SubscriptionSources.resolvedLease(sagaRunner, lease, leadership, subscriptionName);
     }
   }
 }
