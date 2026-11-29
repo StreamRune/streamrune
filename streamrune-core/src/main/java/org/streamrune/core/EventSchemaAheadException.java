@@ -54,8 +54,7 @@ public final class EventSchemaAheadException extends EventStoreException {
    */
   public EventSchemaAheadException(
       String message, EventType eventType, int storedVersion, int readerVersion) {
-    super(message);
-    this.eventType = Objects.requireNonNull(eventType, "eventType is required");
+    Objects.requireNonNull(eventType, "eventType is required");
     if (storedVersion <= readerVersion) {
       throw new IllegalArgumentException(
           "storedVersion ("
@@ -64,6 +63,8 @@ public final class EventSchemaAheadException extends EventStoreException {
               + readerVersion
               + ")");
     }
+    super(message);
+    this.eventType = eventType;
     this.storedVersion = storedVersion;
     this.readerVersion = readerVersion;
   }

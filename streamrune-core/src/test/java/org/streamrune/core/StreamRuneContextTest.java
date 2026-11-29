@@ -618,8 +618,10 @@ class StreamRuneContextTest {
   @Test
   void requireNoForeignReservedCorrelationId_passesForAContextBoundToNull() {
     // ScopedValue.where(CURRENT, StreamRuneContext.capture()) with nothing bound binds null.
-    ScopedValue.where(StreamRuneContext.CURRENT, null)
-        .run(StreamRuneContext::requireNoForeignReservedCorrelationId);
+    assertDoesNotThrow(
+        () ->
+            ScopedValue.where(StreamRuneContext.CURRENT, null)
+                .run(StreamRuneContext::requireNoForeignReservedCorrelationId));
   }
 
   @Test
@@ -642,9 +644,12 @@ class StreamRuneContextTest {
   void requireNoForeignReservedCorrelationId_passesForTheBoundOriginsOwnId_atAnyHop() {
     for (SagaOrigin origin :
         new SagaOrigin[] {ORIGIN, ORIGIN.nextHop(), ORIGIN.nextHop().nextHop()}) {
-      ScopedValue.where(StreamRuneContext.CURRENT, contextWith("streamrune:saga:order-saga-42"))
-          .where(StreamRuneContext.CAUSE, new StreamRuneContext.DispatchCause(null, origin))
-          .run(StreamRuneContext::requireNoForeignReservedCorrelationId);
+      assertDoesNotThrow(
+          () ->
+              ScopedValue.where(
+                      StreamRuneContext.CURRENT, contextWith("streamrune:saga:order-saga-42"))
+                  .where(StreamRuneContext.CAUSE, new StreamRuneContext.DispatchCause(null, origin))
+                  .run(StreamRuneContext::requireNoForeignReservedCorrelationId));
     }
   }
 

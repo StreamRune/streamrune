@@ -53,10 +53,10 @@ public class ProjectionCommitFencedException extends OptimisticLockException {
    * @throws IllegalArgumentException if {@code guard} is {@code null}
    */
   public ProjectionCommitFencedException(Guard guard, String message) {
-    super(message);
     if (guard == null) {
       throw new IllegalArgumentException("guard is required");
     }
+    super(message);
     this.guard = guard;
   }
 

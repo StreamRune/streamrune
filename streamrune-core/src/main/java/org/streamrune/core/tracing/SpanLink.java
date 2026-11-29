@@ -117,7 +117,7 @@ public record SpanLink(TraceId traceId, SpanId spanId) {
     if (!isW3c()) {
       return null;
     }
-    Map<String, String> json = new LinkedHashMap<>(2);
+    Map<String, String> json = LinkedHashMap.newLinkedHashMap(2);
     json.put("traceId", traceId.value());
     json.put("spanId", spanId.value());
     return json;
