@@ -284,7 +284,7 @@ class PgAdvisoryLockerTracingFailureIT {
         PgAdvisoryLocker replicaB =
             PgAdvisoryLocker.withDedicatedPool(
                 PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(), 2)) {
-      try (AutoCloseable held = replicaB.acquireLock(order(1), Duration.ofSeconds(1))) {
+      try (AutoCloseable _ = replicaB.acquireLock(order(1), Duration.ofSeconds(1))) {
         for (int i = 0; i < 6; i++) {
           Throwable refused = null;
           try (AutoCloseable lock = replicaA.acquireLock(order(1), Duration.ZERO)) {

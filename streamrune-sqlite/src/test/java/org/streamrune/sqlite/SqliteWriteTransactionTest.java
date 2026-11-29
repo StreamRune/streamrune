@@ -340,7 +340,7 @@ class SqliteWriteTransactionTest {
                                           SqliteWriteTransaction.heldOn(database.file()))));
           try {
             other.join();
-          } catch (InterruptedException e) {
+          } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
           }
         },

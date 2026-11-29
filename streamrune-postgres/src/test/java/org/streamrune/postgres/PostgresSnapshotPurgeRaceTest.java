@@ -104,7 +104,7 @@ class PostgresSnapshotPurgeRaceTest {
     public CustomerState evolve(CustomerState state, CustomerEvent event) {
       return switch (event) {
         case Registered r -> new CustomerState(r.customerId(), r.name(), 0);
-        case Touched t -> new CustomerState(state.customerId(), state.name(), state.touches() + 1);
+        case Touched _ -> new CustomerState(state.customerId(), state.name(), state.touches() + 1);
       };
     }
 

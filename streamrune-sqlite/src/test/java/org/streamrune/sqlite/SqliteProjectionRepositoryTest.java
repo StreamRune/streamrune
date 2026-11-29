@@ -309,8 +309,7 @@ class SqliteProjectionRepositoryTest {
                 + "\"big\":123456789012345678901234567890,\"text\":\"é\\n😀\"}");
     @SuppressWarnings("unchecked")
     Map<String, Object> read = repo.findById(name, "n", Map.class).orElseThrow();
-    assertThat(read.get("double")).isEqualTo(12345678);
-    assertThat(read.get("text")).isEqualTo("é\n😀");
+    assertThat(read).containsEntry("double", 12345678).containsEntry("text", "é\n😀");
   }
 
   /**

@@ -158,7 +158,7 @@ final class PostgresCrashPoints {
     dieAfterDurable = false;
     try (Statement stmt = conn.createStatement()) {
       stmt.execute("SELECT pg_terminate_backend(pg_backend_pid())");
-    } catch (SQLException expected) {
+    } catch (SQLException _) {
       // the backend is gone, which is the point
     }
     return new SQLException(

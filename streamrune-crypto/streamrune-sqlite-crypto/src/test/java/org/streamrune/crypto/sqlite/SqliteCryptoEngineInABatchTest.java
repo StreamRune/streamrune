@@ -357,7 +357,7 @@ class SqliteCryptoEngineInABatchTest {
                     tx -> {
                       try {
                         tx.save(P, "c-4", new CustomerView("c-4", "hank@example.com"));
-                      } catch (RuntimeException swallowed) {
+                      } catch (RuntimeException _) {
                         // the updater goes on
                       }
                       try {
@@ -408,7 +408,7 @@ class SqliteCryptoEngineInABatchTest {
                       }));
           try {
             otherThread.get().join(300);
-          } catch (InterruptedException e) {
+          } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
           }
           assertThat(other.get()).as("the other mint waits for the batch's lock").isNull();

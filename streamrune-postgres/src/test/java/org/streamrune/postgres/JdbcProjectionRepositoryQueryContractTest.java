@@ -157,8 +157,10 @@ class JdbcProjectionRepositoryQueryContractTest extends ProjectionRepositoryQuer
             JdbcProjectionRepository.indexName(lowerCase),
             JdbcProjectionRepository.indexName(descending));
 
-    assertThat(names).doesNotHaveDuplicates().allMatch(n -> n.length() <= 63);
-    assertThat(names).allMatch(n -> n.matches("[a-z_][a-z0-9_]*"));
+    assertThat(names)
+        .doesNotHaveDuplicates()
+        .allMatch(n -> n.length() <= 63)
+        .allMatch(n -> n.matches("[a-z_][a-z0-9_]*"));
     assertThat(JdbcProjectionRepository.indexName(one))
         .isEqualTo(
             JdbcProjectionRepository.indexName(

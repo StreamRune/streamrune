@@ -333,7 +333,7 @@ class SqliteTransactionsTest {
     assertWriteLockFree(file);
     try {
       conn.close();
-    } catch (SQLException expected) {
+    } catch (SQLException _) {
       // returning a wrapper whose physical connection is closed may report it
     }
     try (Connection other = TestDatabases.dataSource(file).getConnection()) {
@@ -505,7 +505,7 @@ class SqliteTransactionsTest {
         .isTrue();
     try {
       real.close();
-    } catch (SQLException expected) {
+    } catch (SQLException _) {
       // returning a wrapper whose physical connection is closed may report it
     }
     assertAnotherThreadWrites(file);
@@ -595,7 +595,7 @@ class SqliteTransactionsTest {
     assertThat(physicalFirst.isClosed()).isTrue();
     try {
       first.close();
-    } catch (SQLException expected) {
+    } catch (SQLException _) {
       // the physical connection is closed
     }
 
@@ -615,7 +615,7 @@ class SqliteTransactionsTest {
     assertThat(physicalSecond.isClosed()).isTrue();
     try {
       second.close();
-    } catch (SQLException expected) {
+    } catch (SQLException _) {
       // the physical connection is closed
     }
   }

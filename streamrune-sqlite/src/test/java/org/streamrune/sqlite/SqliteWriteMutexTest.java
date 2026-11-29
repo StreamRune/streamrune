@@ -120,7 +120,7 @@ class SqliteWriteMutexTest {
   private static void awaitQuietly(CountDownLatch latch) {
     try {
       latch.await(60, TimeUnit.SECONDS);
-    } catch (InterruptedException e) {
+    } catch (InterruptedException _) {
       Thread.currentThread().interrupt();
     }
   }
@@ -294,7 +294,7 @@ class SqliteWriteMutexTest {
     boolean linked = true;
     try {
       Files.createSymbolicLink(link, file);
-    } catch (UnsupportedOperationException | java.io.IOException e) {
+    } catch (UnsupportedOperationException | java.io.IOException _) {
       linked = false;
     }
     DataSource elsewhere = TestDatabases.dataSource(dir.resolve("elsewhere.db"));

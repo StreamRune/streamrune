@@ -172,10 +172,6 @@ class SqliteSagaStoreCharacterizationTest {
           + " it. Otherwise another connection of this process held the lock that long: a schema"
           + " migration or a stalled write. Retry later, or raise busy_timeout.";
 
-  /** What a write transaction that committed and then threw looks like. */
-  private static final List<String> COMMITTED_SINGLE_STATEMENT =
-      List.of("open #1", "#1 execute BEGIN IMMEDIATE", "#1 execute COMMIT", "#1 close");
-
   /** Called by {@link ProbeState}'s creator, i.e. while the store deserializes a state. */
   @FunctionalInterface
   interface Probe {

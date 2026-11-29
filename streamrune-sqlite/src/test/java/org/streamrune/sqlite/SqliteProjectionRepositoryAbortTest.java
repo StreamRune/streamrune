@@ -440,7 +440,7 @@ class SqliteProjectionRepositoryAbortTest {
         tx -> {
           try {
             tx.save(P, "u", new SqliteProjectionRepositoryTest.Unwritable());
-          } catch (EventStoreException expected) {
+          } catch (EventStoreException _) {
             // the mapper's failure, before any statement
           }
           tx.save(P, "c", new Row("c", "after"));

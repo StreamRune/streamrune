@@ -721,7 +721,7 @@ class PostgresEventStoreTracingTest {
     PgAdvisoryLocker untraced = new PgAdvisoryLocker(dataSource);
     PgAdvisoryLocker locker = untraced.traced(tracing);
 
-    try (AutoCloseable held = locker.acquireLock(STREAM, Duration.ofSeconds(5))) {
+    try (AutoCloseable _ = locker.acquireLock(STREAM, Duration.ofSeconds(5))) {
       var acquired = tracing.only(TraceAttributes.LOCK_ACQUIRE);
       assertThat(acquired.kind).isEqualTo(SpanKind.INTERNAL);
       assertThat(acquired.attributes())

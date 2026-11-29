@@ -495,8 +495,8 @@ class SagaStateWriteRatchetTest {
       }
       if (classified.kind() == Kind.FENCE_CHANGING) {
         String sagaStore = SAGA_STORES.get(write.module());
-        assertTrue(
-            sagaStore != null,
+        assertNotNull(
+            sagaStore,
             entry.getKey()
                 + " changes the fence's verdict but is in module "
                 + write.module()

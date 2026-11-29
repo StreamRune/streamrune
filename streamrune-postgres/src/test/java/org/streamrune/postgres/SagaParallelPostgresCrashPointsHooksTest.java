@@ -61,7 +61,7 @@ class SagaParallelPostgresCrashPointsHooksTest {
       }
       try {
         decorator.getDeclaredMethod(method.getName(), method.getParameterTypes());
-      } catch (NoSuchMethodException unhooked) {
+      } catch (NoSuchMethodException _) {
         missing.add(method.toGenericString());
       }
     }

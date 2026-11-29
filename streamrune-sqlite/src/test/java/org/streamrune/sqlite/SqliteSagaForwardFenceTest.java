@@ -237,7 +237,7 @@ class SqliteSagaForwardFenceTest extends SagaForwardFenceContract {
                             COMMAND_TYPE,
                             origin);
                         admitted.add(id);
-                      } catch (SagaForwardFencedException e) {
+                      } catch (SagaForwardFencedException _) {
                         refused.add(id);
                         return null;
                       } catch (Throwable t) {
