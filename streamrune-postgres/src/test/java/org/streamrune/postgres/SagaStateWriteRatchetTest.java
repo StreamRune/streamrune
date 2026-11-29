@@ -1159,7 +1159,9 @@ class SagaStateWriteRatchetTest {
         case 'r' -> out.append('\r');
         case 's' -> out.append(' ');
         case '"', '\'', '\\' -> out.append(next);
-        case '\n' -> {} // a text block's line continuation
+        case '\n' -> {
+          /* a text block's line continuation */
+        }
         case '\r' -> {
           if (i + 1 < raw.length() && raw.charAt(i + 1) == '\n') {
             i++;

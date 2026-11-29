@@ -349,21 +349,19 @@ public final class PostgresEventStore implements EventStore {
         builder.objectMapper != null
             ? builder.objectMapper
             : StoreObjectMappers.eventsAndSagas(builder.cryptoEngine, builder.metrics);
-    UpcasterChain upcasterChain = new UpcasterChain(builder.upcasters);
+    this.upcasterChain = new UpcasterChain(builder.upcasters);
     // Validates the chain here, at build time (fail fast on a misconfigured migration set rather
     // than on the first load).
     SnapshotMigrationChain migrations = SnapshotMigrationChain.of(builder.migrations);
-    DataSource dataSource = builder.dataSource;
     EventTypeRegistry typeRegistry = builder.typeRegistry;
     StreamRuneMetrics metrics = builder.metrics;
-    if (dataSource == null) {
+    if (builder.dataSource == null) {
       throw new IllegalArgumentException("dataSource is required");
     }
     if (typeRegistry == null) {
       throw new IllegalArgumentException("typeRegistry is required");
     }
-    this.dataSource = dataSource;
-    this.upcasterChain = upcasterChain;
+    this.dataSource = builder.dataSource;
     this.eventAuditStore = builder.eventAuditStore;
     this.outboxStore = builder.outboxStore;
     this.outboxEventMapper = builder.outboxEventMapper;
