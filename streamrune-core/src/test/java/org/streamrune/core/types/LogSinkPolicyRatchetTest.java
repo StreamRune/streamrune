@@ -558,7 +558,7 @@ class LogSinkPolicyRatchetTest {
    * directory holding {@code settings.gradle.kts}. Fails loudly rather than degrading to a no-op
    * scan — a ratchet that silently stops ratcheting is worse than none.
    */
-  private static Path repositoryRoot() {
+  static Path repositoryRoot() {
     Path dir = Path.of("").toAbsolutePath();
     while (dir != null) {
       if (Files.exists(dir.resolve("settings.gradle.kts"))) {
