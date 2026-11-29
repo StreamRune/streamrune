@@ -406,5 +406,5 @@ public class org.streamrune.quarkus.StreamRuneRequestIdentityValidator
 
 public class org.streamrune.quarkus.StreamRuneStartupLogger
   protected <init>()
-  public <init>(org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.EventStore>, jakarta.enterprise.inject.Instance<org.streamrune.core.crypto.CryptoEngine>, jakarta.enterprise.inject.Instance<org.streamrune.core.projection.Projection>)
+  public <init>(org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.EventStore>, jakarta.enterprise.inject.Instance<org.streamrune.core.crypto.CryptoEngine>, jakarta.enterprise.inject.Instance<org.streamrune.core.projection.Projection>, org.eclipse.microprofile.config.Config, jakarta.enterprise.inject.spi.BeanManager)
   public void onStart(io.quarkus.runtime.StartupEvent)

@@ -72,6 +72,43 @@ final class CommandInterceptorBeans {
    * @return the interceptors, never containing {@code null}
    */
   static List<CommandInterceptor> collect(BeanManager beanManager) {
+    Candidates candidates = candidates(beanManager);
+    List<Bean<?>> application = candidates.application();
+
+    List<CommandInterceptor> interceptors = new ArrayList<>();
+    for (Bean<?> bean : application) {
+      addReference(interceptors, beanManager, bean);
+    }
+    for (Bean<?> bean : candidates.defaults()) {
+      Class<?> type = implementationClass(bean);
+      if (type != null && isReplaced(type, application)) {
+        LOG.info(
+            "StreamRune: the application supplies its own {} bean, so the framework does not"
+                + " register one",
+            type.getSimpleName());
+        continue;
+      }
+      addReference(interceptors, beanManager, bean);
+    }
+    return interceptors;
+  }
+
+  /**
+   * Whether an application bean replaces the framework's {@code @DefaultBean} interceptor of class
+   * {@code type}, so that {@link #collect} leaves the framework's out. Reads the bean definitions
+   * only; no bean is created.
+   *
+   * @param beanManager the deployment's bean manager
+   * @param type the framework interceptor's class
+   * @return whether the application's replaces it
+   */
+  static boolean applicationReplaces(
+      BeanManager beanManager, Class<? extends CommandInterceptor> type) {
+    return isReplaced(type, candidates(beanManager).application());
+  }
+
+  /** The interceptor beans that are not suppressed: the application's and the defaults. */
+  private static Candidates candidates(BeanManager beanManager) {
     List<Bean<?>> application = new ArrayList<>();
     List<Bean<?>> defaults = new ArrayList<>();
     for (Bean<?> bean : beanManager.getBeans(CommandInterceptor.class, Any.Literal.INSTANCE)) {
@@ -86,24 +123,10 @@ final class CommandInterceptorBeans {
       }
       application.add(bean);
     }
-
-    List<CommandInterceptor> interceptors = new ArrayList<>();
-    for (Bean<?> bean : application) {
-      addReference(interceptors, beanManager, bean);
-    }
-    for (Bean<?> bean : defaults) {
-      Class<?> type = implementationClass(bean);
-      if (type != null && isReplaced(type, application)) {
-        LOG.info(
-            "StreamRune: the application supplies its own {} bean, so the framework does not"
-                + " register one",
-            type.getSimpleName());
-        continue;
-      }
-      addReference(interceptors, beanManager, bean);
-    }
-    return interceptors;
+    return new Candidates(application, defaults);
   }
+
+  private record Candidates(List<Bean<?>> application, List<Bean<?>> defaults) {}
 
   /** Whether an application bean's instances are of {@code type} (or a subtype). */
   private static boolean isReplaced(Class<?> type, List<Bean<?>> application) {

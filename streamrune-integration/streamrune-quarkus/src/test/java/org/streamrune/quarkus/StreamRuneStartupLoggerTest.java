@@ -7,8 +7,10 @@ import static org.mockito.Mockito.when;
 
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.inject.Instance;
+import jakarta.enterprise.inject.spi.BeanManager;
+import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
+import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.crypto.CryptoEngine;
@@ -34,7 +36,7 @@ class StreamRuneStartupLoggerTest {
   @SuppressWarnings("unchecked")
   private Instance<Projection> projections(Projection... beans) {
     Instance<Projection> instance = mock(Instance.class);
-    when(instance.stream()).thenReturn(Stream.of(beans));
+    when(instance.spliterator()).thenAnswer(call -> List.of(beans).spliterator());
     return instance;
   }
 
@@ -45,7 +47,9 @@ class StreamRuneStartupLoggerTest {
             TestProperties.defaults(),
             resolvable(mock(EventStore.class)),
             resolvable(mock(CryptoEngine.class)),
-            projections(mock(Projection.class), mock(Projection.class)));
+            projections(mock(Projection.class), mock(Projection.class)),
+            TestProperties.config(Map.of()),
+            mock(BeanManager.class));
     assertDoesNotThrow(() -> logger.onStart(new StartupEvent()));
   }
 
@@ -53,7 +57,12 @@ class StreamRuneStartupLoggerTest {
   void logsSummaryWithNothingPresent() {
     var logger =
         new StreamRuneStartupLogger(
-            TestProperties.defaults(), unresolvable(), unresolvable(), projections());
+            TestProperties.defaults(),
+            unresolvable(),
+            unresolvable(),
+            projections(),
+            TestProperties.config(Map.of()),
+            mock(BeanManager.class));
     assertDoesNotThrow(() -> logger.onStart(new StartupEvent()));
   }
 
@@ -62,13 +71,17 @@ class StreamRuneStartupLoggerTest {
     Instance<EventStore> eventStore = unresolvable();
     Instance<CryptoEngine> crypto = unresolvable();
     Instance<Projection> projections = projections();
+    Config config = mock(Config.class);
+    BeanManager beanManager = mock(BeanManager.class);
     var logger =
         new StreamRuneStartupLogger(
             TestProperties.of(Map.of("streamrune.startup-log", "false")),
             eventStore,
             crypto,
-            projections);
+            projections,
+            config,
+            beanManager);
     logger.onStart(new StartupEvent());
-    verifyNoInteractions(eventStore, crypto, projections);
+    verifyNoInteractions(eventStore, crypto, projections, config, beanManager);
   }
 }

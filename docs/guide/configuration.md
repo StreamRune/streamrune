@@ -208,7 +208,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.metrics.enabled` | `true` | Whether the Micrometer `StreamRuneMetrics` bean is created. |
 | `streamrune.metrics.prefix` | `streamrune` | The prefix of every meter name. |
-| `streamrune.startup-log` | `true` | Whether the integration logs its banner at startup. |
+| `streamrune.startup-log` | `true` | Whether the integration logs its banner at startup. Its `Projections: <n> active` counts the `@ProjectionConfig` projections the integration runs: not one that `streamrune.projections.<name>.enabled=false` disables, none while `streamrune.projections.auto-discovery.enabled` is `false`, none of a mode whose runner or inline interceptor the application declares itself, and on Micronaut no `CONTINUOUS` or `SCHEDULED` one while the runner lifecycle is [switched off](../../streamrune-integration/streamrune-micronaut/README.md#lifecycle). The line counts an `INLINE` projection registered on the integration's interceptor, also where the application builds its own command bus, which runs it only with that interceptor. |
 | `streamrune.jvm.allow-graal-jit` | `false` | `true` starts on a JVM the startup check refuses (one that runs the Graal JIT, or a GraalVM runtime whose options the check cannot read), with an `ERROR` line; see [Supported JVMs](production.md#supported-jvms). |
 
 ## Tracing

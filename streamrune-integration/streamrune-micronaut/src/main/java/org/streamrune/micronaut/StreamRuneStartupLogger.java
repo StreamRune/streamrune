@@ -9,14 +9,22 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.crypto.CryptoEngine;
-import org.streamrune.core.projection.Projection;
 
 /**
  * Logs a single StreamRune startup summary line on {@link StartupEvent} — the Micronaut counterpart
  * of the Spring integration's {@code StreamRuneStartupLogger}.
  *
- * <p>Disabled with {@code streamrune.startup-log=false}. Presence checks use bean definitions, so
- * no bean is instantiated just for the log line.
+ * <p>{@code Projections: <n> active} counts the {@link org.streamrune.core.ProjectionConfig}
+ * projections the integration runs: not a disabled one, none while auto-discovery is off, none of a
+ * mode whose runner or inline interceptor the application declares itself, and no {@code
+ * CONTINUOUS} or {@code SCHEDULED} one with {@code streamrune.runner-lifecycle-enabled=false},
+ * which leaves the runners unstarted. The line counts an {@code INLINE} projection registered on
+ * the integration's interceptor, also where the application builds its own command bus, which runs
+ * it only with that interceptor.
+ *
+ * <p>Disabled with {@code streamrune.startup-log=false}. The event store and crypto checks use bean
+ * definitions. The projection count evaluates the projection factory's bean conditions, which look
+ * up the projection beans.
  */
 @Singleton
 @Requires(property = "streamrune.startup-log", notEquals = "false")
@@ -46,6 +54,6 @@ public class StreamRuneStartupLogger implements ApplicationEventListener<Startup
         version,
         ctx.containsBean(EventStore.class) ? "present" : "none",
         ctx.containsBean(CryptoEngine.class) ? "active" : "none",
-        ctx.getBeanDefinitions(Projection.class).size());
+        ProjectionFactory.runningProjectionCount(ctx));
   }
 }

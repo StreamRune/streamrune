@@ -39,6 +39,7 @@ import org.streamrune.core.outbox.OutboxEventMapper;
 import org.streamrune.core.outbox.OutboxOrderingMode;
 import org.streamrune.core.outbox.OutboxPublisher;
 import org.streamrune.core.outbox.OutboxStore;
+import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ReadModelStore;
@@ -58,14 +59,18 @@ import org.streamrune.core.tracing.TraceScope;
 import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.integration.SseAuthorizer;
 import org.streamrune.runtime.DeciderRegistration;
+import org.streamrune.runtime.InlineProjectionInterceptor;
 import org.streamrune.runtime.LocalStripedLocker;
+import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.OpenTelemetryTracing;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.ScheduledProjectionRunner;
 import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.TracingSettings;
 import org.streamrune.test.InMemoryCommandInbox;
@@ -694,6 +699,84 @@ public final class ContractBeans {
 
     @Override
     public void process(List<EventEnvelope> batch) {}
+  }
+
+  /**
+   * A scheduled projection the integration discovers and runs, named {@value #NAME}. Its cron fires
+   * once a year; it keeps nothing.
+   */
+  @ProjectionConfig(
+      name = ContractScheduledProjection.NAME,
+      mode = ProjectionConfig.Mode.SCHEDULED,
+      cron = "0 0 0 1 1 *",
+      deliveryMode = ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+  public static final class ContractScheduledProjection implements Projection {
+
+    /** The projection's name, the name of its subscription. */
+    public static final String NAME = "contract_scheduled_projection";
+
+    @Override
+    public void process(List<EventEnvelope> batch) {}
+  }
+
+  /**
+   * A {@link MultiProjectionRunner} the application builds itself, over the test kit's in-memory
+   * stores and a projection that is no bean. It replaces the integration's runner, so the
+   * integration runs no {@code CONTINUOUS} projection; the application never starts this one.
+   */
+  public static final class ApplicationContinuousRunner implements Supplier<MultiProjectionRunner> {
+    @Override
+    public MultiProjectionRunner get() {
+      return MultiProjectionRunner.builder()
+          .eventStore(new InMemoryEventStore(applicationRunnerTypes()))
+          .offsetStore(new InMemoryOffsetStore())
+          .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+          .register(
+              ProjectionName.of("application_continuous_projection"),
+              batch -> {},
+              ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+          .build();
+    }
+  }
+
+  /**
+   * A {@link ScheduledProjectionRunner} the application builds itself, as {@link
+   * ApplicationContinuousRunner} is built. It replaces the integration's runner, so the integration
+   * runs no {@code SCHEDULED} projection.
+   */
+  public static final class ApplicationScheduledRunner
+      implements Supplier<ScheduledProjectionRunner> {
+    @Override
+    public ScheduledProjectionRunner get() {
+      return ScheduledProjectionRunner.builder()
+          .eventStore(new InMemoryEventStore(applicationRunnerTypes()))
+          .offsetStore(new InMemoryOffsetStore())
+          .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+          .register(
+              ProjectionName.of("application_scheduled_projection"),
+              batch -> {},
+              "0 0 0 1 1 *",
+              ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT)
+          .build();
+    }
+  }
+
+  /**
+   * An {@link InlineProjectionInterceptor} the application builds itself. It replaces the
+   * integration's interceptor, so the integration runs no {@code INLINE} projection.
+   */
+  public static final class ApplicationInlineInterceptor
+      implements Supplier<InlineProjectionInterceptor> {
+    @Override
+    public InlineProjectionInterceptor get() {
+      return InlineProjectionInterceptor.builder()
+          .register(ProjectionName.of("application_inline_projection"), batch -> {})
+          .build();
+    }
+  }
+
+  private static SimpleEventTypeRegistry applicationRunnerTypes() {
+    return SimpleEventTypeRegistry.builder().build();
   }
 
   /** The state of the contract's saga. */

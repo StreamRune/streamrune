@@ -16,7 +16,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -24,8 +26,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.CommandInterceptor;
@@ -52,7 +56,10 @@ import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.tck.ContractBeans.AcceptingOutboxPublisher;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandInterceptor;
+import org.streamrune.integration.tck.ContractBeans.ApplicationContinuousRunner;
+import org.streamrune.integration.tck.ContractBeans.ApplicationInlineInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationLocker;
+import org.streamrune.integration.tck.ContractBeans.ApplicationScheduledRunner;
 import org.streamrune.integration.tck.ContractBeans.ApplicationTracing;
 import org.streamrune.integration.tck.ContractBeans.BackendOutboxStore;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
@@ -62,6 +69,7 @@ import org.streamrune.integration.tck.ContractBeans.ContractInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractOutboxMapper;
 import org.streamrune.integration.tck.ContractBeans.ContractProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractSagaState;
+import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.CryptoEngineBean;
 import org.streamrune.integration.tck.ContractBeans.DeadLetterQueueBean;
 import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
@@ -704,6 +712,143 @@ public abstract class IntegrationWiringContract {
                   + expected
                   + "\"; it logged:\n  "
                   + String.join("\n  ", lines));
+    }
+  }
+
+  /**
+   * The startup line's {@code Projections: <n> active} counts the {@code @ProjectionConfig}
+   * projections the integration runs, whatever their mode: not one that {@code
+   * streamrune.projections.<name>.enabled=false} disables, and none while projection auto-discovery
+   * is off. The health check agrees: it carries a subscription detail for each runner projection
+   * the line counts and for no other. (An {@code INLINE} projection runs in the command bus and has
+   * no subscription.) It runs on a database, where each integration has its health check.
+   */
+  @Test
+  public void theStartupLineCountsTheProjectionsTheIntegrationRuns() {
+    Set<Class<?>> oneOfEachMode =
+        Set.of(
+            ContractProjection.class,
+            ContractScheduledProjection.class,
+            ContractInlineProjection.class);
+    Set<String> bothSubscriptions =
+        Set.of(ContractProjection.NAME, ContractScheduledProjection.NAME);
+    assertTheStartupLineCounts(database(), 3, Map.of(), oneOfEachMode, bothSubscriptions);
+    assertTheStartupLineCounts(
+        database(),
+        1,
+        Map.of(disabling(ContractInlineProjection.NAME), "false"),
+        Set.of(ContractProjection.class, ContractInlineProjection.class),
+        Set.of(ContractProjection.NAME));
+    assertTheStartupLineCounts(
+        database(),
+        2,
+        Map.of(disabling(ContractProjection.NAME), "false"),
+        oneOfEachMode,
+        Set.of(ContractScheduledProjection.NAME));
+    assertTheStartupLineCounts(
+        database(),
+        2,
+        Map.of(disabling(ContractScheduledProjection.NAME), "false"),
+        oneOfEachMode,
+        Set.of(ContractProjection.NAME));
+    assertTheStartupLineCounts(
+        database(),
+        2,
+        Map.of(disabling(ContractInlineProjection.NAME), "false"),
+        oneOfEachMode,
+        bothSubscriptions);
+    assertTheStartupLineCounts(
+        database(),
+        0,
+        Map.of("streamrune.projections.auto-discovery.enabled", "false"),
+        oneOfEachMode,
+        Set.of());
+  }
+
+  /**
+   * A runner or an inline interceptor the application declares replaces the integration's, which
+   * then runs no projection of that mode and every projection of the other two: the startup line
+   * counts those.
+   */
+  @Test
+  public void theStartupLineLeavesOutTheModeTheApplicationReplaced() {
+    Map<Class<?>, Class<?>> replacements =
+        Map.of(
+            ApplicationContinuousRunner.class, ContractProjection.class,
+            ApplicationScheduledRunner.class, ContractScheduledProjection.class,
+            ApplicationInlineInterceptor.class, ContractInlineProjection.class);
+    replacements.forEach(
+        (replacement, replaced) -> {
+          // Only the replaced mode's projection: nothing is left to count.
+          assertTheStartupLineCounts(null, 0, Map.of(), Set.of(replaced, replacement), null);
+          // The projections of the other two modes: both are counted.
+          Set<Class<?>> others = new LinkedHashSet<>(replacements.values());
+          others.remove(replaced);
+          others.add(replacement);
+          assertTheStartupLineCounts(null, 2, Map.of(), others, null);
+        });
+  }
+
+  private static String disabling(String projectionName) {
+    return "streamrune.projections." + projectionName + ".enabled";
+  }
+
+  /**
+   * Starts without the single-active-consumer lease, which the in-memory checkpoint of a start
+   * without a database cannot be fenced under, and asserts the startup line's count.
+   *
+   * @param dataSource as {@link #start}'s
+   * @param subscriptions the runner projections the health check must carry a subscription detail
+   *     for, of the contract's two; {@code null} leaves the health check unread
+   */
+  private void assertTheStartupLineCounts(
+      DataSource dataSource,
+      int expected,
+      Map<String, String> properties,
+      Set<Class<?>> beans,
+      Set<String> subscriptions) {
+    Map<String, String> configuration = new LinkedHashMap<>(properties);
+    configuration.put("streamrune.subscription.single-active-consumer.enabled", "false");
+    try (Application application = start(dataSource, configuration, beans)) {
+      assertStarted(application);
+      List<String> lines =
+          application.startupLogLines().stream()
+              .filter(line -> line.contains("| Projections: "))
+              .toList();
+      Supplier<String> start =
+          () ->
+              "with the properties "
+                  + properties
+                  + " and the beans "
+                  + beans.stream().map(Class::getSimpleName).sorted().toList();
+      assertTrue(
+          lines.size() == 1 && lines.getFirst().endsWith("| Projections: " + expected + " active"),
+          () ->
+              start.get()
+                  + " the start must log one startup line ending in \"Projections: "
+                  + expected
+                  + " active\"; it logged "
+                  + (lines.isEmpty() ? application.startupLogLines() : lines));
+      if (subscriptions == null) {
+        return;
+      }
+      // The expected ones first: a runner's subscription may appear a moment after the start, so
+      // the absent ones are read once the others are there.
+      for (String name :
+          Stream.of(ContractProjection.NAME, ContractScheduledProjection.NAME)
+              .sorted(Comparator.comparing(subscriptions::contains).reversed())
+              .toList()) {
+        String detail = "subscription." + name + ".";
+        Predicate<Map<String, Object>> reported =
+            details -> details.keySet().stream().anyMatch(key -> key.startsWith(detail));
+        boolean runs = subscriptions.contains(name);
+        Map<String, Object> health =
+            awaitHealth(application, details -> reported.test(details) == runs);
+        assertEquals(
+            runs,
+            reported.test(details(health)),
+            () -> start.get() + " the health check and the subscription " + name + ": " + health);
+      }
     }
   }
 

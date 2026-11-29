@@ -1,9 +1,11 @@
 package org.streamrune.spring;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.aop.support.AopUtils;
@@ -78,6 +80,13 @@ public class ProjectionAutoConfig {
 
   private static final Logger log = LoggerFactory.getLogger(ProjectionAutoConfig.class);
 
+  /** Bean names of the continuous runner, scheduled runner and inline interceptor built here. */
+  private static final String MULTI_RUNNER = "streamRuneMultiProjectionRunner";
+
+  private static final String SCHEDULED_RUNNER = "streamRuneScheduledProjectionRunner";
+
+  private static final String INLINE_INTERCEPTOR = "streamRuneInlineProjectionInterceptor";
+
   /**
    * {@code @ConditionalOnProperty(..., havingValue = "true")} required an EXACT {@code "true"}
    * match, so a non-canonical truthy spelling ({@code on}, {@code yes}, {@code 1}) did not match
@@ -103,7 +112,7 @@ public class ProjectionAutoConfig {
    *
    * @hidden
    */
-  @Bean
+  @Bean(MULTI_RUNNER)
   @ConditionalOnMissingBean
   @org.streamrune.core.Internal
   public MultiProjectionRunner streamRuneMultiProjectionRunner(
@@ -182,7 +191,7 @@ public class ProjectionAutoConfig {
    * so user-defined runners (which the user starts and stops themselves) are never started twice.
    */
   @Bean
-  @ConditionalOnBean(name = "streamRuneMultiProjectionRunner")
+  @ConditionalOnBean(name = MULTI_RUNNER)
   public RunnerLifecycle streamRuneMultiProjectionRunnerLifecycle(
       ObjectProvider<MultiProjectionRunner> runnerProvider) {
     // streamRuneMultiProjectionRunner returns null when there is no CONTINUOUS projection,
@@ -200,7 +209,7 @@ public class ProjectionAutoConfig {
    *
    * @hidden
    */
-  @Bean
+  @Bean(SCHEDULED_RUNNER)
   @ConditionalOnMissingBean
   @org.streamrune.core.Internal
   public ScheduledProjectionRunner streamRuneScheduledProjectionRunner(
@@ -268,7 +277,7 @@ public class ProjectionAutoConfig {
    * so user-defined runners (which the user starts and stops themselves) are never started twice.
    */
   @Bean
-  @ConditionalOnBean(name = "streamRuneScheduledProjectionRunner")
+  @ConditionalOnBean(name = SCHEDULED_RUNNER)
   public RunnerLifecycle streamRuneScheduledProjectionRunnerLifecycle(
       ObjectProvider<ScheduledProjectionRunner> runnerProvider) {
     // See streamRuneMultiProjectionRunnerLifecycle — resolve via ObjectProvider so a
@@ -288,7 +297,7 @@ public class ProjectionAutoConfig {
    * decorated with a {@link TracingProjectionDecorator} over the {@link StreamRuneTracing} bean, so
    * its batch starts {@code projection/{name}/process} under the command's span.
    */
-  @Bean
+  @Bean(INLINE_INTERCEPTOR)
   @org.springframework.core.annotation.Order(
       org.streamrune.runtime.CommandInterceptorOrdering.ORDER_INLINE_PROJECTION)
   @ConditionalOnMissingBean
@@ -361,8 +370,36 @@ public class ProjectionAutoConfig {
 
   // === discovery + property override ===
 
+  /**
+   * How many projections the integration runs, for the startup line: those {@link #discover}
+   * registers in each mode whose runner or interceptor the context holds under this
+   * auto-configuration's bean name. The context holds none of them while the auto-configuration is
+   * off (auto-discovery disabled, or excluded), and not the one of a mode whose runner or
+   * interceptor the application declares itself.
+   */
+  static int runningProjectionCount(ApplicationContext ctx) {
+    var modes = EnumSet.noneOf(ProjectionConfig.Mode.class);
+    for (var mode : ProjectionConfig.Mode.values()) {
+      String carrier =
+          switch (mode) {
+            case CONTINUOUS -> MULTI_RUNNER;
+            case SCHEDULED -> SCHEDULED_RUNNER;
+            case INLINE -> INLINE_INTERCEPTOR;
+          };
+      if (ctx.containsBean(carrier)) {
+        modes.add(mode);
+      }
+    }
+    return modes.isEmpty() ? 0 : discover(ctx, ctx.getEnvironment(), modes).size();
+  }
+
   private static List<DiscoveredEntry> discover(
       ApplicationContext ctx, Environment env, ProjectionConfig.Mode mode) {
+    return discover(ctx, env, EnumSet.of(mode));
+  }
+
+  private static List<DiscoveredEntry> discover(
+      ApplicationContext ctx, Environment env, Set<ProjectionConfig.Mode> modes) {
     Map<String, Projection> beans = ctx.getBeansOfType(Projection.class);
     var seen = new HashSet<String>();
     var entries = new ArrayList<DiscoveredEntry>();
@@ -387,11 +424,11 @@ public class ProjectionAutoConfig {
       }
 
       ProjectionConfig.Mode effectiveMode = pc.mode();
-      if (effectiveMode != mode) {
+      if (!modes.contains(effectiveMode)) {
         continue;
       }
 
-      if (mode != ProjectionConfig.Mode.INLINE) {
+      if (effectiveMode != ProjectionConfig.Mode.INLINE) {
         requireNotACglibProxiedBaseProjection(entry.getKey(), bean);
       }
 

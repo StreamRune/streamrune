@@ -28,6 +28,7 @@ import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterRetryPolicy;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.audit.AuditEntry;
@@ -72,6 +73,7 @@ import org.streamrune.integration.tck.ContractBeans.ContractCommand;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
 import org.streamrune.integration.tck.ContractBeans.ContractInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractProjection;
+import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
 import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
@@ -87,6 +89,7 @@ import org.streamrune.runtime.SagaLeaseWiring;
 import org.streamrune.runtime.SagaParallelismDefault;
 import org.streamrune.runtime.SagaParallelismSettings;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.ScheduledProjectionRunner;
 import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.TracingProjectionDecorator;
 import org.streamrune.runtime.TracingSettings;
@@ -150,7 +153,9 @@ final class ReferenceApplication implements Application {
     BACKEND_STORES_EXPOSED,
     DEFAULT_ALIAS_ROUTED,
     OUTBOX_IN_THE_APPEND,
-    SINGLE_INSTANCE_REFUSES_A_LEASE
+    SINGLE_INSTANCE_REFUSES_A_LEASE,
+    STARTUP_LINE_COUNTS_RUNNING_PROJECTIONS,
+    STARTUP_LINE_LEAVES_OUT_REPLACED_MODES
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -233,6 +238,7 @@ final class ReferenceApplication implements Application {
       startTracedRunners();
       startRunner();
       startServer();
+      logStartupLine();
     } catch (RuntimeException e) {
       refusal = e.getMessage();
     }
@@ -245,6 +251,41 @@ final class ReferenceApplication implements Application {
       Set<Class<?>> extraBeans,
       Set<Rule> broken) {
     return new ReferenceApplication(dataSource, properties, extraBeans, broken);
+  }
+
+  /** The integration's startup line, with the count of the projections it runs. */
+  private void logStartupLine() {
+    long projections =
+        beans.stream()
+            .map(bean -> bean.getClass().getAnnotation(ProjectionConfig.class))
+            .filter(config -> config != null && runs(config))
+            .count();
+    logLines.add(
+        "INFO org.streamrune.integration.tck.ReferenceApplication: StreamRune vdev | EventStore:"
+            + " present | Crypto: none | Projections: "
+            + projections
+            + " active");
+  }
+
+  /**
+   * Whether the integration runs a projection: auto-discovery is on and the projection is not
+   * disabled, and the application declares no runner or interceptor of its mode. A broken rule
+   * drops its half of the condition.
+   */
+  private boolean runs(ProjectionConfig config) {
+    boolean enabled =
+        !"false".equals(properties.get("streamrune.projections.auto-discovery.enabled"))
+            && !"false"
+                .equals(properties.get("streamrune.projections." + config.name() + ".enabled"));
+    Class<?> carrier =
+        switch (config.mode()) {
+          case CONTINUOUS -> MultiProjectionRunner.class;
+          case SCHEDULED -> ScheduledProjectionRunner.class;
+          case INLINE -> InlineProjectionInterceptor.class;
+        };
+    boolean replaced = beans.stream().anyMatch(carrier::isInstance);
+    return (enabled || !keeps(Rule.STARTUP_LINE_COUNTS_RUNNING_PROJECTIONS))
+        && (!replaced || !keeps(Rule.STARTUP_LINE_LEAVES_OUT_REPLACED_MODES));
   }
 
   /** The selected backend: {@code streamrune.backend}, {@code postgres} when it is not set. */
@@ -887,7 +928,9 @@ final class ReferenceApplication implements Application {
       // An application that reads the head with one backend's SQL: on another it reports an error.
       details.put("eventStore.error", "not implemented by this database's driver");
     }
-    if (keeps(Rule.HEALTH_DETAILS) && !beansOf(ContractProjection.class).isEmpty()) {
+    if (keeps(Rule.HEALTH_DETAILS)
+        && beansOf(ContractProjection.class).stream()
+            .anyMatch(p -> runs(p.getClass().getAnnotation(ProjectionConfig.class)))) {
       // The runner's role under its lease: on by default with a database of a backend that takes
       // one, where the only replica leads; SQLite takes none.
       boolean leased =
@@ -898,6 +941,15 @@ final class ReferenceApplication implements Application {
       details.put(
           "subscription." + ContractProjection.NAME,
           Map.of("status", "UP", "role", leased ? "LEADING" : "UNGATED"));
+    }
+    if (keeps(Rule.HEALTH_DETAILS)) {
+      for (ContractScheduledProjection scheduled : beansOf(ContractScheduledProjection.class)) {
+        if (runs(scheduled.getClass().getAnnotation(ProjectionConfig.class))) {
+          details.put(
+              "subscription." + ContractScheduledProjection.NAME,
+              Map.of("status", "UP", "role", "UNGATED"));
+        }
+      }
     }
     Map<String, Object> health = new LinkedHashMap<>();
     health.put("status", "UP");
