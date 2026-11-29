@@ -63,12 +63,11 @@ class ExceptionMessageSanitizationTest {
   @Test
   void eventStoreLoad_quotesTheStreamSanitized() {
     var store =
-        new PostgresEventStore(
-            down(),
-            new ObjectMapper(),
-            mock(EventTypeRegistry.class),
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null);
+        PostgresEventStore.builder()
+            .dataSource(down())
+            .objectMapper(new ObjectMapper())
+            .typeRegistry(mock(EventTypeRegistry.class))
+            .buildAfterCryptoCheck();
 
     var ex = assertThrows(EventStoreException.class, () -> store.load(forgedStream()));
 
@@ -79,12 +78,11 @@ class ExceptionMessageSanitizationTest {
   @Test
   void eventStoreReadStream_quotesTheStreamSanitized() {
     var store =
-        new PostgresEventStore(
-            down(),
-            new ObjectMapper(),
-            mock(EventTypeRegistry.class),
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null);
+        PostgresEventStore.builder()
+            .dataSource(down())
+            .objectMapper(new ObjectMapper())
+            .typeRegistry(mock(EventTypeRegistry.class))
+            .buildAfterCryptoCheck();
 
     var ex =
         assertThrows(

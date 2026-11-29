@@ -99,12 +99,11 @@ class PostgresEventStoreOffsetReservationTest {
     // Append no longer takes any advisory lock (gap-freeness is a read-side watermark now), so the
     // only other 1-arg prepareStatement call in append is the post-commit NOTIFY.
     store =
-        new PostgresEventStore(
-            dataSource,
-            objectMapper,
-            typeRegistry,
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null);
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .objectMapper(objectMapper)
+            .typeRegistry(typeRegistry)
+            .buildAfterCryptoCheck();
   }
 
   private static org.mockito.ArgumentMatcher<String> containsSql(String needle) {

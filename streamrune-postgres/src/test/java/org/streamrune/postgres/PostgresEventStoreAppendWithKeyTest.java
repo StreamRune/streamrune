@@ -94,15 +94,12 @@ class PostgresEventStoreAppendWithKeyTest {
   void setUp() throws Exception {
     commandInbox = new PostgresCommandInbox(dataSource);
     store =
-        new PostgresEventStore(
-            dataSource,
-            objectMapper,
-            typeRegistry,
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null,
-            null,
-            null,
-            commandInbox);
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .objectMapper(objectMapper)
+            .typeRegistry(typeRegistry)
+            .commandInbox(commandInbox)
+            .buildAfterCryptoCheck();
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM event_stream");
@@ -419,15 +416,12 @@ class PostgresEventStoreAppendWithKeyTest {
     try (HikariDataSource smallPool = new HikariDataSource(hikariConfig)) {
       PostgresCommandInbox smallPoolInbox = new PostgresCommandInbox(smallPool);
       PostgresEventStore smallPoolStore =
-          new PostgresEventStore(
-              smallPool,
-              objectMapper,
-              typeRegistry,
-              org.streamrune.core.upcasting.UpcasterChain.empty(),
-              null,
-              null,
-              null,
-              smallPoolInbox);
+          PostgresEventStore.builder()
+              .dataSource(smallPool)
+              .objectMapper(objectMapper)
+              .typeRegistry(typeRegistry)
+              .commandInbox(smallPoolInbox)
+              .buildAfterCryptoCheck();
 
       IdempotentAppendResult result =
           smallPoolStore.appendWithKey(
@@ -441,15 +435,11 @@ class PostgresEventStoreAppendWithKeyTest {
   @Test
   void appendWithKeyWithoutCommandInboxThrows() {
     PostgresEventStore storeNoInbox =
-        new PostgresEventStore(
-            dataSource,
-            objectMapper,
-            typeRegistry,
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null,
-            null,
-            null,
-            null);
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .objectMapper(objectMapper)
+            .typeRegistry(typeRegistry)
+            .buildAfterCryptoCheck();
     assertThrows(
         UnsupportedOperationException.class,
         () ->

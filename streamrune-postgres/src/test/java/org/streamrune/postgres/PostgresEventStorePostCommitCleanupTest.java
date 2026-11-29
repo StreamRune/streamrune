@@ -178,15 +178,12 @@ class PostgresEventStorePostCommitCleanupTest {
         new PostCommitCleanupFailingDataSource(realDataSource, CleanupFault.SET_AUTOCOMMIT);
     var commandInbox = new PostgresCommandInbox(realDataSource);
     var store =
-        new PostgresEventStore(
-            faultyDs,
-            objectMapper,
-            typeRegistry,
-            org.streamrune.core.upcasting.UpcasterChain.empty(),
-            null,
-            null,
-            null,
-            commandInbox);
+        PostgresEventStore.builder()
+            .dataSource(faultyDs)
+            .objectMapper(objectMapper)
+            .typeRegistry(typeRegistry)
+            .commandInbox(commandInbox)
+            .buildAfterCryptoCheck();
     var streamId = TestStreams.stream("post-commit-keyed");
     var key = IdempotencyKey.of("post-commit-key-1");
 
