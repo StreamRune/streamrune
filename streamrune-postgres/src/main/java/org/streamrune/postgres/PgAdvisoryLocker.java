@@ -513,28 +513,34 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
       try {
         conn.commit();
       } catch (Throwable commitFailure) {
-        // The transaction may still be open, and the lock with it: end it here rather than
-        // rely on the pool to roll a returned connection back.
-        try {
-          conn.rollback();
-        } catch (Throwable rollbackFailure) {
-          if (rollbackFailure != commitFailure) {
-            commitFailure.addSuppressed(rollbackFailure);
-          }
-        }
-        // The connection goes back to the pool however the rollback fared, and a close that
-        // fails is suppressed on the commit failure, which stays the one thrown.
-        try {
-          conn.close();
-        } catch (SQLException | RuntimeException closeFailure) {
-          if (closeFailure != commitFailure) {
-            commitFailure.addSuppressed(closeFailure);
-          }
-        }
+        endAfterCommitFailure(conn, commitFailure);
         throw commitFailure;
       }
       conn.close();
     };
+  }
+
+  /**
+   * Ends the lock's transaction after its commit failed and returns the connection to the pool. The
+   * transaction may still be open, and the lock with it, so it is rolled back here rather than left
+   * to the pool. The connection is closed however the rollback fared; a rollback or close failure
+   * is suppressed on {@code commitFailure}, which the caller rethrows.
+   */
+  private static void endAfterCommitFailure(Connection conn, Throwable commitFailure) {
+    try {
+      conn.rollback();
+    } catch (Throwable rollbackFailure) {
+      if (rollbackFailure != commitFailure) {
+        commitFailure.addSuppressed(rollbackFailure);
+      }
+    }
+    try {
+      conn.close();
+    } catch (SQLException | RuntimeException closeFailure) {
+      if (closeFailure != commitFailure) {
+        commitFailure.addSuppressed(closeFailure);
+      }
+    }
   }
 
   private static void markTimedOut(boolean[] timedOut) {
