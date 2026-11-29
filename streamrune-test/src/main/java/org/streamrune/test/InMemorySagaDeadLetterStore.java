@@ -2,15 +2,19 @@ package org.streamrune.test;
 
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 
 /**
  * In-memory {@link SagaDeadLetterStore} for unit tests. Thread-safe via {@link ConcurrentHashMap};
@@ -422,21 +426,45 @@ public final class InMemorySagaDeadLetterStore implements SagaDeadLetterStore {
     return sagaId.equals(e.sagaId()) || (e.sagaId() == null && sagaId.equals(e.targetSagaId()));
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Deletes in batches of up to 1000 entries, as the PostgreSQL and SQLite stores do.
+   *
+   * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}, as on
+   *     Postgres
+   */
   @Override
-  public int deleteOlderThan(Instant cutoff) {
-    Objects.requireNonNull(cutoff, "cutoff is required");
-    int before = store.size();
+  public int deleteOlderThan(Instant cutoff, StopSignal stop) {
+    if (cutoff == null) {
+      throw new IllegalArgumentException("cutoff is required");
+    }
+    return RetentionBatches.deleteUntilDrainedOrStopped(stop, () -> deleteBatch(cutoff));
+  }
+
+  private int deleteBatch(Instant cutoff) {
     // Retention follows the shield: an entry older than the cutoff (measured
     // on the immutable first-fault instant, which every stored entry carries) is garbage UNLESS
     // its owner row is FAULTED or shielded, it is a named entry whose saga has no row (the
     // row-less residual), or it is a null-saga entry RESOLVED to a target (operator-attended by
     // construction). Mirrors the Postgres SHIELDED_OWNER / ROWLESS_NAMED / RESOLVED_NULL
     // predicates; no replay marker is consulted.
-    store
-        .values()
-        .removeIf(
-            e -> e.firstFaultedAt().isBefore(cutoff) && !ownerShielded(e) && !targetShielded(e));
-    return before - store.size();
+    // An entry is removed only while it is still the one judged, as the database's re-check does:
+    // one a concurrent publish rewrote (and perhaps shielded) or a discard removed meanwhile is
+    // neither deleted nor counted.
+    int deleted = 0;
+    Iterator<Map.Entry<Key, SagaDeadLetterEntry>> it = store.entrySet().iterator();
+    while (deleted < InMemoryRetention.DELETE_BATCH_SIZE && it.hasNext()) {
+      Map.Entry<Key, SagaDeadLetterEntry> row = it.next();
+      SagaDeadLetterEntry e = row.getValue();
+      if (e.firstFaultedAt().isBefore(cutoff)
+          && !ownerShielded(e)
+          && !targetShielded(e)
+          && store.remove(row.getKey(), e)) {
+        deleted++;
+      }
+    }
+    return deleted;
   }
 
   /**

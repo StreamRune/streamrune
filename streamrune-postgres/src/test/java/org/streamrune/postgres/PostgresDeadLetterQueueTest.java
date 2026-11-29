@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.DeadLetterQueue;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
@@ -780,7 +781,7 @@ class PostgresDeadLetterQueueTest {
             null,
             null));
 
-    int deleted = dlq.deleteOlderThan(tMinus1d);
+    int deleted = dlq.deleteOlderThan(tMinus1d, StopSignal.NEVER);
 
     assertEquals(1, deleted, "only the strictly-older entry must be removed");
     var remaining = dlq.read(10);
@@ -798,7 +799,7 @@ class PostgresDeadLetterQueueTest {
             .truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     insertWithPublishedAt("e1000000-0000-0000-0000-000000000001", cutoff);
 
-    int deleted = dlq.deleteOlderThan(cutoff);
+    int deleted = dlq.deleteOlderThan(cutoff, StopSignal.NEVER);
 
     assertEquals(0, deleted, "strictly-before semantics: entry exactly at cutoff must be kept");
     assertEquals(1, dlq.read(10).size());
@@ -822,7 +823,7 @@ class PostgresDeadLetterQueueTest {
       ps.executeBatch();
     }
 
-    int deleted = dlq.deleteOlderThan(Instant.now());
+    int deleted = dlq.deleteOlderThan(Instant.now(), StopSignal.NEVER);
 
     assertEquals(
         total, deleted, "batched delete must remove every eligible row, not just one batch");
@@ -861,7 +862,7 @@ class PostgresDeadLetterQueueTest {
             dataSource,
             "UPDATE dead_letter_queue SET dlq_attempts = dlq_attempts + 1, last_attempt_at = NOW()"
                 + " WHERE command_id = ?",
-            () -> dlq.deleteOlderThan(Instant.now()),
+            () -> dlq.deleteOlderThan(Instant.now(), StopSignal.NEVER),
             String.format("f1000000-0000-0000-0000-%012d", 0));
 
     assertEquals(aged, deleted, "the concurrently updated entry is still aged and must be swept");

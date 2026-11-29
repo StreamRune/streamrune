@@ -23,6 +23,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxOrderingMode;
@@ -1240,7 +1241,9 @@ class PostgresOutboxStoreTest {
             + " NOW(),"
             + " NOW() - INTERVAL '41 days', NOW() - INTERVAL '40 days', 'ops', 'bulk'"
             + " FROM generate_series(1, 1500) g");
-    int deleted = store.deleteSkipped(java.time.Instant.now().minus(java.time.Duration.ofDays(30)));
+    int deleted =
+        store.deleteSkipped(
+            java.time.Instant.now().minus(java.time.Duration.ofDays(30)), StopSignal.NEVER);
     assertEquals(1500, deleted, "chunked delete must remove all 1500 across multiple batches");
     assertEquals(0, store.countByStatus(OutboxStatus.SKIPPED), "no SKIPPED rows remain");
     try (var conn = dataSource.getConnection();

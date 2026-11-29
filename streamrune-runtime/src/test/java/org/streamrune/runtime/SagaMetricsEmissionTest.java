@@ -20,6 +20,7 @@ import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaCommand;
@@ -929,7 +930,7 @@ class SagaMetricsEmissionTest {
           }
 
           @Override
-          public int deleteProcessedBefore(Instant cutoff) {
+          public int deleteProcessedBefore(Instant cutoff, StopSignal stop) {
             return deleteCount.get();
           }
         };
@@ -943,11 +944,11 @@ class SagaMetricsEmissionTest {
             metrics);
 
     deleteCount.set(0);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
     assertThat(metrics.inboxSwept).as("zero rows must not be recorded").isEmpty();
 
     deleteCount.set(4);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
     assertThat(metrics.inboxSwept).containsExactly(4L);
   }
 
@@ -1021,7 +1022,7 @@ class SagaMetricsEmissionTest {
           }
 
           @Override
-          public int deleteDelivered(Instant olderThan) {
+          public int deleteDelivered(Instant olderThan, StopSignal stop) {
             return deleteCount.get();
           }
 
@@ -1041,11 +1042,11 @@ class SagaMetricsEmissionTest {
             metrics);
 
     deleteCount.set(0);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
     assertThat(metrics.outboxSwept).as("zero rows must not be recorded").isEmpty();
 
     deleteCount.set(6);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
     assertThat(metrics.outboxSwept).containsExactly(6L);
   }
 }

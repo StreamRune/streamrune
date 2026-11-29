@@ -107,9 +107,9 @@ class RetentionSweeperLivenessTest {
   void deadLetterRetentionSweeper_exposesLiveness() throws Exception {
     var disabledQueue = mock(DeadLetterQueue.class);
     var degradedQueue = mock(DeadLetterQueue.class);
-    when(degradedQueue.deleteOlderThan(any())).thenThrow(blip());
+    when(degradedQueue.deleteOlderThan(any(), any())).thenThrow(blip());
     var dyingQueue = mock(DeadLetterQueue.class);
-    when(dyingQueue.deleteOlderThan(any())).thenThrow(kill());
+    when(dyingQueue.deleteOlderThan(any(), any())).thenThrow(kill());
     assertLivenessContract(
         "dead-letter-retention-sweeper",
         new DeadLetterRetentionSweeper(
@@ -122,9 +122,9 @@ class RetentionSweeperLivenessTest {
   void inboxRetentionSweeper_exposesLiveness() throws Exception {
     var disabledInbox = mock(CommandInbox.class);
     var degradedInbox = mock(CommandInbox.class);
-    when(degradedInbox.deleteProcessedBefore(any())).thenThrow(blip());
+    when(degradedInbox.deleteProcessedBefore(any(), any())).thenThrow(blip());
     var dyingInbox = mock(CommandInbox.class);
-    when(dyingInbox.deleteProcessedBefore(any())).thenThrow(kill());
+    when(dyingInbox.deleteProcessedBefore(any(), any())).thenThrow(kill());
     assertLivenessContract(
         "inbox-retention-sweeper",
         new InboxRetentionSweeper(
@@ -137,9 +137,9 @@ class RetentionSweeperLivenessTest {
   void outboxRetentionSweeper_exposesLiveness() throws Exception {
     var disabledStore = mock(OutboxStore.class);
     var degradedStore = mock(OutboxStore.class);
-    when(degradedStore.deleteDelivered(any())).thenThrow(blip());
+    when(degradedStore.deleteDelivered(any(), any())).thenThrow(blip());
     var dyingStore = mock(OutboxStore.class);
-    when(dyingStore.deleteDelivered(any())).thenThrow(kill());
+    when(dyingStore.deleteDelivered(any(), any())).thenThrow(kill());
     assertLivenessContract(
         "outbox-retention-sweeper",
         new OutboxRetentionSweeper(
@@ -154,9 +154,9 @@ class RetentionSweeperLivenessTest {
   void sagaDeadLetterRetentionSweeper_exposesLiveness() throws Exception {
     var disabledStore = mock(SagaDeadLetterStore.class);
     var degradedStore = mock(SagaDeadLetterStore.class);
-    when(degradedStore.deleteOlderThan(any())).thenThrow(blip());
+    when(degradedStore.deleteOlderThan(any(), any())).thenThrow(blip());
     var dyingStore = mock(SagaDeadLetterStore.class);
-    when(dyingStore.deleteOlderThan(any())).thenThrow(kill());
+    when(dyingStore.deleteOlderThan(any(), any())).thenThrow(kill());
     assertLivenessContract(
         "saga-dead-letter-retention-sweeper",
         new SagaDeadLetterRetentionSweeper(

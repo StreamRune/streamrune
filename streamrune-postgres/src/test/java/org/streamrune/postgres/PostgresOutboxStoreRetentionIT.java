@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.types.EventType;
@@ -143,7 +144,7 @@ class PostgresOutboxStoreRetentionIT {
     store.markDelivered(id, store.claimedBy()); // processed_at = NOW()
 
     // cutoff = now - 1 day: the row is too recent → nothing deleted
-    int deleted = store.deleteDelivered(Instant.now().minusSeconds(86_400));
+    int deleted = store.deleteDelivered(Instant.now().minusSeconds(86_400), StopSignal.NEVER);
     assertEquals(0, deleted, "row processed just now should be newer than the cutoff");
   }
 
@@ -157,7 +158,7 @@ class PostgresOutboxStoreRetentionIT {
     backdateProcessedAt("ret-e2", "10 days");
 
     // cutoff = now - 7 days: row is 10 days old → deleted
-    int deleted = store.deleteDelivered(Instant.now().minusSeconds(7L * 86_400));
+    int deleted = store.deleteDelivered(Instant.now().minusSeconds(7L * 86_400), StopSignal.NEVER);
     assertEquals(1, deleted);
     assertEquals(0, countRows());
   }
@@ -181,7 +182,7 @@ class PostgresOutboxStoreRetentionIT {
     backdateProcessedAt("ret-batch-a", "10 days");
     backdateProcessedAt("ret-batch-b", "10 days");
 
-    int deleted = store.deleteDelivered(Instant.now().minusSeconds(7L * 86_400));
+    int deleted = store.deleteDelivered(Instant.now().minusSeconds(7L * 86_400), StopSignal.NEVER);
     assertEquals(2, deleted);
     assertEquals(0, countRows());
   }
@@ -191,7 +192,7 @@ class PostgresOutboxStoreRetentionIT {
     makeAgedSkipped("ret-skip-1", "agg-s1");
 
     // cutoff = now - 7 days: skipped_at is 10 days old → deleted
-    int deleted = store.deleteSkipped(Instant.now().minusSeconds(7L * 86_400));
+    int deleted = store.deleteSkipped(Instant.now().minusSeconds(7L * 86_400), StopSignal.NEVER);
     assertEquals(1, deleted);
     assertEquals(0, countRows());
   }
@@ -206,7 +207,7 @@ class PostgresOutboxStoreRetentionIT {
     makeAgedFailed("ret-keep-failed", "agg-keep-f");
     makeAgedSkipped("ret-keep-skipped", "agg-keep-s");
 
-    int deleted = store.deleteSkipped(Instant.now().plusSeconds(3600));
+    int deleted = store.deleteSkipped(Instant.now().plusSeconds(3600), StopSignal.NEVER);
 
     assertEquals(1, deleted, "only the SKIPPED row is a retention candidate");
     assertEquals("FAILED", statusOf("ret-keep-failed"), "the aged FAILED row survives");
@@ -274,7 +275,7 @@ class PostgresOutboxStoreRetentionIT {
         OutboxEntry.pending(
             OutboxEntryId.of("ret-sib-pending"), "{}", "T", TestStreams.stream("agg-sib-p")));
 
-    int deleted = store.deleteDelivered(Instant.now().minusSeconds(7L * 86_400));
+    int deleted = store.deleteDelivered(Instant.now().minusSeconds(7L * 86_400), StopSignal.NEVER);
 
     assertEquals(1, deleted, "only the aged DELIVERED row may be swept");
     assertEquals(2, countRows(), "the FAILED and PENDING siblings must survive deleteDelivered");
@@ -290,7 +291,8 @@ class PostgresOutboxStoreRetentionIT {
     backdateProcessedAt("ret-sib-delivered-2", "10 days");
     makeAgedSkipped("ret-sib-skipped", "agg-sib-s");
 
-    int skippedSwept = store.deleteSkipped(Instant.now().minusSeconds(7L * 86_400));
+    int skippedSwept =
+        store.deleteSkipped(Instant.now().minusSeconds(7L * 86_400), StopSignal.NEVER);
     assertEquals(1, skippedSwept, "only the aged SKIPPED row may be swept by deleteSkipped");
     assertEquals(
         "DELIVERED",

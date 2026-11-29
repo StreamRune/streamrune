@@ -8,8 +8,10 @@ import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 
 /**
  * In-memory {@link DeadLetterQueue} for unit tests.
@@ -201,12 +203,29 @@ public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
     return entry.lastAttemptAt() != null ? entry.lastAttemptAt() : entry.publishedAt();
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Deletes in batches of up to 1000 entries, as the PostgreSQL and SQLite queues do.
+   */
   @Override
-  public int deleteOlderThan(Instant cutoff) {
+  public int deleteOlderThan(Instant cutoff, StopSignal stop) {
     requireArgument(cutoff, "cutoff");
-    int before = entries.size();
-    entries.removeIf(e -> e.publishedAt().isBefore(cutoff));
-    return before - entries.size();
+    return RetentionBatches.deleteUntilDrainedOrStopped(stop, () -> deleteBatch(cutoff));
+  }
+
+  private int deleteBatch(Instant cutoff) {
+    int[] deleted = {0};
+    entries.removeIf(
+        e -> {
+          if (deleted[0] < InMemoryRetention.DELETE_BATCH_SIZE
+              && e.publishedAt().isBefore(cutoff)) {
+            deleted[0]++;
+            return true;
+          }
+          return false;
+        });
+    return deleted[0];
   }
 
   private static void requireArgument(Object value, String name) {

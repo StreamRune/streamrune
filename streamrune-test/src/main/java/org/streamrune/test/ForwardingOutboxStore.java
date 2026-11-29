@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxOrderingMode;
@@ -99,8 +100,8 @@ public class ForwardingOutboxStore implements OutboxStore {
   }
 
   @Override
-  public int deleteDelivered(Instant olderThan) {
-    return schedule.call("deleteDelivered", () -> delegate.deleteDelivered(olderThan));
+  public int deleteDelivered(Instant olderThan, StopSignal stop) {
+    return schedule.call("deleteDelivered", () -> delegate.deleteDelivered(olderThan, stop));
   }
 
   @Override
@@ -124,8 +125,8 @@ public class ForwardingOutboxStore implements OutboxStore {
   }
 
   @Override
-  public int deleteSkipped(Instant cutoff) {
-    return schedule.call("deleteSkipped", () -> delegate.deleteSkipped(cutoff));
+  public int deleteSkipped(Instant cutoff, StopSignal stop) {
+    return schedule.call("deleteSkipped", () -> delegate.deleteSkipped(cutoff, stop));
   }
 
   @Override

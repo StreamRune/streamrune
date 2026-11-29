@@ -305,6 +305,18 @@ Changed
   interrupt (a pool or a driver that catches it and returns normally) ends the sweeper's thread
   when it returns, instead of sleeping out the sweep interval. A saga compensation-retry sweeper
   checks for a stop before every re-drive of a batch, not only between batches.
+- **Retention deletes stop between batches.** `CommandInbox.deleteProcessedBefore`,
+  `DeadLetterQueue.deleteOlderThan`, `OutboxStore.deleteDelivered`, `OutboxStore.deleteSkipped` and
+  `SagaDeadLetterStore.deleteOlderThan` take a `StopSignal` (`org.streamrune.core`) beside the
+  cutoff and consult it before every batch. The PostgreSQL, SQLite and in-memory stores delete in
+  batches of 1000, each committed on its own, so a stopped purge leaves whole batches deleted and
+  the next call continues with the rest. A retention sweeper passes a signal that turns `true` once
+  `close()` releases its thread, also when the store cleared the interrupt flag (Agroal on a
+  virtual thread catches the interrupt while it waits for a connection, retries, and clears the
+  flag), so `close()` waits for the batch in flight instead of the rest of a long purge, and logs
+  how many rows the stopped purge deleted. A stop during the outbox's DELIVERED sweep skips its
+  SKIPPED sweep. The contract suites check both stops and take the store's batch size from
+  `retentionDeleteBatchSize()`.
 - **Quarkus opens the backend's stores at startup.** With a `DataSource` (every Quarkus application
   with Agroal has one), the `BackendStores` bean is created by a startup observer that runs after
   the startup validators, on PostgreSQL too: the `CryptoEngine` lookup and its ambiguity check, the

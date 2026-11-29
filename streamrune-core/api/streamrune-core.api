@@ -103,7 +103,7 @@ public final class org.streamrune.core.CommandFailureClassification
   public static final java.util.function.Predicate<java.lang.Throwable> PERMANENT_REJECTION
 
 public interface org.streamrune.core.CommandInbox
-  public abstract int deleteProcessedBefore(java.time.Instant)
+  public abstract int deleteProcessedBefore(java.time.Instant, org.streamrune.core.StopSignal)
   public abstract java.util.Optional<org.streamrune.core.CommandInbox$InboxResult> find(org.streamrune.core.types.IdempotencyKey)
   public static final int MAX_COMMAND_TYPE_LENGTH = 255
   public static java.lang.String requireCommandType(java.lang.String)
@@ -152,7 +152,7 @@ public interface org.streamrune.core.DeadLetterQueue
   public abstract java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> read(int)
   public abstract void discard(org.streamrune.core.types.CommandId)
   public abstract void publish(org.streamrune.core.DeadLetterQueue$DeadLetterPublishRequest)
-  public default int deleteOlderThan(java.time.Instant)
+  public default int deleteOlderThan(java.time.Instant, org.streamrune.core.StopSignal)
   public default java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> findByIdempotencyKey(org.streamrune.core.types.IdempotencyKey)
   public default java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> readRetryable(int, int, boolean, java.time.Instant)
   public default java.util.Optional<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> find(org.streamrune.core.types.CommandId)
@@ -492,6 +492,10 @@ public enum org.streamrune.core.SortDirection
   public static final org.streamrune.core.SortDirection DESC
   public static org.streamrune.core.SortDirection valueOf(java.lang.String)
   public static org.streamrune.core.SortDirection[] values()
+
+public interface org.streamrune.core.StopSignal
+  public abstract boolean stopRequested()
+  public static final org.streamrune.core.StopSignal NEVER
 
 public final class org.streamrune.core.StreamRuneContext
   public static <T> java.util.concurrent.Callable<T> wrap(java.util.concurrent.Callable<T>)
@@ -1081,8 +1085,8 @@ public interface org.streamrune.core.outbox.OutboxStore
   public abstract java.util.Optional<org.streamrune.core.outbox.OutboxEntry> findById(org.streamrune.core.outbox.OutboxEntryId)
   public abstract void delete(org.streamrune.core.outbox.OutboxEntryId)
   public abstract void save(org.streamrune.core.outbox.OutboxEntry)
-  public default int deleteDelivered(java.time.Instant)
-  public default int deleteSkipped(java.time.Instant)
+  public default int deleteDelivered(java.time.Instant, org.streamrune.core.StopSignal)
+  public default int deleteSkipped(java.time.Instant, org.streamrune.core.StopSignal)
   public default int markDeliveredAll(java.util.Collection<org.streamrune.core.outbox.OutboxEntryId>, java.lang.String)
   public default int releaseClaims(java.util.Collection<org.streamrune.core.outbox.OutboxEntry>, java.lang.String)
   public default java.time.Duration claimLease()
@@ -1329,7 +1333,7 @@ public final record org.streamrune.core.saga.SagaCommand
 public interface org.streamrune.core.saga.SagaDeadLetterStore
   public abstract boolean clearShieldIfDrained(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType)
   public abstract boolean discard(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset)
-  public abstract int deleteOlderThan(java.time.Instant)
+  public abstract int deleteOlderThan(java.time.Instant, org.streamrune.core.StopSignal)
   public abstract java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findAll(int)
   public abstract java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findBySaga(org.streamrune.core.saga.SagaId)
   public abstract org.streamrune.core.saga.SagaDeadLetterStore$HoldResult publishShieldedIfAbsent(org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry)

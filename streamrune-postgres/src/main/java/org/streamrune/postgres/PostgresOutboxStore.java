@@ -9,12 +9,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.backend.OutboxOptions;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
@@ -25,6 +27,7 @@ import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.runtime.jdbc.Causes;
 import org.streamrune.runtime.jdbc.OutboxRules;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -320,6 +323,12 @@ public final class PostgresOutboxStore implements OutboxStore {
 
   /** Rows deleted per chunk by {@link #deleteDelivered} and {@link #deleteSkipped}. */
   private static final int DELETE_BATCH_SIZE = 1000;
+
+  /**
+   * The rows one retention batch deletes: {@link #DELETE_BATCH_SIZE}, lowered only by tests that
+   * run a purge over several batches without seeding thousands of rows.
+   */
+  private volatile int retentionBatchSize = DELETE_BATCH_SIZE;
 
   // The OUTER DELETE re-checks status='DELIVERED' on the live row, mirroring
   // DELETE_SKIPPED_BATCH's EvalPlanQual defense below. The subselect's status filter is only
@@ -759,29 +768,28 @@ public final class PostgresOutboxStore implements OutboxStore {
   }
 
   @Override
-  public int deleteDelivered(Instant olderThan) {
-    int total = 0;
-    int batch;
-    do {
-      try (Connection conn = dataSource.getConnection();
-          PreparedStatement ps = conn.prepareStatement(DELETE_DELIVERED_BATCH)) {
-        ps.setObject(1, Timestamp.from(olderThan));
-        ps.setInt(2, DELETE_BATCH_SIZE);
-        batch =
-            PostgresTransactions.commitIfManual(
-                conn, "outbox delivered retention", c -> ps.executeUpdate());
-        total += batch;
-      } catch (java.sql.SQLException e) {
-        throw new EventStoreException("Failed to delete delivered outbox entries", e);
-      }
-      // Loop while ANY row was deleted, mirroring deleteSkipped's termination rationale.
-      // With the outer status='DELIVERED' EvalPlanQual guard a chunk can delete FEWER than LIMIT
-      // even when older aged rows remain (a candidate concurrently updated is skipped by the
-      // re-check), so a `batch == DELETE_BATCH_SIZE` termination could exit prematurely.
-      // `batch > 0` still terminates (each non-empty chunk strictly shrinks the finite aged set)
-      // and drains fully.
-    } while (batch > 0);
-    return total;
+  public int deleteDelivered(Instant olderThan, StopSignal stop) {
+    Objects.requireNonNull(olderThan, "olderThan is required");
+    // The loop runs while ANY row was deleted. With the outer status='DELIVERED' EvalPlanQual
+    // guard a chunk can delete FEWER than LIMIT even when older aged rows remain (a candidate
+    // concurrently updated is skipped by the re-check). The loop still terminates: each non-empty
+    // chunk strictly shrinks the finite aged set. Each chunk commits on its own, so a stop between
+    // chunks leaves whole chunks deleted.
+    try {
+      return RetentionBatches.deleteUntilDrainedOrStopped(
+          stop,
+          () -> {
+            try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(DELETE_DELIVERED_BATCH)) {
+              ps.setObject(1, Timestamp.from(olderThan));
+              ps.setInt(2, retentionBatchSize);
+              return PostgresTransactions.commitIfManual(
+                  conn, "outbox delivered retention", c -> ps.executeUpdate());
+            }
+          });
+    } catch (java.sql.SQLException e) {
+      throw new EventStoreException("Failed to delete delivered outbox entries", e);
+    }
   }
 
   @Override
@@ -896,27 +904,34 @@ public final class PostgresOutboxStore implements OutboxStore {
   }
 
   @Override
-  public int deleteSkipped(Instant cutoff) {
+  public int deleteSkipped(Instant cutoff, StopSignal stop) {
     if (cutoff == null) {
       throw new IllegalArgumentException("cutoff is required");
     }
-    int total = 0;
-    int batch;
-    do {
-      try (Connection conn = dataSource.getConnection();
-          PreparedStatement ps = conn.prepareStatement(DELETE_SKIPPED_BATCH)) {
-        ps.setObject(1, Timestamp.from(cutoff));
-        ps.setInt(2, DELETE_BATCH_SIZE);
-        batch =
-            PostgresTransactions.commitIfManual(
-                conn, "outbox skipped retention", c -> ps.executeUpdate());
-        total += batch;
-      } catch (java.sql.SQLException e) {
-        throw new EventStoreException("Failed to delete skipped outbox entries", e);
-      }
-      // `batch > 0` (not `== DELETE_BATCH_SIZE`): the same termination rationale as
-      // deleteDelivered — each non-empty chunk strictly shrinks the finite aged set.
-    } while (batch > 0);
-    return total;
+    // The same loop and termination as deleteDelivered: each non-empty chunk strictly shrinks the
+    // finite aged set, and each chunk commits on its own.
+    try {
+      return RetentionBatches.deleteUntilDrainedOrStopped(
+          stop,
+          () -> {
+            try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(DELETE_SKIPPED_BATCH)) {
+              ps.setObject(1, Timestamp.from(cutoff));
+              ps.setInt(2, retentionBatchSize);
+              return PostgresTransactions.commitIfManual(
+                  conn, "outbox skipped retention", c -> ps.executeUpdate());
+            }
+          });
+    } catch (java.sql.SQLException e) {
+      throw new EventStoreException("Failed to delete skipped outbox entries", e);
+    }
+  }
+
+  /** Lowers the rows one retention batch deletes; for tests. */
+  void retentionBatchSize(int rows) {
+    if (rows <= 0) {
+      throw new IllegalArgumentException("rows must be positive");
+    }
+    this.retentionBatchSize = rows;
   }
 }

@@ -30,6 +30,7 @@ import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -523,7 +524,10 @@ class DeadLetterReplaySafetyTest {
 
     // Day 10: the inbox sweeper (window 7 days) has pruned the row.
     h.runnerClock.advance(Duration.ofDays(10));
-    assertEquals(1, h.inbox.deleteProcessedBefore(h.runnerClock.instant().minus(INBOX_WINDOW)));
+    assertEquals(
+        1,
+        h.inbox.deleteProcessedBefore(
+            h.runnerClock.instant().minus(INBOX_WINDOW), StopSignal.NEVER));
 
     // The operator clicks Retry on the retained entry.
     assertEquals(RetryOutcome.STALE_REPLAY_BLOCKED, h.runner.retry(commandId));

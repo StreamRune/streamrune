@@ -23,6 +23,9 @@ import org.streamrune.test.EventStoreContract.CrashPoint;
  */
 class SqliteCommandInboxContractTest extends CommandInboxContract {
 
+  /** A small retention batch, so the stop cases run a purge of several batches cheaply. */
+  private static final int RETENTION_BATCH = 3;
+
   private static final EventTypeRegistry REGISTRY =
       SimpleEventTypeRegistry.builder().registerEvent(EVENT_TYPE, InboxEvent.class).build();
 
@@ -51,6 +54,7 @@ class SqliteCommandInboxContractTest extends CommandInboxContract {
         SqliteDatabase.open(crashPoints.connections(TestDatabases.dataSource(file)));
     handles.add(database);
     var inbox = new SqliteCommandInbox(database);
+    inbox.retentionBatchSize(RETENTION_BATCH);
     var events = new SqliteEventStoreFactory(database, REGISTRY).commandInbox(inbox).create();
     return new Inboxed(events, inbox);
   }
@@ -85,5 +89,10 @@ class SqliteCommandInboxContractTest extends CommandInboxContract {
     } catch (SQLException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return RETENTION_BATCH;
   }
 }

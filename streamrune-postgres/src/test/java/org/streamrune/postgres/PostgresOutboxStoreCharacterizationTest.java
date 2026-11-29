@@ -31,6 +31,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 import org.postgresql.util.PSQLException;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxOrderingMode;
@@ -910,7 +911,7 @@ class PostgresOutboxStoreCharacterizationTest {
     assertRefusedBeforeIo(() -> strict.markRetry(null, 1, "x", null, c), "id is required");
     assertRefusedBeforeIo(() -> strict.markRetry(e, 1, "x", null, c), "backoff is required");
     assertRefusedBeforeIo(() -> strict.delete(null), "id is required");
-    assertRefusedBeforeIo(() -> strict.deleteSkipped(null), "cutoff is required");
+    assertRefusedBeforeIo(() -> strict.deleteSkipped(null, StopSignal.NEVER), "cutoff is required");
     assertRefusedBeforeIo(() -> strict.findByStatus(null, 1), "status is required");
     assertRefusedBeforeIo(() -> strict.findByStatus(null, 0), "status is required");
     assertRefusedBeforeIo(() -> strict.findByStatus(OutboxStatus.PENDING, 0), "limit must be >= 1");
@@ -952,17 +953,19 @@ class PostgresOutboxStoreCharacterizationTest {
   }
 
   /**
-   * deleteDelivered has no argument check: a null cutoff is a bare NullPointerException from the
-   * binding, after the connection is open and the statement prepared, and not wrapped.
+   * deleteDelivered refuses a null cutoff with a NullPointerException before any connection is
+   * taken, as SQLite does, whatever the stop signal answers.
    */
   @Test
-  void deleteDeliveredWithANullCutoff_isABareNullPointerException() {
-    Throwable thrown = catchThrowable(() -> strict.deleteDelivered(null));
+  void deleteDeliveredWithANullCutoff_isRefusedBeforeIo() {
+    recorder.clear();
+    Throwable thrown = catchThrowable(() -> strict.deleteDelivered(null, () -> true));
 
-    assertThat(thrown).isExactlyInstanceOf(NullPointerException.class).hasNoCause();
-    assertThat(thrown.getSuppressed()).isEmpty();
-    assertThat(recorder.transcript()).containsExactly(single(DELETE_DELIVERED_BATCH));
-    assertThat(recorder.openConnections()).isZero();
+    assertThat(thrown)
+        .isExactlyInstanceOf(NullPointerException.class)
+        .hasMessage("olderThan is required")
+        .hasNoCause();
+    assertThat(recorder.connectionsOpened()).isZero();
   }
 
   private void assertRefusedBeforeIo(ThrowingCallable call, String message) {
@@ -1148,11 +1151,17 @@ class PostgresOutboxStoreCharacterizationTest {
     assertThat(recorder.transcript()).containsExactly(committed(DELETE_NON_FAILED));
 
     recorder.clear();
-    assertThat(availabilityFirst.deleteDelivered(Instant.parse("2000-01-01T00:00:00Z"))).isZero();
+    assertThat(
+            availabilityFirst.deleteDelivered(
+                Instant.parse("2000-01-01T00:00:00Z"), StopSignal.NEVER))
+        .isZero();
     assertThat(recorder.transcript()).containsExactly(committed(DELETE_DELIVERED_BATCH));
 
     recorder.clear();
-    assertThat(availabilityFirst.deleteSkipped(Instant.parse("2000-01-01T00:00:00Z"))).isZero();
+    assertThat(
+            availabilityFirst.deleteSkipped(
+                Instant.parse("2000-01-01T00:00:00Z"), StopSignal.NEVER))
+        .isZero();
     assertThat(recorder.transcript()).containsExactly(committed(DELETE_SKIPPED_BATCH));
   }
 
@@ -1202,7 +1211,7 @@ class PostgresOutboxStoreCharacterizationTest {
     insertRows("DELIVERED", "processed_at", 1, "2026-11-27 09:00:00.654321+00");
     recorder.clear();
 
-    assertThat(availabilityFirst.deleteDelivered(FIXED)).isEqualTo(1001);
+    assertThat(availabilityFirst.deleteDelivered(FIXED, StopSignal.NEVER)).isEqualTo(1001);
 
     assertThat(recorder.transcript())
         .containsExactly(
@@ -1218,7 +1227,7 @@ class PostgresOutboxStoreCharacterizationTest {
     assertThat(longValue("SELECT count(*) FROM outbox_events")).isEqualTo(1L);
 
     recorder.clear();
-    assertThat(availabilityFirst.deleteDelivered(FIXED)).isZero();
+    assertThat(availabilityFirst.deleteDelivered(FIXED, StopSignal.NEVER)).isZero();
     assertThat(recorder.transcript()).containsExactly(single(DELETE_DELIVERED_BATCH));
   }
 
@@ -1228,7 +1237,7 @@ class PostgresOutboxStoreCharacterizationTest {
     insertRows("SKIPPED", "skipped_at", 1, "2026-11-27 09:00:00.654321+00");
     recorder.clear();
 
-    assertThat(availabilityFirst.deleteSkipped(FIXED)).isEqualTo(1001);
+    assertThat(availabilityFirst.deleteSkipped(FIXED, StopSignal.NEVER)).isEqualTo(1001);
 
     assertThat(recorder.transcript())
         .containsExactly(
@@ -1244,7 +1253,7 @@ class PostgresOutboxStoreCharacterizationTest {
     assertThat(longValue("SELECT count(*) FROM outbox_events")).isEqualTo(1L);
 
     recorder.clear();
-    assertThat(availabilityFirst.deleteSkipped(FIXED)).isZero();
+    assertThat(availabilityFirst.deleteSkipped(FIXED, StopSignal.NEVER)).isZero();
     assertThat(recorder.transcript()).containsExactly(single(DELETE_SKIPPED_BATCH));
   }
 
@@ -1372,11 +1381,11 @@ class PostgresOutboxStoreCharacterizationTest {
         DELETE_NON_FAILED);
     assertFails(
         DELETE_DELIVERED_BATCH,
-        () -> availabilityFirst.deleteDelivered(FIXED),
+        () -> availabilityFirst.deleteDelivered(FIXED, StopSignal.NEVER),
         "Failed to delete delivered outbox entries");
     assertFails(
         DELETE_SKIPPED_BATCH,
-        () -> availabilityFirst.deleteSkipped(FIXED),
+        () -> availabilityFirst.deleteSkipped(FIXED, StopSignal.NEVER),
         "Failed to delete skipped outbox entries");
     assertFails(
         RESET_FAILED_TO_PENDING,
@@ -1496,8 +1505,10 @@ class PostgresOutboxStoreCharacterizationTest {
     assertRuntimeUnwrapped(
         MARK_DELIVERED_ALL, () -> availabilityFirst.markDeliveredAll(List.of(e), c));
     assertRuntimeUnwrapped(RELEASE_CLAIMS, () -> availabilityFirst.releaseClaims(one, c));
-    assertRuntimeUnwrapped(DELETE_DELIVERED_BATCH, () -> availabilityFirst.deleteDelivered(FIXED));
-    assertRuntimeUnwrapped(DELETE_SKIPPED_BATCH, () -> availabilityFirst.deleteSkipped(FIXED));
+    assertRuntimeUnwrapped(
+        DELETE_DELIVERED_BATCH, () -> availabilityFirst.deleteDelivered(FIXED, StopSignal.NEVER));
+    assertRuntimeUnwrapped(
+        DELETE_SKIPPED_BATCH, () -> availabilityFirst.deleteSkipped(FIXED, StopSignal.NEVER));
   }
 
   private void assertRuntimeWrapped(String prefix, ThrowingCallable call, String message) {
@@ -1564,9 +1575,13 @@ class PostgresOutboxStoreCharacterizationTest {
         refused, () -> down.releaseClaims(one, c), "Failed to release unattempted outbox claims");
     assertWrapped(refused, () -> down.delete(e), "Failed to delete outbox entry: e1");
     assertWrapped(
-        refused, () -> down.deleteDelivered(FIXED), "Failed to delete delivered outbox entries");
+        refused,
+        () -> down.deleteDelivered(FIXED, StopSignal.NEVER),
+        "Failed to delete delivered outbox entries");
     assertWrapped(
-        refused, () -> down.deleteSkipped(FIXED), "Failed to delete skipped outbox entries");
+        refused,
+        () -> down.deleteSkipped(FIXED, StopSignal.NEVER),
+        "Failed to delete skipped outbox entries");
     assertWrapped(
         refused,
         () -> down.resetFailedToPending(e),
@@ -1604,8 +1619,10 @@ class PostgresOutboxStoreCharacterizationTest {
     assertThat(catchThrowable(() -> shutDown.delete(e))).isSameAs(state);
     assertWrapped(state, () -> shutDown.save(one.getFirst()), "Failed to save outbox entry: e1");
     assertThat(catchThrowable(() -> closed.releaseClaims(one, c))).isSameAs(broken);
-    assertThat(catchThrowable(() -> closed.deleteDelivered(FIXED))).isSameAs(broken);
-    assertThat(catchThrowable(() -> closed.deleteSkipped(FIXED))).isSameAs(broken);
+    assertThat(catchThrowable(() -> closed.deleteDelivered(FIXED, StopSignal.NEVER)))
+        .isSameAs(broken);
+    assertThat(catchThrowable(() -> closed.deleteSkipped(FIXED, StopSignal.NEVER)))
+        .isSameAs(broken);
   }
 
   private static void assertWrapped(Throwable cause, ThrowingCallable call, String message) {
@@ -1939,9 +1956,9 @@ class PostgresOutboxStoreCharacterizationTest {
       execute(
           "UPDATE outbox_events SET claimed_at = NOW() - INTERVAL '1 hour' WHERE entry_id = 'e3'");
       availabilityFirst.loadPending(10);
-      availabilityFirst.deleteDelivered(Instant.now().plusSeconds(60));
+      availabilityFirst.deleteDelivered(Instant.now().plusSeconds(60), StopSignal.NEVER);
       execute("UPDATE outbox_events SET skipped_at = NOW() WHERE entry_id = 'e1'");
-      availabilityFirst.deleteSkipped(Instant.now().plusSeconds(60));
+      availabilityFirst.deleteSkipped(Instant.now().plusSeconds(60), StopSignal.NEVER);
       availabilityFirst.sampleBlockage();
       availabilityFirst.countByStatus(OutboxStatus.PENDING);
       injectAtClaim(new SQLException("injected"));

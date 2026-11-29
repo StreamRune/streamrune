@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaId;
@@ -41,7 +42,7 @@ class SagaDeadLetterRetentionSweeperTest {
       }
 
       @Override
-      public int deleteOlderThan(Instant cutoff) {
+      public int deleteOlderThan(Instant cutoff, StopSignal stop) {
         return 0;
       }
 
@@ -152,7 +153,7 @@ class SagaDeadLetterRetentionSweeperTest {
           }
 
           @Override
-          public int deleteOlderThan(Instant olderThan) {
+          public int deleteOlderThan(Instant olderThan, StopSignal stop) {
             cutoff.set(olderThan);
             return 3;
           }
@@ -201,7 +202,7 @@ class SagaDeadLetterRetentionSweeperTest {
     var sweeper =
         new SagaDeadLetterRetentionSweeper(
             store, Duration.ofDays(7), Duration.ofHours(1), clock, StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
     assertThat(cutoff.get()).isEqualTo(Instant.parse("2026-06-14T00:00:00Z"));
   }
 
@@ -219,7 +220,7 @@ class SagaDeadLetterRetentionSweeperTest {
     var sweeper =
         new SagaDeadLetterRetentionSweeper(
             store, Duration.ofDays(7), Duration.ofHours(1), clock, StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(store.findBySaga(SagaId.of("saga-old"))).isEmpty();
     assertThat(store.findBySaga(SagaId.of("saga-fresh"))).hasSize(1);
@@ -240,7 +241,7 @@ class SagaDeadLetterRetentionSweeperTest {
     var sweeper =
         new SagaDeadLetterRetentionSweeper(
             store, Duration.ofDays(7), Duration.ofHours(1), clock, StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(store.findBySaga(SagaId.of("saga-requarantined")))
         .as("first fault was 8d ago (> 7d window) — the fresh faultedAt must not keep it alive")
@@ -262,7 +263,7 @@ class SagaDeadLetterRetentionSweeperTest {
     var sweeper =
         new SagaDeadLetterRetentionSweeper(
             store, Duration.ofDays(7), Duration.ofHours(1), clock, StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(store.findBySaga(SagaId.of("saga-at-cutoff"))).hasSize(1);
     assertThat(store.findBySaga(SagaId.of("saga-older"))).isEmpty();
@@ -287,7 +288,7 @@ class SagaDeadLetterRetentionSweeperTest {
           }
 
           @Override
-          public int deleteOlderThan(Instant cutoff) {
+          public int deleteOlderThan(Instant cutoff, StopSignal stop) {
             deleteCount.incrementAndGet();
             return 1;
           }
@@ -411,7 +412,7 @@ class SagaDeadLetterRetentionSweeperTest {
     var sweeper =
         new SagaDeadLetterRetentionSweeper(
             store, Duration.ofDays(7), Duration.ofHours(1), clock, StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(store.findBySaga(SagaId.of("saga-still-faulted")))
         .as("the FAULTED saga's only replay handle must survive the sweep")
@@ -434,7 +435,7 @@ class SagaDeadLetterRetentionSweeperTest {
     var sweeper =
         new SagaDeadLetterRetentionSweeper(
             store, Duration.ofDays(7), Duration.ofHours(1), clock, metrics);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(metrics.swept)
         .as("sweep must record the exact number of rows removed")
@@ -445,7 +446,7 @@ class SagaDeadLetterRetentionSweeperTest {
   void sweepOnce_survivesThrowingSweptMetric() {
     // recordSagaDeadLetterSwept ran bare. The delete already committed by the time it's
     // called, so a throwing metrics backend must not turn a successful sweep into a thrown
-    // exception that could kill whatever periodic driver calls sweepOnce().
+    // exception that could kill whatever periodic driver calls sweepOnce.
     InMemorySagaDeadLetterStore store = storeWithCompletedOwners("saga-1");
     Instant now = Instant.parse("2026-06-21T00:00:00Z");
     Clock clock = Clock.fixed(now, ZoneOffset.UTC);
@@ -462,7 +463,9 @@ class SagaDeadLetterRetentionSweeperTest {
         new SagaDeadLetterRetentionSweeper(
             store, Duration.ofDays(7), Duration.ofHours(1), clock, throwing);
 
-    assertDoesNotThrow(sweeper::sweepOnce, "a throwing metrics backend must not abort the sweep");
+    assertDoesNotThrow(
+        () -> sweeper.sweepOnce(StopSignal.NEVER),
+        "a throwing metrics backend must not abort the sweep");
   }
 
   @Test
@@ -500,7 +503,7 @@ class SagaDeadLetterRetentionSweeperTest {
     RecordingMetrics metrics = new RecordingMetrics();
     new SagaDeadLetterRetentionSweeper(
             store, Duration.ofDays(7), Duration.ofHours(1), clock, metrics)
-        .sweepOnce();
+        .sweepOnce(StopSignal.NEVER);
 
     assertThat(metrics.faultedBacklog)
         .as("one sample per sweep, counting only entries owned by a currently FAULTED saga")
@@ -529,7 +532,7 @@ class SagaDeadLetterRetentionSweeperTest {
           }
 
           @Override
-          public int deleteOlderThan(Instant cutoff) {
+          public int deleteOlderThan(Instant cutoff, StopSignal stop) {
             deletes.incrementAndGet();
             return 3;
           }
@@ -585,8 +588,8 @@ class SagaDeadLetterRetentionSweeperTest {
             Clock.fixed(Instant.parse("2026-06-21T00:00:00Z"), ZoneOffset.UTC),
             metrics);
 
-    assertDoesNotThrow(sweeper::sweepOnce);
-    assertDoesNotThrow(sweeper::sweepOnce);
+    assertDoesNotThrow(() -> sweeper.sweepOnce(StopSignal.NEVER));
+    assertDoesNotThrow(() -> sweeper.sweepOnce(StopSignal.NEVER));
 
     assertThat(metrics.faultedBacklog).as("unsupported count reports nothing").isEmpty();
     assertThat(deletes.get()).as("the prune still ran on both cycles").isEqualTo(2);
@@ -602,7 +605,7 @@ class SagaDeadLetterRetentionSweeperTest {
     var sweeper =
         new SagaDeadLetterRetentionSweeper(
             noopStore(), Duration.ofDays(7), Duration.ofHours(1), clock, metrics);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(metrics.swept)
         .as("a sweep with zero eligible rows must not record any metric")

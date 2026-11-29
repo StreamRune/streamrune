@@ -25,4 +25,9 @@ class InMemoryCommandInboxContractTest extends CommandInboxContract {
   protected void setProcessedAt(Inboxed inboxed, IdempotencyKey key, Instant processedAt) {
     ((InMemoryCommandInbox) inboxed.inbox()).setProcessedAt(key, processedAt);
   }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return InMemoryRetention.DELETE_BATCH_SIZE;
+  }
 }

@@ -119,8 +119,10 @@ are the points that matter in production:
   when set to `true`, and subscriptions poll.
 - **Native access.** Start the JVM with `--enable-native-access=ALL-UNNAMED`: the instance guard and
   the driver use native code. Native image support is registered, not yet verified end-to-end.
-- **Shutdown takes up to 30 seconds per retention sweeper** that is mid-sweep: a sweeper's
-  `close()` waits for its sweep so nothing writes after the guard is released.
+- **Shutdown waits for the batch in flight of each retention sweeper** that is mid-sweep: a
+  sweeper's `close()` waits for its sweep so nothing writes after the guard is released. The
+  store's retention delete consults the sweeper's `StopSignal` before every batch, so the wait
+  covers the batch in flight, not the rest of a long purge, and is bounded at 30 seconds.
 - **Back up with `VACUUM INTO` or SQLite's online backup API**, never by copying the database file
   without its `-wal` file; see [Backup and restore](sqlite.md#backup-and-restore).
 

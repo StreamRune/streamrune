@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaStatus;
@@ -198,7 +199,7 @@ class InMemorySagaDeadLetterStoreTest {
     store.publish(entry(sid, type, 2, tMinus1d));
     store.publish(entry(sid, type, 3, now));
 
-    int removed = store.deleteOlderThan(tMinus1d);
+    int removed = store.deleteOlderThan(tMinus1d, StopSignal.NEVER);
 
     assertEquals(1, removed); // only strictly-before tMinus1d removed
     List<SagaDeadLetterStore.SagaDeadLetterEntry> remaining = store.findBySaga(sid);
@@ -236,7 +237,7 @@ class InMemorySagaDeadLetterStoreTest {
     store.publish(entry(sid, type, 1, tMinus8d));
     store.publish(entry(sid, type, 1, now));
 
-    int removed = store.deleteOlderThan(now.minusSeconds(7 * 86400));
+    int removed = store.deleteOlderThan(now.minusSeconds(7 * 86400), StopSignal.NEVER);
 
     assertEquals(
         1,
@@ -302,7 +303,7 @@ class InMemorySagaDeadLetterStoreTest {
         org.streamrune.core.saga.SagaStatus.COMPLETED);
     guarded.publish(entry(SagaId.of("s-recovered"), SagaType.of("T"), 3, old));
 
-    int removed = guarded.deleteOlderThan(now.minusSeconds(7 * 86400));
+    int removed = guarded.deleteOlderThan(now.minusSeconds(7 * 86400), StopSignal.NEVER);
 
     // A NAMED entry whose saga has NO row is the sole record of a saga FAULTED without
     // a row — shielded like a FAULTED owner's. Only the terminalized saga's entry is
@@ -332,7 +333,7 @@ class InMemorySagaDeadLetterStoreTest {
     guarded.setResolvedTarget(type, GlobalOffset.of(3), SagaId.of("never-started"));
 
     assertEquals(3, guarded.countFaultedBacklog());
-    assertEquals(0, guarded.deleteOlderThan(now.minusSeconds(7 * 86400)));
+    assertEquals(0, guarded.deleteOlderThan(now.minusSeconds(7 * 86400), StopSignal.NEVER));
     assertEquals(3, guarded.all().size(), "all three survive");
   }
 
@@ -355,7 +356,7 @@ class InMemorySagaDeadLetterStoreTest {
     guarded.publish(
         entry(SagaId.of("s-cross"), SagaType.of("TypeA"), 1, now.minusSeconds(8 * 86400)));
 
-    assertEquals(0, guarded.deleteOlderThan(now.minusSeconds(7 * 86400)));
+    assertEquals(0, guarded.deleteOlderThan(now.minusSeconds(7 * 86400), StopSignal.NEVER));
     assertEquals(1, guarded.findBySaga(SagaId.of("s-cross")).size());
     assertEquals(1, guarded.countFaultedBacklog());
   }
@@ -454,7 +455,7 @@ class InMemorySagaDeadLetterStoreTest {
 
     assertEquals(
         0,
-        guarded.deleteOlderThan(now.minusSeconds(7L * 86400)),
+        guarded.deleteOlderThan(now.minusSeconds(7L * 86400), StopSignal.NEVER),
         "the sole record of a never-consumed event owned by a FAULTED target must survive");
     assertEquals(1, guarded.findAll(10).size());
 
@@ -466,7 +467,7 @@ class InMemorySagaDeadLetterStoreTest {
         new GuardState(org.streamrune.core.saga.SagaStatus.RUNNING),
         org.streamrune.core.saga.SagaStatus.RUNNING,
         1L);
-    assertEquals(0, guarded.deleteOlderThan(now.minusSeconds(7L * 86400)));
+    assertEquals(0, guarded.deleteOlderThan(now.minusSeconds(7L * 86400), StopSignal.NEVER));
   }
 
   @Test
@@ -476,7 +477,7 @@ class InMemorySagaDeadLetterStoreTest {
     Instant now = Instant.parse("2026-01-31T00:00:00Z");
     guarded.publish(entry(null, SagaType.of("T"), 93, now.minusSeconds(8L * 86400)));
 
-    assertEquals(1, guarded.deleteOlderThan(now.minusSeconds(7L * 86400)));
+    assertEquals(1, guarded.deleteOlderThan(now.minusSeconds(7L * 86400), StopSignal.NEVER));
   }
 
   @Test
@@ -523,10 +524,10 @@ class InMemorySagaDeadLetterStoreTest {
     sagaStore.create(a, type, new GuardState(SagaStatus.RUNNING), SagaStatus.RUNNING);
     sagaStore.setDeadLetterPending(a, type, true);
     guarded.publish(entry(a, type, 10, T0));
-    assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     sagaStore.setDeadLetterPending(a, type, false);
     sagaStore.markFaulted(a, type, 1L);
-    assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   @Test
@@ -538,8 +539,8 @@ class InMemorySagaDeadLetterStoreTest {
     sagaStore.create(a, type, new GuardState(SagaStatus.RUNNING), SagaStatus.RUNNING);
     guarded.publish(entry(a, type, 10, T0));
     guarded.publish(entry(null, type, 11, T0)); // no target: unroutable garbage
-    assertEquals(0, guarded.deleteOlderThan(T0.minusSeconds(1)));
-    assertEquals(2, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, guarded.deleteOlderThan(T0.minusSeconds(1), StopSignal.NEVER));
+    assertEquals(2, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   @Test
@@ -547,7 +548,7 @@ class InMemorySagaDeadLetterStoreTest {
     var guarded = new InMemorySagaDeadLetterStore(new InMemorySagaStore());
     // the row-less residual: initialState threw
     guarded.publish(entry(SagaId.of("dl-saga-a"), SagaType.of("T"), 10, T0));
-    assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   @Test
@@ -558,13 +559,13 @@ class InMemorySagaDeadLetterStoreTest {
     var type = SagaType.of("T");
     guarded.publish(entry(null, type, 40, T0));
     guarded.setResolvedTarget(type, GlobalOffset.of(40), a); // target row absent: still resolved
-    assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     // healthy, unshielded target: still resolved
     sagaStore.create(a, type, new GuardState(SagaStatus.RUNNING), SagaStatus.RUNNING);
-    assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     guarded.discard(null, type, GlobalOffset.of(40));
     guarded.publish(entry(null, type, 41, T0)); // unresolved: garbage after the cutoff
-    assertEquals(1, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(1, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   @Test

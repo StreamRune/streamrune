@@ -11,12 +11,14 @@ import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 
 /**
  * The SQLite {@link SagaDeadLetterStore}: poison saga events in the {@code saga_dead_letters} table
@@ -61,9 +63,10 @@ import org.streamrune.core.types.SagaType;
  * Reads run in autocommit and never wait for a writer.
  *
  * <p><b>Retention.</b> {@link #deleteOlderThan} deletes in batches of {@value #DELETE_BATCH_SIZE}
- * rows, each its own transaction, until a batch deletes nothing; an entry whose owner row is {@code
- * FAULTED} or shielded, a named entry whose saga has no row, and a resolved null-saga entry are
- * never deleted, and {@link #countFaultedBacklog} counts exactly those.
+ * rows, each its own transaction, until a batch deletes nothing or the caller's stop signal asks to
+ * stop; an entry whose owner row is {@code FAULTED} or shielded, a named entry whose saga has no
+ * row, and a resolved null-saga entry are never deleted, and {@link #countFaultedBacklog} counts
+ * exactly those.
  *
  * <p><b>Failures.</b> A storage failure — a lost connection, the write lock not granted in time, a
  * constraint — is an {@link EventStoreException}. A connection handed out in manual-commit mode is
@@ -223,6 +226,12 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
 
   /** The rows one retention batch deletes at most. */
   static final int DELETE_BATCH_SIZE = 1000;
+
+  /**
+   * The rows one retention batch deletes: {@link #DELETE_BATCH_SIZE}, lowered only by tests that
+   * run a purge over several batches without seeding thousands of rows.
+   */
+  private volatile int retentionBatchSize = DELETE_BATCH_SIZE;
 
   private final DataSource dataSource;
 
@@ -598,36 +607,33 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    * {@inheritDoc}
    *
    * <p>Batches of {@value #DELETE_BATCH_SIZE} rows, each its own write transaction, until a batch
-   * deletes nothing.
+   * deletes nothing or {@code stop} asks to stop.
    *
+   * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}
    * @throws EventStoreException if a batch fails, including when the write lock is not granted
    *     within {@code busy_timeout}; the batches before it stay deleted
    * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
-  public int deleteOlderThan(Instant cutoff) {
+  public int deleteOlderThan(Instant cutoff, StopSignal stop) {
     if (cutoff == null) {
       throw new IllegalArgumentException("cutoff is required");
     }
     long cutoffMicros = SqliteTimestamps.toMicros(cutoff);
-    int total = 0;
-    int batch;
-    do {
-      batch =
-          write(
-              "saga dead-letter retention",
-              "Failed to delete old saga dead letters",
-              conn -> {
-                try (PreparedStatement ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
-                  ps.setLong(1, cutoffMicros);
-                  ps.setInt(2, DELETE_BATCH_SIZE);
-                  return ps.executeUpdate();
-                }
-              });
-      total += batch;
-    } while (batch > 0);
-    return total;
+    return RetentionBatches.deleteUntilDrainedOrStopped(
+        stop,
+        () ->
+            write(
+                "saga dead-letter retention",
+                "Failed to delete old saga dead letters",
+                conn -> {
+                  try (PreparedStatement ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
+                    ps.setLong(1, cutoffMicros);
+                    ps.setInt(2, retentionBatchSize);
+                    return ps.executeUpdate();
+                  }
+                }));
   }
 
   @Override
@@ -724,5 +730,13 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
 
   private static String forLog(SagaId sagaId) {
     return LogSanitizer.sanitizeForLog(sagaId.value());
+  }
+
+  /** Lowers the rows one retention batch deletes; for tests. */
+  void retentionBatchSize(int rows) {
+    if (rows <= 0) {
+      throw new IllegalArgumentException("rows must be positive");
+    }
+    this.retentionBatchSize = rows;
   }
 }

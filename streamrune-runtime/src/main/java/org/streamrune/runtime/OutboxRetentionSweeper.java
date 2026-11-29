@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.runtime.health.RelayComponentNames;
@@ -30,8 +31,8 @@ import org.streamrune.runtime.health.RelayComponentNames;
  * logged by the poll loop, and this sweeper's {@link RetentionSweeper} liveness reports it DOWN
  * through {@link BackgroundRelayHealthContributor#registerRetentionSweeper}.
  *
- * <p><b>Testing:</b> {@link #sweepOnce()} is package-private to allow tests to invoke one sweep
- * cycle synchronously without starting a background thread.
+ * <p><b>Testing:</b> {@link #sweepOnce(StopSignal)} is package-private to allow tests to invoke one
+ * sweep cycle synchronously without starting a background thread.
  */
 public final class OutboxRetentionSweeper implements RetentionSweeper {
 
@@ -147,15 +148,22 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
   /**
    * Executes one sweep cycle synchronously. Package-private for testing; production code uses
    * {@link #start()}.
+   *
+   * @param stop passed to both retention deletes, which stop before their next batch once the
+   *     signal turns {@code true}; the rows already deleted are counted and recorded, and a stop
+   *     during the DELIVERED sweep skips the SKIPPED sweep
    */
-  void sweepOnce() {
+  void sweepOnce(StopSignal stop) {
     if (deliveredRetentionEnabled()) {
       Instant cutoff = clock.instant().minus(maxAge);
-      int deleted = store.deleteDelivered(cutoff);
+      int deleted = store.deleteDelivered(cutoff, stop);
       if (deleted > 0) {
-        LOG.info("Outbox retention swept {} delivered entries", deleted);
+        LOG.info(
+            "Outbox retention swept {} delivered entries{}",
+            deleted,
+            RetentionSweepLoop.stoppedSuffix(stop));
         // Guarded — was bare; the delete already committed, but an unguarded throw here
-        // would still escape sweepOnce(), skipping the SKIPPED sweep below entirely.
+        // would still escape sweepOnce(StopSignal), skipping the SKIPPED sweep below entirely.
         try {
           metrics.recordOutboxSwept(deleted);
         } catch (RuntimeException e) {
@@ -163,11 +171,14 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
         }
       }
     }
-    if (skippedRetentionEnabled()) {
+    if (skippedRetentionEnabled() && !stop.stopRequested()) {
       Instant cutoff = clock.instant().minus(skippedMaxAge);
-      int deleted = store.deleteSkipped(cutoff);
+      int deleted = store.deleteSkipped(cutoff, stop);
       if (deleted > 0) {
-        LOG.info("Outbox retention swept {} SKIPPED entries", deleted);
+        LOG.info(
+            "Outbox retention swept {} SKIPPED entries{}",
+            deleted,
+            RetentionSweepLoop.stoppedSuffix(stop));
         try {
           metrics.recordOutboxSkippedSwept(deleted);
         } catch (RuntimeException e) {
@@ -179,12 +190,14 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
 
   /**
    * Interrupts the background thread, waits for a sweep in flight to return, and resets the started
-   * guard so start() may be called again. It returns once the sweep thread has ended, so nothing of
-   * this sweeper touches the store any more, with two exceptions: the wait timed out after 30 s or
-   * the closing thread was interrupted while it waited (both log a WARN, and the sweep may still be
-   * running), or close() ran on the sweep thread itself, from a store calling back, which returns
-   * at once without a WARN while that sweep finishes. A second close() that runs while the first
-   * one waits returns at once as well, without waiting for the sweep.
+   * guard so start() may be called again. A retention delete in flight stops before its next batch:
+   * its store consults the sweep's {@link StopSignal}, so the wait covers the batch in flight, not
+   * the rest of the purge. It returns once the sweep thread has ended, so nothing of this sweeper
+   * touches the store any more, with two exceptions: the wait timed out after 30 s or the closing
+   * thread was interrupted while it waited (both log a WARN, and the sweep may still be running),
+   * or close() ran on the sweep thread itself, from a store calling back, which returns at once
+   * without a WARN while that sweep finishes. A second close() that runs while the first one waits
+   * returns at once as well, without waiting for the sweep.
    */
   @Override
   public void close() {

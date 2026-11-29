@@ -25,6 +25,7 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStore.IdempotentAppendResult;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.EventType;
@@ -107,6 +108,16 @@ public abstract class CommandInboxContract {
    * test-only method of an in-memory inbox), never through the inbox's public API.
    */
   protected abstract void setProcessedAt(Inboxed inboxed, IdempotencyKey key, Instant processedAt);
+
+  /**
+   * The most rows one batch of the store's retention delete removes; the stop cases seed one row
+   * more than this, so the delete needs a second batch. The default is 1000, the batch size of
+   * every store the framework ships; a store with another batch size, or a test that lowers it to
+   * keep the seeding cheap, overrides it.
+   */
+  protected int retentionDeleteBatchSize() {
+    return 1000;
+  }
 
   /**
    * Whether the suite can make a keyed append of the pair die at a {@link CrashPoint} with {@link
@@ -392,7 +403,7 @@ public abstract class CommandInboxContract {
     setProcessedAt(inboxed, first, AGED);
     setProcessedAt(inboxed, second, AGED.plusSeconds(1));
 
-    int deleted = inbox().deleteProcessedBefore(AGED.plusSeconds(2));
+    int deleted = inbox().deleteProcessedBefore(AGED.plusSeconds(2), StopSignal.NEVER);
 
     assertEquals(2, deleted);
     assertTrue(inbox().find(IdempotencyKey.of("inbox-old-1")).isEmpty());
@@ -404,7 +415,7 @@ public abstract class CommandInboxContract {
     IdempotencyKey key = IdempotencyKey.of("inbox-expired");
     var first = process(key, STREAM, 0, 1);
     setProcessedAt(inboxed, key, AGED);
-    assertEquals(1, inbox().deleteProcessedBefore(AGED.plusSeconds(1)));
+    assertEquals(1, inbox().deleteProcessedBefore(AGED.plusSeconds(1), StopSignal.NEVER));
 
     var again = process(key, STREAM, 1, 1);
 
@@ -425,7 +436,7 @@ public abstract class CommandInboxContract {
     process(key, STREAM, 0, 1);
     Instant processedAt = inbox().find(key).orElseThrow().processedAt();
 
-    int deleted = inbox().deleteProcessedBefore(processedAt);
+    int deleted = inbox().deleteProcessedBefore(processedAt, StopSignal.NEVER);
 
     assertEquals(0, deleted, "strictly before the cutoff: a row processed at it stays");
     assertTrue(inbox().find(key).isPresent());
@@ -443,7 +454,7 @@ public abstract class CommandInboxContract {
     setProcessedAt(inboxed, atCutoff, AGED);
     setProcessedAt(inboxed, newer, AGED.plusSeconds(1));
 
-    int deleted = inbox().deleteProcessedBefore(AGED);
+    int deleted = inbox().deleteProcessedBefore(AGED, StopSignal.NEVER);
 
     assertEquals(1, deleted);
     assertTrue(inbox().find(older).isEmpty());
@@ -451,8 +462,56 @@ public abstract class CommandInboxContract {
     assertTrue(inbox().find(newer).isPresent());
   }
 
+  /** Records {@code count} zero-event commands, each processed now. */
+  private void processZeroEventCommands(int count) {
+    for (int i = 0; i < count; i++) {
+      eventStore()
+          .appendWithKey(
+              STREAM,
+              List.of(),
+              Version.initial(),
+              IdempotencyKey.of("inbox-bulk-" + i),
+              COMMAND_TYPE);
+    }
+  }
+
+  @Test
+  public void deleteProcessedBeforeStartsNoBatchWhenTheStopIsAlreadyRequested() {
+    process(IdempotencyKey.of("inbox-stop-1"), STREAM, 0, 1);
+    var stop = new StopAfterConsultations(0);
+
+    assertEquals(0, inbox().deleteProcessedBefore(Instant.now().plusSeconds(86_400), stop));
+
+    assertEquals(1, stop.consulted(), "consulted once, before the first batch");
+    assertTrue(inbox().find(IdempotencyKey.of("inbox-stop-1")).isPresent());
+  }
+
+  @Test
+  public void deleteProcessedBeforeStopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest() {
+    int batch = retentionDeleteBatchSize();
+    processZeroEventCommands(batch + 1);
+    Instant cutoff = Instant.now().plusSeconds(86_400);
+    var stop = new StopAfterConsultations(1);
+
+    assertEquals(batch, inbox().deleteProcessedBefore(cutoff, stop), "one whole batch");
+
+    assertEquals(2, stop.consulted(), "consulted before each batch");
+    assertEquals(1, inbox().deleteProcessedBefore(cutoff, StopSignal.NEVER), "the rest");
+  }
+
+  @Test
+  public void deleteProcessedBeforeRejectsANullStopSignal() {
+    process(IdempotencyKey.of("inbox-null-stop"), STREAM, 0, 1);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> inbox().deleteProcessedBefore(Instant.now().plusSeconds(86_400), null));
+    assertTrue(inbox().find(IdempotencyKey.of("inbox-null-stop")).isPresent());
+  }
+
   @Test
   public void deleteProcessedBeforeOfAnEmptyInboxDeletesNothing() {
-    assertEquals(0, inbox().deleteProcessedBefore(Instant.now().plusSeconds(86_400)));
+    assertEquals(
+        0, inbox().deleteProcessedBefore(Instant.now().plusSeconds(86_400), StopSignal.NEVER));
   }
 }

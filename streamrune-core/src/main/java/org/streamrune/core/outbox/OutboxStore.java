@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.StoredLength;
 
 /**
@@ -252,13 +253,20 @@ public interface OutboxStore {
 
   /**
    * Deletes DELIVERED entries whose processed-at timestamp is older than {@code olderThan}
-   * (retention). The default throws — override in stores that support retention.
+   * (retention), in batches, consulting {@code stop} before every batch (see {@link StopSignal}):
+   * once it asks to stop, no further batch starts, and the rows the committed batches deleted stay
+   * deleted. The default throws — override in stores that support retention.
    *
+   * @param olderThan DELIVERED entries processed strictly before this instant are deleted
+   * @param stop consulted before every batch; {@link StopSignal#NEVER} deletes every eligible row
    * @return the number of rows deleted
+   * @throws NullPointerException if {@code olderThan} is {@code null} (when retention is supported)
+   * @throws IllegalArgumentException if {@code stop} is {@code null}; no row is deleted
    */
-  default int deleteDelivered(java.time.Instant olderThan) {
+  default int deleteDelivered(Instant olderThan, StopSignal stop) {
     throw new UnsupportedOperationException(
-        "This OutboxStore does not support retention — override deleteDelivered(Instant).");
+        "This OutboxStore does not support retention — override deleteDelivered(Instant,"
+            + " StopSignal).");
   }
 
   /**
@@ -318,13 +326,19 @@ public interface OutboxStore {
   /**
    * Deletes {@code SKIPPED} entries whose {@code skipped_at} is strictly before {@code cutoff}
    * (SKIPPED retention). The default throws — override in stores that support retention. There is
-   * no FAILED retention: the framework never deletes an unresolved {@code FAILED} row.
+   * no FAILED retention: the framework never deletes an unresolved {@code FAILED} row. Deletes in
+   * batches, consulting {@code stop} before every batch, as {@link #deleteDelivered} does.
    *
+   * @param cutoff SKIPPED entries skipped strictly before this instant are deleted
+   * @param stop consulted before every batch; {@link StopSignal#NEVER} deletes every eligible row
    * @return the number of rows deleted
+   * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null} (when
+   *     retention is supported); no row is deleted
    */
-  default int deleteSkipped(Instant cutoff) {
+  default int deleteSkipped(Instant cutoff, StopSignal stop) {
     throw new UnsupportedOperationException(
-        "This OutboxStore does not support SKIPPED retention — override deleteSkipped(Instant).");
+        "This OutboxStore does not support SKIPPED retention — override deleteSkipped(Instant,"
+            + " StopSignal).");
   }
 
   /**

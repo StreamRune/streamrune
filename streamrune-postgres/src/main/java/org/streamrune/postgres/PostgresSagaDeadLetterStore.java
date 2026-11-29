@@ -15,12 +15,14 @@ import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 
 /**
  * PostgreSQL-backed {@link SagaDeadLetterStore}. Persists poison saga events in the {@code
@@ -306,6 +308,12 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
           + " FROM saga_dead_letters WHERE saga_id = ? AND saga_type = ? AND event_offset = ?";
 
   private static final int DELETE_BATCH_SIZE = 1000;
+
+  /**
+   * The rows one retention batch deletes: {@link #DELETE_BATCH_SIZE}, lowered only by tests that
+   * run a purge over several batches without seeding thousands of rows.
+   */
+  private volatile int retentionBatchSize = DELETE_BATCH_SIZE;
 
   private final DataSource dataSource;
 
@@ -871,40 +879,38 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
   }
 
   @Override
-  public int deleteOlderThan(Instant cutoff) {
+  public int deleteOlderThan(Instant cutoff, StopSignal stop) {
     if (cutoff == null) {
       throw new IllegalArgumentException("cutoff is required");
     }
-    int total = 0;
-    int batch;
-    do {
-      try (var conn = dataSource.getConnection();
-          var ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
-        ps.setTimestamp(1, Timestamp.from(cutoff));
-        ps.setInt(2, DELETE_BATCH_SIZE);
-        batch =
-            PostgresTransactions.commitIfManual(
-                conn, "saga dead-letter retention", c -> ps.executeUpdate());
-        total += batch;
-      } catch (SQLException e) {
-        throw new EventStoreException("Failed to delete old saga dead letters", e);
-      }
-      // Loop while ANY row was deleted, not only on a full DELETE_BATCH_SIZE chunk (the same
-      // termination as PostgresOutboxStore.deleteDelivered/deleteSkipped). A candidate that a
-      // discard or a second instance's sweeper removes inside the DELETE window is skipped by
-      // EvalPlanQual, and so is one any concurrent UPDATE rewrites (the outer DELETE matches by
-      // ctid, and the rewrite moves it to a new ctid). The replayer's own writes are not that
-      // case in production: it stamps a resolved target and shield on a null-saga entry before
-      // anchoring it, and a named entry under replay belongs to a shielded saga, so both are
-      // already protected. The chunk then deletes fewer than LIMIT although prunable rows remain,
-      // and a `batch == DELETE_BATCH_SIZE` termination exited with them left behind; the next
-      // chunk re-reads a fresh snapshot, so a row whose rewrite made it protected is filtered out
-      // there. `batch > 0` terminates: each non-empty
-      // chunk strictly shrinks the prunable aged set, which grows only by a replay re-quarantining
-      // an event (inheriting its first fault) or a saga leaving FAULTED — bounded arrivals driven
-      // by replays and recoveries, not a stream the sweep can chase indefinitely.
-    } while (batch > 0);
-    return total;
+    // The loop runs while ANY row was deleted, not only on a full DELETE_BATCH_SIZE chunk. A
+    // candidate that a discard or a second instance's sweeper removes inside the DELETE window is
+    // skipped by EvalPlanQual, and so is one any concurrent UPDATE rewrites (the outer DELETE
+    // matches by ctid, and the rewrite moves it to a new ctid). The replayer's own writes are not
+    // that case in production: it stamps a resolved target and shield on a null-saga entry before
+    // anchoring it, and a named entry under replay belongs to a shielded saga, so both are already
+    // protected. The chunk then deletes fewer than LIMIT although prunable rows remain; the next
+    // chunk re-reads a fresh snapshot, so a row whose rewrite made it protected is filtered out
+    // there. The loop terminates: each non-empty chunk strictly shrinks the prunable aged set,
+    // which grows only by a replay re-quarantining an event (inheriting its first fault) or a saga
+    // leaving FAULTED — bounded arrivals driven by replays and recoveries, not a stream the sweep
+    // can chase indefinitely. Each chunk commits on its own, so a stop between chunks leaves whole
+    // chunks deleted.
+    try {
+      return RetentionBatches.deleteUntilDrainedOrStopped(
+          stop,
+          () -> {
+            try (var conn = dataSource.getConnection();
+                var ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
+              ps.setTimestamp(1, Timestamp.from(cutoff));
+              ps.setInt(2, retentionBatchSize);
+              return PostgresTransactions.commitIfManual(
+                  conn, "saga dead-letter retention", c -> ps.executeUpdate());
+            }
+          });
+    } catch (SQLException e) {
+      throw new EventStoreException("Failed to delete old saga dead letters", e);
+    }
   }
 
   /**
@@ -953,5 +959,13 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
         rs.getTimestamp("first_faulted_at").toInstant(),
         firstReplayStarted == null ? null : firstReplayStarted.toInstant(),
         targetSagaIdVal == null ? null : SagaId.of(targetSagaIdVal));
+  }
+
+  /** Lowers the rows one retention batch deletes; for tests. */
+  void retentionBatchSize(int rows) {
+    if (rows <= 0) {
+      throw new IllegalArgumentException("rows must be positive");
+    }
+    this.retentionBatchSize = rows;
   }
 }

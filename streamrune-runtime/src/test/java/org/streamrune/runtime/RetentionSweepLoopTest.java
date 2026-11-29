@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -14,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.StopSignal;
 
 /**
  * The lifecycle every retention sweeper delegates to: the started guard, the named sweep thread,
@@ -30,6 +32,10 @@ class RetentionSweepLoopTest {
   private final List<RetentionSweepLoop> loops = new ArrayList<>();
 
   private RetentionSweepLoop loop(Duration interval, ResilientPollLoop.PollTask sweep) {
+    return stoppableLoop(interval, stop -> sweep.poll());
+  }
+
+  private RetentionSweepLoop stoppableLoop(Duration interval, RetentionSweepLoop.Sweep sweep) {
     var loop = new RetentionSweepLoop("TestSweeper", "test-retention-sweeper", interval, sweep);
     loops.add(loop);
     return loop;
@@ -248,5 +254,150 @@ class RetentionSweepLoopTest {
     assertThat(loop.consecutiveFailures()).isZero();
     loop.close();
     assertThat(loop.isAlive()).isFalse();
+  }
+
+  @Test
+  void theSweepsStopSignalStaysFalseWhileTheSweeperRuns() throws Exception {
+    var answers = new ConcurrentLinkedQueue<Boolean>();
+    var swept = new CountDownLatch(3);
+    var loop =
+        stoppableLoop(
+            SHORT,
+            stop -> {
+              answers.add(stop.stopRequested());
+              swept.countDown();
+            });
+
+    loop.start(true);
+
+    assertThat(swept.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+    List<Boolean> beforeClose = List.copyOf(answers);
+    loop.close();
+    assertThat(beforeClose).isNotEmpty().containsOnly(false);
+  }
+
+  @Test
+  void theSweepsStopSignalTurnsTrueOnClose_evenWhenTheSweepClearsItsInterrupt() throws Exception {
+    var batches = new AtomicInteger();
+    var running = new CountDownLatch(1);
+    var stoppedBySignal = new AtomicBoolean();
+    var loop =
+        stoppableLoop(
+            LONG,
+            stop -> {
+              while (!stop.stopRequested()) {
+                batches.incrementAndGet();
+                running.countDown();
+                try {
+                  Thread.sleep(10);
+                } catch (InterruptedException _) {
+                  // Swallowed and cleared, as a connection pool that retries its wait does.
+                }
+              }
+              stoppedBySignal.set(true);
+            });
+    loop.start(true);
+    assertThat(running.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+
+    loop.close();
+
+    assertThat(stoppedBySignal).as("the purge saw the stop and returned").isTrue();
+    assertThat(loop.isAlive()).isFalse();
+    assertThat(batches.get()).isPositive();
+  }
+
+  @Test
+  void theSweepsStopSignalTurnsTrueOnAnInterruptTheSweepKeeps() throws Exception {
+    var observed = new AtomicReference<Boolean>();
+    var done = new CountDownLatch(1);
+    var loop =
+        stoppableLoop(
+            LONG,
+            stop -> {
+              Thread.currentThread().interrupt();
+              observed.set(stop.stopRequested());
+              Thread.interrupted();
+              done.countDown();
+            });
+
+    loop.start(true);
+
+    assertThat(done.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+    assertThat(observed.get()).as("an interrupted sweep thread reads as stopped").isTrue();
+  }
+
+  @Test
+  void theSweepsStopSignalIsBoundToItsSweepThread_whoeverReadsIt() throws Exception {
+    var signal = new AtomicReference<StopSignal>();
+    var handedOver = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var loop =
+        stoppableLoop(
+            LONG,
+            stop -> {
+              signal.set(stop);
+              handedOver.countDown();
+              awaitIgnoringInterrupts(release);
+            });
+    loop.start(true);
+    assertThat(handedOver.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+
+    assertThat(signal.get().stopRequested())
+        .as("read from another thread while the sweep runs")
+        .isFalse();
+    loop.closeJoinTimeoutMs(50);
+    loop.close();
+    assertThat(signal.get().stopRequested()).as("read from another thread after close").isTrue();
+    release.countDown();
+  }
+
+  @Test
+  void aSweepLeftBehindByAClose_readsStopped_afterARestartStartsAnotherThread() throws Exception {
+    var signals = new ConcurrentLinkedQueue<StopSignal>();
+    var firstEntered = new CountDownLatch(1);
+    var secondEntered = new CountDownLatch(1);
+    var releaseFirst = new CountDownLatch(1);
+    var firstSawStop = new AtomicReference<Boolean>();
+    var firstDone = new CountDownLatch(1);
+    var loop =
+        stoppableLoop(
+            LONG,
+            stop -> {
+              signals.add(stop);
+              if (firstEntered.getCount() > 0) {
+                firstEntered.countDown();
+                awaitIgnoringInterrupts(releaseFirst);
+                firstSawStop.set(stop.stopRequested());
+                firstDone.countDown();
+              } else {
+                secondEntered.countDown();
+              }
+            });
+    loop.start(true);
+    assertThat(firstEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+    loop.closeJoinTimeoutMs(50);
+    loop.close(); // gives up waiting: the first sweep is left behind
+    loop.start(true);
+    assertThat(secondEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+
+    releaseFirst.countDown();
+
+    assertThat(firstDone.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+    assertThat(firstSawStop.get())
+        .as("the old sweep stops although the field now holds the new thread")
+        .isTrue();
+  }
+
+  /** Waits for {@code latch}, swallowing interrupts as a store that retries does. */
+  private static void awaitIgnoringInterrupts(CountDownLatch latch) {
+    while (true) {
+      try {
+        if (latch.await(10, TimeUnit.SECONDS)) {
+          return;
+        }
+      } catch (InterruptedException _) {
+        // Swallowed: the store keeps going.
+      }
+    }
   }
 }

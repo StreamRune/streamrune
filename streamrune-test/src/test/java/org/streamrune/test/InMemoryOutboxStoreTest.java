@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxOrderingMode;
@@ -615,7 +616,7 @@ class InMemoryOutboxStoreTest {
 
     // cutoff = start + 1d (== m's processed_at). deleteDelivered removes STRICTLY older → only o.
     Instant cutoff = Instant.parse("2026-06-21T00:00:00Z");
-    int deleted = s.deleteDelivered(cutoff);
+    int deleted = s.deleteDelivered(cutoff, StopSignal.NEVER);
     assertEquals(1, deleted, "only the strictly-older DELIVERED entry is removed");
     var remaining =
         s.findByStatus(OutboxStatus.DELIVERED, 10).stream().map(e -> e.id().value()).toList();
@@ -656,7 +657,10 @@ class InMemoryOutboxStoreTest {
     assertTrue(s.skipFailed(skippedFresh, "ops", "r")); // skippedAt = t0 + 31d
 
     Instant cutoff = t0.plus(Duration.ofDays(30));
-    assertEquals(2, s.deleteSkipped(cutoff), "only the two SKIPPED rows skipped before the cutoff");
+    assertEquals(
+        2,
+        s.deleteSkipped(cutoff, StopSignal.NEVER),
+        "only the two SKIPPED rows skipped before the cutoff");
     assertEquals(
         java.util.List.of("sk-fresh"),
         ids(s.findByStatus(OutboxStatus.SKIPPED, 10)),
@@ -669,7 +673,10 @@ class InMemoryOutboxStoreTest {
         1, s.findByStatus(OutboxStatus.DELIVERED, 10).size(), "aged DELIVERED survives too");
     assertEquals(1, s.findByStatus(OutboxStatus.PENDING, 10).size(), "PENDING survives too");
 
-    assertEquals(1, s.deleteDelivered(cutoff), "deleteDelivered prunes ONLY the DELIVERED row");
+    assertEquals(
+        1,
+        s.deleteDelivered(cutoff, StopSignal.NEVER),
+        "deleteDelivered prunes ONLY the DELIVERED row");
     assertTrue(s.findById(deliveredId).isEmpty());
     assertEquals(java.util.List.of("sk-fresh"), ids(s.findByStatus(OutboxStatus.SKIPPED, 10)));
     assertEquals(java.util.List.of("still-failed"), ids(s.findByStatus(OutboxStatus.FAILED, 10)));

@@ -8,12 +8,14 @@ import java.util.Optional;
 import javax.sql.DataSource;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -155,6 +157,12 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
           + "ORDER BY published_at ASC LIMIT ?)";
 
   private static final int DELETE_BATCH_SIZE = 1000;
+
+  /**
+   * The rows one retention batch deletes: {@link #DELETE_BATCH_SIZE}, lowered only by tests that
+   * run a purge over several batches without seeding thousands of rows.
+   */
+  private volatile int retentionBatchSize = DELETE_BATCH_SIZE;
 
   private final DataSource dataSource;
 
@@ -347,35 +355,34 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
   }
 
   @Override
-  public int deleteOlderThan(Instant cutoff) {
+  public int deleteOlderThan(Instant cutoff, StopSignal stop) {
     if (cutoff == null) {
       throw new IllegalArgumentException("cutoff is required");
     }
-    int total = 0;
-    int batch;
-    do {
-      try (var conn = dataSource.getConnection();
-          var ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
-        ps.setTimestamp(1, Timestamp.from(cutoff));
-        ps.setInt(2, DELETE_BATCH_SIZE);
-        batch =
-            PostgresTransactions.commitIfManual(
-                conn, "dead letter retention", c -> ps.executeUpdate());
-        total += batch;
-      } catch (SQLException e) {
-        throw new EventStoreException("Failed to delete old dead letter queue entries", e);
-      }
-      // Loop while ANY row was deleted, not only on a full DELETE_BATCH_SIZE chunk (the same
-      // termination as PostgresOutboxStore.deleteDelivered/deleteSkipped). The outer DELETE matches
-      // by ctid, so a candidate the retry runner's updateAttempts rewrites inside the DELETE window
-      // has moved to a new ctid and EvalPlanQual skips it, as it skips one a concurrent discard or
-      // a second instance's sweeper removed. The chunk then deletes fewer than LIMIT although aged
-      // rows remain — the runner works the least-recently-active entries, the very rows this sweep
-      // selects first — and a `batch == DELETE_BATCH_SIZE` termination exited with them left
-      // behind. `batch > 0` terminates: published_at is stamped NOW() at publish, so no new row is
-      // older than the past cutoff, and each non-empty chunk strictly shrinks that finite set.
-    } while (batch > 0);
-    return total;
+    // The loop runs while ANY row was deleted, not only on a full DELETE_BATCH_SIZE chunk. The
+    // outer DELETE matches by ctid, so a candidate the retry runner's updateAttempts rewrites
+    // inside the DELETE window has moved to a new ctid and EvalPlanQual skips it, as it skips one a
+    // concurrent discard or a second instance's sweeper removed. The chunk then deletes fewer than
+    // LIMIT although aged rows remain — the runner works the least-recently-active entries, the
+    // very rows this sweep selects first. The loop terminates: published_at is stamped NOW() at
+    // publish, so no new row is older than the past cutoff, and each non-empty chunk strictly
+    // shrinks that finite set. Each chunk commits on its own, so a stop between chunks leaves whole
+    // chunks deleted.
+    try {
+      return RetentionBatches.deleteUntilDrainedOrStopped(
+          stop,
+          () -> {
+            try (var conn = dataSource.getConnection();
+                var ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
+              ps.setTimestamp(1, Timestamp.from(cutoff));
+              ps.setInt(2, retentionBatchSize);
+              return PostgresTransactions.commitIfManual(
+                  conn, "dead letter retention", c -> ps.executeUpdate());
+            }
+          });
+    } catch (SQLException e) {
+      throw new EventStoreException("Failed to delete old dead letter queue entries", e);
+    }
   }
 
   private static void requireArgument(Object value, String name) {
@@ -423,5 +430,13 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
         // factory refuses control characters, and a stored key that carries one must read back
         // verbatim instead of throwing inside every page that reaches this row.
         idempotencyKeyStr != null ? new IdempotencyKey(idempotencyKeyStr) : null);
+  }
+
+  /** Lowers the rows one retention batch deletes; for tests. */
+  void retentionBatchSize(int rows) {
+    if (rows <= 0) {
+      throw new IllegalArgumentException("rows must be positive");
+    }
+    this.retentionBatchSize = rows;
   }
 }

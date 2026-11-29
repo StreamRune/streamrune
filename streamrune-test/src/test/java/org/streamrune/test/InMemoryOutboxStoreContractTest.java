@@ -15,4 +15,9 @@ class InMemoryOutboxStoreContractTest extends OutboxStoreContract {
   protected OutboxStore sameDataWithMode(OutboxStore store, OutboxOrderingMode mode) {
     return ((InMemoryOutboxStore) store).withOrderingMode(mode);
   }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return InMemoryRetention.DELETE_BATCH_SIZE;
+  }
 }

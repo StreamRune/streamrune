@@ -441,9 +441,10 @@ already hold the file:
 
 - the framework's runners, sweepers and pollers stop first, in the shutdown phase of each
   integration;
-- a retention sweeper's `close()` waits up to 30 seconds for a sweep in flight. It returns earlier
-  once the sweep ends; after 30 seconds, or when the closing thread is interrupted, it logs a WARN
-  and returns while the sweep may still run;
+- a retention sweeper's `close()` waits up to 30 seconds for a sweep in flight. The store's
+  retention delete consults the sweeper's `StopSignal` before every batch, so a purge stops after
+  its current batch, and `close()` returns once that batch commits; after 30 seconds, or when the
+  closing thread is interrupted, it logs a WARN and returns while the sweep may still run;
 - Spring destroys the store beans, and every bean that injects them, before the bundle; Micronaut
   closes the bundle after every user of its stores; on Quarkus an `@ApplicationScoped` bean's
   `@PreDestroy` runs before the bundle closes, while the order among `@Singleton` beans is

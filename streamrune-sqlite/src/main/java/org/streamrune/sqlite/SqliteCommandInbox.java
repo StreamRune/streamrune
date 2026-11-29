@@ -16,11 +16,13 @@ import java.util.StringJoiner;
 import javax.sql.DataSource;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -62,6 +64,12 @@ public final class SqliteCommandInbox implements CommandInbox {
 
   /** Rows deleted per chunk (and per write transaction) by {@link #deleteProcessedBefore}. */
   private static final int DELETE_BATCH_SIZE = 1000;
+
+  /**
+   * The rows one retention batch deletes: {@link #DELETE_BATCH_SIZE}, lowered only by tests that
+   * run a purge over several batches without seeding thousands of rows.
+   */
+  private volatile int retentionBatchSize = DELETE_BATCH_SIZE;
 
   /** Reads {@code global_offsets}; plain JSON numbers, no modules needed. */
   private static final ObjectMapper JSON = new ObjectMapper();
@@ -195,34 +203,39 @@ public final class SqliteCommandInbox implements CommandInbox {
    * {@inheritDoc}
    *
    * <p>Deletes in chunks of {@value #DELETE_BATCH_SIZE} rows, each in a write transaction of its
-   * own, while a chunk deletes a row: no row claimed later is older than a past cutoff, so the set
-   * shrinks with every chunk and the loop ends.
+   * own, while a chunk deletes a row and {@code stop} does not ask to stop: no row claimed later is
+   * older than a past cutoff, so the set shrinks with every chunk and the loop ends.
    *
    * @throws NullPointerException if {@code cutoff} is {@code null}, as on Postgres
+   * @throws IllegalArgumentException if {@code stop} is {@code null}
    * @throws IllegalStateException if the borrowed connection is in manual-commit mode
-   * @throws EventStoreException if a chunk fails
+   * @throws EventStoreException if a chunk fails; the chunks before it stay deleted
    */
   @Override
-  public int deleteProcessedBefore(Instant cutoff) {
+  public int deleteProcessedBefore(Instant cutoff, StopSignal stop) {
     long cutoffMicros = SqliteTimestamps.toMicros(Objects.requireNonNull(cutoff, "cutoff"));
-    int total = 0;
-    int batch;
-    do {
-      batch =
-          SqliteTransactions.write(
-              dataSource,
-              "command inbox retention",
-              "command inbox retention",
-              "Failed to prune command inbox",
-              conn -> {
-                try (PreparedStatement ps = conn.prepareStatement(DELETE_BATCH)) {
-                  ps.setLong(1, cutoffMicros);
-                  ps.setInt(2, DELETE_BATCH_SIZE);
-                  return ps.executeUpdate();
-                }
-              });
-      total += batch;
-    } while (batch > 0);
-    return total;
+    return RetentionBatches.deleteUntilDrainedOrStopped(
+        stop,
+        () ->
+            SqliteTransactions.write(
+                dataSource,
+                "command inbox retention",
+                "command inbox retention",
+                "Failed to prune command inbox",
+                conn -> {
+                  try (PreparedStatement ps = conn.prepareStatement(DELETE_BATCH)) {
+                    ps.setLong(1, cutoffMicros);
+                    ps.setInt(2, retentionBatchSize);
+                    return ps.executeUpdate();
+                  }
+                }));
+  }
+
+  /** Lowers the rows one retention batch deletes; for tests. */
+  void retentionBatchSize(int rows) {
+    if (rows <= 0) {
+      throw new IllegalArgumentException("rows must be positive");
+    }
+    this.retentionBatchSize = rows;
   }
 }

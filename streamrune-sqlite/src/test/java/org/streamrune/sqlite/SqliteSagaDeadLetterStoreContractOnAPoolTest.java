@@ -21,6 +21,9 @@ import org.streamrune.test.SagaDeadLetterStoreContract;
  */
 class SqliteSagaDeadLetterStoreContractOnAPoolTest extends SagaDeadLetterStoreContract {
 
+  /** A small retention batch, so the stop cases run a purge of several batches cheaply. */
+  private static final int RETENTION_BATCH = 3;
+
   @TempDir Path dir;
 
   private final List<AutoCloseable> resources = new ArrayList<>();
@@ -48,6 +51,13 @@ class SqliteSagaDeadLetterStoreContractOnAPoolTest extends SagaDeadLetterStoreCo
 
   @Override
   protected SagaDeadLetterStore newStore(SagaStore sagaStore) {
-    return new SqliteSagaDeadLetterStore(current);
+    var store = new SqliteSagaDeadLetterStore(current);
+    store.retentionBatchSize(RETENTION_BATCH);
+    return store;
+  }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return RETENTION_BATCH;
   }
 }

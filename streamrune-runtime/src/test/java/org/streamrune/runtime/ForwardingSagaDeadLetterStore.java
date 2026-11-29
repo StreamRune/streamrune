@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.types.GlobalOffset;
@@ -160,8 +161,8 @@ class ForwardingSagaDeadLetterStore implements SagaDeadLetterStore {
   }
 
   @Override
-  public int deleteOlderThan(Instant cutoff) {
-    return delegate.deleteOlderThan(cutoff);
+  public int deleteOlderThan(Instant cutoff, StopSignal stop) {
+    return delegate.deleteOlderThan(cutoff, stop);
   }
 
   @Override

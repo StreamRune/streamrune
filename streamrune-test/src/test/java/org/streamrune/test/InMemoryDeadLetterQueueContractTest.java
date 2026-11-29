@@ -7,4 +7,9 @@ class InMemoryDeadLetterQueueContractTest extends DeadLetterQueueContract {
   protected DeadLetterQueue newQueue() {
     return new InMemoryDeadLetterQueue();
   }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return InMemoryRetention.DELETE_BATCH_SIZE;
+  }
 }

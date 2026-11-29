@@ -1,11 +1,15 @@
 package org.streamrune.test;
 
 import java.time.Instant;
+import java.util.Iterator;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import org.streamrune.core.CommandInbox;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 
 /**
  * In-memory {@link CommandInbox} for tests. Atomicity of claim+append is provided by the caller
@@ -51,18 +55,32 @@ public final class InMemoryCommandInbox implements CommandInbox {
     }
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Deletes in batches of up to 1000 rows, as the PostgreSQL and SQLite inboxes do.
+   *
+   * @throws NullPointerException if {@code cutoff} is {@code null}, as on Postgres
+   * @throws IllegalArgumentException if {@code stop} is {@code null}
+   */
   @Override
-  public int deleteProcessedBefore(Instant cutoff) {
-    int[] deleted = {0};
-    rows.values()
-        .removeIf(
-            r -> {
-              boolean old = r.processedAt().isBefore(cutoff);
-              if (old) {
-                deleted[0]++;
-              }
-              return old;
-            });
-    return deleted[0];
+  public int deleteProcessedBefore(Instant cutoff, StopSignal stop) {
+    Objects.requireNonNull(cutoff, "cutoff");
+    return RetentionBatches.deleteUntilDrainedOrStopped(stop, () -> deleteBatch(cutoff));
+  }
+
+  private int deleteBatch(Instant cutoff) {
+    int deleted = 0;
+    Iterator<Map.Entry<IdempotencyKey, InboxResult>> it = rows.entrySet().iterator();
+    while (deleted < InMemoryRetention.DELETE_BATCH_SIZE && it.hasNext()) {
+      Map.Entry<IdempotencyKey, InboxResult> row = it.next();
+      // Removes the row only while it is still the one judged, as the database's re-check does:
+      // a row rewritten or removed meanwhile is neither deleted nor counted.
+      if (row.getValue().processedAt().isBefore(cutoff)
+          && rows.remove(row.getKey(), row.getValue())) {
+        deleted++;
+      }
+    }
+    return deleted;
   }
 }

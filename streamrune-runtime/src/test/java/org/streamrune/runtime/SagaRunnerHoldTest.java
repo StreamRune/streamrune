@@ -20,6 +20,7 @@ import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaCommand;
@@ -506,7 +507,7 @@ abstract class SagaRunnerHoldTest {
     assertThat(inner.load(sagaId, TYPE, StartState.class).orElseThrow().deadLetterPending())
         .as("the shield lands with the entry")
         .isTrue();
-    assertThat(dlq.deleteOlderThan(Instant.now().plusSeconds(3600)))
+    assertThat(dlq.deleteOlderThan(Instant.now().plusSeconds(3600), StopSignal.NEVER))
         .as("retention follows the shield: the held entry is not prunable")
         .isZero();
   }

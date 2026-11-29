@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.CommandInbox.InboxResult;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.GlobalOffset;
@@ -186,7 +187,9 @@ class PostgresCommandInboxTest {
         RowLockRaces.sweepWhileAWriterHoldsARow(
             dataSource,
             "DELETE FROM command_inbox WHERE idempotency_key = ?",
-            () -> inbox.deleteProcessedBefore(Instant.parse("2021-01-01T00:00:00Z")),
+            () ->
+                inbox.deleteProcessedBefore(
+                    Instant.parse("2021-01-01T00:00:00Z"), StopSignal.NEVER),
             "aged-0000");
 
     assertEquals(

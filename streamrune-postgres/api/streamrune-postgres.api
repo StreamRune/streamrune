@@ -130,7 +130,7 @@ public final class org.streamrune.postgres.PostgresCommandAuditQuery implements 
 public final class org.streamrune.postgres.PostgresCommandInbox implements org.streamrune.core.CommandInbox
   public <init>(javax.sql.DataSource)
   public boolean tryClaim(org.streamrune.core.types.IdempotencyKey, java.lang.String, org.streamrune.core.types.StreamId, org.streamrune.core.types.Version, java.sql.Connection) throws java.sql.SQLException
-  public int deleteProcessedBefore(java.time.Instant)
+  public int deleteProcessedBefore(java.time.Instant, org.streamrune.core.StopSignal)
   public java.util.Optional<org.streamrune.core.CommandInbox$InboxResult> find(org.streamrune.core.types.IdempotencyKey)
   public void backfillOffsets(org.streamrune.core.types.IdempotencyKey, java.util.List<org.streamrune.core.types.GlobalOffset>, java.sql.Connection) throws java.sql.SQLException
 
@@ -144,7 +144,7 @@ public final class org.streamrune.postgres.PostgresConnectionFailures
 
 public final class org.streamrune.postgres.PostgresDeadLetterQueue implements org.streamrune.core.DeadLetterQueue
   public <init>(javax.sql.DataSource)
-  public int deleteOlderThan(java.time.Instant)
+  public int deleteOlderThan(java.time.Instant, org.streamrune.core.StopSignal)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> findByIdempotencyKey(org.streamrune.core.types.IdempotencyKey)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> read(int)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> readRetryable(int, int, boolean, java.time.Instant)
@@ -263,8 +263,8 @@ public final class org.streamrune.postgres.PostgresOutboxStore implements org.st
   public boolean markRetry(org.streamrune.core.outbox.OutboxEntryId, int, java.lang.String, java.time.Duration, java.lang.String)
   public boolean resetFailedToPending(org.streamrune.core.outbox.OutboxEntryId)
   public boolean skipFailed(org.streamrune.core.outbox.OutboxEntryId, java.lang.String, java.lang.String)
-  public int deleteDelivered(java.time.Instant)
-  public int deleteSkipped(java.time.Instant)
+  public int deleteDelivered(java.time.Instant, org.streamrune.core.StopSignal)
+  public int deleteSkipped(java.time.Instant, org.streamrune.core.StopSignal)
   public int markDeliveredAll(java.util.Collection<org.streamrune.core.outbox.OutboxEntryId>, java.lang.String)
   public int releaseClaims(java.util.Collection<org.streamrune.core.outbox.OutboxEntry>, java.lang.String)
   public java.lang.String claimedBy()
@@ -304,7 +304,7 @@ public final class org.streamrune.postgres.PostgresSagaDeadLetterStore implement
   public <init>(javax.sql.DataSource)
   public boolean clearShieldIfDrained(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType)
   public boolean discard(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset)
-  public int deleteOlderThan(java.time.Instant)
+  public int deleteOlderThan(java.time.Instant, org.streamrune.core.StopSignal)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findAll(int)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findBySaga(org.streamrune.core.saga.SagaId)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntriesByResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId)

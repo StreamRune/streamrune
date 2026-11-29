@@ -13,4 +13,9 @@ class InMemorySagaDeadLetterStoreContractTest extends SagaDeadLetterStoreContrac
   protected SagaDeadLetterStore newStore(SagaStore sagaStore) {
     return new InMemorySagaDeadLetterStore(sagaStore);
   }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return InMemoryRetention.DELETE_BATCH_SIZE;
+  }
 }

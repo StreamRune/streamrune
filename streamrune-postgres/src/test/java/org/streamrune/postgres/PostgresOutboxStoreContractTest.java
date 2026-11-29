@@ -17,6 +17,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Testcontainers
 class PostgresOutboxStoreContractTest extends OutboxStoreContract {
 
+  /** A small retention batch, so the stop cases run a purge of several batches cheaply. */
+  private static final int RETENTION_BATCH = 3;
+
   @Container
   static final PostgreSQLContainer PG =
       new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("outbox_store_contract");
@@ -57,12 +60,21 @@ class PostgresOutboxStoreContractTest extends OutboxStoreContract {
     } catch (Exception e) {
       throw new IllegalStateException(e);
     }
-    return new PostgresOutboxStore(dataSource, Duration.ofMinutes(4), mode);
+    var store = new PostgresOutboxStore(dataSource, Duration.ofMinutes(4), mode);
+    store.retentionBatchSize(RETENTION_BATCH);
+    return store;
   }
 
   @Override
   protected OutboxStore sameDataWithMode(OutboxStore store, OutboxOrderingMode mode) {
     // The same table, a second relay with a different mode — no DELETE here.
-    return new PostgresOutboxStore(dataSource, Duration.ofMinutes(4), mode);
+    var relay = new PostgresOutboxStore(dataSource, Duration.ofMinutes(4), mode);
+    relay.retentionBatchSize(RETENTION_BATCH);
+    return relay;
+  }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return RETENTION_BATCH;
   }
 }

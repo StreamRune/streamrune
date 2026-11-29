@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
@@ -74,7 +75,7 @@ class SagaDeadLetterStoreDefaultMethodsTest {
       }
 
       @Override
-      public int deleteOlderThan(Instant cutoff) {
+      public int deleteOlderThan(Instant cutoff, StopSignal stop) {
         return 0;
       }
     };

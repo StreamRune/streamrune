@@ -3,6 +3,8 @@ package org.streamrune.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -10,10 +12,12 @@ import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.mockito.stubbing.Answer;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.DeadLetterQueue;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.saga.SagaDeadLetterStore;
@@ -29,6 +33,9 @@ class RetentionSweeperCloseTest {
   private static final Duration TICK = Duration.ofHours(1);
   private static final Duration ENABLED = Duration.ofDays(7);
   private static final Clock CLOCK = Clock.systemUTC();
+
+  /** The close wait of the stop cases: a purge that misses the stop fails them in seconds. */
+  private static final long JOIN_TIMEOUT_MS = 5_000;
 
   /** A delete that signals it began, then ignores interrupts until released, then records it. */
   private static final class SlowDelete {
@@ -85,7 +92,7 @@ class RetentionSweeperCloseTest {
   void inboxSweeperCloseWaitsForTheSweepInFlight() throws Exception {
     var delete = new SlowDelete();
     var inbox = mock(CommandInbox.class);
-    when(inbox.deleteProcessedBefore(any())).thenAnswer(delete.answer());
+    when(inbox.deleteProcessedBefore(any(), any())).thenAnswer(delete.answer());
     assertCloseWaitsForTheSweep(
         new InboxRetentionSweeper(inbox, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP), delete);
   }
@@ -94,7 +101,7 @@ class RetentionSweeperCloseTest {
   void sagaDeadLetterSweeperCloseWaitsForTheSweepInFlight() throws Exception {
     var delete = new SlowDelete();
     var store = mock(SagaDeadLetterStore.class);
-    when(store.deleteOlderThan(any())).thenAnswer(delete.answer());
+    when(store.deleteOlderThan(any(), any())).thenAnswer(delete.answer());
     assertCloseWaitsForTheSweep(
         new SagaDeadLetterRetentionSweeper(store, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP),
         delete);
@@ -104,7 +111,7 @@ class RetentionSweeperCloseTest {
   void outboxSweeperCloseWaitsForTheSweepInFlight() throws Exception {
     var delete = new SlowDelete();
     var store = mock(OutboxStore.class);
-    when(store.deleteDelivered(any())).thenAnswer(delete.answer());
+    when(store.deleteDelivered(any(), any())).thenAnswer(delete.answer());
     assertCloseWaitsForTheSweep(
         new OutboxRetentionSweeper(store, ENABLED, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP),
         delete);
@@ -114,17 +121,153 @@ class RetentionSweeperCloseTest {
   void deadLetterSweeperCloseWaitsForTheSweepInFlight() throws Exception {
     var delete = new SlowDelete();
     var queue = mock(DeadLetterQueue.class);
-    when(queue.deleteOlderThan(any())).thenAnswer(delete.answer());
+    when(queue.deleteOlderThan(any(), any())).thenAnswer(delete.answer());
     assertCloseWaitsForTheSweep(
         new DeadLetterRetentionSweeper(queue, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP),
         delete);
+  }
+
+  /**
+   * A purge that never runs out of rows, as a store's batched retention delete over a large
+   * backlog, and stops only when the sweep's {@link StopSignal} asks. Its second batch holds until
+   * the test releases it, swallowing every interrupt meanwhile and clearing the flag, as a
+   * connection pool does that catches the interrupt while it waits for a connection and retries.
+   * Every later batch is short, and the purge gives up after {@link #RUNAWAY} batches, so a purge
+   * that misses the stop ends anyway.
+   */
+  private static final class EndlessPurge {
+    static final int RUNAWAY = 200;
+
+    final CountDownLatch inSecondBatch = new CountDownLatch(1);
+    final CountDownLatch releaseSecondBatch = new CountDownLatch(1);
+    final AtomicInteger batches = new AtomicInteger();
+    final AtomicBoolean returned = new AtomicBoolean();
+
+    Answer<Integer> answer() {
+      return invocation -> {
+        StopSignal stop = invocation.getArgument(1);
+        int deleted = 0;
+        while (!stop.stopRequested() && batches.get() < RUNAWAY) {
+          if (batches.incrementAndGet() == 2) {
+            inSecondBatch.countDown();
+            awaitIgnoringInterrupts(releaseSecondBatch);
+          } else {
+            Thread.sleep(1);
+          }
+          deleted += 1000;
+        }
+        returned.set(true);
+        return deleted;
+      };
+    }
+
+    private static void awaitIgnoringInterrupts(CountDownLatch latch) {
+      while (true) {
+        try {
+          if (latch.await(10, TimeUnit.SECONDS)) {
+            return;
+          }
+        } catch (InterruptedException _) {
+          // Swallowed, flag cleared: the pool retries the connection wait.
+        }
+      }
+    }
+  }
+
+  /**
+   * Closes {@code sweeper} while its purge is in its second batch and releases that batch only once
+   * {@code close()} has released the sweep thread, so the purge's next stop check runs after the
+   * close: it must start no third batch, and {@code close()} must return once the second batch
+   * does.
+   */
+  private static void assertCloseStopsThePurgeAfterTheBatchInFlight(
+      RetentionSweeper sweeper, EndlessPurge purge, Runnable lowerJoinTimeout) throws Exception {
+    lowerJoinTimeout.run();
+    sweeper.start();
+    assertThat(purge.inSecondBatch.await(5, TimeUnit.SECONDS)).as("the purge runs").isTrue();
+    Thread releaser =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  // isStarted() turns false the moment close() clears the sweep thread.
+                  while (sweeper.isStarted()) {
+                    Thread.onSpinWait();
+                  }
+                  purge.releaseSecondBatch.countDown();
+                });
+
+    sweeper.close();
+
+    releaser.join(5_000);
+    assertThat(purge.returned).as("the purge returned before close() did").isTrue();
+    assertThat(purge.batches).as("no batch starts after the one in flight").hasValue(2);
+    assertThat(sweeper.isAlive()).isFalse();
+  }
+
+  @Test
+  void inboxSweeperCloseStopsALongPurgeAfterTheBatchInFlight() throws Exception {
+    var purge = new EndlessPurge();
+    var inbox = mock(CommandInbox.class);
+    when(inbox.deleteProcessedBefore(any(), any())).thenAnswer(purge.answer());
+    var sweeper = new InboxRetentionSweeper(inbox, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP);
+    assertCloseStopsThePurgeAfterTheBatchInFlight(
+        sweeper, purge, () -> sweeper.closeJoinTimeoutMs(JOIN_TIMEOUT_MS));
+  }
+
+  @Test
+  void sagaDeadLetterSweeperCloseStopsALongPurgeAfterTheBatchInFlight() throws Exception {
+    var purge = new EndlessPurge();
+    var store = mock(SagaDeadLetterStore.class);
+    when(store.deleteOlderThan(any(), any())).thenAnswer(purge.answer());
+    var sweeper =
+        new SagaDeadLetterRetentionSweeper(store, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP);
+    assertCloseStopsThePurgeAfterTheBatchInFlight(
+        sweeper, purge, () -> sweeper.closeJoinTimeoutMs(JOIN_TIMEOUT_MS));
+  }
+
+  @Test
+  void outboxSweeperCloseStopsALongPurgeAfterTheBatchInFlight_andSkipsTheSkippedSweep()
+      throws Exception {
+    var purge = new EndlessPurge();
+    var store = mock(OutboxStore.class);
+    when(store.deleteDelivered(any(), any())).thenAnswer(purge.answer());
+    var sweeper =
+        new OutboxRetentionSweeper(store, ENABLED, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP);
+    assertCloseStopsThePurgeAfterTheBatchInFlight(
+        sweeper, purge, () -> sweeper.closeJoinTimeoutMs(JOIN_TIMEOUT_MS));
+    verify(store, never()).deleteSkipped(any(), any());
+  }
+
+  @Test
+  void outboxSweeperCloseStopsALongSkippedPurgeAfterTheBatchInFlight() throws Exception {
+    var purge = new EndlessPurge();
+    var store = mock(OutboxStore.class);
+    when(store.deleteSkipped(any(), any())).thenAnswer(purge.answer());
+    // DELIVERED retention disabled: the sweep is the SKIPPED purge alone.
+    var sweeper =
+        new OutboxRetentionSweeper(
+            store, Duration.ZERO, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP);
+    assertCloseStopsThePurgeAfterTheBatchInFlight(
+        sweeper, purge, () -> sweeper.closeJoinTimeoutMs(JOIN_TIMEOUT_MS));
+    verify(store, never()).deleteDelivered(any(), any());
+  }
+
+  @Test
+  void deadLetterSweeperCloseStopsALongPurgeAfterTheBatchInFlight() throws Exception {
+    var purge = new EndlessPurge();
+    var queue = mock(DeadLetterQueue.class);
+    when(queue.deleteOlderThan(any(), any())).thenAnswer(purge.answer());
+    var sweeper =
+        new DeadLetterRetentionSweeper(queue, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP);
+    assertCloseStopsThePurgeAfterTheBatchInFlight(
+        sweeper, purge, () -> sweeper.closeJoinTimeoutMs(JOIN_TIMEOUT_MS));
   }
 
   @Test
   void aSweepThatDoesNotEndInTimeIsLeftBehindWithAWarning() throws Exception {
     var delete = new SlowDelete();
     var inbox = mock(CommandInbox.class);
-    when(inbox.deleteProcessedBefore(any())).thenAnswer(delete.answer());
+    when(inbox.deleteProcessedBefore(any(), any())).thenAnswer(delete.answer());
     var sweeper = new InboxRetentionSweeper(inbox, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP);
     sweeper.closeJoinTimeoutMs(50);
     sweeper.start();
@@ -147,7 +290,7 @@ class RetentionSweeperCloseTest {
   void aCloserInterruptedWhileWaitingKeepsItsInterrupt() throws Exception {
     var delete = new SlowDelete();
     var inbox = mock(CommandInbox.class);
-    when(inbox.deleteProcessedBefore(any())).thenAnswer(delete.answer());
+    when(inbox.deleteProcessedBefore(any(), any())).thenAnswer(delete.answer());
     var sweeper = new InboxRetentionSweeper(inbox, ENABLED, TICK, CLOCK, StreamRuneMetrics.NOOP);
     sweeper.start();
     assertThat(delete.entered.await(5, TimeUnit.SECONDS)).isTrue();

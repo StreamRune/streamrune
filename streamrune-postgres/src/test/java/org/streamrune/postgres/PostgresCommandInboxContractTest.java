@@ -26,6 +26,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Testcontainers
 class PostgresCommandInboxContractTest extends CommandInboxContract {
 
+  /** A small retention batch, so the stop cases run a purge of several batches cheaply. */
+  private static final int RETENTION_BATCH = 3;
+
   @Container
   static final PostgreSQLContainer PG =
       new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("command_inbox_contract");
@@ -78,6 +81,7 @@ class PostgresCommandInboxContractTest extends CommandInboxContract {
   private static Inboxed build() {
     DataSource connections = crashPoints.connections(dataSource);
     var inbox = new PostgresCommandInbox(connections);
+    inbox.retentionBatchSize(RETENTION_BATCH);
     var events =
         PostgresEventStore.builder()
             .dataSource(connections)
@@ -117,5 +121,10 @@ class PostgresCommandInboxContractTest extends CommandInboxContract {
     } catch (SQLException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return RETENTION_BATCH;
   }
 }

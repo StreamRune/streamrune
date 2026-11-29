@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.backend.OutboxOptions;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
@@ -27,6 +28,7 @@ import org.streamrune.core.outbox.OutboxStatus;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.runtime.jdbc.OutboxRules;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -193,6 +195,12 @@ public final class SqliteOutboxStore implements OutboxStore {
 
   /** Rows deleted per chunk (and per write transaction) by the two retention sweeps. */
   private static final int DELETE_BATCH_SIZE = 1000;
+
+  /**
+   * The rows one retention batch deletes: {@link #DELETE_BATCH_SIZE}, lowered only by tests that
+   * run a purge over several batches without seeding thousands of rows.
+   */
+  private volatile int retentionBatchSize = DELETE_BATCH_SIZE;
 
   // Retention: the outer status check keeps the chunk to rows still in that status.
   private static final String DELETE_DELIVERED_BATCH =
@@ -617,13 +625,15 @@ public final class SqliteOutboxStore implements OutboxStore {
    * own, so the sweep never holds the write lock for long.
    *
    * @throws NullPointerException if {@code olderThan} is {@code null}, as on Postgres
+   * @throws IllegalArgumentException if {@code stop} is {@code null}
    */
   @Override
-  public int deleteDelivered(Instant olderThan) {
+  public int deleteDelivered(Instant olderThan, StopSignal stop) {
     Objects.requireNonNull(olderThan, "olderThan is required");
     return deleteInChunks(
         DELETE_DELIVERED_BATCH,
         olderThan,
+        stop,
         "outbox delivered retention",
         "Failed to delete delivered outbox entries");
   }
@@ -633,43 +643,44 @@ public final class SqliteOutboxStore implements OutboxStore {
    *
    * <p>Deletes in chunks of {@value #DELETE_BATCH_SIZE} rows, each in a write transaction of its
    * own.
+   *
+   * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}
    */
   @Override
-  public int deleteSkipped(Instant cutoff) {
+  public int deleteSkipped(Instant cutoff, StopSignal stop) {
     if (cutoff == null) {
       throw new IllegalArgumentException("cutoff is required");
     }
     return deleteInChunks(
         DELETE_SKIPPED_BATCH,
         cutoff,
+        stop,
         "outbox skipped retention",
         "Failed to delete skipped outbox entries");
   }
 
   /**
-   * Runs {@code sql} chunk by chunk while a chunk deletes a row: each chunk deletes rows older than
-   * the past cutoff only, so the set shrinks with every non-empty chunk and the loop ends.
+   * Runs {@code sql} chunk by chunk while a chunk deletes a row and {@code stop} does not ask to
+   * stop: each chunk deletes rows older than the past cutoff only, so the set shrinks with every
+   * non-empty chunk and the loop ends.
    */
-  private int deleteInChunks(String sql, Instant cutoff, String transaction, String failure) {
+  private int deleteInChunks(
+      String sql, Instant cutoff, StopSignal stop, String transaction, String failure) {
     long cutoffMicros = SqliteTimestamps.toMicros(cutoff);
-    int total = 0;
-    int batch;
-    do {
-      batch =
-          write(
-              transaction,
-              transaction,
-              failure,
-              conn -> {
-                try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                  ps.setLong(1, cutoffMicros);
-                  ps.setInt(2, DELETE_BATCH_SIZE);
-                  return ps.executeUpdate();
-                }
-              });
-      total += batch;
-    } while (batch > 0);
-    return total;
+    return RetentionBatches.deleteUntilDrainedOrStopped(
+        stop,
+        () ->
+            write(
+                transaction,
+                transaction,
+                failure,
+                conn -> {
+                  try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setLong(1, cutoffMicros);
+                    ps.setInt(2, retentionBatchSize);
+                    return ps.executeUpdate();
+                  }
+                }));
   }
 
   @Override
@@ -794,5 +805,13 @@ public final class SqliteOutboxStore implements OutboxStore {
   /** An entry id rendered for a message: caller text, so sanitized. */
   private static String shown(OutboxEntryId id) {
     return LogSanitizer.sanitizeForLog(id.value());
+  }
+
+  /** Lowers the rows one retention batch deletes; for tests. */
+  void retentionBatchSize(int rows) {
+    if (rows <= 0) {
+      throw new IllegalArgumentException("rows must be positive");
+    }
+    this.retentionBatchSize = rows;
   }
 }

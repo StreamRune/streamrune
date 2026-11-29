@@ -10,8 +10,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxOrderingMode;
@@ -48,6 +50,16 @@ public abstract class OutboxStoreContract {
    * event of restarting a channel with a different mode over one table.
    */
   protected abstract OutboxStore sameDataWithMode(OutboxStore store, OutboxOrderingMode mode);
+
+  /**
+   * The most rows one batch of the store's retention delete removes; the stop cases seed one row
+   * more than this, so the delete needs a second batch. The default is 1000, the batch size of
+   * every store the framework ships; a store with another batch size, or a test that lowers it to
+   * keep the seeding cheap, overrides it.
+   */
+  protected int retentionDeleteBatchSize() {
+    return 1000;
+  }
 
   protected static final StreamId A = StreamId.of(AggregateType.of("agg"), AggregateId.of("agg-A"));
   protected static final StreamId B = StreamId.of(AggregateType.of("agg"), AggregateId.of("agg-B"));
@@ -484,12 +496,99 @@ public abstract class OutboxStoreContract {
       assertTrue(store.markFailed(OutboxEntryId.of("s1"), 10, "p", store.claimedBy()));
       assertTrue(store.skipFailed(OutboxEntryId.of("s1"), "ops", "r"));
 
-      assertEquals(0, store.deleteSkipped(Instant.now().minusSeconds(3600)), "cutoff in the past");
-      assertEquals(1, store.deleteSkipped(Instant.now().plusSeconds(3600)), "aged SKIPPED pruned");
+      assertEquals(
+          0,
+          store.deleteSkipped(Instant.now().minusSeconds(3600), StopSignal.NEVER),
+          "cutoff in the past");
+      assertEquals(
+          1,
+          store.deleteSkipped(Instant.now().plusSeconds(3600), StopSignal.NEVER),
+          "aged SKIPPED pruned");
       assertTrue(store.findById(OutboxEntryId.of("s1")).isEmpty());
       assertEquals(OutboxStatus.FAILED, statusOf(store, "f1"), mode + ": FAILED is never swept");
       assertEquals(1, store.countByStatus(OutboxStatus.FAILED));
     }
+  }
+
+  /** Saves {@code count} free rows and claims each; returns their ids, all IN_PROGRESS. */
+  private static List<OutboxEntryId> claimFreeRows(OutboxStore store, int count) {
+    for (int i = 0; i < count; i++) {
+      store.save(pendingFree("bulk-" + i));
+    }
+    List<OutboxEntryId> claimed = new ArrayList<>();
+    List<OutboxEntry> page;
+    while (!(page = store.loadPending(500)).isEmpty()) {
+      page.forEach(e -> claimed.add(e.id()));
+    }
+    assertEquals(count, claimed.size(), "every row claimed");
+    return claimed;
+  }
+
+  @Test
+  public void retention_startsNoBatchWhenTheStopIsAlreadyRequested_bothDeletes() {
+    var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
+    store.save(pendingFree("d1"));
+    store.save(pendingFree("s1"));
+    assertEquals(List.of("d1", "s1"), claimIds(store));
+    assertTrue(store.markDelivered(OutboxEntryId.of("d1"), store.claimedBy()));
+    assertTrue(store.markFailed(OutboxEntryId.of("s1"), 10, "p", store.claimedBy()));
+    assertTrue(store.skipFailed(OutboxEntryId.of("s1"), "ops", "r"));
+    Instant cutoff = Instant.now().plusSeconds(3600);
+    var stopDelivered = new StopAfterConsultations(0);
+    var stopSkipped = new StopAfterConsultations(0);
+
+    assertEquals(0, store.deleteDelivered(cutoff, stopDelivered));
+    assertEquals(0, store.deleteSkipped(cutoff, stopSkipped));
+
+    assertEquals(1, stopDelivered.consulted(), "consulted once, before the first batch");
+    assertEquals(1, stopSkipped.consulted(), "consulted once, before the first batch");
+    assertEquals(OutboxStatus.DELIVERED, statusOf(store, "d1"));
+    assertEquals(OutboxStatus.SKIPPED, statusOf(store, "s1"));
+  }
+
+  @Test
+  public void deleteDelivered_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest() {
+    var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
+    int batch = retentionDeleteBatchSize();
+    List<OutboxEntryId> claimed = claimFreeRows(store, batch + 1);
+    assertEquals(batch + 1, store.markDeliveredAll(claimed, store.claimedBy()));
+    Instant cutoff = Instant.now().plusSeconds(3600);
+    var stop = new StopAfterConsultations(1);
+
+    assertEquals(batch, store.deleteDelivered(cutoff, stop), "one whole batch");
+
+    assertEquals(2, stop.consulted(), "consulted before each batch");
+    assertEquals(1, store.countByStatus(OutboxStatus.DELIVERED));
+    assertEquals(1, store.deleteDelivered(cutoff, StopSignal.NEVER), "the rest");
+    assertEquals(0, store.countByStatus(OutboxStatus.DELIVERED));
+  }
+
+  @Test
+  public void deleteSkipped_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest() {
+    var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
+    int batch = retentionDeleteBatchSize();
+    for (OutboxEntryId id : claimFreeRows(store, batch + 1)) {
+      assertTrue(store.markFailed(id, 10, "p", store.claimedBy()));
+      assertTrue(store.skipFailed(id, "ops", "r"));
+    }
+    Instant cutoff = Instant.now().plusSeconds(3600);
+    var stop = new StopAfterConsultations(1);
+
+    assertEquals(batch, store.deleteSkipped(cutoff, stop), "one whole batch");
+
+    assertEquals(2, stop.consulted(), "consulted before each batch");
+    assertEquals(1, store.countByStatus(OutboxStatus.SKIPPED));
+    assertEquals(1, store.deleteSkipped(cutoff, StopSignal.NEVER), "the rest");
+    assertEquals(0, store.countByStatus(OutboxStatus.SKIPPED));
+  }
+
+  @Test
+  public void retention_rejectsANullStopSignal_bothDeletes() {
+    var store = newStore(OutboxOrderingMode.AVAILABILITY_FIRST);
+    Instant cutoff = Instant.now().plusSeconds(3600);
+
+    assertThrows(IllegalArgumentException.class, () -> store.deleteDelivered(cutoff, null));
+    assertThrows(IllegalArgumentException.class, () -> store.deleteSkipped(cutoff, null));
   }
 
   // ── Read-only lookups ─────────────────────────────────────────────────────────────────────────

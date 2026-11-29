@@ -19,6 +19,7 @@ import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterQueue.DeadLetterEntry;
 import org.streamrune.core.DeadLetterQueue.DeadLetterPublishRequest;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
@@ -52,6 +53,16 @@ public abstract class DeadLetterQueueContract {
 
   /** A fresh, empty queue. */
   protected abstract DeadLetterQueue newQueue();
+
+  /**
+   * The most rows one batch of the store's retention delete removes; the stop cases seed one row
+   * more than this, so the delete needs a second batch. The default is 1000, the batch size of
+   * every store the framework ships; a store with another batch size, or a test that lowers it to
+   * keep the seeding cheap, overrides it.
+   */
+  protected int retentionDeleteBatchSize() {
+    return 1000;
+  }
 
   private DeadLetterQueue queue;
 
@@ -463,7 +474,7 @@ public abstract class DeadLetterQueueContract {
     publishAll("c-1", "c-2", "c-3");
     Instant c2Published = queue.find(CommandId.of("c-2")).orElseThrow().publishedAt();
 
-    int deleted = queue.deleteOlderThan(c2Published);
+    int deleted = queue.deleteOlderThan(c2Published, StopSignal.NEVER);
 
     assertEquals(1, deleted);
     assertEquals(List.of("c-3", "c-2"), ids(queue.read(10)));
@@ -474,7 +485,7 @@ public abstract class DeadLetterQueueContract {
     publishAll("c-1");
     Instant published = queue.find(CommandId.of("c-1")).orElseThrow().publishedAt();
 
-    assertEquals(0, queue.deleteOlderThan(published.minusSeconds(1)));
+    assertEquals(0, queue.deleteOlderThan(published.minusSeconds(1), StopSignal.NEVER));
     assertEquals(1, queue.countPending());
   }
 
@@ -483,8 +494,46 @@ public abstract class DeadLetterQueueContract {
     publishAll("c-1", "c-2");
     Instant later = queue.read(1).getFirst().publishedAt().plusSeconds(1);
 
-    assertEquals(2, queue.deleteOlderThan(later));
+    assertEquals(2, queue.deleteOlderThan(later, StopSignal.NEVER));
     assertEquals(0, queue.countPending());
+  }
+
+  @Test
+  void deleteOlderThanStartsNoBatchWhenTheStopIsAlreadyRequested() {
+    queue.publish(unkeyed("c-1"));
+    var stop = new StopAfterConsultations(0);
+
+    assertEquals(0, queue.deleteOlderThan(Instant.now().plusSeconds(86_400), stop));
+
+    assertEquals(1, stop.consulted(), "consulted once, before the first batch");
+    assertEquals(1, queue.countPending());
+  }
+
+  @Test
+  void deleteOlderThanStopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest() {
+    int batch = retentionDeleteBatchSize();
+    for (int i = 0; i <= batch; i++) {
+      queue.publish(unkeyed("bulk-" + i));
+    }
+    Instant cutoff = Instant.now().plusSeconds(86_400);
+    var stop = new StopAfterConsultations(1);
+
+    assertEquals(batch, queue.deleteOlderThan(cutoff, stop), "one whole batch");
+
+    assertEquals(2, stop.consulted(), "consulted before each batch");
+    assertEquals(1, queue.countPending());
+    assertEquals(1, queue.deleteOlderThan(cutoff, StopSignal.NEVER), "the rest");
+    assertEquals(0, queue.countPending());
+  }
+
+  @Test
+  void deleteOlderThanRejectsANullStopSignal() {
+    queue.publish(unkeyed("c-1"));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> queue.deleteOlderThan(Instant.now().plusSeconds(86_400), null));
+    assertEquals(1, queue.countPending());
   }
 
   // ---------------------------------------------------------------- duplicates and arguments
@@ -511,7 +560,8 @@ public abstract class DeadLetterQueueContract {
     assertThrows(IllegalArgumentException.class, () -> queue.updateAttempts(null, 1, T0));
     assertThrows(
         IllegalArgumentException.class, () -> queue.updateAttempts(CommandId.of("c-1"), 1, null));
-    assertThrows(IllegalArgumentException.class, () -> queue.deleteOlderThan(null));
+    assertThrows(
+        IllegalArgumentException.class, () -> queue.deleteOlderThan(null, StopSignal.NEVER));
   }
 
   @Test
@@ -623,9 +673,9 @@ public abstract class DeadLetterQueueContract {
     publishAll("c-1");
     Instant published = queue.find(CommandId.of("c-1")).orElseThrow().publishedAt();
 
-    assertEquals(0, queue.deleteOlderThan(published));
-    assertEquals(0, queue.deleteOlderThan(published.minusNanos(1_000)));
-    assertEquals(1, queue.deleteOlderThan(published.plusNanos(1_000)));
+    assertEquals(0, queue.deleteOlderThan(published, StopSignal.NEVER));
+    assertEquals(0, queue.deleteOlderThan(published.minusNanos(1_000), StopSignal.NEVER));
+    assertEquals(1, queue.deleteOlderThan(published.plusNanos(1_000), StopSignal.NEVER));
     assertEquals(0, queue.countPending());
   }
 }
