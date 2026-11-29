@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import org.streamrune.core.Internal;
 import org.streamrune.core.types.LogSanitizer;
 
@@ -74,13 +75,10 @@ public final class SagaParallelismDefault {
     for (SagaRunner<?> runner : runners) {
       SagaParallelismSnapshot now = runner.parallelismSnapshot();
       List<String> names = now.boundNames();
-      StringBuilder bound = new StringBuilder();
-      for (String name : names) {
-        if (!bound.isEmpty()) {
-          bound.append(", ");
-        }
-        bound.append('\'').append(LogSanitizer.sanitizeForLog(name)).append('\'');
-      }
+      String bound =
+          names.stream()
+              .map(name -> "'" + LogSanitizer.sanitizeForLog(name) + "'")
+              .collect(Collectors.joining(", "));
       int pages = now.concurrentPages();
       lines.add(
           "StreamRune: saga type "
