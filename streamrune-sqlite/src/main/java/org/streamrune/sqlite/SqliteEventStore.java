@@ -583,7 +583,10 @@ public final class SqliteEventStore implements EventStore {
         || events.isEmpty()
         || expectedVersion == null) {
       return appendEventsWithKey(
-          streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf, null, false);
+          new KeyedAppend(
+              streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf),
+          null,
+          false);
     }
     // The rest of the arguments are checked before the outbox mapper, application code, sees the
     // events.
@@ -598,12 +601,8 @@ public final class SqliteEventStore implements EventStore {
         outboxEntries.size(),
         () ->
             appendEventsWithKey(
-                streamId,
-                events,
-                expectedVersion,
-                idempotencyKey,
-                commandType,
-                forwardOf,
+                new KeyedAppend(
+                    streamId, events, expectedVersion, idempotencyKey, commandType, forwardOf),
                 outboxEntries,
                 true),
         result -> result.alreadyApplied() ? "DUPLICATE" : "APPENDED");
@@ -625,27 +624,39 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * The keyed append: claim, fence, events, backfill, outbox entries, event audit rows, commit, in
-   * one write transaction.
+   * The arguments of one keyed append, as {@code appendWithKey} received them.
    *
    * @param forwardOf the saga whose forward command this is, or {@code null} for an unfenced append
-   * @param mappedOutboxEntries the outbox entries of {@code events}, or {@code null} to derive them
-   *     here
-   * @param traced whether the append runs inside its span, so its serialization starts a child
    */
-  private IdempotentAppendResult appendEventsWithKey(
+  private record KeyedAppend(
       StreamId streamId,
       List<EventEnvelope> events,
       Version expectedVersion,
       IdempotencyKey idempotencyKey,
       String commandType,
-      SagaOrigin forwardOf,
-      List<OutboxEntry> mappedOutboxEntries,
-      boolean traced) {
+      SagaOrigin forwardOf) {}
+
+  /**
+   * The keyed append: claim, fence, events, backfill, outbox entries, event audit rows, commit, in
+   * one write transaction.
+   *
+   * @param append the arguments of the append
+   * @param mappedOutboxEntries the outbox entries of {@code events}, or {@code null} to derive them
+   *     here
+   * @param traced whether the append runs inside its span, so its serialization starts a child
+   */
+  private IdempotentAppendResult appendEventsWithKey(
+      KeyedAppend append, List<OutboxEntry> mappedOutboxEntries, boolean traced) {
     if (commandInbox == null) {
       throw new UnsupportedOperationException(
           "This SqliteEventStore was built without a command inbox");
     }
+    StreamId streamId = append.streamId();
+    List<EventEnvelope> events = append.events();
+    Version expectedVersion = append.expectedVersion();
+    IdempotencyKey idempotencyKey = append.idempotencyKey();
+    String commandType = append.commandType();
+    SagaOrigin forwardOf = append.forwardOf();
     EventAppendSupport.requireKeyedArguments(
         streamId, events, expectedVersion, idempotencyKey, commandType);
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
