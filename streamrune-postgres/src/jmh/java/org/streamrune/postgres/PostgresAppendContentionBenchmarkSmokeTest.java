@@ -34,7 +34,7 @@ import org.streamrune.postgres.PostgresAppendContentionBenchmark.Writes;
  * collide on a stream, writes less than its mode promises, runs on a smaller pool than its threads
  * or on a server with {@code fsync} off fails the build. The four append methods differ only in
  * their thread count, which this test reads back from their annotations, and all run the method
- * this test runs; each is called once here as well, and so is each probe.
+ * this test runs; each is called once here as well, and each probe twice.
  */
 class PostgresAppendContentionBenchmarkSmokeTest {
 

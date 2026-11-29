@@ -28,8 +28,8 @@ per operation in microseconds, two forks of three warmup and five measurement it
 second each, and leaves out `PerfCandidatesBenchmark`, whose A/B pairs are evidence for decisions
 already taken, not a regression baseline. It also narrows `PostgresAppendContentionBenchmark` to a
 subset sized for the nightly: the one- and four-thread append methods with `appendWrites` `plain`
-and `all`, and the two probes, all with `synchronousCommit=on` (see
-`streamrune-postgres/src/jmh/README.md`). The root `build.gradle.kts` holds this setup for every
+and `all` and `synchronousCommit=on`, without its round-trip and commit probes, which run no
+framework code (see `streamrune-postgres/src/jmh/README.md`). The root `build.gradle.kts` holds this setup for every
 module in `jmhModules`; when one build runs the `jmh` tasks of several modules, they run one after
 another in that order.
 

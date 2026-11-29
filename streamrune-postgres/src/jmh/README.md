@@ -61,9 +61,12 @@ open them all.
 | `probeSelectOne` | 1 | one `SELECT 1` on a pooled connection: the round-trip time, in µs/op |
 | `probeCommit` | 1 | one single-row `UPDATE` in auto-commit: a round trip, the update and, with `synchronousCommit=on`, the commit's WAL flush, in µs/op |
 
-The probes run in the same results file as the appends, so every run records the round-trip time
-and the commit latency its append numbers depend on; `probeCommit` minus `probeSelectOne` is about
-the cost of a commit.
+The probes run in the same results file as the appends, so every run records what its append
+numbers depend on: `probeSelectOne` is the round-trip time, and `probeCommit` with
+`synchronousCommit=on` minus `probeCommit` with `off` is the commit's WAL flush (none for the `off`
+rows). The round trips under the lock times `probeSelectOne`, plus that flush, predict how long an
+append holds the lock; what remains between that prediction and the measured ceiling is statement
+execution.
 
 | Parameter | Values | Meaning |
 | --- | --- | --- |
@@ -83,10 +86,12 @@ trip is several times a server's, and the VM's disk flush is not a server's eith
 dominated by the proxy, `synchronousCommit` on and off differ little, and the numbers do not
 transfer to a server. Numbers to decide on come from a Linux host, through `STREAMRUNE_BENCH_JDBC_URL`,
 best at two round-trip times: the client on the database host (loopback) and on a separate host.
+On the database host, PostgreSQL runs installed on the host or in a container with host networking
+(`--network host`): a port published with `-p` goes through Docker's userland proxy there too.
 
-The server needs a connection per thread: 32 for `appendThreads32`, and one more while a trial
-recreates its schema. PostgreSQL's default `max_connections` of 100 is enough; a server or role
-with a lower limit fails the trial setup with a message saying so.
+The server needs a connection per thread, 32 for `appendThreads32` (the connection that recreates
+the schema closes before the pool opens). PostgreSQL's default `max_connections` of 100 is enough;
+a server or role with a lower limit fails the trial setup with a message saying so.
 
 ## The database
 
@@ -130,17 +135,18 @@ the table at the end. Run it on an otherwise idle machine; with `STREAMRUNE_BENC
 every fork starts its own container.
 
 `-PjmhIncludes` is a regular expression over the benchmark names, so it also picks thread counts of
-the contention benchmark, for example only its one- and sixteen-thread methods:
+the contention benchmark, for example only its one- and sixteen-thread methods and the probes:
 
 ```bash
-./gradlew :streamrune-postgres:jmh '-PjmhIncludes=PostgresAppendContentionBenchmark.appendThreads(01|16)'
+./gradlew :streamrune-postgres:jmh '-PjmhIncludes=PostgresAppendContentionBenchmark.(appendThreads(01|16)|probe)'
 ```
 
 `-PbenchCi`, the nightly settings and the results file are described in
 `streamrune-runtime/src/jmh/README.md`. Under `-PbenchCi` the contention benchmark reports average
 time per operation like every other benchmark (on N threads, the latency of one append while N
 threads append) and runs a subset sized for the nightly: `appendThreads01` and `appendThreads04`
-with `appendWrites` `plain` and `all`, and the two probes, all with `synchronousCommit=on`.
+with `appendWrites` `plain` and `all` and `synchronousCommit=on`. The probes are left out: no
+framework code runs on their path, so the nightly would judge the runner's network and disk.
 `PostgresEventStoreBenchmarkSmokeTest` runs every method twice outside the harness in
 `jmhSmokeTest`, part of `check`, against a Testcontainers PostgreSQL;
 `PostgresAppendContentionBenchmarkSmokeTest` runs every `appendWrites` mode with four writer threads

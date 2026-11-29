@@ -152,6 +152,8 @@ final class BenchmarkDatabase implements AutoCloseable {
       throw e;
     }
     var database = new BenchmarkDatabase(pool, connections);
+    // On a line of its own: JMH has already printed the start of its first iteration line.
+    System.out.println();
     System.out.println(database.describe());
     return database;
   }

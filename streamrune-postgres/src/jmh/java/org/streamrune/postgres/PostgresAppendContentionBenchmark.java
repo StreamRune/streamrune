@@ -97,9 +97,12 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  *
  * <p><b>The probes.</b> {@code probeSelectOne} is one {@code SELECT 1} on a pooled connection: the
  * round-trip time. {@code probeCommit} is one single-row {@code UPDATE} in auto-commit: a round
- * trip, the update and, with {@code synchronousCommit=on}, the commit's WAL flush; the difference
- * between the two is about the commit's cost. Both run on one thread and report microseconds per
- * operation, in the same results file as the appends.
+ * trip, the update and, with {@code synchronousCommit=on}, the commit's WAL flush. {@code
+ * probeCommit} with {@code synchronousCommit=on} minus {@code probeCommit} with {@code off} is the
+ * flush (none for the {@code off} rows); the round trips under the lock times {@code
+ * probeSelectOne}, plus that flush, predict how long an append holds the lock, and what remains
+ * between that prediction and the measured ceiling is statement execution. Both run on one thread
+ * and report microseconds per operation, in the same results file as the appends.
  *
  * <p><b>Where numbers mean something.</b> The database is described in {@link BenchmarkDatabase}:
  * the server {@code STREAMRUNE_BENCH_JDBC_URL} names, or a Testcontainers container when it is not
@@ -107,7 +110,9 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * round trip is several times a server's, and the VM's disk flush is not a server's either, so such
  * a run is dominated by the proxy and its numbers do not transfer. Numbers to decide on come from a
  * Linux host through {@code STREAMRUNE_BENCH_JDBC_URL}, best at two round-trip times: the client on
- * the database host (loopback) and on a separate host.
+ * the database host (loopback) and on a separate host. On the database host, PostgreSQL runs
+ * installed on the host or in a container with host networking ({@code --network host}): a port
+ * published with {@code -p} goes through Docker's userland proxy there too.
  *
  * <p>Each trial gets a fresh schema, and the iteration setup empties the tables the append writes
  * (events, outbox, inbox, audit) and rewinds the counter, so an iteration appends to tables that
@@ -121,18 +126,19 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * }</pre>
  *
  * <p>{@code -PjmhIncludes} is a regular expression over the benchmark names, so it also picks
- * thread counts, for example only the one- and sixteen-thread methods:
+ * thread counts, for example only the one- and sixteen-thread methods and the probes:
  *
  * <pre>{@code
- * ./gradlew :streamrune-postgres:jmh '-PjmhIncludes=PostgresAppendContentionBenchmark.appendThreads(01|16)'
+ * ./gradlew :streamrune-postgres:jmh '-PjmhIncludes=PostgresAppendContentionBenchmark.(appendThreads(01|16)|probe)'
  * }</pre>
  *
  * <p>The annotations give a local run its settings. The nightly run ({@code -PbenchCi}, root build)
  * measures average time per operation instead, which on N threads is the latency of one append
  * while N threads append; it runs the one- and four-thread methods with {@code appendWrites} {@code
- * plain} and {@code all}, and the probes, all with {@code synchronousCommit} {@code on}, to keep
- * the nightly short. {@code PostgresAppendContentionBenchmarkSmokeTest} runs every mode and both
- * probes outside the harness, as part of {@code check}.
+ * plain} and {@code all} and {@code synchronousCommit} {@code on}, to keep the nightly short, and
+ * leaves out the probes, whose path runs no framework code. {@code
+ * PostgresAppendContentionBenchmarkSmokeTest} runs every mode and both probes outside the harness,
+ * as part of {@code check}.
  */
 @BenchmarkMode(Mode.Throughput)
 @OutputTimeUnit(TimeUnit.SECONDS)
