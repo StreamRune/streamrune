@@ -95,9 +95,11 @@ final class ProjectionCycleGuard implements BeanPostProcessor, EnvironmentAware 
   /** Whether the container refused a bean because a bean it needs is in creation. */
   private static boolean needsABeanInCreation(
       BeanCreationException e, ConfigurableListableBeanFactory factory) {
-    return e.getMostSpecificCause() instanceof BeanCurrentlyInCreationException inCreation
-        && inCreation.getBeanName() != null
-        && factory.isCurrentlyInCreation(inCreation.getBeanName());
+    if (!(e.getMostSpecificCause() instanceof BeanCurrentlyInCreationException inCreation)) {
+      return false;
+    }
+    String beanName = inCreation.getBeanName();
+    return beanName != null && factory.isCurrentlyInCreation(beanName);
   }
 
   private void leftOut(

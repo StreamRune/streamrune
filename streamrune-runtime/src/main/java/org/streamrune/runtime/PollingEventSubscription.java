@@ -116,68 +116,62 @@ public final class PollingEventSubscription
    * builder names, then checks every setting.
    */
   private PollingEventSubscription(Builder builder) {
-    SubscriptionName subscriptionName = builder.subscriptionName;
-    EventStore eventStore = builder.eventStore;
-    OffsetStore offsetStore = builder.offsetStore;
-    EventListener listener =
+    EventListener source =
         builder.sagaRunner != null ? builder.sagaRunner.asEventListener() : builder.listener;
-    SubscriptionConfig config = builder.config;
-    int fetchSize = builder.fetchSize;
-    StreamRuneMetrics metrics = builder.metrics;
-    SubscriptionLease lease = builder.resolvedLease();
-    SubscriptionHealthContributor healthContributor = builder.healthContributor;
-    StreamRuneTracing tracing = GuardedTracing.of(builder.tracing, metrics);
-    if (subscriptionName == null) {
+    SubscriptionLease resolvedLease = builder.resolvedLease();
+    StreamRuneTracing tracing = GuardedTracing.of(builder.tracing, builder.metrics);
+    if (builder.subscriptionName == null) {
       throw new IllegalArgumentException("subscriptionName is required");
     }
-    if (eventStore == null) {
+    if (builder.eventStore == null) {
       throw new IllegalArgumentException("eventStore is required");
     }
-    if (offsetStore == null) {
+    if (builder.offsetStore == null) {
       throw new IllegalArgumentException("offsetStore is required");
     }
-    if (listener == null) {
+    if (source == null) {
       throw new IllegalArgumentException("listener is required");
     }
-    if (config == null) {
+    if (builder.config == null) {
       throw new IllegalArgumentException("config is required");
     }
-    if (fetchSize <= 0) {
+    if (builder.fetchSize <= 0) {
       throw new IllegalArgumentException("fetchSize must be positive");
     }
-    if (lease == null) {
+    if (resolvedLease == null) {
       throw new IllegalArgumentException("lease is required");
     }
-    this.lease = lease;
+    this.lease = resolvedLease;
     this.healthContributor =
-        Objects.requireNonNull(healthContributor, "healthContributor is required");
+        Objects.requireNonNull(builder.healthContributor, "healthContributor is required");
     this.time = TimeSource.of(builder.clock);
-    this.subscriptionName = subscriptionName;
-    this.eventStore = eventStore;
-    this.offsetStore = offsetStore;
+    this.subscriptionName = builder.subscriptionName;
+    this.eventStore = builder.eventStore;
+    this.offsetStore = builder.offsetStore;
     // The span covers the health tracking, so a listener that already tracks health for this
     // contributor and name is still recognized by tracking() and counted once.
     this.listener =
         TracingEventListener.traced(
-            HealthTrackingEventListener.tracking(listener, healthContributor, subscriptionName),
+            HealthTrackingEventListener.tracking(
+                source, this.healthContributor, this.subscriptionName),
             tracing,
-            subscriptionName);
-    this.config = config;
-    this.fetchSize = fetchSize;
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+            this.subscriptionName);
+    this.config = builder.config;
+    this.fetchSize = builder.fetchSize;
+    this.metrics = Objects.requireNonNull(builder.metrics, "metrics is required");
     this.readPoisonStreak = new ReadPoisonStreak(builder.readPoisonBound);
     // Backoff starts at the polling interval and is capped at MAX_FAILURE_BACKOFF (or the
     // polling interval itself when that is already larger).
     Duration maxBackoff =
-        config.pollingInterval().compareTo(MAX_FAILURE_BACKOFF) > 0
-            ? config.pollingInterval()
+        this.config.pollingInterval().compareTo(MAX_FAILURE_BACKOFF) > 0
+            ? this.config.pollingInterval()
             : MAX_FAILURE_BACKOFF;
     this.pollLoop =
         new ResilientPollLoop(
-            "subscription '" + subscriptionName.value() + "'",
+            "subscription '" + this.subscriptionName.value() + "'",
             () -> lifecycleState.get() == SubscriptionLifecycleState.RUNNING,
             this::sleepWithJitter,
-            config.pollingInterval(),
+            this.config.pollingInterval(),
             maxBackoff);
   }
 

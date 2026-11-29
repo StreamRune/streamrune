@@ -252,16 +252,18 @@ final class SagaParallelismProperties {
    * The key, or, for a non-empty map or list, each of its entries under the key Micronaut gives it.
    */
   private static void flatten(String key, Object value, Set<String> keys) {
-    if (value instanceof Map<?, ?> map && !map.isEmpty()) {
-      for (Map.Entry<?, ?> entry : map.entrySet()) {
-        flatten(key + "." + entry.getKey(), entry.getValue(), keys);
+    switch (value) {
+      case Map<?, ?> map when !map.isEmpty() -> {
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+          flatten(key + "." + entry.getKey(), entry.getValue(), keys);
+        }
       }
-    } else if (value instanceof List<?> list && !list.isEmpty()) {
-      for (int i = 0; i < list.size(); i++) {
-        flatten(key + "[" + i + "]", list.get(i), keys);
+      case List<?> list when !list.isEmpty() -> {
+        for (int i = 0; i < list.size(); i++) {
+          flatten(key + "[" + i + "]", list.get(i), keys);
+        }
       }
-    } else {
-      keys.add(key);
+      case null, default -> keys.add(key);
     }
   }
 

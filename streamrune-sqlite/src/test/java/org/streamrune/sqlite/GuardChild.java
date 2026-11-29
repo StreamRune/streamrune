@@ -30,7 +30,7 @@ public final class GuardChild {
   public static void main(String[] args) throws Exception {
     Path db = Path.of(args[1]);
     if (args[0].equals("probe")) {
-      try (SqliteDatabase _ = SqliteDatabase.open(TestDatabases.dataSource(db))) {
+      try (var _ = SqliteDatabase.open(TestDatabases.dataSource(db))) {
         print(ACQUIRED);
       } catch (SqliteGuardException e) {
         print(REFUSED + " " + e.getMessage());

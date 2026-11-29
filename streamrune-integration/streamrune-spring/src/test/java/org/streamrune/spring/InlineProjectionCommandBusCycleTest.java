@@ -268,7 +268,7 @@ class InlineProjectionCommandBusCycleTest {
         .withBean(
             "streamRuneMultiProjectionRunner",
             org.streamrune.runtime.MultiProjectionRunner.class,
-            () -> org.mockito.Mockito.mock(org.streamrune.runtime.MultiProjectionRunner.class))
+            () -> mock(org.streamrune.runtime.MultiProjectionRunner.class))
         .run(ctx -> assertThat(ProjectionAutoConfig.runningProjectionCount(ctx)).isZero());
   }
 

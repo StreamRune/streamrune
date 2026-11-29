@@ -69,16 +69,18 @@ final class ProjectionFencingPolicy {
       String runnerName,
       String projectionName,
       String targetName) {
+    String description = "null";
+    if (processor != null) {
+      description = processor.getClass().getName();
+      if (targetName != null) {
+        description += " (checkpoint target '" + LogSanitizer.sanitizeForLog(targetName) + "')";
+      }
+    }
     require(
         leadership,
         processor,
         runnerName + " projection '" + LogSanitizer.sanitizeForLog(projectionName) + "'",
-        processor == null
-            ? "null"
-            : processor.getClass().getName()
-                + (targetName == null
-                    ? ""
-                    : " (checkpoint target '" + LogSanitizer.sanitizeForLog(targetName) + "')"));
+        description);
   }
 
   private static void require(

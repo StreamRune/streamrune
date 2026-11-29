@@ -1091,7 +1091,9 @@ class SqliteCryptoCharacterizationTest {
       Key used = key;
       int usedMode = mode;
       switch (fault) {
-        case null -> {}
+        case null -> {
+          /* no fault queued: the call runs normally */
+        }
         case Fault.Throw(Exception failure) -> {
           if (failure instanceof GeneralSecurityException checked) {
             throw checked;

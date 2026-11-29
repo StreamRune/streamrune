@@ -36,9 +36,8 @@ class PostgresCryptoEngineTest {
     // (streamrune-postgres-crypto) must NOT share a Java package: on the JPMS module path
     // two automatic modules exporting org.streamrune.postgres fail to assemble a boot layer
     // (LayerInstantiationException — split package).
-    // A ModuleLayer-assembly CI check over the published jars is the proper long-term guard
-    // (TODO: add once artifacts are assembled in CI); this cheap assertion pins the engine so
-    // it can never regress back into the shared org.streamrune.postgres package.
+    // This assertion pins the engine's package so it can never regress back into the shared
+    // org.streamrune.postgres package.
     assertEquals("org.streamrune.crypto.postgres", PostgresCryptoEngine.class.getPackageName());
   }
 

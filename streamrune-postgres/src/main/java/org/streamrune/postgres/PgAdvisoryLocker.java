@@ -463,33 +463,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
     try {
       // The handle is built before the lock is asked for: nothing is allocated between the grant
       // of the lock and the return, so no Error there can drop a handle that holds the lock.
-      handle =
-          () -> {
-            try {
-              conn.commit();
-            } catch (Throwable commitFailure) {
-              // The transaction may still be open, and the lock with it: end it here rather than
-              // rely on the pool to roll a returned connection back.
-              try {
-                conn.rollback();
-              } catch (Throwable rollbackFailure) {
-                if (rollbackFailure != commitFailure) {
-                  commitFailure.addSuppressed(rollbackFailure);
-                }
-              }
-              // The connection goes back to the pool however the rollback fared, and a close that
-              // fails is suppressed on the commit failure, which stays the one thrown.
-              try {
-                conn.close();
-              } catch (SQLException | RuntimeException closeFailure) {
-                if (closeFailure != commitFailure) {
-                  commitFailure.addSuppressed(closeFailure);
-                }
-              }
-              throw commitFailure;
-            }
-            conn.close();
-          };
+      handle = releaseHandle(conn);
       try {
         conn.setAutoCommit(false);
       } catch (SQLException e) {
@@ -526,6 +500,41 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
     }
 
     return handle;
+  }
+
+  /**
+   * The handle that releases the advisory lock: it commits the transaction that holds it, and when
+   * the commit fails ends the transaction with a rollback. The connection goes back to the pool
+   * however either fared. A rollback or close failure is suppressed on the commit failure, which
+   * stays the one thrown.
+   */
+  private static AutoCloseable releaseHandle(Connection conn) {
+    return () -> {
+      try {
+        conn.commit();
+      } catch (Throwable commitFailure) {
+        // The transaction may still be open, and the lock with it: end it here rather than
+        // rely on the pool to roll a returned connection back.
+        try {
+          conn.rollback();
+        } catch (Throwable rollbackFailure) {
+          if (rollbackFailure != commitFailure) {
+            commitFailure.addSuppressed(rollbackFailure);
+          }
+        }
+        // The connection goes back to the pool however the rollback fared, and a close that
+        // fails is suppressed on the commit failure, which stays the one thrown.
+        try {
+          conn.close();
+        } catch (SQLException | RuntimeException closeFailure) {
+          if (closeFailure != commitFailure) {
+            commitFailure.addSuppressed(closeFailure);
+          }
+        }
+        throw commitFailure;
+      }
+      conn.close();
+    };
   }
 
   private static void markTimedOut(boolean[] timedOut) {

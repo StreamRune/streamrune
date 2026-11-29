@@ -412,10 +412,6 @@ class ProjectionFactoryTest {
     }
   }
 
-  /**
-   * A context holding these stores, as the factory collects them ({@code getBeansOfType}, which
-   * also sees a store registered as a runtime singleton).
-   */
   /** The application's stores, with no default store (no DataSource here). */
   private static ReadModelStores stores(ReadModelStore... stores) {
     return new ReadModelStores("postgres", java.util.Optional::empty, () -> List.of(stores));

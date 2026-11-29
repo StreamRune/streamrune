@@ -1,6 +1,7 @@
 package org.streamrune.runtime.jdbc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.reflect.InvocationTargetException;
@@ -100,11 +101,16 @@ class OutboxRulesTest {
 
   @Test
   void availabilityFirstAcceptsIt() {
-    OutboxRules.requireStreamIfStrict(
-        OutboxOrderingMode.AVAILABILITY_FIRST, OutboxEntry.pending(ID, "{}", "OrderPlaced"));
-    OutboxRules.requireStreamIfStrict(
-        OutboxOrderingMode.AVAILABILITY_FIRST,
-        OutboxEntry.pending(ID, "{}", "OrderPlaced", STREAM));
+    assertThatCode(
+            () -> {
+              OutboxRules.requireStreamIfStrict(
+                  OutboxOrderingMode.AVAILABILITY_FIRST,
+                  OutboxEntry.pending(ID, "{}", "OrderPlaced"));
+              OutboxRules.requireStreamIfStrict(
+                  OutboxOrderingMode.AVAILABILITY_FIRST,
+                  OutboxEntry.pending(ID, "{}", "OrderPlaced", STREAM));
+            })
+        .doesNotThrowAnyException();
   }
 
   @Test

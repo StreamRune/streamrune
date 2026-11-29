@@ -586,7 +586,8 @@ class StreamRuneConfigValidatorTest {
     Instance.Handle<org.streamrune.core.CommandInbox> handle = mock(Instance.Handle.class);
     when(inbox.isResolvable()).thenReturn(true);
     when(inbox.getHandle()).thenReturn(handle);
-    when(handle.get()).thenReturn(mock(org.streamrune.core.CommandInbox.class));
+    var resolvedInbox = mock(org.streamrune.core.CommandInbox.class);
+    when(handle.get()).thenReturn(resolvedInbox);
     var validator =
         new StreamRuneConfigValidator(
             TestProperties.defaults(),

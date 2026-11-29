@@ -290,7 +290,9 @@ final class RecordingDataSource implements DataSource {
             }
             case "commit", "rollback", "abort", "close" ->
                 ds.calls.add(new Call(id, method.getName()));
-            default -> {}
+            default -> {
+              /* every other method only delegates */
+            }
           }
           if (closed[0] && CLOSED_CONNECTION_REFUSES.contains(method.getName())) {
             throw new java.sql.SQLException("This connection has been closed.", "08003");

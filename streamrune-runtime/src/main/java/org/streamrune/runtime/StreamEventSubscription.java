@@ -121,63 +121,56 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
   private record PollThread(Thread thread, InterruptDeferral interrupts) {}
 
   private StreamEventSubscription(Builder builder) {
-    SubscriptionName subscriptionName = builder.subscriptionName;
-    StreamId streamId = builder.streamId;
-    EventStore eventStore = builder.eventStore;
-    OffsetStore offsetStore = builder.offsetStore;
-    EventListener listener =
+    EventListener traced =
         TracingEventListener.traced(
             builder.listener,
             GuardedTracing.of(builder.tracing, builder.metrics),
-            subscriptionName);
-    SubscriptionConfig config = builder.config;
-    int fetchSize = builder.fetchSize;
-    long closeJoinTimeoutMs = builder.closeJoinTimeoutMs;
-    if (subscriptionName == null) {
+            builder.subscriptionName);
+    if (builder.subscriptionName == null) {
       throw new IllegalArgumentException("subscriptionName is required");
     }
-    if (streamId == null) {
+    if (builder.streamId == null) {
       throw new IllegalArgumentException("streamId is required");
     }
-    if (eventStore == null) {
+    if (builder.eventStore == null) {
       throw new IllegalArgumentException("eventStore is required");
     }
-    if (offsetStore == null) {
+    if (builder.offsetStore == null) {
       throw new IllegalArgumentException("offsetStore is required");
     }
-    if (listener == null) {
+    if (traced == null) {
       throw new IllegalArgumentException("listener is required");
     }
-    if (config == null) {
+    if (builder.config == null) {
       throw new IllegalArgumentException("config is required");
     }
-    if (fetchSize <= 0) {
+    if (builder.fetchSize <= 0) {
       throw new IllegalArgumentException("fetchSize must be positive");
     }
-    if (closeJoinTimeoutMs < 0) {
+    if (builder.closeJoinTimeoutMs < 0) {
       throw new IllegalArgumentException("closeJoinTimeoutMs must not be negative");
     }
-    this.closeJoinTimeoutMs = closeJoinTimeoutMs;
+    this.closeJoinTimeoutMs = builder.closeJoinTimeoutMs;
     this.time = TimeSource.of(builder.clock);
-    this.subscriptionName = subscriptionName;
-    this.streamId = streamId;
-    this.eventStore = eventStore;
-    this.offsetStore = offsetStore;
-    this.listener = listener;
-    this.config = config;
-    this.fetchSize = fetchSize;
+    this.subscriptionName = builder.subscriptionName;
+    this.streamId = builder.streamId;
+    this.eventStore = builder.eventStore;
+    this.offsetStore = builder.offsetStore;
+    this.listener = traced;
+    this.config = builder.config;
+    this.fetchSize = builder.fetchSize;
     this.metrics = Objects.requireNonNull(builder.metrics, "metrics is required");
     this.readPoisonStreak = new ReadPoisonStreak(builder.readPoisonBound);
     Duration maxBackoff =
-        config.pollingInterval().compareTo(MAX_FAILURE_BACKOFF) > 0
-            ? config.pollingInterval()
+        this.config.pollingInterval().compareTo(MAX_FAILURE_BACKOFF) > 0
+            ? this.config.pollingInterval()
             : MAX_FAILURE_BACKOFF;
     this.pollLoop =
         new ResilientPollLoop(
-            "stream subscription '" + subscriptionName.value() + "'",
+            "stream subscription '" + this.subscriptionName.value() + "'",
             running::get,
             this::sleepWithJitter,
-            config.pollingInterval(),
+            this.config.pollingInterval(),
             maxBackoff);
   }
 

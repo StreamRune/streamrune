@@ -173,8 +173,8 @@ abstract class SagaLeadershipNodes extends SagaForwardFenceNodes {
     clock.advance(sinceTheClocksStart.plus(TIMEOUT).plusSeconds(1));
   }
 
-  /** Whether the database's clock is before the instant the lease row of {@code lease} expires. */
-  boolean leaseRowStillLive(String lease, java.sql.Timestamp leaseUntil) throws SQLException {
+  /** Whether the database's clock is before {@code leaseUntil}, the instant a lease row expires. */
+  boolean leaseRowStillLive(java.sql.Timestamp leaseUntil) throws SQLException {
     try (var conn = dataSource.getConnection();
         var ps = conn.prepareStatement("SELECT clock_timestamp() < ?")) {
       ps.setTimestamp(1, leaseUntil);

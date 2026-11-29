@@ -198,7 +198,9 @@ class SagaCorrelatedPoisonCrashPointTest {
 
     World world = started();
     switch (point) {
-      case NONE -> {}
+      case NONE -> {
+        /* no crash point: the run goes through */
+      }
       case BEFORE_ENTRY -> world.deadLetters.crashOnceBeforeTheEntry();
       case AFTER_ENTRY -> world.deadLetters.crashOnceAfter("publish");
       case AFTER_FAULT -> world.sagaStore.crashOnceAfter("markFaulted");

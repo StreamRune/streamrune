@@ -76,7 +76,6 @@ public final class HybridEventSubscription
   private final AtomicReference<SagaRunner<?>> boundSagaRunner = new AtomicReference<>();
 
   private HybridEventSubscription(Builder builder) {
-    SubscriptionName subscriptionName = builder.subscriptionName;
     DataSource dataSource = builder.dataSource;
     EventStore eventStore = builder.eventStore;
     OffsetStore offsetStore = builder.offsetStore;
@@ -85,7 +84,6 @@ public final class HybridEventSubscription
     SubscriptionConfig config = builder.config;
     StreamRuneMetrics metrics = builder.metrics;
     SubscriptionLease lease = builder.resolvedLease();
-    SubscriptionHealthContributor healthContributor = builder.healthContributor;
     StreamRuneTracing tracing = GuardedTracing.of(builder.tracing, metrics);
 
     // The name is never null here: build() refuses a missing one first.
@@ -106,18 +104,19 @@ public final class HybridEventSubscription
     }
     Objects.requireNonNull(metrics, "metrics is required");
 
-    this.subscriptionName = subscriptionName;
+    this.subscriptionName = builder.subscriptionName;
     this.healthContributor =
-        Objects.requireNonNull(healthContributor, "healthContributor is required");
+        Objects.requireNonNull(builder.healthContributor, "healthContributor is required");
     this.pollingSubscription =
         PollingEventSubscription.builder()
-            .subscriptionName(subscriptionName)
+            .subscriptionName(this.subscriptionName)
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             // The inner subscription has no contributor of its own (this one registers itself), so
             // the failures and successes of its pages are recorded through the listener here.
             .listener(
-                HealthTrackingEventListener.tracking(listener, healthContributor, subscriptionName))
+                HealthTrackingEventListener.tracking(
+                    listener, this.healthContributor, this.subscriptionName))
             .config(config)
             .fetchSize(builder.fetchSize)
             // Thread the live read-poison bound into the delivery-owning polling

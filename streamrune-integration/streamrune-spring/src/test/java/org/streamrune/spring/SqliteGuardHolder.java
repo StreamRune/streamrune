@@ -67,7 +67,7 @@ final class SqliteGuardHolder implements AutoCloseable {
    * @throws IOException if stdin cannot be read
    */
   public static void main(String[] args) throws IOException {
-    try (SqliteDatabase _ = SqliteDatabase.open(SqliteDataSources.file(Path.of(args[0])))) {
+    try (var _ = SqliteDatabase.open(SqliteDataSources.file(Path.of(args[0])))) {
       System.out.println("HELD");
       System.out.flush();
       while (System.in.read() >= 0) {

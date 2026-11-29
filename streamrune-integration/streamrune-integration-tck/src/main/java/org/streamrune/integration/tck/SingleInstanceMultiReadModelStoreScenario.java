@@ -525,8 +525,6 @@ public abstract class SingleInstanceMultiReadModelStoreScenario {
     /** The projection's name. */
     public static final String NAME = "p4_lookup";
 
-    private final ProjectionRepository repository;
-
     /**
      * A projection on the application's repository.
      *
@@ -534,7 +532,6 @@ public abstract class SingleInstanceMultiReadModelStoreScenario {
      */
     public LookupProjection(ProjectionRepository repository) {
       super(repository, NAME);
-      this.repository = repository;
     }
 
     @Override
@@ -677,7 +674,7 @@ public abstract class SingleInstanceMultiReadModelStoreScenario {
       config.setJdbcUrl(SqliteTestDatabases.url(Path.of(args[0])));
       config.setMaximumPoolSize(1);
       try (HikariDataSource pool = new HikariDataSource(config)) {
-        try (SqliteDatabase _ = SqliteDatabase.open(pool)) {
+        try (var _ = SqliteDatabase.open(pool)) {
           System.out.println(OPENED);
         } catch (SqliteGuardException refused) {
           String message = String.valueOf(refused.getMessage());

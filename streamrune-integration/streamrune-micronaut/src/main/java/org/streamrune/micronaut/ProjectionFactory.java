@@ -811,7 +811,7 @@ public class ProjectionFactory {
     Object bean;
     try {
       bean = context.getBean(definition);
-    } catch (DisabledBeanException disabled) {
+    } catch (DisabledBeanException _) {
       // As getBeansOfType: a bean its factory disables is absent.
       return List.of();
     } finally {

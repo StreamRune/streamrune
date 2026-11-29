@@ -251,7 +251,9 @@ class SagaTypeOwnershipTest {
                 case "hashCode" -> {
                   return System.identityHashCode(proxy);
                 }
-                default -> {}
+                default -> {
+                  /* every other method only delegates */
+                }
               }
               try {
                 return method.invoke(delegate, args);

@@ -1486,11 +1486,6 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   }
 
   /**
-   * Whether a replay of {@code entry} is deduplicated against its caller's own retry: the entry
-   * carries the caller's idempotency key and the bus has a command inbox, so the replay and the
-   * retry meet at the same inbox row.
-   */
-  /**
    * Whether the policy leaves {@code entry} to an operator because nothing deduplicates its replay
    * against a retry by its caller: it is not {@linkplain #isDeduplicatedAgainstCaller deduplicated}
    * and the policy is {@code OPERATOR_ONLY}. The schedule never replays such an entry, and an
@@ -1501,18 +1496,15 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
         && !isDeduplicatedAgainstCaller(entry);
   }
 
+  /**
+   * Whether a replay of {@code entry} is deduplicated against its caller's own retry: the entry
+   * carries the caller's idempotency key and the bus has a command inbox, so the replay and the
+   * retry meet at the same inbox row.
+   */
   private boolean isDeduplicatedAgainstCaller(DeadLetterQueue.DeadLetterEntry entry) {
     return entry.idempotencyKey() != null && commandBus.supportsIdempotentExecution();
   }
 
-  /**
-   * Whether {@code entry} would replay under its caller's key after the inbox may have pruned that
-   * key's row: the inbox retention window is known, and the entry's command was first received
-   * longer ago than the window. The inbox sweeper deletes a row whose {@code processed_at} is
-   * strictly before {@code now - window}; any row the dead-lettered attempt or a later retry by the
-   * caller wrote has {@code processed_at >= firstAttemptAt}, so while {@code firstAttemptAt +
-   * window} has not passed, that row is still there.
-   */
   /**
    * The {@code firstAttemptAt} before which a keyed entry is stale, or {@code null} when no keyed
    * entry can be: the inbox window is unknown, or the bus has no inbox (then no replay is
@@ -1525,6 +1517,14 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
         : null;
   }
 
+  /**
+   * Whether {@code entry} would replay under its caller's key after the inbox may have pruned that
+   * key's row: the inbox retention window is known, and the entry's command was first received
+   * longer ago than the window. The inbox sweeper deletes a row whose {@code processed_at} is
+   * strictly before {@code now - window}; any row the dead-lettered attempt or a later retry by the
+   * caller wrote has {@code processed_at >= firstAttemptAt}, so while {@code firstAttemptAt +
+   * window} has not passed, that row is still there.
+   */
   private boolean isStaleKeyedReplay(DeadLetterQueue.DeadLetterEntry entry, Instant now) {
     return inboxRetentionMaxAge != null
         && isDeduplicatedAgainstCaller(entry)

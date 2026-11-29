@@ -37,7 +37,7 @@ public final class SpanBaggage {
    */
   public static SpanBaggage replace(Map<String, String> entries) {
     Objects.requireNonNull(entries, "entries is required");
-    Map<String, String> copy = new LinkedHashMap<>(entries.size());
+    Map<String, String> copy = LinkedHashMap.newLinkedHashMap(entries.size());
     entries.forEach(
         (key, value) ->
             copy.put(

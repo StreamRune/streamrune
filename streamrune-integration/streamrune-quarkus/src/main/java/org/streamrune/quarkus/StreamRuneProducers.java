@@ -642,13 +642,6 @@ public class StreamRuneProducers {
   }
 
   /**
-   * The effective {@link SnapshotPolicy} for the command bus: an application-supplied bean when one
-   * resolves, otherwise the shipped default derived from {@code streamrune.snapshot-every-n-events}
-   * at snapshot schema version 1. Resolve-then-null-check rather than trusting {@code
-   * isResolvable()} alone, because a dependent-scoped producer in this class may hand back a null
-   * product.
-   */
-  /**
    * The policy the dead-letter retry runner replays under, built from {@code
    * streamrune.dead-letter.*}: the runner and the command bus take the same one, so the bus answers
    * a keyed command that fails again under its key by the rules the runner replays by.
@@ -664,6 +657,13 @@ public class StreamRuneProducers {
             properties.deadLetter().unkeyedReplay()));
   }
 
+  /**
+   * The effective {@link SnapshotPolicy} for the command bus: an application-supplied bean when one
+   * resolves, otherwise the shipped default derived from {@code streamrune.snapshot-every-n-events}
+   * at snapshot schema version 1. Resolve-then-null-check rather than trusting {@code
+   * isResolvable()} alone, because a dependent-scoped producer in this class may hand back a null
+   * product.
+   */
   private static SnapshotPolicy resolveSnapshotPolicy(
       Instance<SnapshotPolicy> snapshotPolicyInstance, StreamRuneQuarkusProperties properties) {
     SnapshotPolicy supplied =

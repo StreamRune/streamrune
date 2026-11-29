@@ -86,7 +86,7 @@ class SagaLeadershipFailoverIT extends SagaLeadershipNodes {
 
     // The standby took the lease while the stopped leader's last renewal was still live: the stop
     // resigned it, and the handover did not wait for it to expire.
-    assertThat(leaseRowStillLive(lease, heldUntil))
+    assertThat(leaseRowStillLive(heldUntil))
         .as("the standby leads before the stopped leader's lease would have expired")
         .isTrue();
     assertThat(handover)

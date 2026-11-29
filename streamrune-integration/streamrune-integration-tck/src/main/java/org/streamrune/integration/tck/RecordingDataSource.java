@@ -82,7 +82,9 @@ public final class RecordingDataSource implements DataSource, AutoCloseable {
                     inUse.decrementAndGet();
                   }
                 }
-                default -> {}
+                default -> {
+                  /* every other method only delegates */
+                }
               }
               try {
                 return method.invoke(connection, args);

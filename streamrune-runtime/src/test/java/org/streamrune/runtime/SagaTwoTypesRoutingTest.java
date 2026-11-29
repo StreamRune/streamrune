@@ -231,7 +231,6 @@ class SagaTwoTypesRoutingTest {
 
   @Test
   void neitherRunnerLoadsTheOtherTypesSaga() {
-    int paymentCalls = paymentStore.calls().size();
     int shippingCalls = shippingStore.calls().size();
 
     deliverToBoth(envelope(3L, new Replied(), origin(PaymentState.class, PAYMENT_SAGA)));
@@ -241,7 +240,7 @@ class SagaTwoTypesRoutingTest {
         .as("the shipping runner neither loads nor writes for an event a payment saga caused")
         .hasSize(shippingCalls);
 
-    paymentCalls = paymentStore.calls().size();
+    int paymentCalls = paymentStore.calls().size();
     deliverToBoth(envelope(4L, new Replied(), origin(ShippingState.class, SHIPPING_SAGA)));
 
     assertThat(shippingReplies()).isEqualTo(1);

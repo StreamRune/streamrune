@@ -595,7 +595,7 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
     }
     config.setMaximumPoolSize(1);
     config.setMinimumIdle(1);
-    config.setPoolName("streamrune-crypto-forget-listen");
+    config.setPoolName(LISTEN_APPLICATION_NAME);
     config.setConnectionTimeout(5000);
     config.setIdleTimeout(0); // never idle-close the LISTEN connection
     config.setMaxLifetime(0); // never recycle the LISTEN connection
@@ -637,7 +637,8 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
     int room = MAX_APPLICATION_NAME_BYTES - suffix.length();
     StringBuilder kept = new StringBuilder();
     int bytes = 0;
-    for (int i = 0; i < base.length(); ) {
+    int i = 0;
+    while (i < base.length()) {
       int codePoint = base.codePointAt(i);
       // PostgreSQL stores every byte of an application name that is not printable ASCII as a
       // four-character \xNN escape, and keeps 63 of the stored characters.

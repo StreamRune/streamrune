@@ -237,12 +237,10 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
 
   /** Sets one attribute; {@link SpanAttributes} holds only strings, longs and booleans. */
   private static void setAttribute(SpanBuilder builder, String key, Object value) {
-    if (value instanceof String s) {
-      builder.setAttribute(key, s);
-    } else if (value instanceof Long l) {
-      builder.setAttribute(key, l.longValue());
-    } else {
-      builder.setAttribute(key, (Boolean) value);
+    switch (value) {
+      case String s -> builder.setAttribute(key, s);
+      case Long l -> builder.setAttribute(key, l.longValue());
+      default -> builder.setAttribute(key, (Boolean) value);
     }
   }
 

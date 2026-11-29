@@ -1797,22 +1797,21 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
                 + " step lock, stepLock(...) is for an application that shares one instance"
                 + " itself");
       }
-      if (sagaRunner != null) {
-        // The lock is shared with the runner whose steps this runner's claims race with: the
-        // same saga type over the same rows. Any other runner's steps are other sagas' steps.
-        if (!sagaRunner.sagaType().equals(sagaType)
-            || !SagaTypeOwnership.keepTheSameRows(sagaRunner.sagaStore(), sagaStore)) {
-          throw new IllegalArgumentException(
-              "sagaRunner drives the saga type '"
-                  + sagaRunner.sagaType().value()
-                  + "' over its own SagaStore, and this timeout runner claims sagas of type '"
-                  + sagaType.value()
-                  + "' in the store given to this builder — they must be the same saga type and"
-                  + " the same store, or the runner's steps are not the ones these claims wait"
-                  + " for. Pass the SagaRunner of this saga type, built over this store; when"
-                  + " the two stores are different objects that keep the same rows, share one"
-                  + " SagaStepLock through stepLock(...) on both builders instead.");
-        }
+      // The lock is shared with the runner whose steps this runner's claims race with: the
+      // same saga type over the same rows. Any other runner's steps are other sagas' steps.
+      if (sagaRunner != null
+          && (!sagaRunner.sagaType().equals(sagaType)
+              || !SagaTypeOwnership.keepTheSameRows(sagaRunner.sagaStore(), sagaStore))) {
+        throw new IllegalArgumentException(
+            "sagaRunner drives the saga type '"
+                + sagaRunner.sagaType().value()
+                + "' over its own SagaStore, and this timeout runner claims sagas of type '"
+                + sagaType.value()
+                + "' in the store given to this builder — they must be the same saga type and"
+                + " the same store, or the runner's steps are not the ones these claims wait"
+                + " for. Pass the SagaRunner of this saga type, built over this store; when"
+                + " the two stores are different objects that keep the same rows, share one"
+                + " SagaStepLock through stepLock(...) on both builders instead.");
       }
       if (sagaRunner == null && stepLock == null) {
         throw new IllegalStateException(

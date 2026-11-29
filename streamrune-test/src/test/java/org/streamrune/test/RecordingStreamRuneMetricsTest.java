@@ -243,7 +243,7 @@ class RecordingStreamRuneMetricsTest {
           default -> throw new AssertionError("no rule for " + arg + " of " + method);
         }
       }
-      String[] tagPairs = tagPairsFor(metrics, meter, method);
+      String[] tagPairs = tagPairsFor(method);
       if (supplier != null) {
         assertTrue(metrics.samples().isEmpty(), () -> method + " recorded " + metrics.samples());
         assertEquals(
@@ -284,8 +284,7 @@ class RecordingStreamRuneMetricsTest {
   }
 
   /** The tag pairs the single sample or supplied gauge of {@code method} is reported under. */
-  private static String[] tagPairsFor(
-      RecordingStreamRuneMetrics metrics, String meter, Method method) {
+  private static String[] tagPairsFor(Method method) {
     if ("registerSubscriptionLagGauge".equals(method.getName())) {
       return new String[] {
         MetricNames.TAG_SUBSCRIPTION_NAME,

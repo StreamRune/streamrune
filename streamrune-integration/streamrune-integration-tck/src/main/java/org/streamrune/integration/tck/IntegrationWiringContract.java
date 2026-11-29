@@ -1281,7 +1281,7 @@ public abstract class IntegrationWiringContract {
       assertStarted(application);
       io.opentelemetry.api.trace.Span caller =
           OpenTelemetryBean.view().getTracer("caller").spanBuilder("caller").startSpan();
-      try (io.opentelemetry.context.Scope _ = caller.makeCurrent()) {
+      try (var _ = caller.makeCurrent()) {
         application
             .bean(VirtualThreadCommandBus.class)
             .executeAsync(new ContractCommand("async-1"))
