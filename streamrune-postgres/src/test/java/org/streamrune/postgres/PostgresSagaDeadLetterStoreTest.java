@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
@@ -391,7 +392,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(entry(sid, type, 2L, "b", tMinus1d));
     store.publish(entry(sid, type, 3L, "c", now));
 
-    int removed = store.deleteOlderThan(tMinus1d);
+    int removed = store.deleteOlderThan(tMinus1d, StopSignal.NEVER);
 
     assertEquals(1, removed); // only strictly-before tMinus1d removed
     var remaining = store.findBySaga(sid);
@@ -434,7 +435,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(entry(sid, type, 1L, "first fault", tMinus8d));
     store.publish(entry(sid, type, 1L, "still poison", now));
 
-    int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS));
+    int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER);
 
     assertEquals(
         1,
@@ -483,7 +484,7 @@ class PostgresSagaDeadLetterStoreTest {
             "routing failure",
             old));
 
-    int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS));
+    int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER);
 
     assertEquals(1, removed, "only the unresolved null-saga entry is prunable");
     assertEquals(
@@ -513,7 +514,7 @@ class PostgresSagaDeadLetterStoreTest {
             "initialState threw",
             now.minus(8, ChronoUnit.DAYS)));
 
-    assertEquals(0, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS)));
+    assertEquals(0, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER));
     assertEquals(1, store.findBySaga(SagaId.of("saga-rowless-faulted")).size());
     assertEquals(1, store.countFaultedBacklog(), "the gauge sees the row-less FAULTED saga");
   }
@@ -531,7 +532,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(entry(null, type, 2L, "routing failure", old));
     store.setResolvedTarget(type, GlobalOffset.of(2L), SagaId.of("target-rowless"));
 
-    assertEquals(0, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS)));
+    assertEquals(0, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER));
     assertEquals(2, store.findAll(10).size());
     assertEquals(2, store.countFaultedBacklog());
   }
@@ -548,7 +549,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.setResolvedTarget(type, GlobalOffset.of(3L), SagaId.of("never-started"));
 
     assertEquals(1, store.countFaultedBacklog());
-    assertEquals(0, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS)));
+    assertEquals(0, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER));
     assertEquals(1, store.findAll(10).size());
   }
 
@@ -562,7 +563,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(
         entry(SagaId.of("saga-recovered-z"), type, 1L, "old", now.minus(8, ChronoUnit.DAYS)));
 
-    int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS));
+    int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER);
 
     assertEquals(1, removed);
     assertTrue(store.findBySaga(SagaId.of("saga-recovered-z")).isEmpty());
@@ -582,7 +583,7 @@ class PostgresSagaDeadLetterStoreTest {
     insertSagaRow("saga-cross-type", "TypeB", "COMPLETED");
     store.publish(entry(SagaId.of("saga-cross-type"), SagaType.of("TypeA"), 1L, "old", old));
 
-    int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS));
+    int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER);
 
     assertEquals(0, removed, "TypeA's entry is judged by TypeA's (absent) row, not TypeB's");
     assertEquals(1, store.findBySaga(SagaId.of("saga-cross-type")).size());
@@ -642,7 +643,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.setResolvedTarget(
         SagaType.of("T"), GlobalOffset.of(9200L), SagaId.of("target-faulted-s"));
 
-    int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS));
+    int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER);
 
     assertEquals(
         0,
@@ -663,7 +664,7 @@ class PostgresSagaDeadLetterStoreTest {
 
     assertEquals(
         0,
-        store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS)),
+        store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER),
         "a RESOLVED null-saga entry is operator-attended by construction — a"
             + " recovered target does not release it");
   }
@@ -676,7 +677,7 @@ class PostgresSagaDeadLetterStoreTest {
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     store.publish(nullSagaEntry(SagaType.of("T"), 9400L, now.minus(8, ChronoUnit.DAYS)));
 
-    assertEquals(1, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS)));
+    assertEquals(1, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER));
   }
 
   /**
@@ -716,7 +717,7 @@ class PostgresSagaDeadLetterStoreTest {
             "UPDATE saga_dead_letters SET first_replay_started_at ="
                 + " COALESCE(first_replay_started_at, NOW())"
                 + " WHERE saga_id IS NULL AND event_offset = ?::bigint AND saga_type = ?",
-            () -> store.deleteOlderThan(Instant.now().minus(7, ChronoUnit.DAYS)),
+            () -> store.deleteOlderThan(Instant.now().minus(7, ChronoUnit.DAYS), StopSignal.NEVER),
             "70000",
             type.value());
 
@@ -740,7 +741,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.setResolvedTarget(
         SagaType.of("TypeA"), GlobalOffset.of(9500L), SagaId.of("target-cross-s"));
 
-    assertEquals(0, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS)));
+    assertEquals(0, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER));
   }
 
   @Test
@@ -856,10 +857,10 @@ class PostgresSagaDeadLetterStoreTest {
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     rows.setDeadLetterPending(a, type, true);
     store.publish(entry(a, type, 10L, "boom", T0));
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     rows.setDeadLetterPending(a, type, false);
     rows.markFaulted(a, type, 1L);
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   @Test
@@ -870,15 +871,15 @@ class PostgresSagaDeadLetterStoreTest {
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     store.publish(entry(a, type, 10L, "boom", T0));
     store.publish(nullSagaEntry(type, 11L, T0)); // no target: unroutable garbage
-    assertEquals(0, store.deleteOlderThan(T0.minusSeconds(1)));
-    assertEquals(2, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.minusSeconds(1), StopSignal.NEVER));
+    assertEquals(2, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   @Test
   void deleteOlderThan_neverPrunesANamedEntryWhoseSagaHasNoRow() {
     // the row-less residual: initialState threw
     store.publish(entry(SagaId.of("dl-saga-a"), SagaType.of("T"), 10L, "boom", T0));
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   @Test
@@ -888,13 +889,13 @@ class PostgresSagaDeadLetterStoreTest {
     var type = SagaType.of("T");
     store.publish(nullSagaEntry(type, 40L, T0));
     store.setResolvedTarget(type, GlobalOffset.of(40L), a); // target row absent: still resolved
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     // healthy, unshielded target: still resolved
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     store.discard(null, type, GlobalOffset.of(40L));
     store.publish(nullSagaEntry(type, 41L, T0)); // unresolved: garbage after the cutoff
-    assertEquals(1, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(1, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   @Test
@@ -1441,7 +1442,10 @@ class PostgresSagaDeadLetterStoreTest {
         rows.load(a, type, ShieldState.class).orElseThrow().deadLetterPending(),
         "the hold's shield write landed after C's clear");
     assertEquals(1, store.findBySaga(a).size(), "E2 is recorded");
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))), "E2 is not prunable");
+    assertEquals(
+        0,
+        store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER),
+        "E2 is not prunable");
   }
 
   /**
@@ -1475,7 +1479,7 @@ class PostgresSagaDeadLetterStoreTest {
     rows.setDeadLetterPending(a, type, true); // R (a no-op here)
     assertTrue(rows.load(a, type, ShieldState.class).orElseThrow().deadLetterPending());
     assertEquals(1, store.findBySaga(a).size());
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   /**

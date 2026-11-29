@@ -17,6 +17,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Testcontainers
 class PostgresSagaDeadLetterStoreContractTest extends SagaDeadLetterStoreContract {
 
+  /** A small retention batch, so the stop cases run a purge of several batches cheaply. */
+  private static final int RETENTION_BATCH = 3;
+
   @Container
   static final PostgreSQLContainer PG =
       new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_dlq_contract");
@@ -65,6 +68,13 @@ class PostgresSagaDeadLetterStoreContractTest extends SagaDeadLetterStoreContrac
 
   @Override
   protected SagaDeadLetterStore newStore(SagaStore sagaStore) {
-    return new PostgresSagaDeadLetterStore(dataSource);
+    var store = new PostgresSagaDeadLetterStore(dataSource);
+    store.retentionBatchSize(RETENTION_BATCH);
+    return store;
+  }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return RETENTION_BATCH;
   }
 }

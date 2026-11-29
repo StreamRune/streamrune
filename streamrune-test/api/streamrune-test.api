@@ -97,6 +97,7 @@ public abstract class org.streamrune.test.CommandInboxContract
   protected boolean supportsCrashInjection()
   protected final org.streamrune.core.CommandInbox inbox()
   protected final org.streamrune.core.EventStore eventStore()
+  protected int retentionDeleteBatchSize()
   protected org.streamrune.core.EventStore$IdempotentAppendResult process(org.streamrune.core.types.IdempotencyKey, org.streamrune.core.types.StreamId, long, int)
   protected org.streamrune.test.CommandInboxContract$Inboxed inboxed
   protected org.streamrune.test.CommandInboxContract$Inboxed reopen(org.streamrune.test.CommandInboxContract$Inboxed)
@@ -127,6 +128,10 @@ public abstract class org.streamrune.test.CommandInboxContract
   public void deleteProcessedBeforeKeepsARowProcessedAtTheCutoff()
   public void deleteProcessedBeforeKeepsRowsProcessedAfterTheCutoff()
   public void deleteProcessedBeforeOfAnEmptyInboxDeletesNothing()
+  public void deleteProcessedBeforeRejectsANullCutoff_beforeConsultingTheStop()
+  public void deleteProcessedBeforeRejectsANullStopSignal()
+  public void deleteProcessedBeforeStartsNoBatchWhenTheStopIsAlreadyRequested()
+  public void deleteProcessedBeforeStopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest()
 
 public static final record org.streamrune.test.CommandInboxContract$InboxEvent implements org.streamrune.core.DomainEvent
   public <init>(java.lang.String)
@@ -156,6 +161,7 @@ public abstract class org.streamrune.test.CryptoKeyStoreContract
 
 public abstract class org.streamrune.test.DeadLetterQueueContract
   protected abstract org.streamrune.core.DeadLetterQueue newQueue()
+  protected int retentionDeleteBatchSize()
   public <init>()
 
 public final class org.streamrune.test.DeciderFixture<C extends org.streamrune.core.Command, S extends org.streamrune.core.AggregateState, E extends org.streamrune.core.DomainEvent>
@@ -493,7 +499,7 @@ public class org.streamrune.test.ForwardingDeadLetterQueue implements org.stream
   protected final org.streamrune.test.FaultSchedule schedule
   public <init>(org.streamrune.core.DeadLetterQueue)
   public <init>(org.streamrune.core.DeadLetterQueue, org.streamrune.test.FaultSchedule)
-  public int deleteOlderThan(java.time.Instant)
+  public int deleteOlderThan(java.time.Instant, org.streamrune.core.StopSignal)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> findByIdempotencyKey(org.streamrune.core.types.IdempotencyKey)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> read(int)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> readRetryable(int, int, boolean, java.time.Instant)
@@ -542,8 +548,8 @@ public class org.streamrune.test.ForwardingOutboxStore implements org.streamrune
   public boolean markRetry(org.streamrune.core.outbox.OutboxEntryId, int, java.lang.String, java.time.Duration, java.lang.String)
   public boolean resetFailedToPending(org.streamrune.core.outbox.OutboxEntryId)
   public boolean skipFailed(org.streamrune.core.outbox.OutboxEntryId, java.lang.String, java.lang.String)
-  public int deleteDelivered(java.time.Instant)
-  public int deleteSkipped(java.time.Instant)
+  public int deleteDelivered(java.time.Instant, org.streamrune.core.StopSignal)
+  public int deleteSkipped(java.time.Instant, org.streamrune.core.StopSignal)
   public int markDeliveredAll(java.util.Collection<org.streamrune.core.outbox.OutboxEntryId>, java.lang.String)
   public int releaseClaims(java.util.Collection<org.streamrune.core.outbox.OutboxEntry>, java.lang.String)
   public java.lang.String claimedBy()
@@ -575,7 +581,7 @@ public class org.streamrune.test.ForwardingSagaDeadLetterStore implements org.st
   public <init>(org.streamrune.core.saga.SagaDeadLetterStore, org.streamrune.test.FaultSchedule)
   public boolean clearShieldIfDrained(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType)
   public boolean discard(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset)
-  public int deleteOlderThan(java.time.Instant)
+  public int deleteOlderThan(java.time.Instant, org.streamrune.core.StopSignal)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findAll(int)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findBySaga(org.streamrune.core.saga.SagaId)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntriesByResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId)
@@ -636,7 +642,7 @@ public static final record org.streamrune.test.InMemoryCommandBus$DeciderRegistr
 
 public final class org.streamrune.test.InMemoryCommandInbox implements org.streamrune.core.CommandInbox
   public <init>()
-  public int deleteProcessedBefore(java.time.Instant)
+  public int deleteProcessedBefore(java.time.Instant, org.streamrune.core.StopSignal)
   public java.util.Optional<org.streamrune.core.CommandInbox$InboxResult> find(org.streamrune.core.types.IdempotencyKey)
   public void record(org.streamrune.core.CommandInbox$InboxResult)
 
@@ -651,7 +657,7 @@ public final class org.streamrune.test.InMemoryCryptoEngine implements org.strea
 public final class org.streamrune.test.InMemoryDeadLetterQueue implements org.streamrune.core.DeadLetterQueue
   public <init>()
   public <init>(java.time.Clock)
-  public int deleteOlderThan(java.time.Instant)
+  public int deleteOlderThan(java.time.Instant, org.streamrune.core.StopSignal)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> all()
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> findByIdempotencyKey(org.streamrune.core.types.IdempotencyKey)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> read(int)
@@ -722,8 +728,8 @@ public final class org.streamrune.test.InMemoryOutboxStore implements org.stream
   public boolean markRetry(org.streamrune.core.outbox.OutboxEntryId, int, java.lang.String, java.time.Duration, java.lang.String)
   public boolean resetFailedToPending(org.streamrune.core.outbox.OutboxEntryId)
   public boolean skipFailed(org.streamrune.core.outbox.OutboxEntryId, java.lang.String, java.lang.String)
-  public int deleteDelivered(java.time.Instant)
-  public int deleteSkipped(java.time.Instant)
+  public int deleteDelivered(java.time.Instant, org.streamrune.core.StopSignal)
+  public int deleteSkipped(java.time.Instant, org.streamrune.core.StopSignal)
   public int releaseClaims(java.util.Collection<org.streamrune.core.outbox.OutboxEntry>, java.lang.String)
   public java.lang.String claimedBy()
   public java.time.Duration claimLease()
@@ -788,7 +794,7 @@ public final class org.streamrune.test.InMemorySagaDeadLetterStore implements or
   public <init>(org.streamrune.core.saga.SagaStore)
   public boolean clearShieldIfDrained(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType)
   public boolean discard(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset)
-  public int deleteOlderThan(java.time.Instant)
+  public int deleteOlderThan(java.time.Instant, org.streamrune.core.StopSignal)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> all()
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findAll(int)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findBySaga(org.streamrune.core.saga.SagaId)
@@ -862,6 +868,7 @@ public abstract class org.streamrune.test.OffsetStoreContract
 public abstract class org.streamrune.test.OutboxStoreContract
   protected abstract org.streamrune.core.outbox.OutboxStore newStore(org.streamrune.core.outbox.OutboxOrderingMode)
   protected abstract org.streamrune.core.outbox.OutboxStore sameDataWithMode(org.streamrune.core.outbox.OutboxStore, org.streamrune.core.outbox.OutboxOrderingMode)
+  protected int retentionDeleteBatchSize()
   protected static final org.streamrune.core.tracing.SpanLink TRACE_LINK
   protected static final org.streamrune.core.types.StreamId A
   protected static final org.streamrune.core.types.StreamId A_OTHER_TYPE
@@ -874,6 +881,8 @@ public abstract class org.streamrune.test.OutboxStoreContract
   public <init>()
   public void claimReturnsOnlyTheLowestSeqHeadOfEachAggregate_availabilityFirst_freeNullRows()
   public void claimReturnsOnlyTheLowestSeqHeadOfEachAggregate_strict()
+  public void deleteDelivered_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest()
+  public void deleteSkipped_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest()
   public void delete_nonFailedRow_removesIt_andAbsentId_isNoop_bothModes()
   public void delete_refusesFailedRow_namesSkipAndReplay_bothModes()
   public void failedHead_blocksSuccessors_untilResolved_strict()
@@ -887,6 +896,9 @@ public abstract class org.streamrune.test.OutboxStoreContract
   public void replay_onNonFailed_returnsFalse_bothModes()
   public void replay_returnsHeadToPending_atOriginalPosition_deliveredBeforeSuccessors_strict()
   public void retention_neverDeletesFailed_deletesAgedSkippedOnly_bothModes()
+  public void retention_rejectsANullCutoff_beforeConsultingTheStop_bothDeletes()
+  public void retention_rejectsANullStopSignal_bothDeletes()
+  public void retention_startsNoBatchWhenTheStopIsAlreadyRequested_bothDeletes()
   public void sampleBlockage_countsDistinctNonNullFailedAggregates_ageCoversEveryFailedRow()
   public void sampleBlockage_countsTwoTypesSharingAnIdValueAsTwoStreams()
   public void save_nullAggregateId_isAccepted_availabilityFirst()
@@ -1133,6 +1145,7 @@ public static final record org.streamrune.test.RecordingStreamRuneMetrics$Sample
 public abstract class org.streamrune.test.SagaDeadLetterStoreContract
   protected abstract org.streamrune.core.saga.SagaDeadLetterStore newStore(org.streamrune.core.saga.SagaStore)
   protected abstract org.streamrune.core.saga.SagaStore newSagaStore()
+  protected int retentionDeleteBatchSize()
   protected org.streamrune.core.saga.SagaDeadLetterStore store
   protected org.streamrune.core.saga.SagaStore sagaStore
   protected static final java.time.Instant T0
@@ -1151,6 +1164,10 @@ public abstract class org.streamrune.test.SagaDeadLetterStoreContract
   public void deleteOlderThan_neverPrunesEntriesOfAFaultedOrShieldedOwner()
   public void deleteOlderThan_neverPrunesEntriesOfAnOwnerBornShielded()
   public void deleteOlderThan_prunesEntriesOfAHealthyUnshieldedOwner_andUnroutableNullEntries()
+  public void deleteOlderThan_rejectsANullCutoff()
+  public void deleteOlderThan_rejectsANullStopSignal()
+  public void deleteOlderThan_startsNoBatchWhenTheStopIsAlreadyRequested()
+  public void deleteOlderThan_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest()
   public void deleteOlderThan_twoTypesAtTheSameSagaAndOffset_judgesEachByItsOwnRow()
   public void discardAnchorAndClear_atASagaAndOffsetBothTypesHold_reachOnlyTheirOwnType()
   public void discardAndAnchor_reachOnlyTheEntryAtTheirKey_namedAndNullSaga()

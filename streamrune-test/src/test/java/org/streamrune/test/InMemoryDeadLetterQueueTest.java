@@ -10,6 +10,7 @@ import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.DeadLetterQueue;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
@@ -343,7 +344,7 @@ class InMemoryDeadLetterQueueTest {
     q.publish(request("cmd-fresh", "Fresh")); // published_at = 2026-06-23T00:00:00Z
 
     Instant cutoff = Instant.parse("2026-06-22T00:00:00Z");
-    int deleted = q.deleteOlderThan(cutoff);
+    int deleted = q.deleteOlderThan(cutoff, StopSignal.NEVER);
 
     assertEquals(1, deleted);
     var remaining = q.all();
@@ -357,7 +358,7 @@ class InMemoryDeadLetterQueueTest {
     var q = new InMemoryDeadLetterQueue(clock);
     q.publish(request("cmd-at-cutoff", "AtCutoff"));
 
-    int deleted = q.deleteOlderThan(Instant.parse("2026-06-21T00:00:00Z"));
+    int deleted = q.deleteOlderThan(Instant.parse("2026-06-21T00:00:00Z"), StopSignal.NEVER);
 
     assertEquals(0, deleted, "strictly-before semantics: entry at cutoff must be retained");
     assertEquals(1, q.all().size());
@@ -366,7 +367,7 @@ class InMemoryDeadLetterQueueTest {
   @Test
   void deleteOlderThanWithNoEligibleEntriesReturnsZero() {
     dlq.publish(request("cmd-1", "Cmd"));
-    int deleted = dlq.deleteOlderThan(Instant.EPOCH);
+    int deleted = dlq.deleteOlderThan(Instant.EPOCH, StopSignal.NEVER);
     assertEquals(0, deleted);
     assertEquals(1, dlq.all().size());
   }

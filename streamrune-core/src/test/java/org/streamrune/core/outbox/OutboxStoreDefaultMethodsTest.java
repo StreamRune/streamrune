@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.StopSignal;
 
 // OutboxStatus is in the same package (org.streamrune.core.outbox) — no import needed.
 
@@ -260,7 +261,9 @@ class OutboxStoreDefaultMethodsTest {
             return false;
           }
         };
-    assertThrows(UnsupportedOperationException.class, () -> store.deleteDelivered(Instant.now()));
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> store.deleteDelivered(Instant.now(), StopSignal.NEVER));
   }
 
   @Test
@@ -281,7 +284,9 @@ class OutboxStoreDefaultMethodsTest {
   @Test
   void deleteSkipped_default_throwsUnsupported() {
     OutboxStore store = minimalStore();
-    assertThrows(UnsupportedOperationException.class, () -> store.deleteSkipped(Instant.now()));
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> store.deleteSkipped(Instant.now(), StopSignal.NEVER));
   }
 
   /** The least an OutboxStore can be: every abstract method, no default overridden. */

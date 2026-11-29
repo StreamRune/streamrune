@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.outbox.*;
 
@@ -71,7 +72,7 @@ class OutboxRetentionSweeperTest {
       }
 
       @Override
-      public int deleteDelivered(Instant olderThan) {
+      public int deleteDelivered(Instant olderThan, StopSignal stop) {
         return 0;
       }
 
@@ -165,13 +166,13 @@ class OutboxRetentionSweeperTest {
     }
 
     @Override
-    public int deleteDelivered(Instant olderThan) {
+    public int deleteDelivered(Instant olderThan, StopSignal stop) {
       deliveredCutoff.set(olderThan);
       return deliveredRows;
     }
 
     @Override
-    public int deleteSkipped(Instant cutoff) {
+    public int deleteSkipped(Instant cutoff, StopSignal stop) {
       skippedCutoff.set(cutoff);
       return skippedRows;
     }
@@ -241,7 +242,7 @@ class OutboxRetentionSweeperTest {
           }
 
           @Override
-          public int deleteDelivered(Instant olderThan) {
+          public int deleteDelivered(Instant olderThan, StopSignal stop) {
             cutoff.set(olderThan);
             return 3;
           }
@@ -259,7 +260,7 @@ class OutboxRetentionSweeperTest {
             Duration.ofHours(1),
             clock,
             StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
     assertThat(cutoff.get()).isEqualTo(Instant.parse("2026-06-14T00:00:00Z"));
   }
 
@@ -321,7 +322,7 @@ class OutboxRetentionSweeperTest {
           }
 
           @Override
-          public int deleteDelivered(Instant olderThan) {
+          public int deleteDelivered(Instant olderThan, StopSignal stop) {
             deleteCount.incrementAndGet();
             return 1;
           }
@@ -435,7 +436,7 @@ class OutboxRetentionSweeperTest {
           }
 
           @Override
-          public int deleteDelivered(Instant olderThan) {
+          public int deleteDelivered(Instant olderThan, StopSignal stop) {
             return 5;
           }
 
@@ -449,7 +450,7 @@ class OutboxRetentionSweeperTest {
     var sweeper =
         new OutboxRetentionSweeper(
             store, Duration.ofDays(7), Duration.ZERO, Duration.ofHours(1), clock, metrics);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(metrics.outboxSwept)
         .as("sweep must record the exact number of rows removed")
@@ -464,7 +465,7 @@ class OutboxRetentionSweeperTest {
     var sweeper =
         new OutboxRetentionSweeper(
             noopStore(), Duration.ofDays(7), Duration.ZERO, Duration.ofHours(1), clock, metrics);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(metrics.outboxSwept)
         .as("a sweep with zero eligible rows must not record any metric")
@@ -472,6 +473,23 @@ class OutboxRetentionSweeperTest {
   }
 
   // ── SKIPPED retention sweep (replaces the FAILED window) ────────────────
+
+  @Test
+  void sweepOnce_stoppedDuringTheDeliveredSweep_recordsItsRows_andSkipsTheSkippedSweep() {
+    Clock clock = Clock.fixed(Instant.parse("2026-06-21T00:00:00Z"), ZoneOffset.UTC);
+    var store = new SweepRecordingStore(2, 5);
+    var metrics = new RecordingMetrics();
+    var sweeper =
+        new OutboxRetentionSweeper(
+            store, Duration.ofDays(7), Duration.ofDays(30), Duration.ofHours(1), clock, metrics);
+
+    // The store committed two rows before the stop; the signal now asks to stop.
+    sweeper.sweepOnce(() -> true);
+
+    assertThat(metrics.outboxSwept).as("the committed rows are recorded").containsExactly(2L);
+    assertThat(store.skippedCutoff.get()).as("the SKIPPED sweep does not start").isNull();
+    assertThat(metrics.outboxSkippedSwept).isEmpty();
+  }
 
   @Test
   void sweepOnce_sweepsSkipped_recordsSkippedSwept_andPassesSkippedCutoff() {
@@ -487,7 +505,7 @@ class OutboxRetentionSweeperTest {
             clock,
             metrics);
 
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     // DELIVERED retention still runs with its own cutoff (now - 7d).
     assertThat(store.deliveredCutoff.get()).isEqualTo(Instant.parse("2026-06-14T00:00:00Z"));
@@ -521,7 +539,9 @@ class OutboxRetentionSweeperTest {
         new OutboxRetentionSweeper(
             store, Duration.ofDays(7), Duration.ofDays(30), Duration.ofHours(1), clock, throwing);
 
-    assertDoesNotThrow(sweeper::sweepOnce, "a throwing metrics backend must not abort the sweep");
+    assertDoesNotThrow(
+        () -> sweeper.sweepOnce(StopSignal.NEVER),
+        "a throwing metrics backend must not abort the sweep");
     // Both deletes ran despite the first metric throwing — the guard did not cut the cycle short.
     assertThat(store.deliveredCutoff.get()).isNotNull();
     assertThat(store.skippedCutoff.get()).isNotNull();
@@ -537,7 +557,7 @@ class OutboxRetentionSweeperTest {
         new OutboxRetentionSweeper(
             store, Duration.ofDays(7), Duration.ZERO, Duration.ofHours(1), clock, metrics);
 
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(store.deliveredCutoff.get())
         .as("DELIVERED retention still runs")
@@ -555,7 +575,7 @@ class OutboxRetentionSweeperTest {
         new OutboxRetentionSweeper(
             store, Duration.ofDays(7), Duration.ofDays(30), Duration.ofHours(1), clock, metrics);
 
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     // deleteSkipped WAS called (cutoff recorded) but returned 0 → no metric.
     assertThat(store.skippedCutoff.get()).isNotNull();

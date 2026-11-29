@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaDeadLetterStore.HoldResult;
 import org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry;
@@ -35,6 +36,16 @@ public abstract class SagaDeadLetterStoreContract {
 
   /** A fresh, empty dead-letter store consulting {@code sagaStore}. */
   protected abstract SagaDeadLetterStore newStore(SagaStore sagaStore);
+
+  /**
+   * The most rows one batch of the store's retention delete removes; the stop cases seed one row
+   * more than this, so the delete needs a second batch. The default is 1000, the batch size of
+   * every store the framework ships; a store with another batch size, or a test that lowers it to
+   * keep the seeding cheap, overrides it.
+   */
+  protected int retentionDeleteBatchSize() {
+    return 1000;
+  }
 
   protected static final SagaType TYPE = SagaStoreContract.TYPE;
   protected static final SagaType OTHER = SagaType.of("Other");
@@ -267,10 +278,10 @@ public abstract class SagaDeadLetterStoreContract {
     row(A, SagaStatus.RUNNING);
     sagaStore.setDeadLetterPending(A, TYPE, true);
     store.publish(entry(A, 10L, T0));
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     sagaStore.setDeadLetterPending(A, TYPE, false);
     sagaStore.markFaulted(A, TYPE, 1L);
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   @Test
@@ -278,8 +289,52 @@ public abstract class SagaDeadLetterStoreContract {
     row(A, SagaStatus.RUNNING);
     store.publish(entry(A, 10L, T0));
     store.publish(entry(null, 11L, T0)); // no target: unroutable garbage
-    assertEquals(0, store.deleteOlderThan(T0.minusSeconds(1)));
-    assertEquals(2, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.minusSeconds(1), StopSignal.NEVER));
+    assertEquals(2, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
+  }
+
+  @Test
+  public void deleteOlderThan_startsNoBatchWhenTheStopIsAlreadyRequested() {
+    store.publish(entry(null, 11L, T0));
+    var stop = new StopAfterConsultations(0);
+
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), stop));
+
+    assertEquals(1, stop.consulted(), "consulted once, before the first batch");
+    assertTrue(store.findNullSagaEntry(TYPE, GlobalOffset.of(11L)).isPresent());
+  }
+
+  @Test
+  public void deleteOlderThan_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest() {
+    int batch = retentionDeleteBatchSize();
+    for (int offset = 1; offset <= batch + 1; offset++) {
+      store.publish(entry(null, offset, T0)); // unroutable null-saga entries: all prunable
+    }
+    Instant cutoff = T0.plus(Duration.ofDays(30));
+    var stop = new StopAfterConsultations(1);
+
+    assertEquals(batch, store.deleteOlderThan(cutoff, stop), "one whole batch");
+
+    assertEquals(2, stop.consulted(), "consulted before each batch");
+    assertEquals(1, store.deleteOlderThan(cutoff, StopSignal.NEVER), "the rest");
+  }
+
+  @Test
+  public void deleteOlderThan_rejectsANullCutoff() {
+    store.publish(entry(null, 11L, T0));
+
+    assertThrows(IllegalArgumentException.class, () -> store.deleteOlderThan(null, () -> true));
+    assertTrue(store.findNullSagaEntry(TYPE, GlobalOffset.of(11L)).isPresent());
+  }
+
+  @Test
+  public void deleteOlderThan_rejectsANullStopSignal() {
+    store.publish(entry(null, 11L, T0));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> store.deleteOlderThan(T0.plus(Duration.ofDays(30)), null));
+    assertTrue(store.findNullSagaEntry(TYPE, GlobalOffset.of(11L)).isPresent());
   }
 
   /** The retention guard sees a shield the row was BORN with, not only one set afterwards. */
@@ -288,26 +343,26 @@ public abstract class SagaDeadLetterStoreContract {
     store.publish(entry(A, 10L, T0)); // row-less residual first
     sagaStore.createGenesisPending(
         A, TYPE, new ContractState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING, true);
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     assertEquals(1L, store.countFaultedBacklog());
   }
 
   @Test
   public void deleteOlderThan_neverPrunesANamedEntryWhoseSagaHasNoRow() {
     store.publish(entry(A, 10L, T0)); // the row-less residual: initialState threw
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   @Test
   public void deleteOlderThan_neverPrunesAResolvedNullEntry_whateverItsTargetLooksLike() {
     store.publish(entry(null, 40L, T0));
     store.setResolvedTarget(TYPE, GlobalOffset.of(40L), A); // target row absent: still resolved
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     row(A, SagaStatus.RUNNING); // healthy, unshielded target: still resolved
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     store.discard(null, TYPE, GlobalOffset.of(40L));
     store.publish(entry(null, 41L, T0)); // unresolved: garbage after the cutoff
-    assertEquals(1, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(1, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
   /**
@@ -368,7 +423,10 @@ public abstract class SagaDeadLetterStoreContract {
     store.publishShielded(entry(rowless, 11L, T0));
     assertEquals(1, store.findBySaga(rowless).size());
     assertTrue(sagaStore.load(rowless, TYPE, ContractState.class).isEmpty());
-    assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30))), "row-less: never pruned");
+    assertEquals(
+        0,
+        store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER),
+        "row-less: never pruned");
   }
 
   /** A hold's entry, as the runner records a correlated event it holds. */
@@ -600,7 +658,7 @@ public abstract class SagaDeadLetterStoreContract {
     store.publish(entry(A, 10L, T0));
     store.publish(foreignEntry(A, 10L));
     assertEquals(1L, store.countFaultedBacklog());
-    assertEquals(1, store.deleteOlderThan(T0.plus(Duration.ofDays(30))));
+    assertEquals(1, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
     assertEquals(OTHER, store.findBySaga(A).getFirst().sagaType());
     assertEquals(1, store.findBySaga(A).size());
   }

@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore.HoldResult;
 import org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry;
 import org.streamrune.core.saga.SagaId;
@@ -294,7 +295,8 @@ class SqliteSagaDeadLetterStoreTest {
     writes.put("setResolvedTarget", () -> store.setResolvedTarget(TYPE, GlobalOffset.of(3), A));
     writes.put("discard", () -> store.discard(null, TYPE, GlobalOffset.of(3)));
     writes.put("clearShieldIfDrained", () -> store.clearShieldIfDrained(A, TYPE));
-    writes.put("deleteOlderThan", () -> store.deleteOlderThan(T0.plusSeconds(60)));
+    writes.put(
+        "deleteOlderThan", () -> store.deleteOlderThan(T0.plusSeconds(60), StopSignal.NEVER));
 
     try (Connection holder = TestDatabases.dataSource(database.file()).getConnection();
         Statement st = holder.createStatement()) {
@@ -338,11 +340,16 @@ class SqliteSagaDeadLetterStoreTest {
     assertThat(stored.firstFaultedAt()).isEqualTo(T0);
     assertThat(stored.firstReplayStartedAt()).isEqualTo(anchor);
 
-    assertThat(store.deleteOlderThan(Instant.parse("2026-11-23T10:00:00.123456Z")))
+    assertThat(
+            store.deleteOlderThan(Instant.parse("2026-11-23T10:00:00.123456Z"), StopSignal.NEVER))
         .as("an entry exactly at the bound is not older than it")
         .isZero();
-    assertThat(store.deleteOlderThan(Instant.parse("2026-11-23T10:00:00.123455Z"))).isZero();
-    assertThat(store.deleteOlderThan(Instant.parse("2026-11-23T10:00:00.123457Z"))).isEqualTo(1);
+    assertThat(
+            store.deleteOlderThan(Instant.parse("2026-11-23T10:00:00.123455Z"), StopSignal.NEVER))
+        .isZero();
+    assertThat(
+            store.deleteOlderThan(Instant.parse("2026-11-23T10:00:00.123457Z"), StopSignal.NEVER))
+        .isEqualTo(1);
   }
 
   /** Retention deletes in batches until a batch deletes nothing, keeping every protected entry. */
@@ -373,7 +380,7 @@ class SqliteSagaDeadLetterStoreTest {
     sagas.create(A, TYPE, RUNNING, SagaStatus.RUNNING);
     store.publishShielded(entry(A, 1, T0));
 
-    assertThat(store.deleteOlderThan(T0.plusSeconds(1))).isEqualTo(prunable);
+    assertThat(store.deleteOlderThan(T0.plusSeconds(1), StopSignal.NEVER)).isEqualTo(prunable);
     assertThat(store.findAll(10_000))
         .singleElement()
         .satisfies(e -> assertThat(e.sagaId()).isEqualTo(A));
@@ -398,7 +405,7 @@ class SqliteSagaDeadLetterStoreTest {
             () -> store.setResolvedTarget(TYPE, GlobalOffset.of(1), A),
             () -> store.discard(A, TYPE, GlobalOffset.of(1)),
             () -> store.clearShieldIfDrained(A, TYPE),
-            () -> store.deleteOlderThan(T0),
+            () -> store.deleteOlderThan(T0, StopSignal.NEVER),
             () -> store.findAll(1),
             () -> store.findBySaga(A),
             () -> store.findNullSagaEntry(TYPE, GlobalOffset.of(1)),

@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.DeadLetterQueue;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -42,7 +43,7 @@ class DeadLetterRetentionSweeperTest {
       public void discard(CommandId commandId) {}
 
       @Override
-      public int deleteOlderThan(Instant cutoff) {
+      public int deleteOlderThan(Instant cutoff, StopSignal stop) {
         return 0;
       }
     };
@@ -92,7 +93,7 @@ class DeadLetterRetentionSweeperTest {
           public void discard(CommandId commandId) {}
 
           @Override
-          public int deleteOlderThan(Instant olderThan) {
+          public int deleteOlderThan(Instant olderThan, StopSignal stop) {
             cutoff.set(olderThan);
             return 3;
           }
@@ -100,7 +101,7 @@ class DeadLetterRetentionSweeperTest {
     var sweeper =
         new DeadLetterRetentionSweeper(
             queue, Duration.ofDays(30), Duration.ofHours(1), clock, StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
     assertThat(cutoff.get()).isEqualTo(Instant.parse("2026-05-22T00:00:00Z"));
   }
 
@@ -116,7 +117,7 @@ class DeadLetterRetentionSweeperTest {
     var sweeper =
         new DeadLetterRetentionSweeper(
             queue, Duration.ofDays(30), Duration.ofHours(1), clock, StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     var remainingIds = queue.all().stream().map(e -> e.commandId().value()).toList();
     assertThat(remainingIds).containsExactly("cmd-fresh");
@@ -143,7 +144,7 @@ class DeadLetterRetentionSweeperTest {
           public void discard(CommandId commandId) {}
 
           @Override
-          public int deleteOlderThan(Instant olderThan) {
+          public int deleteOlderThan(Instant olderThan, StopSignal stop) {
             capturedCutoff.set(olderThan);
             return 1;
           }
@@ -152,7 +153,7 @@ class DeadLetterRetentionSweeperTest {
     var sweeper =
         new DeadLetterRetentionSweeper(
             queue, Duration.ofDays(30), Duration.ofHours(1), clock, StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(capturedCutoff.get()).isEqualTo(cutoff);
   }
@@ -174,7 +175,7 @@ class DeadLetterRetentionSweeperTest {
           public void discard(CommandId commandId) {}
 
           @Override
-          public int deleteOlderThan(Instant cutoff) {
+          public int deleteOlderThan(Instant cutoff, StopSignal stop) {
             deleteCount.incrementAndGet();
             return 1;
           }
@@ -236,7 +237,7 @@ class DeadLetterRetentionSweeperTest {
     var sweeper =
         new DeadLetterRetentionSweeper(
             queue, Duration.ofDays(30), Duration.ofHours(1), clock, metrics);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(metrics.swept)
         .as("sweep must record the exact number of rows removed")
@@ -247,7 +248,7 @@ class DeadLetterRetentionSweeperTest {
   void sweepOnce_survivesThrowingSweptMetric() {
     // recordDeadLetterSwept ran bare. The delete already committed by the time it's
     // called, so a throwing metrics backend must not turn a successful sweep into a thrown
-    // exception that could kill whatever periodic driver calls sweepOnce().
+    // exception that could kill whatever periodic driver calls sweepOnce.
     var clock = MutableClock.startingAt(Instant.parse("2026-06-21T00:00:00Z"));
     InMemoryDeadLetterQueue queue = new InMemoryDeadLetterQueue(clock);
     queue.publish(request("cmd-1"));
@@ -264,7 +265,9 @@ class DeadLetterRetentionSweeperTest {
         new DeadLetterRetentionSweeper(
             queue, Duration.ofDays(30), Duration.ofHours(1), clock, throwing);
 
-    assertDoesNotThrow(sweeper::sweepOnce, "a throwing metrics backend must not abort the sweep");
+    assertDoesNotThrow(
+        () -> sweeper.sweepOnce(StopSignal.NEVER),
+        "a throwing metrics backend must not abort the sweep");
   }
 
   @Test
@@ -276,7 +279,7 @@ class DeadLetterRetentionSweeperTest {
     var sweeper =
         new DeadLetterRetentionSweeper(
             noopQueue(), Duration.ofDays(30), Duration.ofHours(1), clock, metrics);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(metrics.swept)
         .as("a sweep with zero eligible rows must not record any metric")

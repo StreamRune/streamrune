@@ -17,6 +17,7 @@ import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaCommand;
@@ -799,7 +800,7 @@ class SagaDeadLetterReplayerTest {
         .containsExactly(h.offset(corr));
 
     h.clock.advance(Duration.ofDays(30));
-    assertThat(h.dlq.deleteOlderThan(h.clock.instant()))
+    assertThat(h.dlq.deleteOlderThan(h.clock.instant(), StopSignal.NEVER))
         .as("retention follows the shield: E_5 survives the sweep")
         .isZero();
 
@@ -1012,7 +1013,7 @@ class SagaDeadLetterReplayerTest {
     assertThat(h.row().deadLetterPending())
         .as("the refused entry keeps its retention shield")
         .isTrue();
-    assertThat(h.dlq.deleteOlderThan(h.clock.instant().plus(WINDOW))).isZero();
+    assertThat(h.dlq.deleteOlderThan(h.clock.instant().plus(WINDOW), StopSignal.NEVER)).isZero();
   }
 
   @Test

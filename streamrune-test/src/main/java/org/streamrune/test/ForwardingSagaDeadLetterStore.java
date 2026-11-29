@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.types.GlobalOffset;
@@ -120,8 +121,8 @@ public class ForwardingSagaDeadLetterStore implements SagaDeadLetterStore {
   }
 
   @Override
-  public int deleteOlderThan(Instant cutoff) {
-    return schedule.call("deleteOlderThan", () -> delegate.deleteOlderThan(cutoff));
+  public int deleteOlderThan(Instant cutoff, StopSignal stop) {
+    return schedule.call("deleteOlderThan", () -> delegate.deleteOlderThan(cutoff, stop));
   }
 
   @Override

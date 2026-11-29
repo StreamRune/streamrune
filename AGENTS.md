@@ -168,18 +168,19 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
   append support (`EventAppendSupport`), the checkpoint fence's decisions (`CheckpointFenceRules`),
   the saga store's rules and reads (`SagaRows`), the projection repository's rules
   (`ReadModelRules`, `AfterCommitActions`) and the outbox store's rules (`OutboxRules`), with the
-  stream keys (`StreamKeys`), the object mappers (`StoreObjectMappers`) and the cause walker
-  (`Causes`). Each backend plugs into them through narrow seams: its `JdbcInstantCodec` for
-  timestamps and flags, its `AppendFailureClassifier` for append failures and, where it needs one,
-  an `EventAppendSupport.JsonGuard`. The crypto cipher with its self-check and retries
+  stream keys (`StreamKeys`), the object mappers (`StoreObjectMappers`), the cause walker
+  (`Causes`) and the batch loop of the retention deletes (`RetentionBatches`). Each backend plugs
+  into them through narrow seams: its `JdbcInstantCodec` for timestamps and flags, its
+  `AppendFailureClassifier` for append failures and, where it needs one, an
+  `EventAppendSupport.JsonGuard`. The crypto cipher with its self-check and retries
   (`VerifiedCipher`), the v1 wire format (`AesGcmV1Format`) and the JDBC key store and
   forgotten-subject SQL (`JdbcSubjectKeyStore`, `JdbcForgottenSubjects`) live once in
   `streamrune-crypto-api`; each backend supplies only its `JdbcCryptoDialect`. A change to a store
   of one backend mirrors by hand only its backend shell (SQL text, connections, transactions and
-  locks, clock and id-set binding, claim ordering, retention loops, the append overloads and
-  Postgres NOTIFY, the saga writes, the outbox claim and status writes, SQLite's batch joining and
-  jsonb emulation) in its twin of the other backend, in the same pull request, in either direction,
-  or the pull request says why the twin needs none. A behaviour both must share gets a case in the
+  locks, clock and id-set binding, claim ordering, the statement of each retention batch, the
+  append overloads and Postgres NOTIFY, the saga writes, the outbox claim and status writes,
+  SQLite's batch joining and jsonb emulation) in its twin of the other backend, in the same pull
+  request, in either direction, or the pull request says why the twin needs none. A behaviour both must share gets a case in the
   store's contract suite in `streamrune-test`, which runs on both.
 - **Build scripts and the configuration cache.** Code that runs at execution time (`doLast`,
   `onlyIf`, a test listener) captures plain values computed at configuration time, never `project`

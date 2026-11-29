@@ -1050,7 +1050,12 @@ class MyEventStoreContractTest extends EventStoreContract {
   event store whose `appendWithKey` writes its rows (the inbox has no write method of its own).
   `setProcessedAt(inboxed, key, processedAt)` moves a recorded row's processed time, so the
   retention cases age rows without waiting. It covers the recorded result of a processed command,
-  the zero-event command, a failed keyed append that records nothing, and `deleteProcessedBefore`.
+  the zero-event command, a failed keyed append that records nothing, and `deleteProcessedBefore`
+  with its `StopSignal` (no batch once a stop is requested, one whole batch when the stop arrives
+  during it). The stop cases seed one row more than `retentionDeleteBatchSize()`, 1000 by default;
+  a store with another batch size overrides it, and the PostgreSQL and SQLite suites lower it to 3
+  to keep the seeding cheap. The `DeadLetterQueueContract`, `OutboxStoreContract`
+  and `SagaDeadLetterStoreContract` retention cases work the same way.
   A pair whose keyed append can be killed overrides `supportsCrashInjection()`, `crashAt(inboxed,
   point)` and `reopen(inboxed)`: a command killed before it is durable leaves no row, one killed
   after is recorded with its events.

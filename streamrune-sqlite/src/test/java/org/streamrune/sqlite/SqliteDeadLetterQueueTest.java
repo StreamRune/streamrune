@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.DeadLetterQueue.DeadLetterPublishRequest;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
@@ -159,7 +160,7 @@ class SqliteDeadLetterQueueTest {
     writes.put("publish", () -> onShared.publish(request("c-1", null)));
     writes.put("discard", () -> onShared.discard(CommandId.of("stored")));
     writes.put("updateAttempts", () -> onShared.updateAttempts(CommandId.of("stored"), 7, T0));
-    writes.put("deleteOlderThan", () -> onShared.deleteOlderThan(FAR_FUTURE));
+    writes.put("deleteOlderThan", () -> onShared.deleteOlderThan(FAR_FUTURE, StopSignal.NEVER));
     try (Connection app = single.getConnection();
         Statement st = app.createStatement()) {
       st.execute("BEGIN");
@@ -193,7 +194,7 @@ class SqliteDeadLetterQueueTest {
             () -> queue.publish(request("c-1", null)),
             () -> queue.discard(CommandId.of("stored")),
             () -> queue.updateAttempts(CommandId.of("stored"), 1, T0),
-            () -> queue.deleteOlderThan(FAR_FUTURE));
+            () -> queue.deleteOlderThan(FAR_FUTURE, StopSignal.NEVER));
     for (Runnable write : writes) {
       assertThatThrownBy(write::run)
           .isExactlyInstanceOf(IllegalStateException.class)
@@ -214,7 +215,7 @@ class SqliteDeadLetterQueueTest {
     writes.put("publish", () -> queue.publish(request("c-1", null)));
     writes.put("discard", () -> queue.discard(CommandId.of("stored")));
     writes.put("updateAttempts", () -> queue.updateAttempts(CommandId.of("stored"), 1, T0));
-    writes.put("deleteOlderThan", () -> queue.deleteOlderThan(FAR_FUTURE));
+    writes.put("deleteOlderThan", () -> queue.deleteOlderThan(FAR_FUTURE, StopSignal.NEVER));
 
     try (Connection holder = TestDatabases.dataSource(database.file()).getConnection();
         Statement st = holder.createStatement()) {
@@ -316,10 +317,10 @@ class SqliteDeadLetterQueueTest {
 
     Instant later = FAR_FUTURE;
     crash.arm(new Point("dead_letter_queue", 2));
-    assertThatThrownBy(() -> queue.deleteOlderThan(later))
+    assertThatThrownBy(() -> queue.deleteOlderThan(later, StopSignal.NEVER))
         .isExactlyInstanceOf(EventStoreException.class);
     assertThat(check.countPending()).as("the batch killed in its second row").isEqualTo(2);
-    assertThat(queue.deleteOlderThan(later)).isEqualTo(2);
+    assertThat(queue.deleteOlderThan(later, StopSignal.NEVER)).isEqualTo(2);
     assertThat(check.countPending()).isZero();
   }
 
@@ -349,7 +350,7 @@ class SqliteDeadLetterQueueTest {
     new SqliteDeadLetterQueue(database, Clock.fixed(T0.plusSeconds(3_600), ZoneOffset.UTC))
         .publish(request("new", null));
 
-    assertThat(queue.deleteOlderThan(T0.plusSeconds(60))).isEqualTo(old);
+    assertThat(queue.deleteOlderThan(T0.plusSeconds(60), StopSignal.NEVER)).isEqualTo(old);
     assertThat(queue.read(10))
         .singleElement()
         .extracting(e -> e.commandId().value())
@@ -376,7 +377,7 @@ class SqliteDeadLetterQueueTest {
             () -> queue.readRetryable(3, 1, true, T0),
             () -> queue.countPending(),
             () -> queue.countAwaitingOperator(3, true, T0),
-            () -> queue.deleteOlderThan(T0));
+            () -> queue.deleteOlderThan(T0, StopSignal.NEVER));
     for (Runnable call : calls) {
       assertThatThrownBy(call::run)
           .isExactlyInstanceOf(EventStoreException.class)

@@ -22,6 +22,7 @@ import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -218,7 +219,7 @@ class VirtualThreadCommandBusIdempotencyInterceptorTest {
     }
 
     @Override
-    public int deleteProcessedBefore(Instant cutoff) {
+    public int deleteProcessedBefore(Instant cutoff, StopSignal stop) {
       return 0;
     }
   }
@@ -343,8 +344,8 @@ class VirtualThreadCommandBusIdempotencyInterceptorTest {
           }
 
           @Override
-          public int deleteProcessedBefore(Instant cutoff) {
-            return realInbox.deleteProcessedBefore(cutoff);
+          public int deleteProcessedBefore(Instant cutoff, StopSignal stop) {
+            return realInbox.deleteProcessedBefore(cutoff, stop);
           }
         };
 

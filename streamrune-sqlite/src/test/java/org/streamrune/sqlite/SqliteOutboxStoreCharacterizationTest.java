@@ -35,6 +35,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxOrderingMode;
@@ -735,7 +736,7 @@ class SqliteOutboxStoreCharacterizationTest {
     assertRefusedBeforeIo(() -> strict.markRetry(null, 1, "x", Duration.ZERO, c), "id is required");
     assertRefusedBeforeIo(() -> strict.markRetry(e, 1, "x", null, c), "backoff is required");
     assertRefusedBeforeIo(() -> strict.delete(null), "id is required");
-    assertRefusedBeforeIo(() -> strict.deleteSkipped(null), "cutoff is required");
+    assertRefusedBeforeIo(() -> strict.deleteSkipped(null, StopSignal.NEVER), "cutoff is required");
     assertRefusedBeforeIo(() -> strict.findByStatus(null, 1), "status is required");
     assertRefusedBeforeIo(() -> strict.findByStatus(OutboxStatus.PENDING, 0), "limit must be >= 1");
     assertRefusedBeforeIo(() -> strict.findById(null), "id is required");
@@ -749,7 +750,7 @@ class SqliteOutboxStoreCharacterizationTest {
         "skippedBy is 256 characters; at most 255");
 
     // deleteDelivered refuses a null cutoff with a NullPointerException, as on Postgres.
-    Throwable olderThan = catchThrowable(() -> strict.deleteDelivered(null));
+    Throwable olderThan = catchThrowable(() -> strict.deleteDelivered(null, StopSignal.NEVER));
     assertThat(olderThan)
         .isExactlyInstanceOf(NullPointerException.class)
         .hasMessage("olderThan is required");
@@ -939,7 +940,7 @@ class SqliteOutboxStoreCharacterizationTest {
     insertRows("DELIVERED", "processed_at", 1, T0_MICROS);
     recorder.clear();
 
-    assertThat(availabilityFirst.deleteDelivered(T0)).isEqualTo(1001);
+    assertThat(availabilityFirst.deleteDelivered(T0, StopSignal.NEVER)).isEqualTo(1001);
 
     List<String> expected = new ArrayList<>();
     for (int n = 1; n <= 3; n++) {
@@ -949,7 +950,7 @@ class SqliteOutboxStoreCharacterizationTest {
     assertThat(longValue("SELECT count(*) FROM outbox_events")).isEqualTo(1L);
 
     recorder.clear();
-    assertThat(availabilityFirst.deleteDelivered(T0)).isZero();
+    assertThat(availabilityFirst.deleteDelivered(T0, StopSignal.NEVER)).isZero();
     assertThat(recorder.transcript()).containsExactly(write(DELETE_DELIVERED_BATCH));
   }
 
@@ -959,7 +960,7 @@ class SqliteOutboxStoreCharacterizationTest {
     insertRows("SKIPPED", "skipped_at", 1, T0_MICROS);
     recorder.clear();
 
-    assertThat(availabilityFirst.deleteSkipped(T0)).isEqualTo(1001);
+    assertThat(availabilityFirst.deleteSkipped(T0, StopSignal.NEVER)).isEqualTo(1001);
 
     List<String> expected = new ArrayList<>();
     for (int n = 1; n <= 3; n++) {
@@ -969,7 +970,7 @@ class SqliteOutboxStoreCharacterizationTest {
     assertThat(longValue("SELECT count(*) FROM outbox_events")).isEqualTo(1L);
 
     recorder.clear();
-    assertThat(availabilityFirst.deleteSkipped(T0)).isZero();
+    assertThat(availabilityFirst.deleteSkipped(T0, StopSignal.NEVER)).isZero();
     assertThat(recorder.transcript()).containsExactly(write(DELETE_SKIPPED_BATCH));
   }
 
@@ -1074,11 +1075,11 @@ class SqliteOutboxStoreCharacterizationTest {
         DELETE_NON_FAILED);
     assertWriteFails(
         DELETE_DELIVERED_BATCH,
-        () -> availabilityFirst.deleteDelivered(T0),
+        () -> availabilityFirst.deleteDelivered(T0, StopSignal.NEVER),
         "Failed to delete delivered outbox entries");
     assertWriteFails(
         DELETE_SKIPPED_BATCH,
-        () -> availabilityFirst.deleteSkipped(T0),
+        () -> availabilityFirst.deleteSkipped(T0, StopSignal.NEVER),
         "Failed to delete skipped outbox entries");
     assertWriteFails(
         RESET_FAILED_TO_PENDING,
@@ -1195,8 +1196,12 @@ class SqliteOutboxStoreCharacterizationTest {
             "outbox mark delivered of 2 entries");
         assertBusy(() -> availabilityFirst.releaseClaims(two, c), "outbox release of 2 claims");
         assertBusy(() -> availabilityFirst.delete(e), "outbox delete of entry e1");
-        assertBusy(() -> availabilityFirst.deleteDelivered(T0), "outbox delivered retention");
-        assertBusy(() -> availabilityFirst.deleteSkipped(T0), "outbox skipped retention");
+        assertBusy(
+            () -> availabilityFirst.deleteDelivered(T0, StopSignal.NEVER),
+            "outbox delivered retention");
+        assertBusy(
+            () -> availabilityFirst.deleteSkipped(T0, StopSignal.NEVER),
+            "outbox skipped retention");
         assertBusy(() -> availabilityFirst.resetFailedToPending(e), "outbox reset of entry e1");
         assertBusy(() -> availabilityFirst.skipFailed(e, "op", "r"), "outbox skip of entry e1");
       } finally {
@@ -1246,8 +1251,8 @@ class SqliteOutboxStoreCharacterizationTest {
       sql("UPDATE outbox_events SET skipped_at = NULL WHERE entry_id = 'e1'");
       catchThrowable(() -> availabilityFirst.findByStatus(OutboxStatus.SKIPPED, 10));
       clock.setInstant(T0.plus(Duration.ofDays(1)));
-      availabilityFirst.deleteDelivered(T0.plusSeconds(1));
-      availabilityFirst.deleteSkipped(T0.plusSeconds(1));
+      availabilityFirst.deleteDelivered(T0.plusSeconds(1), StopSignal.NEVER);
+      availabilityFirst.deleteSkipped(T0.plusSeconds(1), StopSignal.NEVER);
       availabilityFirst.sampleBlockage();
       availabilityFirst.countByStatus(OutboxStatus.PENDING);
 

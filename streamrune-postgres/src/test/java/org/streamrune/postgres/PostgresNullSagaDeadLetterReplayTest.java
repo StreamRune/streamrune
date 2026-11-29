@@ -23,6 +23,7 @@ import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaCommand;
 import org.streamrune.core.saga.SagaId;
@@ -489,7 +490,7 @@ class PostgresNullSagaDeadLetterReplayTest {
     // skipped, the feed re-derived the SAME forward key, MISSED the pruned inbox, and re-executed
     // the already-committed forward command.
     clock.advance(Duration.ofDays(8));
-    inbox.deleteProcessedBefore(Instant.now().plus(Duration.ofDays(365)));
+    inbox.deleteProcessedBefore(Instant.now().plus(Duration.ofDays(365)), StopSignal.NEVER);
     orchestrator.extractPoisoned = false;
 
     var outcome = replayer.replay(null, event.globalOffset());
@@ -602,14 +603,14 @@ class PostgresNullSagaDeadLetterReplayTest {
     // Attempt 3 (t1+10d, past the 7d window): the router is fixed, the operator runs a plain
     // replay and is told to reconcile and then force.
     clock.advance(Duration.ofDays(8));
-    inbox.deleteProcessedBefore(Instant.now().plus(Duration.ofDays(365)));
+    inbox.deleteProcessedBefore(Instant.now().plus(Duration.ofDays(365)), StopSignal.NEVER);
     orchestrator.extractPoisoned = false;
     assertThat(replayer.replay(null, event.globalOffset()))
         .isEqualTo(SagaDeadLetterReplayer.ReplayOutcome.STALE_REDRIVE_BLOCKED);
 
     // The sweeper runs while the operator reconciles (default interval 1h). Cutoff = now - D with
     // the shipped default D = 7d, exactly what SagaDeadLetterRetentionSweeper passes.
-    int pruned = dlq.deleteOlderThan(clock.instant().minus(Duration.ofDays(7)));
+    int pruned = dlq.deleteOlderThan(clock.instant().minus(Duration.ofDays(7)), StopSignal.NEVER);
 
     assertThat(pruned)
         .as(

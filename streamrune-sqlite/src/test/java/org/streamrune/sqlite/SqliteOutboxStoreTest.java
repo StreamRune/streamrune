@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.backend.OutboxOptions;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
@@ -146,8 +147,9 @@ class SqliteOutboxStoreTest {
     assertThatThrownBy(() -> store.skipFailed(null, "ops", "r")).hasMessage("id is required");
     assertThatThrownBy(() -> store.skipFailed(id, null, "r")).hasMessage("skippedBy is required");
     assertThatThrownBy(() -> store.skipFailed(id, "ops", null)).hasMessage("reason is required");
-    assertThatThrownBy(() -> store.deleteSkipped(null)).hasMessage("cutoff is required");
-    assertThatThrownBy(() -> store.deleteDelivered(null))
+    assertThatThrownBy(() -> store.deleteSkipped(null, StopSignal.NEVER))
+        .hasMessage("cutoff is required");
+    assertThatThrownBy(() -> store.deleteDelivered(null, StopSignal.NEVER))
         .isExactlyInstanceOf(NullPointerException.class);
     assertThat(store.markDeliveredAll(List.of(), "me")).isZero();
     assertThat(store.releaseClaims(List.of(), "me")).isZero();
@@ -401,8 +403,10 @@ class SqliteOutboxStoreTest {
     assertThat(store.markDeliveredAll(inFlight, store.claimedBy())).isEqualTo(n - 1_100);
 
     clock.advance(Duration.ofSeconds(1));
-    assertThat(store.deleteDelivered(T0)).as("strictly before the cutoff").isZero();
-    assertThat(store.deleteDelivered(T0.plusNanos(1_000))).isEqualTo(n - 1_100);
+    assertThat(store.deleteDelivered(T0, StopSignal.NEVER))
+        .as("strictly before the cutoff")
+        .isZero();
+    assertThat(store.deleteDelivered(T0.plusNanos(1_000), StopSignal.NEVER)).isEqualTo(n - 1_100);
     assertThat(store.countByStatus(OutboxStatus.DELIVERED)).isZero();
   }
 
@@ -562,8 +566,11 @@ class SqliteOutboxStoreTest {
         () -> store.releaseClaims(List.of(pending("e1", stream("a"))), "me"),
         "Failed to release unattempted outbox claims");
     assertFails(() -> store.delete(id), "Failed to delete outbox entry: e1");
-    assertFails(() -> store.deleteDelivered(T0), "Failed to delete delivered outbox entries");
-    assertFails(() -> store.deleteSkipped(T0), "Failed to delete skipped outbox entries");
+    assertFails(
+        () -> store.deleteDelivered(T0, StopSignal.NEVER),
+        "Failed to delete delivered outbox entries");
+    assertFails(
+        () -> store.deleteSkipped(T0, StopSignal.NEVER), "Failed to delete skipped outbox entries");
     assertFails(
         () -> store.findByStatus(OutboxStatus.FAILED, 1),
         "Failed to find outbox entries by status: FAILED");

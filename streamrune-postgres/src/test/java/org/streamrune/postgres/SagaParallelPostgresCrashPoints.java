@@ -14,6 +14,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.saga.LoadedSaga;
@@ -427,8 +428,8 @@ final class SagaParallelPostgresCrashPoints {
     }
 
     @Override
-    public int deleteOlderThan(Instant cutoff) {
-      return call("deleteOlderThan", null, () -> super.deleteOlderThan(cutoff));
+    public int deleteOlderThan(Instant cutoff, StopSignal stop) {
+      return call("deleteOlderThan", null, () -> super.deleteOlderThan(cutoff, stop));
     }
 
     @Override

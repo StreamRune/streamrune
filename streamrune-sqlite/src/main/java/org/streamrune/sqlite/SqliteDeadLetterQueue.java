@@ -13,12 +13,14 @@ import java.util.Optional;
 import javax.sql.DataSource;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -60,7 +62,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * the command inbox deduplicates, as on Postgres.
  *
  * <p><b>Retention.</b> {@link #deleteOlderThan} deletes in batches of {@value #DELETE_BATCH_SIZE}
- * rows, oldest first, each its own write transaction, until a batch deletes nothing.
+ * rows, oldest first, each its own write transaction, until a batch deletes nothing or the caller's
+ * stop signal asks to stop.
  *
  * <p><b>Failures.</b> A storage failure (a lost connection, the write lock not granted in time, a
  * constraint such as a payload that is not JSON) is an {@link EventStoreException}. A {@code null}
@@ -134,6 +137,12 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
 
   /** The rows one retention batch deletes at most. */
   static final int DELETE_BATCH_SIZE = 1000;
+
+  /**
+   * The rows one retention batch deletes: {@link #DELETE_BATCH_SIZE}, lowered only by tests that
+   * run a purge over several batches without seeding thousands of rows.
+   */
+  private volatile int retentionBatchSize = DELETE_BATCH_SIZE;
 
   private final DataSource dataSource;
   private final Clock clock;
@@ -324,37 +333,34 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    * {@inheritDoc}
    *
    * <p>Batches of {@value #DELETE_BATCH_SIZE} rows, oldest first, each its own write transaction,
-   * until a batch deletes nothing.
+   * until a batch deletes nothing or {@code stop} asks to stop.
    *
+   * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}
    * @throws EventStoreException if a batch fails, including when the write lock is not granted
    *     within {@code busy_timeout}; the batches before it stay deleted
    * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
-  public int deleteOlderThan(Instant cutoff) {
+  public int deleteOlderThan(Instant cutoff, StopSignal stop) {
     requireArgument(cutoff, "cutoff");
     long cutoffMicros = SqliteTimestamps.toMicros(cutoff);
-    int total = 0;
-    int batch;
-    do {
-      batch =
-          write(
-              "dead letter retention",
-              "Failed to delete old dead letter queue entries",
-              conn -> {
-                try (PreparedStatement ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
-                  ps.setLong(1, cutoffMicros);
-                  ps.setInt(2, DELETE_BATCH_SIZE);
-                  return ps.executeUpdate();
-                }
-              });
-      total += batch;
-      // Until a batch deletes nothing, as on Postgres. Each batch deletes rows older than the
-      // cutoff; a publish whose clock runs behind the cutoff's can add such rows meanwhile, so the
-      // loop ends once deleting outruns those publishes (not because the set can only shrink).
-    } while (batch > 0);
-    return total;
+    // Until a batch deletes nothing, as on Postgres. Each batch deletes rows older than the
+    // cutoff; a publish whose clock runs behind the cutoff's can add such rows meanwhile, so the
+    // loop ends once deleting outruns those publishes (not because the set can only shrink).
+    return RetentionBatches.deleteUntilDrainedOrStopped(
+        stop,
+        () ->
+            write(
+                "dead letter retention",
+                "Failed to delete old dead letter queue entries",
+                conn -> {
+                  try (PreparedStatement ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
+                    ps.setLong(1, cutoffMicros);
+                    ps.setInt(2, retentionBatchSize);
+                    return ps.executeUpdate();
+                  }
+                }));
   }
 
   @FunctionalInterface
@@ -442,5 +448,13 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
         // The decode door (the canonical constructor), never IdempotencyKey.of: a stored key that
         // carries a control character must still read back.
         idempotencyKey == null ? null : new IdempotencyKey(idempotencyKey));
+  }
+
+  /** Lowers the rows one retention batch deletes; for tests. */
+  void retentionBatchSize(int rows) {
+    if (rows <= 0) {
+      throw new IllegalArgumentException("rows must be positive");
+    }
+    this.retentionBatchSize = rows;
   }
 }

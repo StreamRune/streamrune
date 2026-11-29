@@ -15,6 +15,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxOrderingMode;
@@ -24,6 +26,7 @@ import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.tracing.SpanLink;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 
 /**
  * In-memory {@link OutboxStore} for unit tests.
@@ -562,20 +565,37 @@ public final class InMemoryOutboxStore implements OutboxStore {
 
   /**
    * Deletes {@code DELIVERED} entries whose {@code processedAt} is strictly before {@code
-   * olderThan}. Mirrors the Postgres {@code deleteDelivered} retention delete. {@code
-   * OutboxRetentionSweeper} calls {@code deleteDelivered} — without this override the default
-   * {@link OutboxStore#deleteDelivered} throws {@code UnsupportedOperationException}, so a unit
-   * test on this double could not exercise the delivered-retention path the real store supports.
+   * olderThan}, in batches of up to 1000 entries, consulting {@code stop} before every batch.
+   * Mirrors the Postgres {@code deleteDelivered} retention delete. {@code OutboxRetentionSweeper}
+   * calls {@code deleteDelivered} — without this override the default {@link
+   * OutboxStore#deleteDelivered} throws {@code UnsupportedOperationException}, so a unit test on
+   * this double could not exercise the delivered-retention path the real store supports.
+   *
+   * @throws NullPointerException if {@code olderThan} is {@code null}
+   * @throws IllegalArgumentException if {@code stop} is {@code null}
    */
   @Override
-  public int deleteDelivered(Instant olderThan) {
+  public int deleteDelivered(Instant olderThan, StopSignal stop) {
     Objects.requireNonNull(olderThan, "olderThan is required");
+    return RetentionBatches.deleteUntilDrainedOrStopped(
+        stop,
+        () ->
+            deleteBatch(
+                e ->
+                    e.status() == OutboxStatus.DELIVERED
+                        && e.processedAt() != null
+                        && e.processedAt().isBefore(olderThan)));
+  }
+
+  /** Deletes up to one retention batch of the entries {@code eligible} accepts, atomically. */
+  private int deleteBatch(Predicate<OutboxEntry> eligible) {
     synchronized (lock) {
       List<OutboxEntryId> toDelete = new ArrayList<>();
       for (OutboxEntry e : store.values()) {
-        if (e.status() == OutboxStatus.DELIVERED
-            && e.processedAt() != null
-            && e.processedAt().isBefore(olderThan)) {
+        if (toDelete.size() == InMemoryRetention.DELETE_BATCH_SIZE) {
+          break;
+        }
+        if (eligible.test(e)) {
           toDelete.add(e.id());
         }
       }
@@ -686,25 +706,23 @@ public final class InMemoryOutboxStore implements OutboxStore {
   }
 
   /**
-   * Deletes {@code SKIPPED} entries whose {@code skippedAt} is strictly before {@code cutoff}.
-   * {@code FAILED} is never a candidate.
+   * Deletes {@code SKIPPED} entries whose {@code skippedAt} is strictly before {@code cutoff}, in
+   * batches of up to 1000 entries, consulting {@code stop} before every batch. {@code FAILED} is
+   * never a candidate.
+   *
+   * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}, as on
+   *     Postgres
    */
   @Override
-  public int deleteSkipped(Instant cutoff) {
-    Objects.requireNonNull(cutoff, "cutoff is required");
-    synchronized (lock) {
-      List<OutboxEntryId> toDelete = new ArrayList<>();
-      for (OutboxEntry e : store.values()) {
-        if (e.status() == OutboxStatus.SKIPPED && e.skip().skippedAt().isBefore(cutoff)) {
-          toDelete.add(e.id());
-        }
-      }
-      for (OutboxEntryId id : toDelete) {
-        seqs.remove(id);
-        store.remove(id);
-      }
-      return toDelete.size();
+  public int deleteSkipped(Instant cutoff, StopSignal stop) {
+    if (cutoff == null) {
+      throw new IllegalArgumentException("cutoff is required");
     }
+    return RetentionBatches.deleteUntilDrainedOrStopped(
+        stop,
+        () ->
+            deleteBatch(
+                e -> e.status() == OutboxStatus.SKIPPED && e.skip().skippedAt().isBefore(cutoff)));
   }
 
   /**

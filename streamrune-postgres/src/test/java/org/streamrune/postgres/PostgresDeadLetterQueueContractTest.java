@@ -15,6 +15,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Testcontainers
 class PostgresDeadLetterQueueContractTest extends DeadLetterQueueContract {
 
+  /** A small retention batch, so the stop cases run a purge of several batches cheaply. */
+  private static final int RETENTION_BATCH = 3;
+
   @Container
   static final PostgreSQLContainer PG =
       new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("dlq_contract");
@@ -43,6 +46,13 @@ class PostgresDeadLetterQueueContractTest extends DeadLetterQueueContract {
     } catch (Exception e) {
       throw new IllegalStateException(e);
     }
-    return new PostgresDeadLetterQueue(dataSource);
+    var queue = new PostgresDeadLetterQueue(dataSource);
+    queue.retentionBatchSize(RETENTION_BATCH);
+    return queue;
+  }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return RETENTION_BATCH;
   }
 }

@@ -1,8 +1,9 @@
 /**
  * Store internals shared by the PostgreSQL and SQLite backends: the logic both backends' stores
  * carried as identical copies, held once. Every type of this package is {@link
- * org.streamrune.core.Internal}: public only because the backend modules use it, not part of the
- * public API, and no public signature of a published type names it.
+ * org.streamrune.core.Internal}: public only because the backend modules use it (and the test kit's
+ * in-memory stores use {@code RetentionBatches}), not part of the public API, and no public
+ * signature of a published type names it.
  *
  * <p>The helpers follow the same rules. They take the caller's {@link java.sql.Connection}, {@link
  * java.sql.PreparedStatement} or {@link java.sql.ResultSet} and never open, commit, roll back or

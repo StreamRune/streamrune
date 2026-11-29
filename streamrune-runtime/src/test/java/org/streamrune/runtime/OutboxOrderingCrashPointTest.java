@@ -32,7 +32,10 @@ import org.streamrune.test.InMemoryOutboxStore;
  * CP-6  replayFailed(max) crash after k resets      THIS CLASS: bulkReplay_rerunAfterPartialRun_resetsOnlyRowsStillFailed
  * CP-7  skip(id) rerun                              OutboxFailedReplayerTest.skip_outcomes_andAuditOnTheRow
  * CP-8  skip vs replay race                         PostgresOutboxStoreStrictOrderingIT.skipVsReplay_race_exactlyOneResolution; OutboxStoreContract.skipThenReplay_andReplayThenSkip_exactlyOneResolutionStands_bothModes
- * CP-9  deleteSkipped crash mid-chunk               PostgresOutboxStoreTest.deleteSkipped_batchesPastTheChunkThreshold (chunks are atomic; batch > 0 loop)
+ * CP-9  deleteSkipped crash mid-chunk               PostgresOutboxStoreTest.deleteSkipped_batchesPastTheChunkThreshold (chunks are atomic; the loop runs while a chunk deletes a row)
+ * CP-9a retention stop before the first chunk       OutboxStoreContract.retention_startsNoBatchWhenTheStopIsAlreadyRequested_bothDeletes
+ * CP-9b retention stop between two chunks           OutboxStoreContract.deleteDelivered_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest, deleteSkipped_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest (whole chunks deleted; the rerun deletes the rest)
+ * CP-9c stop during the DELIVERED sweep             OutboxRetentionSweeperTest.sweepOnce_stoppedDuringTheDeliveredSweep_recordsItsRows_andSkipsTheSkippedSweep
  * CP-10 mode switch AF → strict over one table      OutboxStoreContract.failedRowBelowAPendingRow_blocksAfterSwitchToStrict_andIsReleasedBySkip, nullAggregateLegacyRows_stillDrain_afterSwitchToStrict; OutboxPollerTest.firstCycle_strict_warnsOnceAboutLegacyNullAggregateFailedRows_evenWithNoopMetrics
  * CP-11 strict append with a null-aggregate mapper  PostgresEventStoreOutboxIT.append_strictNullAggregateMapper_rollsBack_surfacesOrderingViolationUnwrapped
  * CP-12 skipFailed(max) crash after k skips         OutboxFailedReplayerTest.skipFailed_bulk_rerunAfterPartialRun_skipsOnlyRowsStillFailed

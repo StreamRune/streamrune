@@ -189,7 +189,7 @@ The read and prune sides of the inbox are the `org.streamrune.core.CommandInbox`
 ```java
 public interface CommandInbox {
     Optional<InboxResult> find(IdempotencyKey key);
-    int deleteProcessedBefore(Instant cutoff);
+    int deleteProcessedBefore(Instant cutoff, StopSignal stop);
 
     record InboxResult(
         IdempotencyKey key,
@@ -202,7 +202,7 @@ public interface CommandInbox {
 ```
 
 - `find` is the pre-execution lookup — a present `InboxResult` means the key was already processed and the recorded outcome should be returned instead of running the handler.
-- `deleteProcessedBefore` is the prune side, called by the retention sweeper (below).
+- `deleteProcessedBefore` is the prune side, called by the retention sweeper (below). It deletes in batches, each committed on its own, and consults the `StopSignal` before every batch: once the signal asks to stop, no further batch starts and the call returns the rows the committed batches deleted, so a stopped purge leaves whole batches deleted and the next call continues with the rest. The sweeper passes a signal that turns `true` when it is closed; a caller that never stops passes `StopSignal.NEVER`.
 - `InboxResult` carries exactly enough to reconstruct the prior `CommandResult`: the command type (which enforces the key-to-command binding), the resulting `StreamId`, the `finalVersion`, and the `GlobalOffset`s of the appended events.
 
 The write side is deliberately *not* on this interface: a new inbox row is committed inside `EventStore.appendWithKey`, atomically with the events, so the `CommandInbox` never exposes an un-transactional write.

@@ -33,6 +33,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditOutcome;
 import org.streamrune.core.audit.EventAuditEntry;
@@ -192,7 +193,8 @@ class AutoCommitDisabledPoolTest {
     assertTrue(store.markDelivered(id, store.claimedBy()));
     assertEquals("DELIVERED", outboxStatus(id));
 
-    assertEquals(1, store.deleteDelivered(Instant.now().plus(1, ChronoUnit.HOURS)));
+    assertEquals(
+        1, store.deleteDelivered(Instant.now().plus(1, ChronoUnit.HOURS), StopSignal.NEVER));
     assertEquals(0, count("SELECT COUNT(*) FROM outbox_events"));
   }
 
@@ -220,7 +222,7 @@ class AutoCommitDisabledPoolTest {
     assertTrue(store.markFailed(skipped, 1, "poison", store.claimedBy()));
     assertTrue(store.skipFailed(skipped, "operator", "poison payload"));
     assertEquals("SKIPPED", outboxStatus(skipped));
-    assertEquals(1, store.deleteSkipped(Instant.now().plus(1, ChronoUnit.HOURS)));
+    assertEquals(1, store.deleteSkipped(Instant.now().plus(1, ChronoUnit.HOURS), StopSignal.NEVER));
     assertEquals(
         0, count("SELECT COUNT(*) FROM outbox_events WHERE entry_id = ?", skipped.value()));
 
@@ -285,7 +287,7 @@ class AutoCommitDisabledPoolTest {
     assertEquals(0, count("SELECT COUNT(*) FROM dead_letter_queue"));
 
     dlq.publish(deadLetter(CommandId.of("22222222-2222-2222-2222-222222222222")));
-    assertEquals(1, dlq.deleteOlderThan(Instant.now().plus(1, ChronoUnit.HOURS)));
+    assertEquals(1, dlq.deleteOlderThan(Instant.now().plus(1, ChronoUnit.HOURS), StopSignal.NEVER));
     assertEquals(0, count("SELECT COUNT(*) FROM dead_letter_queue"));
   }
 
@@ -305,7 +307,8 @@ class AutoCommitDisabledPoolTest {
     }
 
     var inbox = new PostgresCommandInbox(pool);
-    assertEquals(1, inbox.deleteProcessedBefore(Instant.now().minus(1, ChronoUnit.DAYS)));
+    assertEquals(
+        1, inbox.deleteProcessedBefore(Instant.now().minus(1, ChronoUnit.DAYS), StopSignal.NEVER));
     assertEquals(0, count("SELECT COUNT(*) FROM command_inbox"));
   }
 
@@ -425,7 +428,8 @@ class AutoCommitDisabledPoolTest {
 
     // An unresolved null-saga entry is the one kind of row the retention sweep prunes.
     store.publish(sagaDeadLetter(null, type, 30));
-    assertEquals(1, store.deleteOlderThan(Instant.now().plus(1, ChronoUnit.HOURS)));
+    assertEquals(
+        1, store.deleteOlderThan(Instant.now().plus(1, ChronoUnit.HOURS), StopSignal.NEVER));
     assertEquals(0, count("SELECT COUNT(*) FROM saga_dead_letters WHERE saga_id IS NULL"));
 
     assertTrue(store.discard(named, type, GlobalOffset.of(10)));

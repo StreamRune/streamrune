@@ -58,8 +58,18 @@ public interface CommandInbox {
   /** Returns the recorded result for {@code key}, or empty if this command was never processed. */
   Optional<InboxResult> find(IdempotencyKey key);
 
-  /** Deletes inbox rows processed strictly before {@code cutoff}. Returns the number deleted. */
-  int deleteProcessedBefore(Instant cutoff);
+  /**
+   * Deletes inbox rows processed strictly before {@code cutoff}, in batches, consulting {@code
+   * stop} before every batch (see {@link StopSignal}): once it asks to stop, no further batch
+   * starts, and the rows the committed batches deleted stay deleted.
+   *
+   * @param cutoff rows processed strictly before this instant are deleted
+   * @param stop consulted before every batch; {@link StopSignal#NEVER} deletes every eligible row
+   * @return the number of rows deleted
+   * @throws NullPointerException if {@code cutoff} is {@code null}
+   * @throws IllegalArgumentException if {@code stop} is {@code null}; no row is deleted
+   */
+  int deleteProcessedBefore(Instant cutoff, StopSignal stop);
 
   /** The recorded outcome of an already-processed command, enough to reconstruct its result. */
   record InboxResult(

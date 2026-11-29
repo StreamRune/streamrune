@@ -41,6 +41,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.LockException;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.GlobalOffset;
@@ -252,8 +253,8 @@ class VirtualThreadCommandBusKeyedDuplicateTest {
       }
 
       @Override
-      public int deleteProcessedBefore(Instant cutoff) {
-        return delegate.deleteProcessedBefore(cutoff);
+      public int deleteProcessedBefore(Instant cutoff, StopSignal stop) {
+        return delegate.deleteProcessedBefore(cutoff, stop);
       }
     };
   }
@@ -577,7 +578,7 @@ class VirtualThreadCommandBusKeyedDuplicateTest {
           }
 
           @Override
-          public int deleteProcessedBefore(Instant cutoff) {
+          public int deleteProcessedBefore(Instant cutoff, StopSignal stop) {
             return 0;
           }
         };

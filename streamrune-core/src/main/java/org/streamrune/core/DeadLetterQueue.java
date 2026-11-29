@@ -417,16 +417,22 @@ public interface DeadLetterQueue {
    * sweeper can be enabled — an implementation that does not support it makes the sweeper fail
    * loudly (not silently) on its first cycle.
    *
+   * <p>An implementation deletes in batches and consults {@code stop} before every batch (see
+   * {@link StopSignal}): once it asks to stop, no further batch starts, and the entries the
+   * committed batches deleted stay deleted.
+   *
    * @param cutoff entries with {@code publishedAt} strictly before this instant are eligible for
    *     deletion; entries at or after {@code cutoff} are retained
+   * @param stop consulted before every batch; {@link StopSignal#NEVER} deletes every eligible entry
    * @return the number of entries deleted
-   * @throws IllegalArgumentException if {@code cutoff} is null (when pruning is supported)
+   * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is null (when pruning is
+   *     supported)
    * @throws UnsupportedOperationException if the implementation does not support retention pruning
    */
-  default int deleteOlderThan(Instant cutoff) {
+  default int deleteOlderThan(Instant cutoff, StopSignal stop) {
     throw new UnsupportedOperationException(
         getClass().getName()
-            + " does not support retention pruning — override deleteOlderThan(Instant) to"
-            + " delete entries older than a cutoff");
+            + " does not support retention pruning — override deleteOlderThan(Instant, StopSignal)"
+            + " to delete entries older than a cutoff");
   }
 }

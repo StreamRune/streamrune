@@ -14,6 +14,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.GlobalOffset;
@@ -61,7 +62,7 @@ class SqliteCommandInboxTest {
         .isExactlyInstanceOf(IllegalArgumentException.class)
         .hasMessage("clock is required");
     assertThatThrownBy(() -> inbox.find(null)).isExactlyInstanceOf(NullPointerException.class);
-    assertThatThrownBy(() -> inbox.deleteProcessedBefore(null))
+    assertThatThrownBy(() -> inbox.deleteProcessedBefore(null, StopSignal.NEVER))
         .isExactlyInstanceOf(NullPointerException.class);
   }
 
@@ -136,8 +137,8 @@ class SqliteCommandInboxTest {
       SqliteTransactions.commit(conn);
     }
 
-    assertThat(inbox.deleteProcessedBefore(T0)).as("strictly before").isZero();
-    assertThat(inbox.deleteProcessedBefore(T0.plusSeconds(1))).isEqualTo(2_100);
+    assertThat(inbox.deleteProcessedBefore(T0, StopSignal.NEVER)).as("strictly before").isZero();
+    assertThat(inbox.deleteProcessedBefore(T0.plusSeconds(1), StopSignal.NEVER)).isEqualTo(2_100);
     assertThat(inbox.find(IdempotencyKey.of("new"))).isPresent();
   }
 
@@ -173,7 +174,7 @@ class SqliteCommandInboxTest {
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessageStartingWith("Failed to read command inbox for key: k")
         .hasMessageNotContaining("\n");
-    assertThatThrownBy(() -> inbox.deleteProcessedBefore(T0))
+    assertThatThrownBy(() -> inbox.deleteProcessedBefore(T0, StopSignal.NEVER))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed to prune command inbox");
   }
@@ -188,7 +189,7 @@ class SqliteCommandInboxTest {
     var inbox = new SqliteCommandInbox(database);
     source.manualCommit();
 
-    assertThatThrownBy(() -> inbox.deleteProcessedBefore(T0))
+    assertThatThrownBy(() -> inbox.deleteProcessedBefore(T0, StopSignal.NEVER))
         .isExactlyInstanceOf(IllegalStateException.class)
         .hasMessage(SqliteTransactions.MANUAL_COMMIT_CONNECTION);
   }

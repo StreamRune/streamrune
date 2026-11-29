@@ -7,15 +7,18 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import javax.sql.DataSource;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.RetentionBatches;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -40,6 +43,12 @@ public final class PostgresCommandInbox implements CommandInbox {
 
   /** Rows deleted per chunk by {@link #deleteProcessedBefore}. */
   private static final int DELETE_BATCH_SIZE = 1000;
+
+  /**
+   * The rows one retention batch deletes: {@link #DELETE_BATCH_SIZE}, lowered only by tests that
+   * run a purge over several batches without seeding thousands of rows.
+   */
+  private volatile int retentionBatchSize = DELETE_BATCH_SIZE;
 
   private final DataSource dataSource;
 
@@ -115,30 +124,37 @@ public final class PostgresCommandInbox implements CommandInbox {
   }
 
   @Override
-  public int deleteProcessedBefore(Instant cutoff) {
-    int total = 0;
-    int batch;
-    do {
-      try (Connection conn = dataSource.getConnection();
-          PreparedStatement ps = conn.prepareStatement(DELETE_BATCH)) {
-        ps.setObject(1, Timestamp.from(cutoff));
-        ps.setInt(2, DELETE_BATCH_SIZE);
-        batch =
-            PostgresTransactions.commitIfManual(
-                conn, "command inbox retention", c -> ps.executeUpdate());
-        total += batch;
-      } catch (java.sql.SQLException e) {
-        throw new EventStoreException("Failed to prune command inbox", e);
-      }
-      // Loop while ANY row was deleted, not only on a full DELETE_BATCH_SIZE chunk (the same
-      // termination as PostgresOutboxStore.deleteDelivered/deleteSkipped). A chunk deletes fewer
-      // than LIMIT although older aged rows remain whenever a concurrent writer removes one of its
-      // snapshot candidates inside the DELETE window — EvalPlanQual skips the gone row — and every
-      // instance runs its own retention sweeper with no cluster lock, so a second sweeper is the
-      // ordinary source. A `batch == DELETE_BATCH_SIZE` termination then exited with those rows
-      // left behind. `batch > 0` terminates: processed_at is stamped NOW() at claim, so no new row
-      // is older than the past cutoff, and each non-empty chunk strictly shrinks that finite set.
-    } while (batch > 0);
-    return total;
+  public int deleteProcessedBefore(Instant cutoff, StopSignal stop) {
+    Objects.requireNonNull(cutoff, "cutoff");
+    // The loop runs while ANY row was deleted, not only on a full DELETE_BATCH_SIZE chunk. A chunk
+    // deletes fewer than LIMIT although older aged rows remain whenever a concurrent writer removes
+    // one of its snapshot candidates inside the DELETE window — EvalPlanQual skips the gone row —
+    // and every instance runs its own retention sweeper with no cluster lock, so a second sweeper
+    // is the ordinary source. The loop terminates: processed_at is stamped NOW() at claim, so no
+    // new row is older than the past cutoff, and each non-empty chunk strictly shrinks that finite
+    // set. Each chunk commits on its own, so a stop between chunks leaves whole chunks deleted.
+    try {
+      return RetentionBatches.deleteUntilDrainedOrStopped(
+          stop,
+          () -> {
+            try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(DELETE_BATCH)) {
+              ps.setObject(1, Timestamp.from(cutoff));
+              ps.setInt(2, retentionBatchSize);
+              return PostgresTransactions.commitIfManual(
+                  conn, "command inbox retention", c -> ps.executeUpdate());
+            }
+          });
+    } catch (java.sql.SQLException e) {
+      throw new EventStoreException("Failed to prune command inbox", e);
+    }
+  }
+
+  /** Lowers the rows one retention batch deletes; for tests. */
+  void retentionBatchSize(int rows) {
+    if (rows <= 0) {
+      throw new IllegalArgumentException("rows must be positive");
+    }
+    this.retentionBatchSize = rows;
   }
 }

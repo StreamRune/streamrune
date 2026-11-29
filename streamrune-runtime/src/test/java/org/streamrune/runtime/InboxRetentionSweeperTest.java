@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.CommandInbox;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -38,7 +39,7 @@ class InboxRetentionSweeperTest {
       }
 
       @Override
-      public int deleteProcessedBefore(Instant cutoff) {
+      public int deleteProcessedBefore(Instant cutoff, StopSignal stop) {
         return 0;
       }
     };
@@ -66,7 +67,7 @@ class InboxRetentionSweeperTest {
           }
 
           @Override
-          public int deleteProcessedBefore(Instant olderThan) {
+          public int deleteProcessedBefore(Instant olderThan, StopSignal stop) {
             cutoff.set(olderThan);
             return 3;
           }
@@ -74,7 +75,7 @@ class InboxRetentionSweeperTest {
     var sweeper =
         new InboxRetentionSweeper(
             inbox, Duration.ofDays(7), Duration.ofHours(1), clock, StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
     assertThat(cutoff.get()).isEqualTo(Instant.parse("2026-06-14T00:00:00Z"));
   }
 
@@ -112,7 +113,7 @@ class InboxRetentionSweeperTest {
     var sweeper =
         new InboxRetentionSweeper(
             inbox, Duration.ofDays(7), Duration.ofHours(1), clock, StreamRuneMetrics.NOOP);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(inbox.find(oldKey)).isEmpty();
     assertThat(inbox.find(freshKey)).isPresent();
@@ -129,7 +130,7 @@ class InboxRetentionSweeperTest {
           }
 
           @Override
-          public int deleteProcessedBefore(Instant cutoff) {
+          public int deleteProcessedBefore(Instant cutoff, StopSignal stop) {
             deleteCount.incrementAndGet();
             return 1;
           }
@@ -206,7 +207,7 @@ class InboxRetentionSweeperTest {
     RecordingMetrics metrics = new RecordingMetrics();
     var sweeper =
         new InboxRetentionSweeper(inbox, Duration.ofDays(7), Duration.ofHours(1), clock, metrics);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(metrics.inboxSwept)
         .as("sweep must record the exact number of rows removed")
@@ -217,7 +218,7 @@ class InboxRetentionSweeperTest {
   void sweepOnce_survivesThrowingSweptMetric() {
     // recordInboxSwept ran bare. The delete already committed by the time it's called, so
     // a throwing metrics backend must not turn a successful sweep into a thrown exception that
-    // could kill whatever periodic driver calls sweepOnce().
+    // could kill whatever periodic driver calls sweepOnce.
     InMemoryCommandInbox inbox = new InMemoryCommandInbox();
     Instant now = Instant.parse("2026-06-21T00:00:00Z");
     Clock clock = Clock.fixed(now, ZoneOffset.UTC);
@@ -240,7 +241,9 @@ class InboxRetentionSweeperTest {
     var sweeper =
         new InboxRetentionSweeper(inbox, Duration.ofDays(7), Duration.ofHours(1), clock, throwing);
 
-    assertDoesNotThrow(sweeper::sweepOnce, "a throwing metrics backend must not abort the sweep");
+    assertDoesNotThrow(
+        () -> sweeper.sweepOnce(StopSignal.NEVER),
+        "a throwing metrics backend must not abort the sweep");
   }
 
   @Test
@@ -252,7 +255,7 @@ class InboxRetentionSweeperTest {
     var sweeper =
         new InboxRetentionSweeper(
             noopInbox(), Duration.ofDays(7), Duration.ofHours(1), clock, metrics);
-    sweeper.sweepOnce();
+    sweeper.sweepOnce(StopSignal.NEVER);
 
     assertThat(metrics.inboxSwept)
         .as("a sweep with zero eligible rows must not record any metric")

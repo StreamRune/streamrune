@@ -17,6 +17,9 @@ import org.streamrune.test.OutboxStoreContract;
  */
 class SqliteOutboxStoreContractTest extends OutboxStoreContract {
 
+  /** A small retention batch, so the stop cases run a purge of several batches cheaply. */
+  private static final int RETENTION_BATCH = 3;
+
   @TempDir Path dir;
 
   private final List<SqliteDatabase> handles = new ArrayList<>();
@@ -33,7 +36,9 @@ class SqliteOutboxStoreContractTest extends OutboxStoreContract {
         SqliteDatabase.open(TestDatabases.dataSource(dir.resolve("outbox-" + files++ + ".db")));
     handles.add(database);
     new SqliteEventStoreFactory(database, EventStoreContract.Setup.defaults().registry()).create();
-    return new SqliteOutboxStore(database, Duration.ofMinutes(4), mode);
+    var store = new SqliteOutboxStore(database, Duration.ofMinutes(4), mode);
+    store.retentionBatchSize(RETENTION_BATCH);
+    return store;
   }
 
   /** A second relay over the same file, through a handle of its own, with another mode. */
@@ -42,6 +47,13 @@ class SqliteOutboxStoreContractTest extends OutboxStoreContract {
     SqliteDatabase database = handles.getLast();
     SqliteDatabase second = SqliteDatabase.open(TestDatabases.dataSource(database.file()));
     handles.add(second);
-    return new SqliteOutboxStore(second, Duration.ofMinutes(4), mode);
+    var relay = new SqliteOutboxStore(second, Duration.ofMinutes(4), mode);
+    relay.retentionBatchSize(RETENTION_BATCH);
+    return relay;
+  }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return RETENTION_BATCH;
   }
 }

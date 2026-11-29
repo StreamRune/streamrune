@@ -18,6 +18,9 @@ import org.streamrune.test.EventStoreContract;
  */
 class SqliteDeadLetterQueueContractOnAPoolTest extends DeadLetterQueueContract {
 
+  /** A small retention batch, so the stop cases run a purge of several batches cheaply. */
+  private static final int RETENTION_BATCH = 3;
+
   @TempDir Path dir;
 
   private final List<AutoCloseable> resources = new ArrayList<>();
@@ -38,6 +41,13 @@ class SqliteDeadLetterQueueContractOnAPoolTest extends DeadLetterQueueContract {
     SqliteDatabase database = SqliteDatabase.open(pool);
     resources.add(database);
     new SqliteEventStoreFactory(database, EventStoreContract.Setup.defaults().registry()).create();
-    return new SqliteDeadLetterQueue(database);
+    var queue = new SqliteDeadLetterQueue(database);
+    queue.retentionBatchSize(RETENTION_BATCH);
+    return queue;
+  }
+
+  @Override
+  protected int retentionDeleteBatchSize() {
+    return RETENTION_BATCH;
   }
 }

@@ -71,7 +71,9 @@ class DeadLetterQueueDefaultMethodsTest {
   void deleteOlderThanDefault_throwsUnsupportedOperation() {
     var dlq = new MinimalDeadLetterQueue();
     var ex =
-        assertThrows(UnsupportedOperationException.class, () -> dlq.deleteOlderThan(Instant.now()));
+        assertThrows(
+            UnsupportedOperationException.class,
+            () -> dlq.deleteOlderThan(Instant.now(), StopSignal.NEVER));
     assertTrue(ex.getMessage().contains("deleteOlderThan"), ex.getMessage());
     assertTrue(ex.getMessage().contains(MinimalDeadLetterQueue.class.getName()), ex.getMessage());
   }

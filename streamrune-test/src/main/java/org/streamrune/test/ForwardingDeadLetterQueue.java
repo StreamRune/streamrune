@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import org.streamrune.core.DeadLetterQueue;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.IdempotencyKey;
 
@@ -108,7 +109,7 @@ public class ForwardingDeadLetterQueue implements DeadLetterQueue {
   }
 
   @Override
-  public int deleteOlderThan(Instant cutoff) {
-    return schedule.call("deleteOlderThan", () -> delegate.deleteOlderThan(cutoff));
+  public int deleteOlderThan(Instant cutoff, StopSignal stop) {
+    return schedule.call("deleteOlderThan", () -> delegate.deleteOlderThan(cutoff, stop));
   }
 }

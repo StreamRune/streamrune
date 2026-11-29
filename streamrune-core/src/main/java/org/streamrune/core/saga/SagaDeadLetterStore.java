@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
@@ -516,9 +517,14 @@ public interface SagaDeadLetterStore {
    * @param cutoff entries whose {@code firstFaultedAt} is strictly before this instant are removed;
    *     entries at exactly {@code cutoff} are retained, as is every entry the shield paragraphs
    *     above protect
+   * @param stop consulted before every batch of the delete (see {@link StopSignal}): once it asks
+   *     to stop, no further batch starts, and the rows the committed batches removed stay removed;
+   *     {@link StopSignal#NEVER} removes every eligible entry
    * @return the total number of rows removed
+   * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}; no row is
+   *     removed
    */
-  int deleteOlderThan(Instant cutoff);
+  int deleteOlderThan(Instant cutoff, StopSignal stop);
 
   /**
    * The number of entries the {@link #deleteOlderThan} retention guard currently protects — its
