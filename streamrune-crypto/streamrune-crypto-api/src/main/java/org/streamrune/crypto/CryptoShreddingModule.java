@@ -155,7 +155,7 @@ public final class CryptoShreddingModule extends SimpleModule {
   static final int DEFAULT_SYSTEMIC_REDACTION_THRESHOLD = 25;
 
   private final CryptoEngine cryptoEngine;
-  private final StreamRuneMetrics metrics;
+  private final CryptoMetricsGuard metrics;
   private final int systemicRedactionThreshold;
 
   /**
@@ -197,7 +197,7 @@ public final class CryptoShreddingModule extends SimpleModule {
     }
     super("CryptoShreddingModule");
     this.cryptoEngine = cryptoEngine;
-    this.metrics = metrics;
+    this.metrics = new CryptoMetricsGuard(metrics, CryptoShreddingModule.class.getName());
     this.systemicRedactionThreshold = systemicRedactionThreshold;
   }
 
@@ -1756,13 +1756,13 @@ public final class CryptoShreddingModule extends SimpleModule {
    * alarm. Subject ids are hashed before logging so PII never lands in logs.
    */
   private void onSubjectRedacted(String rawSubjectId) {
-    metrics.recordSubjectRedacted();
+    metrics.subjectRedacted();
     String subjectHash = subjectHash(rawSubjectId);
     boolean newInThisRun = distinctRedactedSinceSuccess.add(subjectHash);
     int distinct = distinctRedactedSinceSuccess.size();
 
     if (distinct >= systemicRedactionThreshold && systemicAlarmRaised.compareAndSet(false, true)) {
-      metrics.recordSystemicKeyStoreFailure();
+      metrics.systemicKeyStoreFailure();
       log.error(
           "SYSTEMIC key-store failure suspected: {} DISTINCT subjects decrypted to \"{}\" with no"
               + " successful decrypt in between. This is far beyond normal GDPR-erasure volume and"

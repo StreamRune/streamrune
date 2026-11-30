@@ -452,8 +452,11 @@ Unreleased fixes to failure reporting (Fixed):
   its true outcome. A committed command returns its result instead of an `Error` of the metrics,
   so a caller does not retry it and append its events twice. Only a `VirtualMachineError`
   propagates: it carries an exception the work is already throwing as suppressed, and when the
-  work is throwing an `Error`, that first `Error` stays the one thrown. The crypto engines count
-  in the metrics without the guard.
+  work is throwing an `Error`, that first `Error` stays the one thrown. The crypto engines and
+  `CryptoShreddingModule` apply the same rule through a copy of their own (logged by
+  `org.streamrune.crypto.CryptoMetricsGuard`): a decryption that recovered on its retry returns
+  its plaintext, a failed self-check stays transient, and a forgotten subject's field is redacted
+  and the systemic key-store alarm raised whatever the metrics throw.
 - **An `Error` after a command's outcome is reported as such.** An `Error` that leaves a command
   whose outcome stands (an interceptor's `after()`, a lock release, the snapshot after the append,
   a `VirtualMachineError` of the metrics) is logged once at ERROR with the stream, the version the

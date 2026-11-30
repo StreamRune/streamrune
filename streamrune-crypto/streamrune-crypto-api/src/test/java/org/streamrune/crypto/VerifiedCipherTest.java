@@ -368,6 +368,130 @@ class VerifiedCipherTest {
     assertEquals(List.of(Cipher.DECRYPT_MODE), modes);
   }
 
+  // ---------------------------------------------------------------- metrics that throw
+
+  private static VerifiedCipher cipherWith(StreamRuneMetrics metrics) {
+    return new VerifiedCipher(
+        metrics, LoggerFactory.getLogger(CATEGORY), VerifiedCipher.FRESH_CIPHERS);
+  }
+
+  @Test
+  void metricsThatThrow_neverFailARecoveredDecryption() throws GeneralSecurityException {
+    VerifiedCipher throwing =
+        cipherWith(new ThrowingCryptoMetrics(new IllegalStateException("registry refused")));
+    AtomicInteger runs = new AtomicInteger();
+
+    byte[] result;
+    try (LogCapture guardLogs = LogCapture.attach(CryptoMetricsGuard.class)) {
+      result =
+          throwing.openWithOneRetry(
+              SUBJECT,
+              () -> {
+                if (runs.incrementAndGet() == 1) {
+                  throw new AEADBadTagException("transient tag mismatch");
+                }
+                return PLAINTEXT;
+              });
+      assertEquals(1, guardLogs.warnings().size());
+      assertEquals(CATEGORY, guardOwnerOf(guardLogs));
+    }
+
+    assertArrayEquals(PLAINTEXT, result);
+    assertEquals(List.of(retryWarn("RECOVERED")), warnTexts());
+  }
+
+  @Test
+  void metricsThatThrow_leaveTheSecondTagFailureTheOneThrown() {
+    VerifiedCipher throwing =
+        cipherWith(new ThrowingCryptoMetrics(new IllegalStateException("registry refused")));
+    AEADBadTagException first = new AEADBadTagException("first");
+    AEADBadTagException second = new AEADBadTagException("second");
+    AtomicInteger runs = new AtomicInteger();
+
+    AEADBadTagException thrown;
+    try (LogCapture guardLogs = LogCapture.attach(CryptoMetricsGuard.class)) {
+      thrown =
+          assertThrows(
+              AEADBadTagException.class,
+              () ->
+                  throwing.openWithOneRetry(
+                      SUBJECT,
+                      () -> {
+                        throw runs.incrementAndGet() == 1 ? first : second;
+                      }));
+    }
+
+    assertSame(second, thrown);
+    assertArrayEquals(new Throwable[] {first}, thrown.getSuppressed());
+  }
+
+  @Test
+  void metricsThatThrow_leaveAFailedSelfCheckTheTransientFailure() {
+    VerifiedCipher throwing =
+        cipherWith(new ThrowingCryptoMetrics(new NoClassDefFoundError("io/metrics/Registry")));
+
+    CryptoOperationException ex;
+    try (LogCapture guardLogs = LogCapture.attach(CryptoMetricsGuard.class)) {
+      ex =
+          assertThrows(
+              CryptoOperationException.class,
+              () ->
+                  throwing.verify(
+                      SUBJECT, PLAINTEXT, () -> "different".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    assertEquals(CryptoOperationException.class, ex.getClass());
+    assertEquals(SELF_CHECK_MESSAGE, ex.getMessage());
+    assertEquals(List.of(SELF_CHECK_WARN), warnTexts());
+  }
+
+  @Test
+  void aVirtualMachineErrorOfTheMetrics_propagatesCarryingTheSecondTagFailure() {
+    OutOfMemoryError oom = new OutOfMemoryError("metrics");
+    VerifiedCipher throwing = cipherWith(new ThrowingCryptoMetrics(oom));
+    AEADBadTagException second = new AEADBadTagException("second");
+    AtomicInteger runs = new AtomicInteger();
+
+    OutOfMemoryError thrown =
+        assertThrows(
+            OutOfMemoryError.class,
+            () ->
+                throwing.openWithOneRetry(
+                    SUBJECT,
+                    () -> {
+                      throw runs.incrementAndGet() == 1 ? new AEADBadTagException("first") : second;
+                    }));
+
+    assertSame(oom, thrown);
+    assertArrayEquals(new Throwable[] {second}, thrown.getSuppressed());
+    assertEquals(1, second.getSuppressed().length, "the second tag failure carries the first");
+  }
+
+  @Test
+  void aVirtualMachineErrorOfTheMetrics_propagatesCarryingTheFailureOfTheSelfCheck() {
+    OutOfMemoryError oom = new OutOfMemoryError("metrics");
+    VerifiedCipher throwing = cipherWith(new ThrowingCryptoMetrics(oom));
+    AEADBadTagException tagFailure = new AEADBadTagException("tag mismatch");
+
+    OutOfMemoryError thrown =
+        assertThrows(
+            OutOfMemoryError.class,
+            () ->
+                throwing.verify(
+                    SUBJECT,
+                    PLAINTEXT,
+                    () -> {
+                      throw tagFailure;
+                    }));
+
+    assertSame(oom, thrown);
+    assertArrayEquals(new Throwable[] {tagFailure}, thrown.getSuppressed());
+  }
+
+  private static String guardOwnerOf(LogCapture guardLogs) {
+    return String.valueOf(guardLogs.warnings().get(0).getArgumentArray()[1]);
+  }
+
   private List<String> warnTexts() {
     return logs.warnings().stream().map(ILoggingEvent::getFormattedMessage).toList();
   }

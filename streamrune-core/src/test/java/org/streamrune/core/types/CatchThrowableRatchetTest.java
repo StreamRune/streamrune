@@ -46,6 +46,9 @@ class CatchThrowableRatchetTest {
               "streamrune-crypto/streamrune-crypto-api/src/main/java/org/streamrune/crypto/CachedCryptoEngine.java",
               7),
           entry(
+              "streamrune-crypto/streamrune-crypto-api/src/main/java/org/streamrune/crypto/CryptoMetricsGuard.java",
+              2),
+          entry(
               "streamrune-crypto/streamrune-postgres-crypto/src/main/java/org/streamrune/crypto/postgres/PostgresCryptoForgetSignal.java",
               2),
           entry(
