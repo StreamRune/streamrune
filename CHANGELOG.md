@@ -500,6 +500,17 @@ Unreleased fixes to failure reporting (Fixed):
   the log. `CryptoForgetSignal.isListeningTerminated()` (a default method, `false` unless
   overridden) reports it, and the `crypto-forget-listen` health component reads `DOWN`, not
   `DEGRADED`, until the replica is restarted.
+- **One failing subscriber does not stop an in-process forget.** `InProcessCryptoForgetSignal`, the
+  forget signal on SQLite, isolates its subscribers: what one throws never keeps the forget from
+  the engines of the other signals on the database file. An exception is logged at WARN. Any other
+  `Error` ends the signal that owns the subscriber for good, with an `ERROR` in the log:
+  `isListeningTerminated()` turns `true` and `crypto-forget-listen` reads `DOWN` until a restart,
+  and the `deleteKey` that published the forget returns. A `VirtualMachineError` ends no signal and
+  reaches the caller once every other subscriber had the forget, after the key deletion
+  committed; calling the erasure again converges. An `Error` of a subscriber's `onListening` ends
+  the signal too, removes that subscriber and is thrown to the subscribing thread.
+  `CachedCryptoEngine.deleteKey` catches anything a signal's publish throws, an `Error` included,
+  except a `VirtualMachineError`.
 - **A cleanup failure does not hide the original failure.** When `PgAdvisoryLocker` fails to take
   a lock and the connection's `rollback()` or `close()` throws a `RuntimeException` (a proxying or
   instrumented pool), the acquisition's own failure propagates with the cleanup failure suppressed
