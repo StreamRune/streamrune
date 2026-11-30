@@ -534,9 +534,12 @@ class OutboxPollerTracingTest {
   void aTracingThatThrows_neverStopsADelivery() {
     for (boolean fromStart : List.of(true, false)) {
       for (boolean ownBatchPath : List.of(false, true)) {
-        save("a-" + fromStart + ownBatchPath);
-        save("b-" + fromStart + ownBatchPath);
-        save("c-" + fromStart + ownBatchPath);
+        // The store is shared by the iterations, and the refused entry of an earlier one becomes
+        // claimable again once its retry backoff elapses, so only this iteration's entries count.
+        String round = "-" + fromStart + ownBatchPath;
+        save("a" + round);
+        save("b" + round);
+        save("c" + round);
         List<OutboxEntry> published = new ArrayList<>();
         OutboxPublisher publisher =
             ownBatchPath
@@ -551,6 +554,7 @@ class OutboxPollerTracingTest {
         poller(publisher, throwingTracing(fromStart)).pollCycle();
 
         assertThat(published)
+            .filteredOn(entry -> entry.id().value().endsWith(round))
             .as("start throws: %s, own batch path: %s", fromStart, ownBatchPath)
             .hasSize(3);
       }
