@@ -1,17 +1,19 @@
 package org.streamrune.runtime;
 
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
-import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 
 /**
  * The metrics recording a projection runner does, shared by {@link ScheduledProjectionRunner} and
- * {@link ContinuousProjectionRunner}. Every record swallows a {@link RuntimeException} from the
- * metrics sink and logs it at WARN, so a metrics failure never disrupts projection processing.
+ * {@link ContinuousProjectionRunner}. The sink is guarded ({@link GuardedMetrics}), so a metrics
+ * failure never disrupts projection processing; a sample of one projection goes through a guard
+ * owned by the runner and that projection, so its WARN names both.
  *
  * <p>Each runner owns one instance and passes in its own logger, so every line keeps the runner's
  * logger name. One instance per runner also means one backlog-sampling flag per runner: a scheduled
@@ -19,7 +21,13 @@ import org.streamrune.core.types.ProjectionName;
  */
 final class ProjectionRunnerMetrics {
 
+  /** The runner's guard, for the samples that name no projection. */
   private final StreamRuneMetrics metrics;
+
+  /** One guard per projection, created on its first sample. */
+  private final Map<ProjectionName, StreamRuneMetrics> perProjection = new ConcurrentHashMap<>();
+
+  private final String owner;
   private final ProjectionDeadLetterStore deadLetterStore;
   private final Logger logger;
   // Set false the first time countPending() throws UnsupportedOperationException (a store that does
@@ -34,69 +42,45 @@ final class ProjectionRunnerMetrics {
    */
   ProjectionRunnerMetrics(
       StreamRuneMetrics metrics, ProjectionDeadLetterStore deadLetterStore, Logger logger) {
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
-    this.deadLetterStore = deadLetterStore;
     this.logger = Objects.requireNonNull(logger, "logger is required");
+    String name = logger.getName();
+    this.owner = name.substring(name.lastIndexOf('.') + 1);
+    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"), owner);
+    this.deadLetterStore = deadLetterStore;
   }
 
-  /**
-   * Records {@code count} processed events; metric failures never disrupt projection processing.
-   */
+  /** The guard whose WARN names this runner and {@code projectionName}. */
+  private StreamRuneMetrics of(ProjectionName projectionName) {
+    return perProjection.computeIfAbsent(
+        projectionName, p -> GuardedMetrics.of(metrics, owner + "[" + p.value() + "]"));
+  }
+
+  /** Records {@code count} processed events. */
   void recordProcessed(ProjectionName projectionName, int count) {
-    try {
-      for (int i = 0; i < count; i++) {
-        metrics.recordProjectionProcessed(projectionName);
-      }
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionProcessed failed for projection '{}'",
-          projectionName.value(),
-          e);
+    StreamRuneMetrics guarded = of(projectionName);
+    for (int i = 0; i < count; i++) {
+      guarded.recordProjectionProcessed(projectionName);
     }
   }
 
-  /** Records a failed batch; metric failures never disrupt projection processing. */
+  /** Records a failed batch. */
   void recordFailed(ProjectionName projectionName) {
-    try {
-      metrics.recordProjectionFailed(projectionName);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionFailed failed for projection '{}'", projectionName.value(), e);
-    }
+    of(projectionName).recordProjectionFailed(projectionName);
   }
 
-  /** Records the delivery-mode gauge; metric failures never disrupt projection processing. */
+  /** Records the delivery-mode gauge. */
   void recordDeliveryMode(ProjectionName projectionName, ProjectionDeliveryMode mode) {
-    try {
-      metrics.recordProjectionDeliveryMode(projectionName, mode);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDeliveryMode failed for projection '{}'",
-          LogSanitizer.sanitizeForLog(projectionName.value()),
-          e);
-    }
+    of(projectionName).recordProjectionDeliveryMode(projectionName, mode);
   }
 
-  /** Records a dead-letter; metric failures never disrupt projection processing. */
+  /** Records a dead-letter. */
   void recordDeadLettered(ProjectionName projectionName) {
-    try {
-      metrics.recordProjectionDeadLettered(projectionName);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDeadLettered failed for projection '{}'",
-          projectionName.value(),
-          e);
-    }
+    of(projectionName).recordProjectionDeadLettered(projectionName);
   }
 
-  /** Records a batch's duration; metric failures never disrupt projection processing. */
+  /** Records a batch's duration. */
   void recordDuration(ProjectionName projectionName, long durationNanos) {
-    try {
-      metrics.recordProjectionDuration(projectionName, durationNanos);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDuration failed for projection '{}'", projectionName.value(), e);
-    }
+    of(projectionName).recordProjectionDuration(projectionName, durationNanos);
   }
 
   /**

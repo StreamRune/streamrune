@@ -136,7 +136,9 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     this.ownPair = new RegistrationCheckpoints(offsetStore, atomicProcessor, null);
     this.fetchSize = fetchSize;
     this.batchSize = batchSize;
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"), "PollingProjectionRunner");
   }
 
   @Override
@@ -278,46 +280,22 @@ public final class PollingProjectionRunner implements ProjectionRunner {
    * Records {@code count} processed events; metric failures never disrupt projection processing.
    */
   private void recordProcessed(ProjectionName projectionName, int count) {
-    try {
-      for (int i = 0; i < count; i++) {
-        metrics.recordProjectionProcessed(projectionName);
-      }
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionProcessed failed for projection '{}'",
-          projectionName.value(),
-          e);
+    for (int i = 0; i < count; i++) {
+      metrics.recordProjectionProcessed(projectionName);
     }
   }
 
   private void recordFailed(ProjectionName projectionName) {
-    try {
-      metrics.recordProjectionFailed(projectionName);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionFailed failed for projection '{}'", projectionName.value(), e);
-    }
+    metrics.recordProjectionFailed(projectionName);
   }
 
   /** Records the delivery-mode gauge; metric failures never disrupt projection processing. */
   private void recordDeliveryMode(ProjectionName projectionName, ProjectionDeliveryMode mode) {
-    try {
-      metrics.recordProjectionDeliveryMode(projectionName, mode);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDeliveryMode failed for projection '{}'",
-          LogSanitizer.sanitizeForLog(projectionName.value()),
-          e);
-    }
+    metrics.recordProjectionDeliveryMode(projectionName, mode);
   }
 
   private void recordDuration(ProjectionName projectionName, long durationNanos) {
-    try {
-      metrics.recordProjectionDuration(projectionName, durationNanos);
-    } catch (RuntimeException e) {
-      logger.warn(
-          "Metrics recordProjectionDuration failed for projection '{}'", projectionName.value(), e);
-    }
+    metrics.recordProjectionDuration(projectionName, durationNanos);
   }
 
   /**

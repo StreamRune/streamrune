@@ -414,7 +414,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     this.pollInterval = pollInterval;
     this.batchSize = batchSize;
     this.clock = clock;
-    this.metrics = metrics;
+    this.metrics = GuardedMetrics.of(metrics, "SagaTimeoutRunner[" + sagaType.value() + "]");
     this.maxCompensatingDwell = maxCompensatingDwell;
     // zero/negative means inbox pruning is disabled (keys never swept), so the key-age
     // guard is inert — same as when the window is unknown (null).
@@ -842,9 +842,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
         // COMPENSATING re-picks. Decoupled from processing: a metric failure never aborts the
         // batch.
         if (metrics != StreamRuneMetrics.NOOP) {
-          recordMetric(
-              () -> metrics.recordSagaTimedOutBacklog(sagaType.value(), timedOut.size()),
-              "recordSagaTimedOutBacklog");
+          metrics.recordSagaTimedOutBacklog(sagaType.value(), timedOut.size());
         }
       }
       List<SagaId> toClaim = new ArrayList<>();
@@ -1364,9 +1362,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    */
   private void claimDeferred(SagaId sagaId, Duration waited) {
     int passedOver = deferredClaims.merge(sagaId, 1, Integer::sum);
-    recordMetric(
-        () -> metrics.recordSagaTimeoutClaimDeferred(sagaType.value()),
-        "recordSagaTimeoutClaimDeferred");
+    metrics.recordSagaTimeoutClaimDeferred(sagaType.value());
     if (waited.isZero()) {
       LOG.debug(
           "Saga {} is past its deadline and a step of it is in flight; its timeout claim waits for"
@@ -1492,23 +1488,10 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
   private void casFault(SagaId sagaId, long version) {
     try {
       if (sagaStore.markFaulted(sagaId, sagaType, version)) {
-        recordMetric(() -> metrics.recordSagaFaulted(sagaType.value()), "recordSagaFaulted");
+        metrics.recordSagaFaulted(sagaType.value());
       }
     } catch (OptimisticLockException _) {
       LOG.debug("Saga {} advanced concurrently; skip", LogSanitizer.sanitizeForLog(sagaId.value()));
-    }
-  }
-
-  /**
-   * Runs a metric-recording action, logging and swallowing any failure. Metric backends must never
-   * disrupt saga processing: a throwing recorder must neither corrupt CAS-conflict propagation nor
-   * break poison-event isolation.
-   */
-  private void recordMetric(Runnable metricCall, String metricName) {
-    try {
-      metricCall.run();
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for {}", metricName, e);
     }
   }
 

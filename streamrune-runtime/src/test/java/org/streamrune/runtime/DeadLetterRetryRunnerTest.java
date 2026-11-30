@@ -3316,7 +3316,7 @@ class DeadLetterRetryRunnerTest {
     when(commandBus.execute(any(Command.class), any(IdempotencyKey.class)))
         .thenThrow(new RuntimeException("still broken"));
     var appender = attachRunnerLogAppender();
-    try {
+    try (GuardedMetricsLog guard = GuardedMetricsLog.attach()) {
       assertDoesNotThrow(() -> runnerWithMetrics(throwingMetrics()).pollCycle());
 
       assertEquals(3, dlq.all().getFirst().dlqAttempts(), "the entry crossed maxRetries");
@@ -3327,13 +3327,9 @@ class DeadLetterRetryRunnerTest {
                       e.getLevel() == ch.qos.logback.classic.Level.ERROR
                           && e.getFormattedMessage().contains("exhausted all 3 retries")),
           "the terminal ERROR log must fire even when the exhausted counter throws");
-      assertTrue(
-          appender.list.stream()
-              .anyMatch(
-                  e ->
-                      e.getLevel() == ch.qos.logback.classic.Level.WARN
-                          && e.getFormattedMessage().contains("recordDeadLetterExhausted")),
-          "the metrics failure itself must surface as a WARN, not vanish silently");
+      assertFalse(
+          guard.warns().isEmpty(),
+          "the metrics failure itself must surface as a WARN of the guard, not vanish silently");
     } finally {
       detachRunnerLogAppender(appender);
     }

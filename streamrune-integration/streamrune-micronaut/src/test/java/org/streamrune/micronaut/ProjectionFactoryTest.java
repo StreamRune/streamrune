@@ -1433,7 +1433,10 @@ class ProjectionFactoryTest {
 
     var field = MultiProjectionRunner.class.getDeclaredField("metrics");
     field.setAccessible(true);
-    assertSame(metrics, field.get(runner));
+    assertSame(
+        metrics,
+        org.streamrune.runtime.GuardedMetrics.delegateOf(
+            (org.streamrune.core.StreamRuneMetrics) field.get(runner)));
     runner.close();
   }
 
@@ -1499,7 +1502,10 @@ class ProjectionFactoryTest {
     var holder = holderField.get(runner);
     var field = holder.getClass().getDeclaredField("metrics");
     field.setAccessible(true);
-    assertSame(metrics, field.get(holder));
+    assertSame(
+        metrics,
+        org.streamrune.runtime.GuardedMetrics.delegateOf(
+            (org.streamrune.core.StreamRuneMetrics) field.get(holder)));
     runner.close();
   }
 }

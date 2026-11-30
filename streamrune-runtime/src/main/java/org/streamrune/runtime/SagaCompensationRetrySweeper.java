@@ -212,22 +212,6 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
 
   private volatile boolean running;
 
-  // One-shot latch PER METRIC CALL SITE for a persistently throwing metrics sink, same
-  // shape as SubscriptionHealthContributor's lagMetricFailedWarned — warn once when a call
-  // site starts failing, stay quiet while it keeps failing (sampleBacklog() alone calls
-  // recordMetric twice EVERY cycle, forever, once compensation-retry-enabled=false makes sampling
-  // the whole sweep), and re-arm the moment that SAME call succeeds again so a flapping sink is
-  // still visible as repeated warnings rather than either one lost line or an unbounded flood.
-  // Deliberately one flag PER call site, not one shared flag for the whole sweeper: a real sink
-  // failure (a single meter-id collision, e.g.) is often specific to ONE metric name, and a
-  // shared flag would have the healthy sibling call's success reset it every cycle — re-arming
-  // the failing call's warning before its NEXT cycle, defeating the one-shot latch entirely.
-  // Caught empirically: an early version with one shared flag still warned every cycle in a test
-  // where only recordSagaCompensatingBacklog threw and recordSagaFaultedRows kept succeeding.
-  private final AtomicBoolean compensatingBacklogMetricFailedWarned = new AtomicBoolean(false);
-  private final AtomicBoolean faultedRowsMetricFailedWarned = new AtomicBoolean(false);
-  private final AtomicBoolean compensationRetryMetricFailedWarned = new AtomicBoolean(false);
-
   // Set false the first time countByStatus throws UnsupportedOperationException (a custom
   // store that does not support counting), so the backlog gauge degrades gracefully without probing
   // every cycle. Mirrors OutboxPoller.backlogSamplingSupported.
@@ -289,7 +273,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     this.drainTicker = b.drainTicker;
     this.drainBudgetNanos = drainBudgetNanos(b.retryInterval);
     this.clock = b.clock;
-    this.metrics = b.metrics;
+    this.metrics =
+        GuardedMetrics.of(b.metrics, "SagaCompensationRetrySweeper[" + sagaTypeName + "]");
     Duration maxBackoff =
         retryInterval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? retryInterval : MAX_FAILURE_BACKOFF;
     this.pollLoop =
@@ -711,16 +696,12 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     if (metrics == StreamRuneMetrics.NOOP || !backlogSamplingSupported) {
       return;
     }
-    // The STORE READS and the METRICS WRITES are deliberately two separate guarded steps,
-    // not one try. Store-read failures keep the behavior below (propagate in sampling-only
-    // mode so a real outage surfaces as DEGRADED; swallow-and-WARN in re-drive mode, where the
-    // leader's own findCompensating failure already surfaces the same outage). Metric-write
-    // failures ALWAYS go through recordMetric()'s swallow-and-WARN guard regardless of mode — a
-    // throwing sink (a Prometheus meter-id collision, a closed registry: the same hazard class
-    // that is guarded against at every other metrics call site) is not a saga-store outage and must
-    // not read as
-    // one: before this split, the sampling-only propagation rule rethrew a sink failure too,
-    // turning a healthy store + a broken sink into ERROR-with-trace-per-cycle and DEGRADED health.
+    // The STORE READS and the METRICS WRITES are deliberately two separate steps, not one try.
+    // Store-read failures keep the behavior below (propagate in sampling-only mode so a real
+    // outage surfaces as DEGRADED; swallow-and-WARN in re-drive mode, where the leader's own
+    // findCompensating failure already surfaces the same outage). Metric-write failures never
+    // leave the guarded metrics (GuardedMetrics), whatever the mode: a throwing sink (a Prometheus
+    // meter-id collision, a closed registry) is not a saga-store outage and must not read as one.
     long compensatingCount;
     long faultedCount;
     try {
@@ -753,12 +734,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
       LOG.warn("Failed to sample saga backlog gauges this cycle: {}", e.getMessage());
       return;
     }
-    recordMetric(
-        compensatingBacklogMetricFailedWarned,
-        () -> metrics.recordSagaCompensatingBacklog(sagaTypeName, compensatingCount));
-    recordMetric(
-        faultedRowsMetricFailedWarned,
-        () -> metrics.recordSagaFaultedRows(sagaTypeName, faultedCount));
+    metrics.recordSagaCompensatingBacklog(sagaTypeName, compensatingCount);
+    metrics.recordSagaFaultedRows(sagaTypeName, faultedCount);
   }
 
   /**
@@ -835,9 +812,7 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
       // again).
       case COMPENSATED, FAILED, COMPENSATING_LEFT -> {
         reDrivenThisCycle.add(cs.sagaId());
-        recordMetric(
-            compensationRetryMetricFailedWarned,
-            () -> metrics.recordSagaCompensationRetry(sagaTypeName));
+        metrics.recordSagaCompensationRetry(sagaTypeName);
         LOG.info(
             "Re-drove stuck compensation for {} saga {} (no timeout runner / no redelivery needed);"
                 + " already-succeeded compensations dedup, only the failed one re-runs",
@@ -902,17 +877,6 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
       case COMPENSATED, FAILED, FAULTED, NOT_COMPENSATING -> true;
       default -> false;
     };
-  }
-
-  private void recordMetric(AtomicBoolean failedWarned, Runnable metricCall) {
-    try {
-      metricCall.run();
-      failedWarned.set(false);
-    } catch (RuntimeException e) {
-      if (failedWarned.compareAndSet(false, true)) {
-        LOG.warn("Metrics recording failed for saga compensation-retry sweeper", e);
-      }
-    }
   }
 
   /** Returns a new builder. */

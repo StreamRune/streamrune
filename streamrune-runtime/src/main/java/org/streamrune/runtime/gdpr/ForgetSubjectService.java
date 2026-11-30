@@ -15,6 +15,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.runtime.CachingQueryBus;
+import org.streamrune.runtime.GuardedMetrics;
 import org.streamrune.runtime.gdpr.ForgetResult.PurgeOutcome;
 
 /**
@@ -149,7 +150,9 @@ public final class ForgetSubjectService {
     this.cryptoEngine = cryptoEngine;
     this.auditWriter = new GdprAuditWriter(auditStore);
     this.purgers = List.copyOf(purgers);
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"), "ForgetSubjectService");
     this.queryCache = queryCache;
   }
 
@@ -180,7 +183,8 @@ public final class ForgetSubjectService {
    *     included), the original failure is still the one re-thrown, carrying the audit failure as a
    *     suppressed exception.
    * @throws Error the first Error thrown after the key was deleted, by the SUCCESS audit write, a
-   *     purger's {@code purge}, a per-purge audit write, the metrics backend or the query-cache
+   *     purger's {@code purge}, a per-purge audit write, the metrics (a {@link
+   *     VirtualMachineError}; the guarded metrics let nothing else through) or the query-cache
    *     eviction, re-thrown once every purger has been attempted and the cache evicted. The
    *     crypto-shred is then complete and irreversible; the Error carries a suppressed note saying
    *     so, naming the purgers that purged and those that failed, and saying whether the SUCCESS
@@ -374,13 +378,11 @@ public final class ForgetSubjectService {
               subjectId.redacted(),
               purgeFailure.toString());
       // Alert-worthy: a data subject may have been told "erased" while plaintext PII remains.
-      // Guarded exactly like the audit row below. This is NOT a cheap increment —
-      // MicrometerStreamRuneMetrics does live registry work here, which genuinely throws in
-      // production (a registry rejecting a colliding meter id, a user MeterFilter, a registry
-      // mid-shutdown). Unguarded, that escaped the loop after the key was already irreversibly
-      // shredded, so purgers 2..n never ran and the caller could not tell this from "the shred
-      // itself failed" — the one outcome this class's javadoc forbids.
-      recordPurgeFailedMetric(purgerName, loggedName, postShredErrors);
+      // This is NOT a cheap increment: MicrometerStreamRuneMetrics does live registry work here,
+      // which can throw (a registry rejecting a colliding meter id, a user MeterFilter, a registry
+      // mid-shutdown). The guarded metrics keep that from cutting the loop short after the key was
+      // irreversibly shredded: purgers 2..n still run.
+      recordPurgeFailedMetric(purgerName, postShredErrors);
       auditAfterShred(
           AuditOutcome.FAILURE,
           subjectId,
@@ -427,7 +429,7 @@ public final class ForgetSubjectService {
                   + " TTL expires, re-run forget to evict them): {}",
               subjectId.redacted(),
               evictionFailure.toString());
-      recordPurgeFailedMetric(QUERY_CACHE_METRIC_NAME, QUERY_CACHE_METRIC_NAME, postShredErrors);
+      recordPurgeFailedMetric(QUERY_CACHE_METRIC_NAME, postShredErrors);
       auditAfterShred(
           AuditOutcome.FAILURE,
           subjectId,
@@ -473,24 +475,18 @@ public final class ForgetSubjectService {
   }
 
   /**
-   * Bumps {@code streamrune.gdpr.purge_failed}; a metrics-backend failure never escapes. The
-   * counter is the paging signal for an Article-17 gap, but losing it must never cost the remaining
+   * Bumps {@code streamrune.gdpr.purge_failed}. The metrics are guarded ({@link GuardedMetrics}): a
+   * failure of the backend is logged there and the sample is lost, but it never costs the remaining
    * purgers: the durable record of the same failure is the FAILURE audit row and the {@link
-   * PurgeOutcome}, both written regardless. An exception is logged and swallowed; an Error is held
-   * in {@code postShredErrors}.
+   * PurgeOutcome}, both written regardless. The one throwable the guard lets through, a {@link
+   * VirtualMachineError}, is held in {@code postShredErrors} like every other Error after the
+   * shred.
    */
-  private void recordPurgeFailedMetric(
-      String purgerName, String loggedName, PostShredErrors postShredErrors) {
+  private void recordPurgeFailedMetric(String purgerName, PostShredErrors postShredErrors) {
     try {
       metrics.recordGdprPurgeFailed(purgerName);
-    } catch (Throwable metricFailure) {
+    } catch (VirtualMachineError metricFailure) {
       postShredErrors.record(metricFailure);
-      GdprAuditWriter.logger()
-          .warn(
-              "Metrics recordGdprPurgeFailed failed for purger '{}' — the purge failure is still"
-                  + " audited and reported, but streamrune.gdpr.purge_failed did not move for it",
-              loggedName,
-              metricFailure);
     }
   }
 

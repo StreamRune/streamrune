@@ -1651,29 +1651,29 @@ class SagaCompensationRetrySweeperTest {
         new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
     appender.start();
     logger.addAppender(appender);
-    samplingOnly.start();
-    try (samplingOnly) {
+    var guardWarns = new java.util.ArrayList<ch.qos.logback.classic.spi.ILoggingEvent>();
+    try (GuardedMetricsLog guard = GuardedMetricsLog.attach();
+        samplingOnly) {
+      samplingOnly.start();
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-      while (appender.list.isEmpty() && System.nanoTime() < deadline) {
+      while (guard.warns().isEmpty() && System.nanoTime() < deadline) {
         Thread.sleep(20);
       }
+      guardWarns.addAll(guard.warns());
     } finally {
       logger.detachAppender(appender);
       appender.stop();
     }
 
-    assertThat(appender.list).as("the metrics sink failure must still be surfaced").isNotEmpty();
-    assertThat(
-            appender.list.stream()
-                .anyMatch(
-                    e ->
-                        e.getLevel() == ch.qos.logback.classic.Level.WARN
-                            && e.getFormattedMessage()
-                                .contains(
-                                    "Metrics recording failed for saga compensation-retry"
-                                        + " sweeper")))
-        .as("the metrics failure must be logged as a WARN (recordMetric's guard), not an ERROR")
-        .isTrue();
+    assertThat(guardWarns)
+        .as("the metrics failure must be logged as a WARN by the metrics guard, not an ERROR")
+        .singleElement()
+        .satisfies(
+            e ->
+                assertThat(e.getFormattedMessage())
+                    .startsWith(
+                        "Metrics failed in recordSagaCompensatingBacklog of"
+                            + " SagaCompensationRetrySweeper["));
     assertThat(
             appender.list.stream()
                 .noneMatch(e -> e.getLevel() == ch.qos.logback.classic.Level.ERROR))
@@ -1686,12 +1686,10 @@ class SagaCompensationRetrySweeperTest {
 
   @Test
   void samplingOnlyMode_throwingMetricsSink_warnsOnceAcrossManyRetryCycles() throws Exception {
-    // recordMetric's guard used to WARN-with-stack-trace on EVERY call, and
-    // sampleBacklog() calls it every single sweep cycle regardless of mode — a persistently
-    // throwing sink therefore flooded the log at retry-interval cadence, forever, the same class
-    // of defect latched for SubscriptionHealthContributor's lag-metric sink. This
-    // drives the sweeper through many real cycles (not just until the first WARN, like the test
-    // above) to prove the latch actually holds rather than merely permitting one WARN.
+    // sampleBacklog() records its gauges every single sweep cycle regardless of mode: a
+    // persistently throwing sink must not flood the log at retry-interval cadence. The metrics
+    // guard logs the first failure and then at most once per interval. This drives the sweeper
+    // through many real cycles (not just until the first WARN, like the test above).
     var type = org.streamrune.core.types.SagaType.fromClass(FakeSagaState.class);
     sagaStore.create(
         SagaId.of("comp-throw-repeat"),
@@ -1717,31 +1715,16 @@ class SagaCompensationRetrySweeperTest {
             .compensationRetryEnabled(false)
             .build();
 
-    var logger =
-        (ch.qos.logback.classic.Logger)
-            org.slf4j.LoggerFactory.getLogger(SagaCompensationRetrySweeper.class);
-    var appender =
-        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
-    appender.start();
-    logger.addAppender(appender);
-    samplingOnly.start();
-    try (samplingOnly) {
+    long warnings;
+    try (GuardedMetricsLog guard = GuardedMetricsLog.attach();
+        samplingOnly) {
+      samplingOnly.start();
       // ~20 retry-interval cycles (20ms each) — long enough that a per-cycle WARN would show up
-      // as many entries if the latch did not hold.
+      // as many entries if the limit did not hold.
       Thread.sleep(400);
-    } finally {
-      logger.detachAppender(appender);
-      appender.stop();
+      warnings = guard.warns().size();
     }
 
-    long warnings =
-        appender.list.stream()
-            .filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
-            .filter(
-                e ->
-                    e.getFormattedMessage()
-                        .contains("Metrics recording failed for saga compensation-retry sweeper"))
-            .count();
     assertThat(warnings)
         .as(
             "a persistently throwing metrics sink must be logged exactly ONCE across many retry"

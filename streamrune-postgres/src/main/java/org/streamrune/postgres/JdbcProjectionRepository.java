@@ -1017,9 +1017,9 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * <p><b>After-commit actions.</b> An action registered through the supplied repository's {@link
    * ProjectionRepository#afterCommit} runs after the COMMIT, before this method returns, and is
    * discarded if the transaction rolls back. An action that throws a {@link RuntimeException} is
-   * logged and never fails the committed batch. An action that throws an {@link Error} ends the
-   * run: after a clean commit the Error propagates from this method, and when {@code commit()}
-   * threw, it is added as suppressed to that exception, which stays the one thrown. {@code
+   * logged and never fails the committed batch. An action that throws an {@link Error} ends the run
+   * and propagates from this method: after a clean commit as it is, and when {@code commit()}
+   * threw, carrying that exception as suppressed (an Error is never demoted). {@code
    * CacheAwareProjection} evicts the query cache this way. {@link AfterCommitActions} lists the
    * crash and failure points.
    *
@@ -1161,9 +1161,9 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * Runs {@code body} in a checkpoint transaction and then the after-commit actions it registered:
    * after the connection is back in the pool, and also when {@code commit()} failed after the
    * COMMIT was issued. A transaction that rolled back discards them. The actions run with the
-   * transaction's exception in flight, and an Error from one rides on it as suppressed instead of
-   * replacing it ({@link AfterCommitActions#runCheckpointTransaction}). A failing action is logged
-   * at WARN on this repository's logger.
+   * transaction's exception in flight; an Error from one is thrown in its place and carries it as
+   * suppressed ({@link AfterCommitActions#runCheckpointTransaction}). A failing action is logged at
+   * WARN on this repository's logger.
    */
   private void runCheckpointTransaction(
       ProjectionName projectionName, CheckpointTransaction kind, CheckpointTransactionBody body) {

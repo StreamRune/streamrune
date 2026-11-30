@@ -436,6 +436,29 @@ single source of truth — the table below tracks it):
 | `streamrune.outbox.skipped_swept` | Counter | `SKIPPED` rows pruned by `OutboxRetentionSweeper`; `FAILED` rows are never swept |
 | `streamrune.outbox.replayed` | Counter | `FAILED` outbox entries reset to `PENDING` by `OutboxFailedReplayer` |
 
+Recording a sample is best effort, like tracing. When the `StreamRuneMetrics` throws (a meter
+filter or a tag limit of the registry, a `NoClassDefFoundError` after a bad deployment, a
+defect in an implementation of your own), the runtime's components (the command bus, the
+projection and saga runners, the subscriptions, the outbox poller, the sweepers, the query
+buses, and the read path and subscriptions the stores use) and the PostgreSQL LISTEN listener
+lose the sample, and the work goes on with its true outcome: a committed command returns its
+result, so a caller does not retry it and append its events twice. The crypto engines count in the metrics without this guard. The one exception is
+a `VirtualMachineError` (`OutOfMemoryError`, `StackOverflowError`, `InternalError`,
+`UnknownError`), which reaches the caller; when the work is already failing with an exception
+it carries that exception as suppressed, and when the work is failing with an `Error` the work's
+`Error` stays the one thrown. Each failure is logged at `WARN` by
+`org.streamrune.runtime.GuardedMetrics`, naming the operation and the component (with the
+projection, subscription or saga type it serves): the first at once, then at most once per five
+minutes per component, with the number of failures since.
+
+An `Error` that still leaves a command whose outcome stands (one thrown by an interceptor's
+`after()`, by a lock release, by the snapshot taken after the append, or a
+`VirtualMachineError` of the metrics) is the outcome the caller sees. The command is not
+counted failed and its interceptors get `after()`, not `onError()`; the bus logs one `ERROR`
+naming the stream and the version the command reached and what that outcome was. Events a
+command committed stay committed, and a caller that retries it without an idempotency key
+appends them again.
+
 Key tags: `command.type`, `event.type`, `stream.id` (log/exemplar correlation only — never a metric
 tag, unbounded cardinality), `projection.name`, `subscription.name`, `query.type`, `saga.type`
 (bounded: the saga type — the saga state's fully-qualified class name, the value `saga_state.saga_type`

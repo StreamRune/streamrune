@@ -329,7 +329,10 @@ class ProjectionAutoConfigTest {
               var mpr = ctx.getBean(MultiProjectionRunner.class);
               var field = MultiProjectionRunner.class.getDeclaredField("metrics");
               field.setAccessible(true);
-              assertThat(field.get(mpr)).isSameAs(metrics);
+              assertThat(
+                      org.streamrune.runtime.GuardedMetrics.delegateOf(
+                          (org.streamrune.core.StreamRuneMetrics) field.get(mpr)))
+                  .isSameAs(metrics);
             });
   }
 
@@ -349,7 +352,10 @@ class ProjectionAutoConfigTest {
               var holder = holderField.get(spr);
               var field = holder.getClass().getDeclaredField("metrics");
               field.setAccessible(true);
-              assertThat(field.get(holder)).isSameAs(metrics);
+              assertThat(
+                      org.streamrune.runtime.GuardedMetrics.delegateOf(
+                          (org.streamrune.core.StreamRuneMetrics) field.get(holder)))
+                  .isSameAs(metrics);
             });
   }
 
@@ -363,7 +369,10 @@ class ProjectionAutoConfigTest {
               var mpr = ctx.getBean(MultiProjectionRunner.class);
               var field = MultiProjectionRunner.class.getDeclaredField("metrics");
               field.setAccessible(true);
-              assertThat(field.get(mpr)).isSameAs(org.streamrune.core.StreamRuneMetrics.NOOP);
+              assertThat(
+                      org.streamrune.runtime.GuardedMetrics.delegateOf(
+                          (org.streamrune.core.StreamRuneMetrics) field.get(mpr)))
+                  .isSameAs(org.streamrune.core.StreamRuneMetrics.NOOP);
             });
   }
 

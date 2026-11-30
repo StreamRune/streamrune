@@ -25,9 +25,9 @@ import org.streamrune.core.types.ProjectionName;
 
 /**
  * The metrics recording both projection runners share: every record reaches the sink, a sink
- * failure is swallowed and logged at WARN on the owning runner's logger, and the dead-letter
- * backlog sample skips when nothing is wired, disables itself for good against a store that cannot
- * count, and survives a transient count failure.
+ * failure is swallowed and logged at WARN by the metrics guard, and the dead-letter backlog sample
+ * skips when nothing is wired, disables itself for good against a store that cannot count, and
+ * survives a transient count failure.
  */
 class ProjectionRunnerMetricsTest {
 
@@ -163,28 +163,29 @@ class ProjectionRunnerMetricsTest {
   }
 
   @Test
-  void aSinkFailureIsSwallowedAndLoggedAtWarnOnTheOwnersLogger() {
+  void aSinkFailureIsSwallowedAndLoggedByTheGuard() {
     var metrics = new ProjectionRunnerMetrics(new RecordingMetrics(true), null, logger);
 
-    metrics.recordProcessed(ORDERS, 3);
-    metrics.recordFailed(ORDERS);
-    metrics.recordDeliveryMode(ORDERS, AT_LEAST_ONCE_IDEMPOTENT);
-    metrics.recordDeadLettered(ORDERS);
-    metrics.recordDuration(ORDERS, 7L);
+    try (GuardedMetricsLog guard = GuardedMetricsLog.attach()) {
+      metrics.recordProcessed(ORDERS, 3);
+      metrics.recordFailed(ORDERS);
+      metrics.recordDeliveryMode(ORDERS, AT_LEAST_ONCE_IDEMPOTENT);
+      metrics.recordDeadLettered(ORDERS);
+      metrics.recordDuration(ORDERS, 7L);
 
-    assertThat(lines(Level.WARN))
-        .containsExactly(
-            "Metrics recordProjectionProcessed failed for projection 'orders'",
-            "Metrics recordProjectionFailed failed for projection 'orders'",
-            "Metrics recordProjectionDeliveryMode failed for projection 'orders'",
-            "Metrics recordProjectionDeadLettered failed for projection 'orders'",
-            "Metrics recordProjectionDuration failed for projection 'orders'");
-    assertThat(log.list)
-        .allSatisfy(
-            event -> {
-              assertThat(event.getLoggerName()).isEqualTo(logger.getName());
-              assertThat(event.getThrowableProxy().getMessage()).isEqualTo("sink down");
-            });
+      // The first failure is logged at once; the ones after it within the interval are counted.
+      assertThat(guard.warns())
+          .singleElement()
+          .satisfies(
+              event -> {
+                assertThat(event.getFormattedMessage())
+                    .startsWith(
+                        "Metrics failed in recordProjectionProcessed of"
+                            + " ProjectionRunnerMetricsTest[orders] (1 failure(s)");
+                assertThat(event.getThrowableProxy().getMessage()).isEqualTo("sink down");
+              });
+    }
+    assertThat(log.list).isEmpty();
   }
 
   @Test

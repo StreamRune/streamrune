@@ -197,7 +197,7 @@ class SagaPageAccountingTest {
   }
 
   @Test
-  void aThrowingBackendIsLoggedAndDropped_anErrorPasses() {
+  void aThrowingBackendIsLoggedByTheGuardAndDropped_aVirtualMachineErrorPasses() {
     var throwing =
         new RecordingStreamRuneMetrics() {
           @Override
@@ -207,25 +207,44 @@ class SagaPageAccountingTest {
 
           @Override
           public void recordSagaPageFailed(String sagaType, String stop) {
-            throw new AssertionError("error");
+            throw new NoClassDefFoundError("a class of the backend is missing");
           }
         };
     var accounting =
         new SagaPageAccounting(
             SAGA_TYPE, throwing, new SagaPageStopRule(ConnectionFailureClassifier.GENERIC));
 
-    accounting.afterPage(result(2, 0, 0, null, -1, null), items);
-    assertThat(warns()).singleElement().asString().contains("Metrics recording failed");
+    try (GuardedMetricsLog guard = GuardedMetricsLog.attach()) {
+      accounting.afterPage(result(2, 0, 0, null, -1, null), items);
+      // A non-VM Error of the backend is dropped like an exception.
+      accounting.afterPage(result(2, 1, 0, new IllegalStateException("x"), 0, null), items);
+      assertThat(guard.warns())
+          .singleElement()
+          .satisfies(
+              e ->
+                  assertThat(e.getFormattedMessage())
+                      .startsWith(
+                          "Metrics failed in recordSagaPageEffectiveParallelism of SagaRunner["));
+    }
 
+    var fatal =
+        new RecordingStreamRuneMetrics() {
+          @Override
+          public void recordSagaPageFailed(String sagaType, String stop) {
+            throw new OutOfMemoryError("backend out of memory");
+          }
+        };
+    var failing =
+        new SagaPageAccounting(
+            SAGA_TYPE, fatal, new SagaPageStopRule(ConnectionFailureClassifier.GENERIC));
     assertThatThrownBy(
             () ->
-                accounting.afterPage(
-                    result(2, 1, 0, new IllegalStateException("x"), 0, null), items))
-        .isInstanceOf(AssertionError.class);
+                failing.afterPage(result(2, 1, 0, new IllegalStateException("x"), 0, null), items))
+        .isInstanceOf(OutOfMemoryError.class);
   }
 
   @Test
-  void gaugeFailuresAreCountedByTheObserver_andLoggedOnceByZeroGauges() {
+  void gaugeFailuresAreLoggedOnceByTheGuard() {
     var throwing =
         new RecordingStreamRuneMetrics() {
           @Override
@@ -237,16 +256,18 @@ class SagaPageAccountingTest {
         new SagaPageAccounting(
             SAGA_TYPE, throwing, new SagaPageStopRule(ConnectionFailureClassifier.GENERIC));
 
-    var page = accounting.startPage();
-    page.stepsChanged(1, 1);
-    page.stepsChanged(0, 1);
-    assertThat(warns()).as("nothing logged under the executor's lock").isEmpty();
-    accounting.endPage(page);
-    var next = accounting.startPage();
-    next.stepsChanged(1, 0);
-    accounting.endPage(next);
+    try (GuardedMetricsLog guard = GuardedMetricsLog.attach()) {
+      var page = accounting.startPage();
+      page.stepsChanged(1, 1);
+      page.stepsChanged(0, 1);
+      accounting.endPage(page);
+      var next = accounting.startPage();
+      next.stepsChanged(1, 0);
+      accounting.endPage(next);
 
-    assertThat(warns()).singleElement().asString().contains("failed 3 time(s)");
+      assertThat(guard.warns()).singleElement().asString().contains("recordSagaStepsInFlight");
+    }
+    assertThat(warns()).isEmpty();
   }
 
   @Test

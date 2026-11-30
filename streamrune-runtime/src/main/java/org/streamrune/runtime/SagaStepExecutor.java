@@ -285,7 +285,7 @@ final class SagaStepExecutor<S extends SagaState> {
     this.orchestrator = orchestrator;
     this.sagaStore = sagaStore;
     this.commandBus = commandBus;
-    this.metrics = metrics;
+    this.metrics = GuardedMetrics.of(metrics, "SagaRunner[" + sagaTypeTag() + "]");
     this.inboxRetentionMaxAge = normalizeRetentionWindow(inboxRetentionMaxAge);
     this.clock = clock;
   }
@@ -832,11 +832,7 @@ final class SagaStepExecutor<S extends SagaState> {
         index,
         fs.event().globalOffset().value(),
         executedCommands);
-    try {
-      metrics.recordSagaForwardCommandFenced(sagaTypeTag());
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for recordSagaForwardCommandFenced", e);
-    }
+    metrics.recordSagaForwardCommandFenced(sagaTypeTag());
     Optional<LoadedSaga<S>> reloaded = reload(sagaId, type);
     if (reloaded.isEmpty() || reloaded.get().version() < rowVersion) {
       recordCasConflict();
@@ -1144,11 +1140,7 @@ final class SagaStepExecutor<S extends SagaState> {
           fs.event().globalOffset().value(),
           executedCommands);
     }
-    try {
-      metrics.recordSagaCompensationUnderForwardStep(sagaTypeTag());
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for recordSagaCompensationUnderForwardStep", e);
-    }
+    metrics.recordSagaCompensationUnderForwardStep(sagaTypeTag());
   }
 
   /** Whether {@code row} records the event of {@code fs} as applied, on that step's own path. */
@@ -1608,34 +1600,18 @@ final class SagaStepExecutor<S extends SagaState> {
   }
 
   private void recordCasConflict() {
-    try {
-      metrics.recordSagaCasConflict(sagaTypeTag());
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for recordSagaCasConflict", e);
-    }
+    metrics.recordSagaCasConflict(sagaTypeTag());
   }
 
   private void recordCompensation(String outcome) {
-    try {
-      metrics.recordSagaCompensation(sagaTypeTag(), outcome);
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for recordSagaCompensation", e);
-    }
+    metrics.recordSagaCompensation(sagaTypeTag(), outcome);
   }
 
   private void recordForcedStaleResume() {
-    try {
-      metrics.recordSagaForcedStaleResume(sagaTypeTag());
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for recordSagaForcedStaleResume", e);
-    }
+    metrics.recordSagaForcedStaleResume(sagaTypeTag());
   }
 
   private void recordFaulted() {
-    try {
-      metrics.recordSagaFaulted(sagaTypeTag());
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for recordSagaFaulted", e);
-    }
+    metrics.recordSagaFaulted(sagaTypeTag());
   }
 }

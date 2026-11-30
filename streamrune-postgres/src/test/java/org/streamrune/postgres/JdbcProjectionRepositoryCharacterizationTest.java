@@ -1438,7 +1438,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
   }
 
   @Test
-  void afterCommitError_isSuppressedOnTheInFlightFailure() {
+  void afterCommitError_carriesTheInFlightCommitFailure() {
     var ran = new ArrayList<String>();
     Error error = new Error("action error");
     recorder.failNextCommitAfterItCommitted();
@@ -1462,15 +1462,15 @@ class JdbcProjectionRepositoryCharacterizationTest {
                         handed.afterCommit(() -> ran.add("third"));
                       }));
 
-      // The batch's failure after the COMMIT was issued (here: the commit's own) stays the one
-      // thrown.
-      assertThat(thrown)
-          .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("Transaction failed during projection update");
-      assertThat(thrown.getCause())
+      // The action's Error is never demoted: it is thrown, carrying the batch's failure after the
+      // COMMIT was issued (here: the commit's own).
+      assertThat(thrown).isSameAs(error);
+      assertThat(thrown.getSuppressed()).singleElement().isInstanceOf(EventStoreException.class);
+      Throwable commitFailure = thrown.getSuppressed()[0];
+      assertThat(commitFailure).hasMessage("Transaction failed during projection update");
+      assertThat(commitFailure.getCause())
           .isExactlyInstanceOf(SQLException.class)
           .hasMessage("injected commit failure");
-      assertThat(thrown.getSuppressed()).containsExactly(error);
       assertThat(ran).isEmpty();
       assertThat(log.events(Level.WARN)).hasSize(1);
       assertThat(log.events(Level.WARN).getFirst().getFormattedMessage())

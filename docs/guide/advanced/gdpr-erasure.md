@@ -441,8 +441,9 @@ purger, counted as `streamrune.gdpr.purge_failed` when the builder was given `me
 remaining purgers still run, and the returned `ForgetResult` reports it — do not tell the data
 subject the erasure completed while `fullyErased()` is `false`.
 
-An `Error` after the key is gone (from the `SUCCESS` audit write, a purger, a per-purge audit write
-or the metrics backend) does not cut the erasure short either: every purger is still attempted,
+An `Error` after the key is gone (from the `SUCCESS` audit write, a purger, a per-purge audit write,
+or a `VirtualMachineError` of the metrics backend, whose other failures are logged and dropped like
+every metrics failure) does not cut the erasure short either: every purger is still attempted,
 then the first `Error` propagates instead of a `ForgetResult`. It carries a suppressed note saying
 the crypto-shred completed, whether the `SUCCESS` audit row is missing, and which purgers purged and
 which failed; any later `Error` rides along on it as a suppressed exception. Treat it as a partial

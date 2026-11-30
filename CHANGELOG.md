@@ -442,6 +442,29 @@ Unreleased fixes to failure reporting (Fixed):
   purge, the crypto key stores and forgotten-subject stores — and the appends, which log the WARN
   as well. A failure of the COMMIT itself throws (its outcome is unknown), and an `Error` from the
   cleanup propagates.
+- **Telemetry never fails a command, a batch or a runner.** Every component of
+  `streamrune-runtime` that records metrics (the stores' read path and subscriptions among them),
+  and the PostgreSQL LISTEN listener, wrap their
+  `StreamRuneMetrics` in one guard, built like `GuardedTracing`: an exception or an `Error` the
+  metrics throw (a meter filter, a tag limit, a `NoClassDefFoundError` after a bad deployment) is
+  logged at WARN by `org.streamrune.runtime.GuardedMetrics`, naming the operation and the
+  component, the first at once and then at most once per five minutes, and the work goes on with
+  its true outcome. A committed command returns its result instead of an `Error` of the metrics,
+  so a caller does not retry it and append its events twice. Only a `VirtualMachineError`
+  propagates: it carries an exception the work is already throwing as suppressed, and when the
+  work is throwing an `Error`, that first `Error` stays the one thrown. The crypto engines count
+  in the metrics without the guard.
+- **An `Error` after a command's outcome is reported as such.** An `Error` that leaves a command
+  whose outcome stands (an interceptor's `after()`, a lock release, the snapshot after the append,
+  a `VirtualMachineError` of the metrics) is logged once at ERROR with the stream, the version the
+  command reached and what that outcome was (events committed, none appended, answered from the
+  inbox, vetoed). The command is not counted failed, and its interceptors get `after()`, not
+  `onError()`, also when the `Error` came between the append and `after()`.
+- **An after-commit action's `Error` is never demoted.** When a projection batch's COMMIT failed
+  (its outcome unknown) and an action registered with `ProjectionRepository.afterCommit` then
+  throws an `Error`, the `Error` is thrown, carrying the COMMIT's failure as suppressed, and the
+  runner stops on it, as it does after a clean commit; a restart reads the checkpoint again. When
+  the transaction's own failure is an `Error`, that first `Error` stays the one thrown.
 - **One `Error` thrown twice stays that `Error`.** When the same `Error` instance comes from two
   places at once — the JVM throws one preallocated `OutOfMemoryError` — a saga page whose worker
   thread cannot start while its gauges fail, and a command whose aggregate lock and lock-wait meter

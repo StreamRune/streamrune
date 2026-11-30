@@ -773,9 +773,9 @@ class SagaRunnerParallelTest {
   }
 
   @Test
-  void anErrorOfTheMetricsBackendAfterARoutingFailureLeavesWithTheRoutingFailureSuppressed() {
+  void aVirtualMachineErrorOfTheMetricsBackendAfterARoutingFailureLeavesWithTheRoutingFailure() {
     var deadLettersDown = new IllegalStateException("dead letters down");
-    var metricsError = new AssertionError("metrics down");
+    var metricsError = new OutOfMemoryError("metrics down");
     var runner =
         builder()
             .orchestrator(sagaWithARoutingPoison())
@@ -955,25 +955,44 @@ class SagaRunnerParallelTest {
   }
 
   @Test
-  void anErrorFromTheMetricsBackendAfterAFailedPageLeaves_withThePagesFailureSuppressed() {
+  void aVirtualMachineErrorOfTheMetricsBackendAfterAFailedPageLeaves_withThePagesFailure() {
     var throwing =
         new org.streamrune.test.RecordingStreamRuneMetrics() {
           @Override
           public void recordSagaPageFailed(String sagaType, String stop) {
-            throw new AssertionError("metrics error");
+            throw new OutOfMemoryError("metrics error");
           }
         };
     var runner = builder().metrics(throwing).parallelism(4).build();
     bus.failing("b", () -> new CircuitBreakerOpenException("open"));
 
     assertThatThrownBy(() -> runner.asEventListener().onEvents(page(1, started("a", "b"))))
-        .isInstanceOf(AssertionError.class)
+        .isInstanceOf(OutOfMemoryError.class)
         .hasMessage("metrics error")
         .satisfies(
             t ->
                 assertThat(t.getSuppressed())
                     .singleElement()
                     .isInstanceOf(CircuitBreakerOpenException.class));
+  }
+
+  @Test
+  void aPageThatFailedWithAnErrorKeepsItPrimary_overAVirtualMachineErrorOfTheMetrics() {
+    var stepError = new NoClassDefFoundError("a class of the step is missing");
+    var metricsError = new OutOfMemoryError("metrics error");
+    var throwing =
+        new org.streamrune.test.RecordingStreamRuneMetrics() {
+          @Override
+          public void recordSagaPageEffectiveParallelism(String sagaType, double value) {
+            throw metricsError;
+          }
+        };
+    var runner = builder().metrics(throwing).parallelism(4).build();
+    bus.failing("b", () -> stepError);
+
+    assertThatThrownBy(() -> runner.asEventListener().onEvents(page(1, started("a", "b"))))
+        .isSameAs(stepError)
+        .satisfies(t -> assertThat(t.getSuppressed()).contains(metricsError));
   }
 
   @Test
@@ -1163,7 +1182,7 @@ class SagaRunnerParallelTest {
   }
 
   @Test
-  void aFailingStepGaugeIsLoggedOnce_onTheDeliveringThread() {
+  void aFailingStepGaugeIsLoggedOnceByTheGuard_andThePagesRun() {
     var throwing =
         new org.streamrune.test.RecordingStreamRuneMetrics() {
           @Override
@@ -1173,36 +1192,46 @@ class SagaRunnerParallelTest {
         };
     var runner = builder().metrics(throwing).parallelism(4).build();
 
-    runner.asEventListener().onEvents(page(1, started("a", "b", "c")));
-    runner.asEventListener().onEvents(page(4, started("d", "e")));
+    try (GuardedMetricsLog guard = GuardedMetricsLog.attach()) {
+      runner.asEventListener().onEvents(page(1, started("a", "b", "c")));
+      runner.asEventListener().onEvents(page(4, started("d", "e")));
 
-    assertThat(appender.list)
-        .filteredOn(e -> e.getFormattedMessage().contains("steps in flight failed"))
-        .singleElement()
-        .satisfies(
-            e -> {
-              assertThat(e.getThreadName()).isEqualTo(Thread.currentThread().getName());
-              assertThat(e.getFormattedMessage()).contains("failed 7 time(s)");
-            });
-    assertThat(appender.list)
-        .noneMatch(e -> e.getFormattedMessage().startsWith("Metrics recording failed"));
+      assertThat(guard.warns()).singleElement().asString().contains("recordSagaStepsInFlight");
+    }
     assertThat(row("e").orElseThrow().genesisApplied()).isTrue();
   }
 
   @Test
-  void anErrorFromTheMetricsBackendAfterAPageThatRanLeavesTheListener() {
+  void aNonVirtualMachineErrorOfTheMetricsBackendAfterAPageThatRanIsDropped() {
     var throwing =
         new org.streamrune.test.RecordingStreamRuneMetrics() {
           @Override
           public void recordSagaPageEffectiveParallelism(String sagaType, double value) {
-            throw new AssertionError("metrics error");
+            throw new NoClassDefFoundError("a class of the metrics backend is missing");
+          }
+        };
+    var runner = builder().metrics(throwing).parallelism(4).build();
+
+    // telemetry is best effort: the page is acknowledged
+    runner.asEventListener().onEvents(page(1, started("a", "b")));
+    assertThat(row("a").orElseThrow().genesisApplied()).isTrue();
+    assertThat(row("b").orElseThrow().genesisApplied()).isTrue();
+  }
+
+  @Test
+  void aVirtualMachineErrorFromTheMetricsBackendAfterAPageThatRanLeavesTheListener() {
+    var throwing =
+        new org.streamrune.test.RecordingStreamRuneMetrics() {
+          @Override
+          public void recordSagaPageEffectiveParallelism(String sagaType, double value) {
+            throw new StackOverflowError("metrics error");
           }
         };
     var runner = builder().metrics(throwing).parallelism(4).build();
 
     // the page is not acknowledged; every item ran, so its redelivery is answered by the rows
     assertThatThrownBy(() -> runner.asEventListener().onEvents(page(1, started("a", "b"))))
-        .isInstanceOf(AssertionError.class)
+        .isInstanceOf(StackOverflowError.class)
         .hasMessage("metrics error");
     assertThat(row("a").orElseThrow().genesisApplied()).isTrue();
     assertThat(row("b").orElseThrow().genesisApplied()).isTrue();

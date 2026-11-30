@@ -1282,8 +1282,8 @@ public final class SqliteProjectionRepository
    * ProjectionRepository#afterCommit} runs after the {@code COMMIT}, before this method returns,
    * and is discarded if the transaction rolls back; when the {@code COMMIT} statement itself fails
    * the outcome is not known, and the actions run anyway. An action that throws a {@link
-   * RuntimeException} is logged and never fails the committed batch; an {@link Error} propagates
-   * after a clean commit and is added as suppressed to the exception in flight otherwise.
+   * RuntimeException} is logged and never fails the committed batch; an {@link Error} propagates,
+   * after a failed {@code COMMIT} carrying that failure as suppressed (an Error is never demoted).
    *
    * @param projectionName the projection
    * @param batch the batch of events; its first offset is checked against the committed checkpoint
@@ -1440,8 +1440,8 @@ public final class SqliteProjectionRepository
   /**
    * Runs {@code body} in one write transaction and then the after-commit actions it registered,
    * also when the {@code COMMIT} failed after it was issued. A transaction that rolled back
-   * discards them. The actions run with the transaction's exception in flight, and an Error from
-   * one rides on it as suppressed instead of replacing it. {@link AfterCommitActions} runs them and
+   * discards them. The actions run with the transaction's exception in flight; an Error from one is
+   * thrown in its place and carries it as suppressed. {@link AfterCommitActions} runs them and
    * lists the crash and failure points; a failing action is logged on this repository's logger.
    */
   private void runCheckpointTransaction(

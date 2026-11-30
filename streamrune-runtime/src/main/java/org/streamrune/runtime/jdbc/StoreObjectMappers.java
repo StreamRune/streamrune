@@ -8,6 +8,7 @@ import org.streamrune.core.Internal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.crypto.CryptoShreddingModule;
+import org.streamrune.runtime.GuardedMetrics;
 
 /**
  * The two Jackson mappers the stores build: one for events, snapshots and saga state, one for read
@@ -40,9 +41,18 @@ public final class StoreObjectMappers {
     var mapper = new ObjectMapper();
     mapper.registerModule(new JavaTimeModule());
     if (cryptoEngine != null) {
-      mapper.registerModule(new CryptoShreddingModule(cryptoEngine, metrics));
+      mapper.registerModule(new CryptoShreddingModule(cryptoEngine, redactionMetrics(metrics)));
     }
     return mapper;
+  }
+
+  /**
+   * The metrics the crypto-shredding module counts redactions in, guarded ({@link GuardedMetrics}):
+   * a redaction happens on the decrypt path of loads, projections and sagas, which a failing
+   * metrics backend must not fail.
+   */
+  private static StreamRuneMetrics redactionMetrics(StreamRuneMetrics metrics) {
+    return GuardedMetrics.of(metrics, "CryptoShreddingModule");
   }
 
   /**
@@ -62,7 +72,7 @@ public final class StoreObjectMappers {
     mapper.registerModule(new JavaTimeModule());
     mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     if (cryptoEngine != null) {
-      mapper.registerModule(new CryptoShreddingModule(cryptoEngine, metrics));
+      mapper.registerModule(new CryptoShreddingModule(cryptoEngine, redactionMetrics(metrics)));
     }
     return mapper;
   }

@@ -384,7 +384,7 @@ public final class OutboxPoller implements AutoCloseable {
     this.pollInterval = builder.pollInterval;
     this.drainBudgetNanos = drainBudgetNanos(builder.pollInterval);
     this.drainTicker = builder.drainTicker;
-    this.metrics = builder.metrics;
+    this.metrics = GuardedMetrics.of(builder.metrics, "OutboxPoller");
     this.orderingMode = builder.orderingMode;
     this.claimLease = builder.claimLease;
     this.time = TimeSource.of(builder.clock);
@@ -408,9 +408,7 @@ public final class OutboxPoller implements AutoCloseable {
     if (metrics == StreamRuneMetrics.NOOP) {
       return;
     }
-    recordMetric(
-        "recordOutboxRelayDegradation",
-        () -> metrics.recordOutboxRelayDegradation(consecutiveFailures));
+    metrics.recordOutboxRelayDegradation(consecutiveFailures);
   }
 
   /**
@@ -1275,15 +1273,9 @@ public final class OutboxPoller implements AutoCloseable {
     if (metrics == StreamRuneMetrics.NOOP) {
       return;
     }
-    // Guarded — a byte-identical twin of the DLQ retry runner's sampleObservability, whose
-    // own degradation-gauge call was guarded the same way. This one runs FIRST in
-    // every pollCycle(), before loadPending claims anything, so an unguarded throw here aborted
-    // the ENTIRE outbox poll cycle — no claim, no delivery, no retry — every single cycle a
-    // throwing metrics backend was wired, indistinguishable from a dead relay except for the
-    // gauge that never got the chance to report it.
-    recordMetric(
-        "recordOutboxRelayDegradation",
-        () -> metrics.recordOutboxRelayDegradation(consecutiveFailures()));
+    // The metrics are guarded (GuardedMetrics). This runs FIRST in every pollCycle(), before
+    // loadPending claims anything: a throw here would abort the ENTIRE outbox poll cycle.
+    metrics.recordOutboxRelayDegradation(consecutiveFailures());
     if (backlogSamplingSupported) {
       try {
         metrics.recordOutboxBacklog(store.countByStatus(OutboxStatus.PENDING));
@@ -1351,21 +1343,6 @@ public final class OutboxPoller implements AutoCloseable {
           "Could not check for legacy null-aggregate FAILED outbox entries this cycle; retrying"
               + " next cycle: {}",
           e.getMessage());
-    }
-  }
-
-  /**
-   * Runs one metrics call, logging and swallowing any {@link RuntimeException} from the backend
-   * (mirroring {@code DeadLetterRetryRunner.recordMetric}). {@link StreamRuneMetrics} is a
-   * pluggable sink — a Micrometer implementation registers meters lazily and can throw against a
-   * closed or misconfigured registry — and a failure there must never abort a delivery cycle or a
-   * failure-bookkeeping path.
-   */
-  private void recordMetric(String metricName, Runnable call) {
-    try {
-      call.run();
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for {}", metricName, e);
     }
   }
 
@@ -1584,10 +1561,10 @@ public final class OutboxPoller implements AutoCloseable {
             stream,
             message);
       }
-      // Guarded — was bare; a throw here propagated out of recordFailure() (past the
-      // already-committed store.markFailed) and out of recordOutcome()'s per-entry loop, silently
-      // skipping every remaining entry in the batch.
-      recordMetric("recordOutboxDeliveryFailed", metrics::recordOutboxDeliveryFailed);
+      // The metrics are guarded: a throw here would leave recordFailure() (past the
+      // already-committed store.markFailed) and recordOutcome()'s per-entry loop, skipping every
+      // remaining entry in the batch.
+      metrics.recordOutboxDeliveryFailed();
       // Map hygiene: the entry left circulation — drop its per-entry transport rung. Only
       // a mixed transport-then-ENTRY history can reach here with a rung (pure TRANSPORT never
       // terminals), and the LRU eviction would reclaim it eventually anyway.
@@ -1610,13 +1587,10 @@ public final class OutboxPoller implements AutoCloseable {
    * #zeroHorizonViolationLogged}).
    */
   private void reportZeroHorizonInFlight(OutboxEntry entry, Exception error) {
-    // Guarded — was bare; a throw here propagated out of recordFailure() and out of
-    // recordOutcome()'s per-entry loop, aborting the CURRENT entry's failure recording (skipping
-    // the LOG.debug below and the FailureOutcome.IN_FLIGHT return) and every remaining entry in
-    // the batch — a metrics hiccup silently stalling delivery for entries that never
-    // even reached the fail-safe branch this method exists to report.
-    recordMetric(
-        "recordOutboxInFlightHorizonViolation", metrics::recordOutboxInFlightHorizonViolation);
+    // The metrics are guarded: a throw here would leave recordFailure() and recordOutcome()'s
+    // per-entry loop, aborting this entry's failure recording and every remaining entry in the
+    // batch.
+    metrics.recordOutboxInFlightHorizonViolation();
     if (!zeroHorizonViolationLogged) {
       zeroHorizonViolationLogged = true;
       LOG.error(

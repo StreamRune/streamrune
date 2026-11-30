@@ -46,7 +46,8 @@ public final class SimpleQueryBus implements QueryBus {
    *     {@code null}
    */
   public SimpleQueryBus(StreamRuneMetrics metrics) {
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics =
+        GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"), "SimpleQueryBus");
   }
 
   @Override
@@ -61,22 +62,13 @@ public final class SimpleQueryBus implements QueryBus {
           "No handler registered for: " + query.getClass().getSimpleName());
     }
     String queryType = query.getClass().getSimpleName();
-    recordMetric(() -> metrics.recordQueryDispatched(queryType), "recordQueryDispatched");
+    metrics.recordQueryDispatched(queryType);
     long start = System.nanoTime();
     try {
       return handler.handle(query);
     } finally {
       long duration = System.nanoTime() - start;
-      recordMetric(() -> metrics.recordQueryDuration(queryType, duration), "recordQueryDuration");
-    }
-  }
-
-  /** Runs a metric-recording action, logging and swallowing any failure. */
-  private void recordMetric(Runnable recorder, String meter) {
-    try {
-      recorder.run();
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics {} failed", meter, e);
+      metrics.recordQueryDuration(queryType, duration);
     }
   }
 

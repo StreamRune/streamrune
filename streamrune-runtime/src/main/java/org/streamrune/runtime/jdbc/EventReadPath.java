@@ -45,6 +45,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.core.upcasting.UpcasterChain;
+import org.streamrune.runtime.GuardedMetrics;
 
 /**
  * The read path of an event store, shared by the backends: decoding the raw columns of an event row
@@ -231,7 +232,10 @@ public final class EventReadPath {
     this.snapshotMigrations =
         Objects.requireNonNull(snapshotMigrations, "snapshotMigrations is required");
     Objects.requireNonNull(telemetry, "telemetry is required");
-    this.metrics = Objects.requireNonNull(telemetry.metrics(), "metrics is required");
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(telemetry.metrics(), "metrics is required"),
+            Objects.requireNonNull(telemetry.log(), "log is required").getName());
     this.tracing = Objects.requireNonNull(telemetry.guardedTracing(), "guardedTracing is required");
     this.traced = telemetry.traced();
     this.log = Objects.requireNonNull(telemetry.log(), "log is required");
@@ -519,15 +523,7 @@ public final class EventReadPath {
 
   /** Records a discarded snapshot; a failing metrics backend must not wedge the load. */
   private void recordSnapshotDiscarded(String reason, StreamId streamId) {
-    try {
-      metrics.recordSnapshotDiscarded(reason);
-    } catch (RuntimeException e) {
-      log.warn(
-          "Metrics recordSnapshotDiscarded({}) failed for stream {}",
-          reason,
-          LogSanitizer.sanitizeForLog(streamId.value()),
-          e);
-    }
+    metrics.recordSnapshotDiscarded(reason);
   }
 
   /**

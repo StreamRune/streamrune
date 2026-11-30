@@ -84,7 +84,9 @@ public final class CachingQueryBus implements QueryBus {
       QueryBus delegate, Ticker ticker, StreamRuneMetrics metrics, QueryAuthorizer authorizer) {
     this.delegate = delegate;
     this.ticker = ticker;
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"), "CachingQueryBus");
     this.authorizer = authorizer;
   }
 
@@ -122,8 +124,7 @@ public final class CachingQueryBus implements QueryBus {
       // attribute to a caller. The dispatch still counts as a MISS — the delegate computed it.
       warnUnidentifiedUserScopeOnce(type);
       R fresh = delegate.dispatch(query);
-      recordMetric(
-          () -> metrics.recordQueryCacheMiss(type.getSimpleName()), "recordQueryCacheMiss");
+      metrics.recordQueryCacheMiss(type.getSimpleName());
       return fresh;
     }
     // Caffeine invokes the mapping function only on a cache miss; the flag distinguishes a hit
@@ -144,20 +145,11 @@ public final class CachingQueryBus implements QueryBus {
     String queryType = type.getSimpleName();
     if (miss.get()) {
       cache.dropIfEvictedDuringLoad(key, result, evictionsBeforeLoad);
-      recordMetric(() -> metrics.recordQueryCacheMiss(queryType), "recordQueryCacheMiss");
+      metrics.recordQueryCacheMiss(queryType);
     } else {
-      recordMetric(() -> metrics.recordQueryCacheHit(queryType), "recordQueryCacheHit");
+      metrics.recordQueryCacheHit(queryType);
     }
     return result;
-  }
-
-  /** Runs a metric-recording action, logging and swallowing any failure. */
-  private void recordMetric(Runnable recorder, String meter) {
-    try {
-      recorder.run();
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics {} failed", meter, e);
-    }
   }
 
   /**

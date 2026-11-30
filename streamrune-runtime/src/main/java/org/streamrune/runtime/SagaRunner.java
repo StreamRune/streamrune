@@ -435,7 +435,7 @@ public final class SagaRunner<S extends SagaState> {
     this.sagaStore = builder.sagaStore;
     this.commandBus = builder.commandBus;
     this.sagaDeadLetterStore = builder.sagaDeadLetterStore;
-    this.metrics = builder.metrics;
+    this.metrics = GuardedMetrics.of(builder.metrics, "SagaRunner[" + sagaType.value() + "]");
     this.clock = builder.clock;
     this.inboxRetentionMaxAgeConfigured = builder.inboxRetentionMaxAge != null;
     this.stepLock = builder.stepLock != null ? builder.stepLock : new SagaStepLock();
@@ -855,10 +855,13 @@ public final class SagaRunner<S extends SagaState> {
    * an {@link Error}, nor when the delivering thread was interrupted while it waited for the steps.
    * The gauges of the steps in flight and of the items not started are set to 0 after every page,
    * also when the page could not start its workers. A metrics backend or classifier that throws an
-   * exception never replaces the page's failure: the exception is logged and dropped (a failing
-   * gauge at most once per 5 minutes, on the delivering thread). An {@link Error} from either
-   * always leaves the listener, the page's own failure attached to it as suppressed; the page is
-   * then not acknowledged and its redelivery is answered from the rows.
+   * exception never replaces the page's failure: the exception is logged and dropped. The metrics
+   * are guarded ({@link GuardedMetrics}), so a non-VM {@link Error} of the backend is dropped too,
+   * logged at most once per 5 minutes. A {@link VirtualMachineError} of the backend, and an {@link
+   * Error} of the classifier, always leave the listener: the page's own failure is attached to it
+   * as suppressed, except a page that failed with an Error, whose Error stays the one thrown and
+   * carries the later one. The page is then not acknowledged and its redelivery is answered from
+   * the rows.
    *
    * <p><b>{@code close()} from inside a step.</b> At a parallelism above 1 a step runs on a worker
    * thread, not on the subscription's poll thread: a subscription's {@code close()} called from
@@ -910,11 +913,18 @@ public final class SagaRunner<S extends SagaState> {
       // a worker thread that could not be started; run() waited for the workers that did start
       try {
         pageAccounting.endPage(pageGauges);
-      } catch (Error metricsError) {
-        // the JVM can throw one preallocated OutOfMemoryError from both: never suppressed on itself
-        if (metricsError != runFailed) {
-          metricsError.addSuppressed(runFailed);
+      } catch (VirtualMachineError metricsError) {
+        // The guarded metrics throw nothing else. An Error is never demoted, and the first Error
+        // stays primary; the JVM can throw one preallocated OutOfMemoryError from both, and a
+        // throwable is never suppressed on itself.
+        if (metricsError == runFailed) {
+          throw metricsError;
         }
+        if (runFailed instanceof Error) {
+          runFailed.addSuppressed(metricsError);
+          throw runFailed;
+        }
+        metricsError.addSuppressed(runFailed);
         throw metricsError;
       }
       throw runFailed;
@@ -924,9 +934,16 @@ public final class SagaRunner<S extends SagaState> {
       pageAccounting.endPage(pageGauges);
       pageAccounting.afterPage(result, items);
     } catch (Error metricsOrClassifierError) {
-      if (result.failure() != null && result.failure() != metricsOrClassifierError) {
-        metricsOrClassifierError.addSuppressed(result.failure());
+      Throwable pageFailure = result.failure();
+      if (pageFailure == null || pageFailure == metricsOrClassifierError) {
+        throw metricsOrClassifierError;
       }
+      if (pageFailure instanceof Error first) {
+        // An Error is never demoted, and the first Error stays primary.
+        first.addSuppressed(metricsOrClassifierError);
+        throw first;
+      }
+      metricsOrClassifierError.addSuppressed(pageFailure);
       throw metricsOrClassifierError;
     }
     result.rethrow();
@@ -1236,8 +1253,7 @@ public final class SagaRunner<S extends SagaState> {
               : "the subscription delivers the page again");
       throw conflict;
     }
-    recordMetric(
-        () -> metrics.recordSagaDeliveryRetried(sagaTypeTag()), "recordSagaDeliveryRetried");
+    metrics.recordSagaDeliveryRetried(sagaTypeTag());
     LOG.debug(
         "Saga {} {}: the step for the event at offset {} lost its compare-and-swap to another"
             + " writer; attempt {} of {} runs it again on the row that won",
@@ -1404,8 +1420,7 @@ public final class SagaRunner<S extends SagaState> {
     SagaDeadLetterStore.HoldResult held =
         recordHold(sagaId, event, new SagaEventHeldException(sagaId, event.globalOffset(), reason));
     if (held instanceof SagaDeadLetterStore.HoldResult.Written) {
-      recordMetric(
-          () -> metrics.recordSagaEventHeld(sagaTypeTag(), reason.name()), "recordSagaEventHeld");
+      metrics.recordSagaEventHeld(sagaTypeTag(), reason.name());
       LOG.warn(
           "Correlated event at offset {} for saga {} was HELD [{}] and recorded in the saga"
               + " dead-letter store; drain the saga with SagaDeadLetterReplayer.replayAll(sagaId)"
@@ -1483,9 +1498,7 @@ public final class SagaRunner<S extends SagaState> {
         recordHold(
             sagaId, event, new SagaSkippedWhileFaultedException(sagaId, event.globalOffset()));
     if (held instanceof SagaDeadLetterStore.HoldResult.Written) {
-      recordMetric(
-          () -> metrics.recordSagaSkippedWhileFaulted(sagaTypeTag()),
-          "recordSagaSkippedWhileFaulted");
+      metrics.recordSagaSkippedWhileFaulted(sagaTypeTag());
       LOG.warn(
           "Correlated event at offset {} arrived while saga {} is FAULTED and was NOT processed;"
               + " recorded in the saga dead-letter store so it is not lost. Fix the orchestrator,"
@@ -1654,11 +1667,11 @@ public final class SagaRunner<S extends SagaState> {
   }
 
   private void recordFaultedMetric() {
-    recordMetric(() -> metrics.recordSagaFaulted(sagaTypeTag()), "recordSagaFaulted");
+    metrics.recordSagaFaulted(sagaTypeTag());
   }
 
   private void recordCasConflictMetric() {
-    recordMetric(() -> metrics.recordSagaCasConflict(sagaTypeTag()), "recordSagaCasConflict");
+    metrics.recordSagaCasConflict(sagaTypeTag());
   }
 
   /**
@@ -1849,7 +1862,7 @@ public final class SagaRunner<S extends SagaState> {
     } else {
       sagaDeadLetterStore.publish(entry);
     }
-    recordMetric(() -> metrics.recordSagaQuarantined(sagaTypeTag()), "recordSagaQuarantined");
+    metrics.recordSagaQuarantined(sagaTypeTag());
   }
 
   /**
@@ -1878,8 +1891,7 @@ public final class SagaRunner<S extends SagaState> {
     SagaDeadLetterStore.HoldResult held =
         sagaDeadLetterStore.publishShieldedIfAbsent(entryOf(sagaId, event, holdCause));
     switch (held) {
-      case SagaDeadLetterStore.HoldResult.Written _ ->
-          recordMetric(() -> metrics.recordSagaQuarantined(sagaTypeTag()), "recordSagaQuarantined");
+      case SagaDeadLetterStore.HoldResult.Written _ -> metrics.recordSagaQuarantined(sagaTypeTag());
       case SagaDeadLetterStore.HoldResult.Kept _ ->
           LOG.debug(
               "Correlated event at offset {} for saga {} is already recorded in the saga"
@@ -1986,19 +1998,6 @@ public final class SagaRunner<S extends SagaState> {
             + " subscription is not wedged.",
         LogSanitizer.sanitizeForLog(sagaId.value()),
         conversionFailed);
-  }
-
-  /**
-   * Runs a metric-recording action, logging and swallowing any failure. Metric backends must never
-   * disrupt saga processing: a throwing recorder must neither corrupt CAS-conflict propagation nor
-   * break poison-event isolation.
-   */
-  private void recordMetric(Runnable metricCall, String metricName) {
-    try {
-      metricCall.run();
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for {}", metricName, e);
-    }
   }
 
   public static <S extends SagaState> Builder<S> builder() {

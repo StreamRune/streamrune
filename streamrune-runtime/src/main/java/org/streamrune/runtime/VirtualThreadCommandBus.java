@@ -82,11 +82,7 @@ import org.streamrune.core.types.Version;
  */
 public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBus, AutoCloseable {
 
-  private static final String RECORD_COMMAND_FAILED = "recordCommandFailed";
-
   private static final Logger LOG = LoggerFactory.getLogger(VirtualThreadCommandBus.class);
-
-  private static final String RECORD_INBOX_REPLAY_HIT = "recordInboxReplayHit";
 
   private static final Duration DEFAULT_LOCK_TIMEOUT = Duration.ofSeconds(5);
 
@@ -223,7 +219,10 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     this.registry = Collections.unmodifiableMap(new LinkedHashMap<>(builder.registry));
     this.objectMapper = builder.objectMapper;
     this.deadLetterQueue = builder.deadLetterQueue;
-    this.metrics = Objects.requireNonNull(builder.metrics, "metrics is required");
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(builder.metrics, "metrics is required"),
+            "VirtualThreadCommandBus");
     this.interceptors = List.copyOf(interceptors);
     this.commandSpans = commandSpansOf(this.interceptors);
     this.asyncTracing = commandSpans != null ? commandSpans.tracing() : builder.tracing;
@@ -455,11 +454,10 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
 
   private <C extends Command> CommandResult executeCountedUnderItsCorrelationId(
       C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
-    // Guarded like every other meter on this method. This is the FIRST statement of the
-    // command path and it sits outside the try below, so an unguarded throw here propagated
-    // straight out of execute(): the decider never ran, nothing was appended, no interceptor and no
-    // DLQ was notified — a metrics-backend problem became a total command outage.
-    recordMetric(metrics::recordCommandDispatched, "recordCommandDispatched");
+    // The metrics are guarded (GuardedMetrics), like every meter of the bus. This is the FIRST
+    // statement of the command path and it sits outside the try below: a metrics backend that
+    // threw here would stop the command before the decider, the interceptors or the DLQ ran.
+    metrics.recordCommandDispatched();
 
     long start = System.nanoTime();
     // The callbacks owed to the interceptors whose before() completed; set once the chain starts.
@@ -526,7 +524,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
                 callbacks);
       } catch (RuntimeException e) {
         callbacks.failed(failureItself(e, command));
-        recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+        metrics.recordCommandFailed();
         throw e;
       }
 
@@ -536,7 +534,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // locked section (it must not run here, AFTER the aggregate lock is released: that
       // would let a second command's after() phase on the same aggregate interleave with — and
       // outrun — this one's; see executeWithRetry).
-      recordCommandSucceeded("Metrics recordCommandSucceeded failed after command was committed");
+      metrics.recordCommandSucceeded();
       return result;
     } catch (Error e) {
       propagating = e;
@@ -546,7 +544,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       propagating = e;
       throw e;
     } finally {
-      recordCommandDuration(start, propagating);
+      recordCommandDuration(start, propagating, callbacks);
     }
   }
 
@@ -580,7 +578,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       }
       return new CommandTarget<>(reg, aggregateId, StreamId.of(reg.aggregateType(), aggregateId));
     } catch (RuntimeException e) {
-      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      metrics.recordCommandFailed();
       throw e;
     } catch (Exception undeclared) {
       // An Error is not caught here: it is counted where every Error that leaves the command is,
@@ -590,7 +588,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // other failure of user code. No stream is known yet, so it is not a
       // CommandExecutionException, which names one.
       restoreInterrupt(undeclared);
-      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      metrics.recordCommandFailed();
       throw new IllegalStateException(
           "The target of command " + command.getClass().getSimpleName() + " could not be resolved",
           undeclared);
@@ -622,7 +620,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // before() threw: notify only interceptors whose before() completed, in reverse order.
       // Neither the thrower nor interceptors that never ran are notified.
       callbacks.failed(e);
-      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      metrics.recordCommandFailed();
       throw e;
     } catch (Exception undeclared) {
       // An Error is not caught here: it is handled where every Error that leaves the command is,
@@ -637,7 +635,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           new CommandExecutionException(
               command, commandId, streamId, "Failed to execute command", undeclared);
       callbacks.failed(wrapped);
-      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      metrics.recordCommandFailed();
       throw wrapped;
     }
   }
@@ -649,9 +647,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   private CommandResult shortCircuit(
       Command command, StreamId streamId, String shortCircuitedBy, InterceptorCallbacks callbacks) {
-    recordMetric(
-        () -> metrics.recordCommandShortCircuited(command.getClass().getSimpleName()),
-        "recordCommandShortCircuited");
+    metrics.recordCommandShortCircuited(command.getClass().getSimpleName());
     CommandResult shortCircuitResult =
         new CommandResult(
             List.of(),
@@ -684,15 +680,13 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // recorded — precisely during an infrastructure incident. Nothing executed, so
       // exactly-once semantics are unaffected.
       callbacks.failed(e);
-      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      metrics.recordCommandFailed();
       throw e;
     }
     if (prior.isEmpty()) {
       return null;
     }
-    recordMetric(
-        () -> metrics.recordInboxReplayHit(command.getClass().getSimpleName()),
-        RECORD_INBOX_REPLAY_HIT);
+    metrics.recordInboxReplayHit(command.getClass().getSimpleName());
     CommandResult replayResult;
     try {
       replayResult = buildReplayResult(command, key, streamId, prior.get());
@@ -701,23 +695,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // leak the stored result to the wrong caller. Treated like any other pre-commit
       // failure — onError fires, nothing was executed or committed.
       callbacks.failed(e);
-      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
+      metrics.recordCommandFailed();
       throw e;
     }
     callbacks.accept(replayResult);
-    recordCommandSucceeded("Metrics recordCommandSucceeded failed after idempotent replay");
+    metrics.recordCommandSucceeded();
     return replayResult;
-  }
-
-  /**
-   * Counts a succeeded command; a failure of the metrics backend is logged with {@code logLine}.
-   */
-  private void recordCommandSucceeded(String logLine) {
-    try {
-      metrics.recordCommandSucceeded();
-    } catch (RuntimeException e) {
-      LOG.error(logLine, e);
-    }
   }
 
   /**
@@ -729,12 +712,32 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * after() or onError() releases it. Once a callback phase ran, on any path, it is not run a
    * second time.
    *
+   * <p>An Error after the outcome was decided is the outcome the caller sees, and the outcome stays
+   * as it is: what the command committed stays committed. That is an Error of an after() callback,
+   * of a lock release, of the snapshot after the append, or a {@link VirtualMachineError} of the
+   * metrics (the guarded metrics throw nothing else). Such a command is neither counted failed nor
+   * given onError(): its interceptors get after(), with the result the commit point reached when
+   * the Error came before after() ran (outside the stream lock, which is released by then). That
+   * result carries the store's final version and global offsets, but its envelopes are the ones
+   * appended, not rebuilt with the store-assigned global offsets as a result that finished normally
+   * is. One ERROR ({@link #logErrorAfterTheOutcome}) names the stream and the version, so an
+   * operator can tell that outcome from a command that failed.
+   *
    * @param callbacks the callbacks of the command, or {@code null} when the chain had not started
    */
   private void settleErrorLeavingTheCommand(Error e, InterceptorCallbacks callbacks) {
-    if (callbacks != null && callbacks.afterDelivered) {
-      // The command committed and its after phase ran: the Error is an after() callback's (or
-      // of what follows the commit). The command is counted neither failed nor succeeded.
+    CommandResult decided = callbacks == null ? null : callbacks.decidedOutcome();
+    if (decided != null) {
+      if (!callbacks.delivered) {
+        // The Error came between the commit point and after(): the interceptors still hold what
+        // their before() opened, and the command's result stands, so they get after().
+        try {
+          callbacks.accept(decided);
+        } catch (Throwable callbackFailure) {
+          suppressOn(e, callbackFailure);
+        }
+      }
+      logErrorAfterTheOutcome(e, callbacks, decided);
       return;
     }
     if (callbacks != null && !callbacks.delivered) {
@@ -747,43 +750,113 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       }
     } else if (callbacks != null && !(callbacks.failure instanceof Error)) {
       // onError() ran for an exception of the work and this Error came after it — from a
-      // callback, or from the metrics backend. The Error propagates and carries the exception.
+      // callback, or a VirtualMachineError of the metrics. The Error propagates and carries the
+      // exception.
       suppressOn(e, callbacks.failure);
     }
     // Every Error that leaves a command which did not commit counts as a failed command:
     // before the interceptor chain, inside it, in the work, or in an onError() callback of a
-    // failure whose handler had not counted it yet. An Error of the metrics backend itself
-    // does not replace the one that is propagating.
+    // failure whose handler had not counted it yet. A VirtualMachineError of the metrics does not
+    // replace the Error that is propagating: the first Error wins.
     try {
-      recordMetric(metrics::recordCommandFailed, RECORD_COMMAND_FAILED);
-    } catch (Error metricsError) {
+      metrics.recordCommandFailed();
+    } catch (VirtualMachineError metricsError) {
       suppressOn(e, metricsError);
     }
   }
 
   /**
-   * Records the command's duration on its way out. An Error of the metrics backend is the outcome
-   * only when nothing else is: the work's own Error stays primary, and the work's exception rides
-   * on the metrics backend's Error.
+   * Records the command's duration on its way out. The guarded metrics throw nothing but a {@link
+   * VirtualMachineError}, which goes on as {@link #lateFailure} decides.
    *
    * @param propagating what the command is about to throw, or {@code null}
    */
-  private void recordCommandDuration(long start, Throwable propagating) {
+  private void recordCommandDuration(
+      long start, Throwable propagating, InterceptorCallbacks callbacks) {
     try {
       metrics.recordCommandDuration(System.nanoTime() - start);
-    } catch (RuntimeException e) {
-      LOG.error("Metrics recordCommandDuration failed", e);
-    } catch (Error metricsError) {
+    } catch (VirtualMachineError metricsError) {
       if (propagating == null) {
+        // The command returned its result: the Error leaves a command whose outcome stands.
+        CommandResult decided = callbacks == null ? null : callbacks.decidedOutcome();
+        if (decided != null) {
+          logErrorAfterTheOutcome(metricsError, callbacks, decided);
+        }
         throw metricsError;
       }
-      if (propagating instanceof Error) {
-        suppressOn(propagating, metricsError);
-      } else {
-        suppressOn(metricsError, propagating);
-        throw metricsError;
+      lateFailure(propagating, metricsError);
+    }
+  }
+
+  /**
+   * Logs the one ERROR of an {@link Error} that leaves a command whose outcome stands, worded for
+   * that outcome: events committed by this execution (a caller that retries without an idempotency
+   * key appends them again), a result without events, an outcome answered from the command inbox,
+   * or a veto that committed nothing.
+   */
+  private static void logErrorAfterTheOutcome(
+      Error e, InterceptorCallbacks callbacks, CommandResult decided) {
+    String commandType = callbacks.beforeCtx.commandType();
+    String stream = LogSanitizer.sanitizeForLog(decided.streamId().value());
+    switch (decided.reason()) {
+      case VETOED ->
+          LOG.error(
+              "Command {} on stream {} was vetoed by {}, then an Error left it: the caller gets"
+                  + " the Error; nothing was committed.",
+              commandType,
+              stream,
+              LogSanitizer.sanitizeForLog(decided.shortCircuitedBy()),
+              e);
+      case IDEMPOTENT_REPLAY ->
+          LOG.error(
+              "Command {} on stream {} was answered from the command inbox at version {}, then an"
+                  + " Error left it: the caller gets the Error; this execution appended nothing,"
+                  + " and a retry with the same idempotency key is answered the same way.",
+              commandType,
+              stream,
+              decided.finalVersion().value(),
+              e);
+      default -> {
+        if (decided.events().isEmpty()) {
+          LOG.error(
+              "Command {} on stream {} completed at version {} without appending events, then an"
+                  + " Error left it: the caller gets the Error.",
+              commandType,
+              stream,
+              decided.finalVersion().value(),
+              e);
+        } else {
+          LOG.error(
+              "Command {} on stream {} committed {} event(s) at version {}, then an Error left"
+                  + " it: the caller gets the Error, and the events stay committed. A caller that"
+                  + " retries it without an idempotency key appends them again.",
+              commandType,
+              stream,
+              decided.events().size(),
+              decided.finalVersion().value(),
+              e);
+        }
       }
     }
+  }
+
+  /**
+   * What an {@link Error} raised while {@code inFlight} is already propagating does: an Error is
+   * never demoted. Under an exception it goes on itself, with {@code inFlight} suppressed on it;
+   * under an Error the first one stays primary and carries {@code late}. One throwable thrown from
+   * both places (the JVM throws one preallocated {@link OutOfMemoryError} again) stays itself.
+   *
+   * @param inFlight what is propagating
+   * @param late the Error raised on the way out
+   * @throws Error {@code late}, when {@code inFlight} is not an Error
+   */
+  private static void lateFailure(Throwable inFlight, Error late) {
+    if (inFlight instanceof Error) {
+      suppressOn(inFlight, late);
+      return;
+    }
+    suppressOn(late, inFlight);
+    throw late;
   }
 
   /** Suppresses {@code other} on {@code primary}, once, and never a throwable on itself. */
@@ -856,9 +929,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   private <C extends Command> CommandResult replayResult(
       C command, IdempotencyKey key, StreamId streamId, CommandInbox.InboxResult recorded) {
     CommandResult replay = buildReplayResult(command, key, streamId, recorded);
-    recordMetric(
-        () -> metrics.recordInboxReplayHit(command.getClass().getSimpleName()),
-        RECORD_INBOX_REPLAY_HIT);
+    metrics.recordInboxReplayHit(command.getClass().getSimpleName());
     return replay;
   }
 
@@ -888,18 +959,6 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     } catch (RuntimeException lookupFailure) {
       lookupFailure.addSuppressed(rejection);
       throw lookupFailure;
-    }
-  }
-
-  /**
-   * Runs a metric-recording action, logging and swallowing any failure. Metric backends must never
-   * disrupt command execution: a throwing recorder neither fails the command nor masks its outcome.
-   */
-  private void recordMetric(Runnable recorder, String meter) {
-    try {
-      recorder.run();
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics {} failed", meter, e);
     }
   }
 
@@ -983,6 +1042,22 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     /** Whether it was {@code after()}: the command's outcome was decided as a success. */
     private boolean afterDelivered;
 
+    /** The result {@code after()} was delivered with, or {@code null}. */
+    private CommandResult result;
+
+    /**
+     * The outcome the command reached at its commit point, or {@code null} before it: set as soon
+     * as the result stands, before anything after the commit can throw.
+     */
+    private CommandResult committed;
+
+    // The append a command committed, recorded at its commit point without building a result:
+    // the result is built from these only when an Error leaves the command before after().
+    private StreamId appendedStream;
+    private List<? extends DomainEvent> appendedEvents;
+    private List<EventEnvelope> appendedEnvelopes;
+    private EventStore.AppendResult appendResult;
+
     /** The failure {@code onError()} was delivered for, or {@code null}. */
     private Throwable failure;
 
@@ -995,7 +1070,48 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     public void accept(CommandResult result) {
       delivered = true;
       afterDelivered = true;
+      this.result = result;
       notifyAfter(withResult(beforeCtx, result), completedBefores);
+    }
+
+    /** Records that the command reached its commit point with {@code outcome}. */
+    void committed(CommandResult outcome) {
+      committed = outcome;
+    }
+
+    /**
+     * Records that the command's append committed, before {@link #finishCommitted} runs. Nothing is
+     * allocated here: {@link #decidedOutcome} builds the result only if it is asked for.
+     */
+    void appended(
+        StreamId streamId,
+        List<? extends DomainEvent> newEvents,
+        List<EventEnvelope> envelopes,
+        EventStore.AppendResult appendResult) {
+      this.appendedStream = streamId;
+      this.appendedEvents = newEvents;
+      this.appendedEnvelopes = envelopes;
+      this.appendResult = appendResult;
+    }
+
+    /**
+     * The outcome the command's result stands on: the one {@code after()} was delivered with, or
+     * the one its commit point reached when no callback was delivered yet; {@code null} when the
+     * command did not reach an outcome or {@code onError()} was delivered.
+     */
+    CommandResult decidedOutcome() {
+      if (afterDelivered) {
+        return result;
+      }
+      if (delivered) {
+        return null;
+      }
+      if (committed == null && appendResult != null) {
+        committed =
+            committedBeforeFinishing(
+                appendedStream, appendedEvents, appendedEnvelopes, appendResult);
+      }
+      return committed;
     }
 
     /** Delivers {@code onError()} with {@code failure}, in reverse registration order. */
@@ -1106,7 +1222,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     // close() drains against. tryAcquire() never blocks — an over-budget submission is rejected
     // immediately ("fails fast"), never queued waiting for a slot.
     if (!asyncAdmission.tryAcquire()) {
-      recordMetric(metrics::recordCommandAsyncRejected, "recordCommandAsyncRejected");
+      metrics.recordCommandAsyncRejected();
       return CompletableFuture.failedFuture(
           new CommandBusOverloadedException(
               "Command bus in-flight async budget of "
@@ -1360,7 +1476,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       CommandResult executeWithRetry(
           CommandDispatch<C> dispatch,
           DeciderRegistration<C, S, E> reg,
-          Consumer<CommandResult> postCommitAfterPhase) {
+          InterceptorCallbacks postCommitAfterPhase) {
     C command = dispatch.command();
     CommandId commandId = dispatch.commandId();
     StreamId streamId = dispatch.streamId();
@@ -1394,6 +1510,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             // was committed.
             committedResult = replayResult(command, key, streamId, recorded.get());
             committed = true;
+            postCommitAfterPhase.committed(committedResult);
             postCommitAfterPhase.accept(committedResult);
             return committedResult;
           }
@@ -1435,6 +1552,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           }
           committed = true;
           committedResult = recordedOutcome;
+          postCommitAfterPhase.committed(committedResult);
           postCommitAfterPhase.accept(committedResult);
           return committedResult;
         }
@@ -1446,6 +1564,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             // onError() on top of the after() phase, dead-letter the no-op, or report a failure.
             committed = true;
             committedResult = new CommandResult(List.of(), streamId, history.version(), List.of());
+            postCommitAfterPhase.committed(committedResult);
             postCommitAfterPhase.accept(committedResult);
             return committedResult;
           }
@@ -1470,6 +1589,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
                   keyed.alreadyApplied()
                       ? CommandBus.ShortCircuitReason.IDEMPOTENT_REPLAY
                       : CommandBus.ShortCircuitReason.NONE);
+          postCommitAfterPhase.committed(committedResult);
           postCommitAfterPhase.accept(committedResult);
           return committedResult;
         }
@@ -1483,6 +1603,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           // COMMIT POINT: the events are durably appended. Nothing below may fail the command —
           // a reported failure would be replayed from the DLQ and duplicate the committed events.
           committed = true;
+          postCommitAfterPhase.appended(streamId, newEvents, envelopes, appendResult);
           committedResult =
               finishCommitted(
                   streamId, decider, state, newEvents, history, envelopes, appendResult);
@@ -1501,9 +1622,6 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           if (keyed.alreadyApplied()) {
             // Concurrent winner recorded it first — return an already-applied result, no
             // projections re-run.
-            recordMetric(
-                () -> metrics.recordInboxReplayHit(command.getClass().getSimpleName()),
-                RECORD_INBOX_REPLAY_HIT);
             committedResult =
                 new CommandResult(
                     List.of(),
@@ -1513,11 +1631,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
                     List.of(),
                     key.value(),
                     CommandBus.ShortCircuitReason.IDEMPOTENT_REPLAY);
+            postCommitAfterPhase.committed(committedResult);
+            metrics.recordInboxReplayHit(command.getClass().getSimpleName());
             postCommitAfterPhase.accept(committedResult);
             return committedResult;
           }
           var appendResult =
               new EventStore.AppendResult(keyed.globalOffsets(), keyed.finalVersion());
+          postCommitAfterPhase.appended(streamId, newEvents, envelopes, appendResult);
           committedResult =
               finishCommitted(
                   streamId, decider, state, newEvents, history, envelopes, appendResult);
@@ -1572,7 +1693,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
               retryPolicy.maxAttempts(),
               LogSanitizer.sanitizeForLog(commandId.value()),
               LogSanitizer.sanitizeForLog(streamId.value()));
-          recordMetric(() -> metrics.recordCommandRetried(commandType), "recordCommandRetried");
+          metrics.recordCommandRetried(commandType);
           if (sleepForRetryBackoff(retryPolicy.delayForAttempt(attempt))) {
             continue;
           }
@@ -1676,9 +1797,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     if (envelopes.isEmpty()) {
       return;
     }
-    recordMetric(
-        () -> metrics.recordEventAppendDuration(System.nanoTime() - startNanos),
-        "recordEventAppendDuration");
+    metrics.recordEventAppendDuration(System.nanoTime() - startNanos);
   }
 
   /**
@@ -1705,13 +1824,13 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     } catch (Throwable notAcquired) {
       try {
         recordLockWait(startNanos);
-      } catch (Error metricsError) {
-        suppressOn(notAcquired, metricsError);
+      } catch (VirtualMachineError metricsError) {
+        lateFailure(notAcquired, metricsError);
       }
       throw notAcquired;
     }
     // The lock is held and the caller's try-with-resources does not own it yet: whatever is thrown
-    // from here to the return — an Error of the metrics backend, an OutOfMemoryError of the
+    // from here to the return — a VirtualMachineError of the metrics, an OutOfMemoryError of the
     // handle's allocation — releases it first. A lock dropped here would stay held for good.
     try {
       recordLockWait(startNanos);
@@ -1735,7 +1854,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   }
 
   private void recordLockWait(long startNanos) {
-    recordMetric(() -> metrics.recordLockWait(System.nanoTime() - startNanos), "recordLockWait");
+    metrics.recordLockWait(System.nanoTime() - startNanos);
   }
 
   /** A stream lock this thread holds through the real locker; closing it releases the lock. */
@@ -1768,6 +1887,25 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   }
 
   /**
+   * The result of an append that committed, as it is known before {@link #finishCommitted} runs:
+   * the store's version and offsets, the envelopes as they were appended. An {@link Error} thrown
+   * by {@code finishCommitted} still leaves a command that committed, and this is the result its
+   * interceptors' {@code after()} and the ERROR line get. Built only on that Error's path.
+   */
+  private static CommandResult committedBeforeFinishing(
+      StreamId streamId,
+      List<? extends DomainEvent> newEvents,
+      List<EventEnvelope> envelopes,
+      EventStore.AppendResult appendResult) {
+    return new CommandResult(
+        newEvents,
+        streamId,
+        appendResult.finalVersion(),
+        appendResult.globalOffsets(),
+        List.copyOf(envelopes));
+  }
+
+  /**
    * Completes a committed command: records append metrics, rebuilds envelopes with the
    * store-assigned global offsets, and saves a snapshot if due. Called after {@code
    * eventStore.append()} committed, so every failure in here is logged and swallowed — the events
@@ -1782,15 +1920,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           AggregateHistory history,
           List<EventEnvelope> envelopes,
           EventStore.AppendResult appendResult) {
-    try {
-      for (int i = 0; i < appendResult.globalOffsets().size(); i++) {
-        metrics.recordEventAppended();
-      }
-    } catch (RuntimeException e) {
-      LOG.error(
-          "Metrics recordEventAppended failed after commit on stream {}",
-          LogSanitizer.sanitizeForLog(streamId.value()),
-          e);
+    for (int i = 0; i < appendResult.globalOffsets().size(); i++) {
+      metrics.recordEventAppended();
     }
 
     List<EventEnvelope> finalEnvelopes = envelopes;
@@ -2027,9 +2158,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           return other;
         }
       }
-      recordMetric(
-          () -> metrics.recordDeadLetterPublished(command.getClass().getSimpleName()),
-          "recordDeadLetterPublished");
+      metrics.recordDeadLetterPublished(command.getClass().getSimpleName());
       // A fresh entry: no replay has been attempted, and its command was first received now.
       return new DeadLetterRecord(
           commandId,
@@ -2205,7 +2334,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * operator contract in {@code docs/guide/production.md} promises; {@code snapshots.discarded}
    * stays in the store because only the store can observe a discard.
    *
-   * <p>The recording is wrapped: this runs on the PRE-commit path, so a throwing metrics collector
+   * <p>The metrics are guarded: this runs on the PRE-commit path, and a throwing metrics collector
    * must never fail (and thus dead-letter/retry) an otherwise valid command.
    */
   private <C extends Command, S extends AggregateState, E extends DomainEvent> S reconstructState(
@@ -2219,15 +2348,11 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     for (EventEnvelope envelope : history.events()) {
       state = decider.evolve(state, (E) envelope.event());
     }
-    try {
-      if (history.snapshotState() != null) {
-        metrics.recordSnapshotLoaded();
-      }
-      for (int i = 0; i < history.events().size(); i++) {
-        metrics.recordEventReplayed();
-      }
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recordSnapshotLoaded/recordEventReplayed failed", e);
+    if (history.snapshotState() != null) {
+      metrics.recordSnapshotLoaded();
+    }
+    for (int i = 0; i < history.events().size(); i++) {
+      metrics.recordEventReplayed();
     }
     return state;
   }
@@ -2427,9 +2552,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // watch when enabling SnapshotPolicy.EveryNEvents actually moves. A refused save stored
       // nothing and is not counted.
       if (stored) {
-        recordMetric(metrics::recordSnapshotCreated, "recordSnapshotCreated");
+        metrics.recordSnapshotCreated();
       } else {
-        recordMetric(metrics::recordSnapshotRefused, "recordSnapshotRefused");
+        metrics.recordSnapshotRefused();
       }
     }
   }

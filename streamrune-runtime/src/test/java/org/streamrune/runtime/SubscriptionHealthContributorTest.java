@@ -158,29 +158,20 @@ class SubscriptionHealthContributorTest {
     throwingContributor.register(
         SubscriptionName.of("orders"), mockSubscription(SubscriptionLifecycleState.RUNNING));
 
-    var logger =
-        (ch.qos.logback.classic.Logger)
-            org.slf4j.LoggerFactory.getLogger(SubscriptionHealthContributor.class);
-    var appender =
-        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
-    appender.start();
-    logger.addAppender(appender);
-    try {
+    long warnCount;
+    try (GuardedMetricsLog guard = GuardedMetricsLog.attach()) {
       throwingContributor.health(); // scrape 1
       throwingContributor.health(); // scrape 2
-    } finally {
-      logger.detachAppender(appender);
-      appender.stop();
+      warnCount =
+          guard.warns().stream()
+              .filter(
+                  e ->
+                      e.getFormattedMessage()
+                          .startsWith(
+                              "Metrics failed in recordSubscriptionLag of"
+                                  + " SubscriptionHealthContributor"))
+              .count();
     }
-
-    long warnCount =
-        appender.list.stream()
-            .filter(
-                e ->
-                    e.getLevel() == ch.qos.logback.classic.Level.WARN
-                        && e.getFormattedMessage()
-                            .contains("Metrics recordSubscriptionLag failed for subscription"))
-            .count();
     assertEquals(
         1, warnCount, "two scrapes against a persistently throwing sink must WARN exactly once");
   }

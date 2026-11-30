@@ -1,8 +1,10 @@
 package org.streamrune.runtime;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT;
 
@@ -43,6 +45,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.AfterCommitActions;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemoryProjectionRepository;
@@ -347,6 +350,70 @@ class ProjectionRunnerHealthTest {
         SubscriptionHealth.Status.DOWN,
         contributor.overallStatus(),
         "an Error during catch-up must surface as DOWN, not a silent always-UP");
+  }
+
+  /**
+   * An after-commit action that throws an {@link Error} once the checkpoint transaction's COMMIT
+   * failed (its outcome unknown): the Error is the outcome, carrying the COMMIT's failure, so the
+   * runner stops on it and the projection reads DOWN. A restart reads the checkpoint again, and
+   * resumes after the batch if the COMMIT landed or applies the batch again if it did not. Reported
+   * as the COMMIT's exception instead, the runner would retry the batch as a transient failure.
+   */
+  @Test
+  void continuousRunner_anAfterCommitActionErrorAfterACommitFailure_haltsTheProjectionDown()
+      throws Exception {
+    StreamId s = StreamId.of(TYPE, AggregateId.of("after-commit-error"));
+    eventStore.append(s, List.of(envelope(s, 1, "evict")), Version.initial());
+
+    var contributor = new SubscriptionHealthContributor(eventStore, offsetStore, 100);
+    var actionError = new AssertionError("cache eviction failed");
+    var commitFailure = new IllegalStateException("COMMIT failed, outcome unknown");
+    AtomicBatchProcessor commitFails =
+        (projectionName, batch, newOffset, fencingEpoch, updater, offsets) ->
+            AfterCommitActions.runCheckpointTransaction(
+                projectionName,
+                org.slf4j.LoggerFactory.getLogger(ProjectionRunnerHealthTest.class),
+                actions -> {
+                  actions.add(
+                      () -> {
+                        throw actionError;
+                      });
+                  actions.commitIssued();
+                  throw commitFailure;
+                });
+
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .atomicProcessor(commitFails)
+            .eventStore(eventStore)
+            .offsetStore(offsetStore)
+            .fetchSize(10)
+            .batchSize(10)
+            .subscriptionConfig(fastConfig())
+            .healthContributor(contributor)
+            .build();
+
+    var outcome = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+    Thread t =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try {
+                    runner.run(
+                        ProjectionName.of("after-commit-error"),
+                        events -> {},
+                        AT_LEAST_ONCE_IDEMPOTENT);
+                  } catch (Throwable thrown) {
+                    outcome.set(thrown);
+                  }
+                });
+    t.join(TimeUnit.SECONDS.toMillis(5));
+    assertFalse(t.isAlive(), "the runner thread ends on the action's Error");
+
+    assertSame(actionError, outcome.get(), "the action's Error is the outcome");
+    assertArrayEquals(new Throwable[] {commitFailure}, actionError.getSuppressed());
+    assertEquals(ProjectionState.ERROR, runner.state());
+    assertEquals(SubscriptionHealth.Status.DOWN, contributor.overallStatus());
   }
 
   /** Leadership that is never granted — the runner sits in the STANDBY wait loop forever. */

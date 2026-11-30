@@ -75,7 +75,9 @@ public final class AuditingQueryBus implements QueryBus {
   public AuditingQueryBus(QueryBus delegate, AuditStore auditStore, StreamRuneMetrics metrics) {
     this.delegate = Objects.requireNonNull(delegate, "delegate");
     this.auditStore = Objects.requireNonNull(auditStore, "auditStore");
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"), "AuditingQueryBus");
   }
 
   @Override
@@ -84,13 +86,13 @@ public final class AuditingQueryBus implements QueryBus {
     // a reserved one that is not a bound saga origin's would mark the row as a saga's work.
     BoundCorrelationId.refuseForeignReserved(LOG, "query", query.getClass());
     String queryType = query.getClass().getSimpleName();
-    recordMetric(() -> metrics.recordQueryDispatched(queryType), "recordQueryDispatched");
+    metrics.recordQueryDispatched(queryType);
     long start = System.nanoTime();
     try {
       return dispatchAudited(query, queryType);
     } finally {
       long duration = System.nanoTime() - start;
-      recordMetric(() -> metrics.recordQueryDuration(queryType, duration), "recordQueryDuration");
+      metrics.recordQueryDuration(queryType, duration);
     }
   }
 
@@ -156,15 +158,6 @@ public final class AuditingQueryBus implements QueryBus {
           "Audit SUCCESS save for query {} failed; query result is unaffected", queryType, saveEx);
     }
     return result;
-  }
-
-  /** Runs a metric-recording action, logging and swallowing any failure. */
-  private void recordMetric(Runnable recorder, String meter) {
-    try {
-      recorder.run();
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics {} failed", meter, e);
-    }
   }
 
   @Override

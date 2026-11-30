@@ -919,7 +919,9 @@ class SqliteEventStoreCharacterizationTest {
                 1));
   }
 
-  /** A metrics backend that fails while counting a discard is a WARN; the load goes on. */
+  /**
+   * A metrics backend that fails while counting a discard is a WARN of the guard; the load goes on.
+   */
   @Test
   void aFailingDiscardMetric_isAWarnAndTheLoadGoesOn() throws SQLException {
     var failure = new IllegalStateException("metrics down");
@@ -935,12 +937,15 @@ class SqliteEventStoreCharacterizationTest {
     store.saveSnapshot(A, new Version(1), new ContractState("s"));
     execute(UNREADABLE_SNAPSHOT);
 
-    try (LogCapture logs = LogCapture.attach(SqliteEventStore.class)) {
+    try (LogCapture logs = LogCapture.attach(SqliteEventStore.class);
+        LogCapture guard = LogCapture.attach(org.streamrune.runtime.GuardedMetrics.class)) {
       assertThat(store.load(A).events()).hasSize(2);
-      assertThat(messages(logs, Level.WARN))
-          .containsExactly(
-              "Metrics recordSnapshotDiscarded(deserialize_failure) failed for stream order:A");
-      assertThat(logs.events(Level.WARN).getFirst().getThrowableProxy().getMessage())
+      // The metrics failure is the metrics guard's WARN; the store logs the discard.
+      assertThat(logs.events(Level.WARN)).isEmpty();
+      assertThat(guard.events(Level.WARN)).hasSize(1);
+      assertThat(guard.events(Level.WARN).getFirst().getFormattedMessage())
+          .startsWith("Metrics failed in recordSnapshotDiscarded");
+      assertThat(guard.events(Level.WARN).getFirst().getThrowableProxy().getMessage())
           .isEqualTo("metrics down");
       assertThat(logs.events(Level.ERROR)).hasSize(1);
     }

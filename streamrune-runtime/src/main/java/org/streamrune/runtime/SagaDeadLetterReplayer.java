@@ -314,7 +314,8 @@ public final class SagaDeadLetterReplayer {
     this.sagaStore = builder.sagaStore;
     this.eventStore = builder.eventStore;
     this.sagaRunner = builder.sagaRunner;
-    this.metrics = builder.metrics;
+    this.metrics =
+        GuardedMetrics.of(builder.metrics, "SagaDeadLetterReplayer[" + sagaType().value() + "]");
     // zero/negative means the inbox retention sweeper is DISABLED (dedup keys are
     // never pruned — the InboxRetentionSweeper/SagaRetentionValidator convention), so no key can
     // ever go stale and the staleness guards have nothing to protect against. Normalize to null
@@ -1452,38 +1453,22 @@ public final class SagaDeadLetterReplayer {
   }
 
   private ReplayOutcome record(ReplayOutcome outcome) {
-    try {
-      metrics.recordSagaReplayed(sagaType().value(), outcome.name());
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for recordSagaReplayed", e);
-    }
+    metrics.recordSagaReplayed(sagaType().value(), outcome.name());
     return outcome;
   }
 
   private ResumeOutcome recordResume(ResumeOutcome outcome) {
-    try {
-      metrics.recordSagaResumeFaulted(sagaType().value(), outcome.name());
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for recordSagaResumeFaulted", e);
-    }
+    metrics.recordSagaResumeFaulted(sagaType().value(), outcome.name());
     return outcome;
   }
 
   private CompensateOutcome recordCompensate(CompensateOutcome outcome) {
-    try {
-      metrics.recordSagaCompensateFaulted(sagaType().value(), outcome.name());
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for recordSagaCompensateFaulted", e);
-    }
+    metrics.recordSagaCompensateFaulted(sagaType().value(), outcome.name());
     return outcome;
   }
 
   private void recordDeferred() {
-    try {
-      metrics.recordSagaReplayDeferred(sagaType().value());
-    } catch (RuntimeException e) {
-      LOG.warn("Metrics recording failed for recordSagaReplayDeferred", e);
-    }
+    metrics.recordSagaReplayDeferred(sagaType().value());
   }
 
   public static Builder builder() {
