@@ -717,9 +717,11 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * of a lock release, of the snapshot after the append, or a {@link VirtualMachineError} of the
    * metrics (the guarded metrics throw nothing else). Such a command is neither counted failed nor
    * given onError(): its interceptors get after(), with the result the commit point reached when
-   * the Error came before after() ran (outside the stream lock, which is released by then). One
-   * ERROR ({@link #logErrorAfterTheOutcome}) names the stream and the version, so an operator can
-   * tell that outcome from a command that failed.
+   * the Error came before after() ran (outside the stream lock, which is released by then). That
+   * result carries the store's final version and global offsets, but its envelopes are the ones
+   * appended, not rebuilt with the store-assigned global offsets as a result that finished normally
+   * is. One ERROR ({@link #logErrorAfterTheOutcome}) names the stream and the version, so an
+   * operator can tell that outcome from a command that failed.
    *
    * @param callbacks the callbacks of the command, or {@code null} when the chain had not started
    */
@@ -1049,6 +1051,13 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      */
     private CommandResult committed;
 
+    // The append a command committed, recorded at its commit point without building a result:
+    // the result is built from these only when an Error leaves the command before after().
+    private StreamId appendedStream;
+    private List<? extends DomainEvent> appendedEvents;
+    private List<EventEnvelope> appendedEnvelopes;
+    private EventStore.AppendResult appendResult;
+
     /** The failure {@code onError()} was delivered for, or {@code null}. */
     private Throwable failure;
 
@@ -1071,6 +1080,21 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     }
 
     /**
+     * Records that the command's append committed, before {@link #finishCommitted} runs. Nothing is
+     * allocated here: {@link #decidedOutcome} builds the result only if it is asked for.
+     */
+    void appended(
+        StreamId streamId,
+        List<? extends DomainEvent> newEvents,
+        List<EventEnvelope> envelopes,
+        EventStore.AppendResult appendResult) {
+      this.appendedStream = streamId;
+      this.appendedEvents = newEvents;
+      this.appendedEnvelopes = envelopes;
+      this.appendResult = appendResult;
+    }
+
+    /**
      * The outcome the command's result stands on: the one {@code after()} was delivered with, or
      * the one its commit point reached when no callback was delivered yet; {@code null} when the
      * command did not reach an outcome or {@code onError()} was delivered.
@@ -1079,7 +1103,15 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       if (afterDelivered) {
         return result;
       }
-      return delivered ? null : committed;
+      if (delivered) {
+        return null;
+      }
+      if (committed == null && appendResult != null) {
+        committed =
+            committedBeforeFinishing(
+                appendedStream, appendedEvents, appendedEnvelopes, appendResult);
+      }
+      return committed;
     }
 
     /** Delivers {@code onError()} with {@code failure}, in reverse registration order. */
@@ -1571,8 +1603,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           // COMMIT POINT: the events are durably appended. Nothing below may fail the command —
           // a reported failure would be replayed from the DLQ and duplicate the committed events.
           committed = true;
-          postCommitAfterPhase.committed(
-              committedBeforeFinishing(streamId, newEvents, envelopes, appendResult));
+          postCommitAfterPhase.appended(streamId, newEvents, envelopes, appendResult);
           committedResult =
               finishCommitted(
                   streamId, decider, state, newEvents, history, envelopes, appendResult);
@@ -1607,8 +1638,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           }
           var appendResult =
               new EventStore.AppendResult(keyed.globalOffsets(), keyed.finalVersion());
-          postCommitAfterPhase.committed(
-              committedBeforeFinishing(streamId, newEvents, envelopes, appendResult));
+          postCommitAfterPhase.appended(streamId, newEvents, envelopes, appendResult);
           committedResult =
               finishCommitted(
                   streamId, decider, state, newEvents, history, envelopes, appendResult);
@@ -1860,7 +1890,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * The result of an append that committed, as it is known before {@link #finishCommitted} runs:
    * the store's version and offsets, the envelopes as they were appended. An {@link Error} thrown
    * by {@code finishCommitted} still leaves a command that committed, and this is the result its
-   * interceptors' {@code after()} and the ERROR line get.
+   * interceptors' {@code after()} and the ERROR line get. Built only on that Error's path.
    */
   private static CommandResult committedBeforeFinishing(
       StreamId streamId,
