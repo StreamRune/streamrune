@@ -22,10 +22,10 @@ import org.streamrune.core.types.SubscriptionName;
  * <p>A {@link StreamRuneMetrics} must not throw, but one can: a hand-written implementation with a
  * defect, or a metrics registry that throws on a sample (a meter filter, a tag-limit check, a
  * {@link NoClassDefFoundError} after a bad deployment). Every StreamRune component of this module,
- * and the stores of the PostgreSQL and SQLite backends, wrap the metrics they are handed with
- * {@link #of(StreamRuneMetrics, String)}, so a sample that cannot be recorded never fails a
- * command, never turns a committed command into a reported failure, never loses a lock and never
- * stalls a runner.
+ * among them the read path and the subscriptions the stores of both backends use, and the
+ * PostgreSQL LISTEN listener, wrap the metrics they are handed with {@link #of(StreamRuneMetrics,
+ * String)}, so a sample that cannot be recorded never fails a command, never turns a committed
+ * command into a reported failure, never loses a lock and never stalls a runner.
  *
  * <p>Whatever a recording method throws is caught, an {@link Error} included, except a {@link
  * VirtualMachineError} ({@link OutOfMemoryError}, {@link StackOverflowError}, {@link

@@ -443,7 +443,8 @@ Unreleased fixes to failure reporting (Fixed):
   as well. A failure of the COMMIT itself throws (its outcome is unknown), and an `Error` from the
   cleanup propagates.
 - **Telemetry never fails a command, a batch or a runner.** Every component of
-  `streamrune-runtime` that records metrics, and the PostgreSQL and SQLite stores, wrap their
+  `streamrune-runtime` that records metrics (the stores' read path and subscriptions among them),
+  and the PostgreSQL LISTEN listener, wrap their
   `StreamRuneMetrics` in one guard, built like `GuardedTracing`: an exception or an `Error` the
   metrics throw (a meter filter, a tag limit, a `NoClassDefFoundError` after a bad deployment) is
   logged at WARN by `org.streamrune.runtime.GuardedMetrics`, naming the operation and the

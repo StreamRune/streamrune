@@ -439,10 +439,10 @@ single source of truth — the table below tracks it):
 Recording a sample is best effort, like tracing. When the `StreamRuneMetrics` throws (a meter
 filter or a tag limit of the registry, a `NoClassDefFoundError` after a bad deployment, a
 defect in an implementation of your own), the runtime's components (the command bus, the
-projection and saga runners, the subscriptions, the outbox poller, the sweepers and the query
-buses) and the PostgreSQL and SQLite stores lose the sample and the work goes on with its true
-outcome: a committed command returns its result, so a caller does not retry it and append its
-events twice. The crypto engines count in the metrics without this guard. The one exception is
+projection and saga runners, the subscriptions, the outbox poller, the sweepers, the query
+buses, and the read path and subscriptions the stores use) and the PostgreSQL LISTEN listener
+lose the sample, and the work goes on with its true outcome: a committed command returns its
+result, so a caller does not retry it and append its events twice. The crypto engines count in the metrics without this guard. The one exception is
 a `VirtualMachineError` (`OutOfMemoryError`, `StackOverflowError`, `InternalError`,
 `UnknownError`), which reaches the caller; when the work is already failing with an exception
 it carries that exception as suppressed, and when the work is failing with an `Error` the work's
