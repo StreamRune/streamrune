@@ -3,6 +3,7 @@
 public final class org.streamrune.crypto.sqlite.InProcessCryptoForgetSignal implements org.streamrune.crypto.CryptoForgetSignal
   public <init>(org.streamrune.sqlite.SqliteDatabase)
   public boolean isListening()
+  public boolean isListeningTerminated()
   public boolean isSubscribed()
   public java.lang.String toString()
   public void close()

@@ -346,8 +346,8 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     // After the local erasure has durably committed on the delegate, tell peer replicas
     // to evict this subject's cached plaintext too. Published OUTSIDE the stripe lock so a
     // slow/blocking transport never pins the lock, and best-effort so a publish failure can never
-    // fail the erasure (the durable delete already succeeded; peers are still bounded by the
-    // write-TTL ceiling).
+    // fail the erasure, short of a VirtualMachineError (the durable delete already succeeded;
+    // peers are still bounded by the write-TTL ceiling).
     publishForget(subjectId);
   }
 
@@ -357,7 +357,17 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     }
     try {
       forgetSignal.publish(subjectToken(subjectId));
-    } catch (RuntimeException e) {
+    } catch (VirtualMachineError e) {
+      // A condition of this thread, not of the channel: the caller sees it. A retry converges, as
+      // a deleteKey of a deleted key deletes nothing and publishes again.
+      throw e;
+    } catch (Exception | Error e) {
+      // An Error of a channel's subscriber is the channel's to report (an in-process channel ends
+      // the subscriber's listening side, which health reads as DOWN); the erasure committed.
+      if (e instanceof InterruptedException) {
+        // A blocking channel let an interrupt out undeclared: the thread keeps its status.
+        Thread.currentThread().interrupt();
+      }
       log.warn(
           "Failed to publish a cross-instance crypto-forget signal after deleteKey; the local"
               + " erasure succeeded and peer replicas will still converge within the cache write-TTL"

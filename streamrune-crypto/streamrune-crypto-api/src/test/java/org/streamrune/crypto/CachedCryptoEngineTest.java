@@ -694,6 +694,80 @@ class CachedCryptoEngineTest {
   }
 
   @Test
+  void deleteKeyReturnsWhenItsForgetSignalThrowsAnError() {
+    SubjectId subject = SubjectId.of("erased-subject");
+    var channel = new ThrowingForgetSignal(new LinkageError("a class of the channel is missing"));
+    var erasing = CachedCryptoEngine.builder().delegate(delegate).forgetSignal(channel).build();
+
+    erasing.deleteKey(subject);
+
+    verify(delegate).deleteKey(subject);
+    assertEquals(1, channel.publishes);
+  }
+
+  @Test
+  void deleteKeyReturnsWhenItsForgetSignalLetsACheckedExceptionOut() {
+    SubjectId subject = SubjectId.of("erased-subject");
+    var channel = new ThrowingForgetSignal(new java.io.IOException("the transport is closed"));
+    var erasing = CachedCryptoEngine.builder().delegate(delegate).forgetSignal(channel).build();
+
+    erasing.deleteKey(subject);
+
+    verify(delegate).deleteKey(subject);
+  }
+
+  @Test
+  void deleteKeyReturnsWhenItsForgetSignalLetsAnInterruptOut_andTheThreadKeepsItsInterrupt() {
+    SubjectId subject = SubjectId.of("erased-subject");
+    var channel = new ThrowingForgetSignal(new InterruptedException("the transport wait"));
+    var erasing = CachedCryptoEngine.builder().delegate(delegate).forgetSignal(channel).build();
+
+    try {
+      erasing.deleteKey(subject);
+      assertTrue(Thread.currentThread().isInterrupted(), "the interrupt status is restored");
+    } finally {
+      Thread.interrupted();
+    }
+    verify(delegate).deleteKey(subject);
+  }
+
+  @Test
+  void aVirtualMachineErrorOfTheForgetSignalReachesTheCallerAfterTheKeyIsDeleted() {
+    SubjectId subject = SubjectId.of("erased-subject");
+    var outOfMemory = new OutOfMemoryError("the channel's heap");
+    var channel = new ThrowingForgetSignal(outOfMemory);
+    var erasing = CachedCryptoEngine.builder().delegate(delegate).forgetSignal(channel).build();
+
+    assertSame(outOfMemory, assertThrows(OutOfMemoryError.class, () -> erasing.deleteKey(subject)));
+
+    verify(delegate).deleteKey(subject);
+  }
+
+  /** A channel whose publish throws {@code failure}, whatever its type. */
+  private static final class ThrowingForgetSignal implements CryptoForgetSignal {
+    private final Throwable failure;
+    private int publishes;
+
+    ThrowingForgetSignal(Throwable failure) {
+      this.failure = failure;
+    }
+
+    @Override
+    public void publish(String token) {
+      publishes++;
+      ThrowingForgetSignal.<RuntimeException>sneakyThrow(failure);
+    }
+
+    @Override
+    public void subscribe(java.util.function.Consumer<String> onForget, Runnable onListening) {}
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void sneakyThrow(Throwable failure) throws T {
+      throw (T) failure;
+    }
+  }
+
+  @Test
   void theNoopChannelNeitherListensNorIsSubscribed() {
     CryptoForgetSignal.NOOP.subscribe(token -> fail("NOOP delivers nothing"));
     assertFalse(CryptoForgetSignal.NOOP.isSubscribed());

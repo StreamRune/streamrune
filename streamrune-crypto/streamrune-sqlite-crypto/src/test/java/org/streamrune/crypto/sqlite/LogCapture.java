@@ -36,6 +36,11 @@ final class LogCapture implements AutoCloseable {
     return appender.list.stream().filter(e -> e.getLevel() == Level.WARN).toList();
   }
 
+  /** The ERROR events captured so far, in order. */
+  List<ILoggingEvent> errors() {
+    return appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
+  }
+
   @Override
   public void close() {
     logger.setAdditive(additive);

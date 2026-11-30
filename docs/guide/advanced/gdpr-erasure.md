@@ -256,7 +256,8 @@ multi-replica deployment, also wire a `CryptoForgetSignal` (e.g. `PostgresCrypto
 forgotten subject's cached plaintext on peer replicas, instead of relying solely on the TTL. The
 framework auto-configs wire the selected backend's signal automatically for every engine when a
 `DataSource` is present: `PostgresCryptoForgetSignal` on PostgreSQL, and on SQLite an in-process
-signal (one instance has no peer to tell). The rest of this section concerns the PostgreSQL signal.
+signal (one instance has no peer to tell; see [On the SQLite backend](#on-the-sqlite-backend)
+for what it does when an engine fails). The rest of this section concerns the PostgreSQL signal.
 
 **A cache miss waits at most 250 ms for its subject's lock stripe.** `CachedCryptoEngine` makes a
 cache-miss decrypt and a `deleteKey` of the same subject exclusive on a lock stripe, so a decrypt
@@ -904,6 +905,32 @@ updater runs. That decides where an erasure may run:
 
 With the SQLite key-store engine the keys sit in the same file as the ciphertext, so a backup of the
 file holds them too; see [Backup and restore](../sqlite.md#backup-and-restore).
+
+**The forget signal is in-process.** `InProcessCryptoForgetSignal` hands a forget to every engine on
+the same database file in this JVM, on the thread of the `deleteKey` that published it. Each
+subscriber is isolated, so one that fails never keeps the forget from the others, and the erasure
+returns once its key deletion committed:
+
+- An exception a subscriber throws is logged at WARN, and its signal keeps delivering.
+- Any other `Error` (a `LinkageError`, an `AssertionError`) ends the signal that subscriber belongs
+  to, for good: its engines hear no forget until the application is restarted,
+  `CryptoForgetSignal.isListeningTerminated()` is `true`, `crypto-forget-listen` reads `DOWN` and
+  an `ERROR` is logged. What those engines cached stays bounded by the write TTL, and an engine
+  whose own eviction threw has already stopped serving what that eviction should have removed (see
+  **When an eviction fails** in [the cache section above](#durable-erasure-on-vault-and-aws-kms-production)).
+  The other engines on the file keep hearing.
+- A `VirtualMachineError` (`OutOfMemoryError`, `StackOverflowError`) ends no signal: it reaches the
+  caller of `deleteKey`, or `ForgetSubjectService.forget`, once every other engine on the file has
+  had the forget. The key deletion has committed by then, so calling the erasure again converges:
+  `deleteKey` of a deleted key deletes nothing, publishes the forget again and is audited again.
+  An erasure that fails this way must be called again: the error can stop the forget before it
+  reaches an engine, and until the retry that engine may still serve the subject's plaintext,
+  bounded by the write TTL, while `crypto-forget-listen` reads `UP`.
+
+An `Error` an engine's first eviction throws when it subscribes (in its constructor) ends the signal
+in the same way, removes that engine from it and reaches the code that built the engine.
+`CachedCryptoEngine` catches anything a signal's publish throws, other than a `VirtualMachineError`,
+so a signal of your own cannot fail an erasure that committed either.
 
 ## Configuration
 

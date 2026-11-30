@@ -46,7 +46,16 @@ public interface CryptoForgetSignal extends AutoCloseable {
    * Publishes an opaque per-subject token to every peer subscribed to the same channel, signalling
    * that the subject was forgotten and its cached plaintext must be evicted. Best-effort: a failure
    * to publish must never fail the originating {@code deleteKey} (the durable key deletion already
-   * succeeded, and peers are still bounded by the write-TTL ceiling).
+   * succeeded, and peers are still bounded by the write-TTL ceiling). The one exception is a {@link
+   * VirtualMachineError}, a condition of the publishing thread, which an implementation lets
+   * through; {@code CachedCryptoEngine} catches anything else a publish throws, an {@link Error}
+   * included, and logs it.
+   *
+   * <p>A channel that delivers on the publisher's thread hands the token to each subscriber in turn
+   * and isolates them: what one subscriber throws never keeps the token from the others. An
+   * exception is logged; any other {@link Error} is the subscriber's and ends the listening side
+   * that subscriber belongs to ({@link #isListeningTerminated()}), not the publish; a {@link
+   * VirtualMachineError} is thrown to the publisher once every other subscriber has had the token.
    *
    * @param token an opaque, non-PII token identifying the forgotten subject; never null
    */
@@ -65,7 +74,10 @@ public interface CryptoForgetSignal extends AutoCloseable {
    * engine has made sure that its cache serves nothing the eviction should have removed. A channel
    * with a listening thread of its own keeps a {@link RuntimeException} from the other subscribers
    * and from that thread, and ends that thread on an {@link Error} ({@link
-   * #isListeningTerminated()}).
+   * #isListeningTerminated()}). A channel that delivers on the publisher's thread ends the
+   * listening side of the subscriber that threw an {@link Error} (see {@link #publish(String)}),
+   * and when {@code onListening} throws one there, on the subscribing thread, it ends that
+   * listening side, removes the subscriber and throws the {@code Error} to the subscribing thread.
    *
    * @param onForget receives each published token; never null
    * @param onListening runs each time the channel starts hearing; never null
@@ -114,9 +126,10 @@ public interface CryptoForgetSignal extends AutoCloseable {
    * one a subscriber threw, or one of its own — and nothing starts it again short of a restart of
    * the replica. {@link #isListening()} is {@code false} from then on, while {@link
    * #isSubscribed()} keeps its meaning. Health reporting reads this as {@code DOWN}, where a
-   * listening side that is only not hearing yet, or reconnecting, reads {@code DEGRADED}. {@code
-   * false} for a channel whose listening side cannot end that way, such as {@link #NOOP} or one
-   * that delivers on the publisher's thread.
+   * listening side that is only not hearing yet, or reconnecting, reads {@code DEGRADED}. A channel
+   * that delivers on the publisher's thread reports it too, once a subscriber's {@link Error} other
+   * than a {@link VirtualMachineError} ended its listening side. {@code false} for a channel whose
+   * listening side cannot end that way, such as {@link #NOOP}.
    *
    * @return whether the listening side ended on an {@link Error} and stays ended
    */

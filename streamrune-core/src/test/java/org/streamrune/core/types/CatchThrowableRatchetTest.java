@@ -44,13 +44,16 @@ class CatchThrowableRatchetTest {
           entry("streamrune-core/src/main/java/org/streamrune/core/CommandInterceptor.java", 6),
           entry(
               "streamrune-crypto/streamrune-crypto-api/src/main/java/org/streamrune/crypto/CachedCryptoEngine.java",
-              6),
+              7),
           entry(
               "streamrune-crypto/streamrune-postgres-crypto/src/main/java/org/streamrune/crypto/postgres/PostgresCryptoForgetSignal.java",
               2),
           entry(
               "streamrune-crypto/streamrune-postgres-crypto/src/main/java/org/streamrune/crypto/postgres/PostgresCryptoTransactions.java",
               2),
+          entry(
+              "streamrune-crypto/streamrune-sqlite-crypto/src/main/java/org/streamrune/crypto/sqlite/InProcessCryptoForgetSignal.java",
+              3),
           entry(
               "streamrune-integration/streamrune-micronaut/src/main/java/org/streamrune/micronaut/SseController.java",
               3),
