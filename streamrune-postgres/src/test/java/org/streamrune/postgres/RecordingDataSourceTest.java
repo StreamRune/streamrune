@@ -186,6 +186,34 @@ class RecordingDataSourceTest {
   }
 
   @Test
+  void aStatementInAutocommitCountsAsCommitted_andTheCloseThrowsTheArmedFailure() throws Exception {
+    var recorder = new RecordingDataSource(dataSource);
+    Error error = new AssertionError("injected close error");
+    recorder.failNextCloseAfterCommitWith(error);
+
+    Connection conn = recorder.getConnection();
+    try (var ps = conn.prepareStatement("SELECT 1")) {
+      ps.executeQuery().close();
+    }
+    assertSame(error, assertThrows(AssertionError.class, conn::close));
+  }
+
+  @Test
+  void anArmedCommitFailureThrowsAfterTheRealCommit() throws Exception {
+    var recorder = new RecordingDataSource(dataSource);
+    recorder.failNextCommitAfterItCommitted();
+
+    try (Connection conn = recorder.getConnection()) {
+      conn.setAutoCommit(false);
+      var failure = assertThrows(SQLException.class, conn::commit);
+      assertEquals("injected commit failure", failure.getMessage());
+      // One-shot: the next commit returns.
+      conn.commit();
+      conn.setAutoCommit(true);
+    }
+  }
+
+  @Test
   void clearKeepsPendingHooksAndTheCloseFailureArm() throws Exception {
     var recorder = new RecordingDataSource(dataSource);
     var runs = new AtomicInteger();

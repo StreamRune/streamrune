@@ -570,4 +570,41 @@ class SqliteCheckpointFenceCharacterizationTest {
       }
     }
   }
+
+  /**
+   * A stamp, a save and a reset whose connection fails to close after the COMMIT returned succeed;
+   * each close failure is one WARN on the fence's logger.
+   */
+  @ParameterizedTest
+  @EnumSource(CheckpointTable.class)
+  void closeFailureAfterCommit_stampResetSaveSucceed(CheckpointTable table) {
+    var fence = fenceOver(table);
+    try (LogCapture fenceLog = LogCapture.attach(SqliteCheckpointFence.class)) {
+      recorder.failNextCloseAfterCommit();
+      fence.stampEpoch(recorder, P, 5L);
+      assertThat(fence.readEpoch(recorder, P)).isEqualTo(5L);
+
+      recorder.failNextCloseAfterCommit();
+      fence.saveUnlocked(recorder, P, GlobalOffset.of(10));
+      assertThat(fence.lastOffset(recorder, P)).isEqualTo(GlobalOffset.of(10));
+
+      recorder.failNextCloseAfterCommit();
+      fence.reset(recorder, P);
+      assertThat(fence.lastOffset(recorder, P)).isEqualTo(GlobalOffset.initial());
+
+      assertThat(fenceLog.events(Level.WARN))
+          .extracting(e -> e.getFormattedMessage())
+          .containsExactly(
+              closeFailedAfterCommit("projection fencing stamp"),
+              closeFailedAfterCommit("projection offset save"),
+              closeFailedAfterCommit("projection offset reset"));
+    }
+  }
+
+  private static String closeFailedAfterCommit(String transaction) {
+    return "The "
+        + transaction
+        + " transaction committed, then closing its connection failed; its result is returned:"
+        + " java.sql.SQLException: injected close failure";
+  }
 }

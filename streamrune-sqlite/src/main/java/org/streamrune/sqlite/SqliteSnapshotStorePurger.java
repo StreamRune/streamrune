@@ -128,10 +128,13 @@ public final class SqliteSnapshotStorePurger implements SnapshotPurger {
     // One statement in autocommit: SQLite runs it as one transaction of its own, which takes the
     // write lock when the statement starts (waiting at most busy_timeout) and purges every stream
     // or none. It queues with the other writers of the process first, on the file's write mutex.
-    try (var conn = database.dataSource().getConnection()) {
-      int purged =
-          SqliteTransactions.writeStatement(
-              conn,
+    int purged;
+    try {
+      purged =
+          SqliteTransactions.writeStatementOnBorrowed(
+              database.dataSource(),
+              log,
+              "snapshot purge",
               c -> {
                 try (var ps = c.prepareStatement(PURGE_SNAPSHOTS)) {
                   ps.setLong(1, createdAt);
@@ -139,10 +142,6 @@ public final class SqliteSnapshotStorePurger implements SnapshotPurger {
                   return ps.executeUpdate();
                 }
               });
-      log.info(
-          "GDPR forget: purged the snapshots of {} stream(s) in snapshot_store for subject-hash={}",
-          purged,
-          subjectId.redacted());
     } catch (SQLException e) {
       EventStoreException lockFailure =
           SqliteEventStore.lockFailure(e, "purge of snapshot_store rows for subject");
@@ -151,6 +150,10 @@ public final class SqliteSnapshotStorePurger implements SnapshotPurger {
       }
       throw new EventStoreException("Failed to purge snapshot_store rows for subject", e);
     }
+    log.info(
+        "GDPR forget: purged the snapshots of {} stream(s) in snapshot_store for subject-hash={}",
+        purged,
+        subjectId.redacted());
   }
 
   /** {@code streams} as the JSON array of {@code [aggregate_type, aggregate_id]} pairs. */

@@ -30,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStore;
@@ -129,6 +130,7 @@ class SqliteWriteMutexTest {
   private static void write(DataSource dataSource, String id) {
     SqliteTransactions.write(
         dataSource,
+        LoggerFactory.getLogger(SqliteWriteMutexTest.class),
         "test write",
         "write of " + id,
         "Failed to write " + id,
@@ -263,6 +265,7 @@ class SqliteWriteMutexTest {
                 () ->
                     SqliteTransactions.write(
                         patient,
+                        LoggerFactory.getLogger(SqliteWriteMutexTest.class),
                         "test write",
                         "write of " + id,
                         "Failed to write " + id,

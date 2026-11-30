@@ -11,6 +11,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
@@ -71,6 +73,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * IllegalArgumentException} before any I/O.
  */
 public final class SqliteDeadLetterQueue implements DeadLetterQueue {
+
+  private static final Logger log = LoggerFactory.getLogger(SqliteDeadLetterQueue.class);
 
   private static final String COMMAND_ID_ARGUMENT = "commandId";
 
@@ -398,7 +402,8 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
 
   /** Runs {@code work} as one write transaction, through {@link SqliteTransactions#write}. */
   private <T> T write(String transaction, String failureMessage, SqliteTransactions.Work<T> work) {
-    return SqliteTransactions.write(dataSource, transaction, transaction, failureMessage, work);
+    return SqliteTransactions.write(
+        dataSource, log, transaction, transaction, failureMessage, work);
   }
 
   private static void setInstant(PreparedStatement ps, int index, Instant instant)

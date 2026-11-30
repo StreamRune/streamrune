@@ -261,7 +261,7 @@ class SqliteProjectionRepositoryAbortTest {
   }
 
   /** An event store that re-reads the global stream of the events at offsets 1..{@code last}. */
-  private static EventStore eventStoreHolding(long last) {
+  static EventStore eventStoreHolding(long last) {
     List<EventEnvelope> events = SqliteProjectionRepositoryCrashTest.Batches.of(1, last);
     return (EventStore)
         Proxy.newProxyInstance(

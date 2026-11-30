@@ -14,6 +14,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.StringJoiner;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
@@ -44,6 +46,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * SQLite store does.
  */
 public final class SqliteCommandInbox implements CommandInbox {
+
+  private static final Logger log = LoggerFactory.getLogger(SqliteCommandInbox.class);
 
   private static final String CLAIM =
       "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type, aggregate_id,"
@@ -219,6 +223,7 @@ public final class SqliteCommandInbox implements CommandInbox {
         () ->
             SqliteTransactions.write(
                 dataSource,
+                log,
                 "command inbox retention",
                 "command inbox retention",
                 "Failed to prune command inbox",

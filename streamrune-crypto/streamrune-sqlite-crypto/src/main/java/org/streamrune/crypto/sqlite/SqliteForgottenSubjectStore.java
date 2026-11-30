@@ -6,6 +6,8 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.crypto.ForgottenSubjectStore;
@@ -44,6 +46,8 @@ import org.streamrune.sqlite.SqliteSchemaSeries;
  */
 public final class SqliteForgottenSubjectStore implements ForgottenSubjectStore {
 
+  private static final Logger log = LoggerFactory.getLogger(SqliteForgottenSubjectStore.class);
+
   private final SqliteCryptoStatements statements;
 
   // The forgotten_subjects SQL, shared with the PostgreSQL store; the insert and the timestamp
@@ -77,7 +81,7 @@ public final class SqliteForgottenSubjectStore implements ForgottenSubjectStore 
     }
     this.statements =
         new SqliteCryptoStatements(
-            database.dataSource(), database.file(), "forgotten-subject write");
+            database.dataSource(), database.file(), "forgotten-subject write", log);
     this.forgotten = new JdbcForgottenSubjects(new SqliteCryptoDialect(clock));
   }
 

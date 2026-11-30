@@ -606,7 +606,7 @@ class SqliteOutboxStoreCharacterizationTest {
   /**
    * The refusal is thrown after the write transaction that found the FAILED row committed and
    * returned its connection: exactly an IllegalStateException, never wrapped as a storage failure.
-   * A close failure after that commit is the storage failure instead.
+   * A close failure after that commit leaves the refusal as it is.
    */
   @Test
   void deleteRefusal_isIllegalStateOutsideTheWrite() {
@@ -630,11 +630,10 @@ class SqliteOutboxStoreCharacterizationTest {
     recorder.failNextCloseAfterCommit();
     Throwable closeFailure = catchThrowable(() -> availabilityFirst.delete(id("f")));
     assertThat(closeFailure)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("Failed to delete outbox entry: f");
-    assertThat(closeFailure.getCause())
-        .isExactlyInstanceOf(SQLException.class)
-        .hasMessage("injected close failure");
+        .isExactlyInstanceOf(IllegalStateException.class)
+        .hasMessage(thrown.getMessage())
+        .hasNoCause();
+    assertThat(closeFailure.getSuppressed()).isEmpty();
   }
 
   /** The quiet branches: a deleted row skips the existence check; an absent id is no refusal. */
@@ -1153,21 +1152,37 @@ class SqliteOutboxStoreCharacterizationTest {
     assertThat(recorder.openConnections()).isZero();
   }
 
-  /** A write whose connection fails to close after its COMMIT is a storage failure. */
+  /**
+   * A write whose connection fails to close after its COMMIT returned succeeds, with the close
+   * failure logged at WARN: a delivered entry is reported delivered, so the poller does not publish
+   * it again.
+   */
   @Test
-  void closeFailureAfterCommit_isAStorageFailureOfAWrittenRow() {
-    recorder.failNextCloseAfterCommit();
+  void closeFailureAfterCommit_returnsTheWrite() {
+    try (LogCapture logs = LogCapture.attach(SqliteOutboxStore.class)) {
+      recorder.failNextCloseAfterCommit();
 
-    Throwable thrown = catchThrowable(() -> availabilityFirst.save(entry("e1", null)));
+      availabilityFirst.save(entry("e1", null));
 
-    assertThat(thrown)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("Failed to save outbox entry: e1");
-    assertThat(thrown.getCause())
-        .isExactlyInstanceOf(SQLException.class)
-        .hasMessage("injected close failure");
-    assertThat(recorder.transcript()).containsExactly(write(INSERT));
-    assertThat(availabilityFirst.findById(id("e1"))).isPresent();
+      assertThat(recorder.transcript()).containsExactly(write(INSERT));
+      assertThat(availabilityFirst.findById(id("e1"))).isPresent();
+
+      assertThat(availabilityFirst.loadPending(10)).hasSize(1);
+      recorder.failNextCloseAfterCommit();
+      assertThat(availabilityFirst.markDelivered(id("e1"), availabilityFirst.claimedBy())).isTrue();
+      assertThat(availabilityFirst.findById(id("e1")).orElseThrow().status())
+          .isEqualTo(OutboxStatus.DELIVERED);
+
+      assertThat(logs.events(Level.WARN))
+          .extracting(e -> e.getFormattedMessage())
+          .containsExactly(
+              "The outbox save transaction committed, then closing its connection failed; its"
+                  + " result is returned: java.sql.SQLException: injected"
+                  + " close failure",
+              "The outbox mark delivered transaction committed, then closing its connection"
+                  + " failed; its result is returned:"
+                  + " java.sql.SQLException: injected close failure");
+    }
   }
 
   @Test

@@ -38,7 +38,7 @@ enum CheckpointTransaction {
   /** The message of a failure inside the transaction: a body statement or the commit. */
   private final String bodyFailure;
 
-  /** The message of a failure of the connection: getting it, autocommit off, or closing it. */
+  /** The message of a failure of the connection: getting it or switching autocommit off. */
   private final String connectionFailure;
 
   CheckpointTransaction(String label, String bodyFailure, String connectionFailure) {
@@ -75,58 +75,82 @@ enum CheckpointTransaction {
    * leaves autocommit alone, so neither the restore nor the pool's reset on return (Agroal resets
    * autocommit with no rollback first) can commit it ({@link
    * PostgresTransactions#rollbackOrAbort}); an {@link Error} from the rollback propagates after the
-   * abort. Autocommit is restored after a commit or a successful rollback; a failure there is
-   * logged and swallowed.
+   * abort. Autocommit is restored after a commit or a successful rollback; a {@link SQLException}
+   * or {@link RuntimeException} there is logged and swallowed.
+   *
+   * <p>Once the {@code commit()} returned (and the work to run once committed ran), the transaction
+   * succeeded: a {@link SQLException} or {@link RuntimeException} from restoring autocommit or
+   * closing the connection is logged at WARN and does not fail it ({@link
+   * org.streamrune.runtime.jdbc.CommittedWrites}). An {@link Error} from either propagates.
    *
    * <p>Failures are reported as follows; anything else {@code body} throws propagates unchanged:
    *
    * <ul>
    *   <li>a {@link SQLException} from {@code body} or from {@code commit()}: an {@link
    *       EventStoreException} with this transaction's body-failure message;
-   *   <li>a {@link SQLException} getting the connection, switching autocommit off or closing the
-   *       connection: an {@link EventStoreException} with its connection-failure message. Closing
-   *       comes after the commit: that failure does not undo a committed transaction.
+   *   <li>a {@link SQLException} getting the connection or switching autocommit off: an {@link
+   *       EventStoreException} with its connection-failure message.
    * </ul>
    *
    * @param dataSource the pool to borrow the transaction's connection from
+   * @param storeLog the logger of the store that runs the transaction, for the WARN of a cleanup
+   *     that fails after the commit
    * @param body the transaction's statements
    */
-  void run(DataSource dataSource, Body body) {
-    try (var conn = dataSource.getConnection()) {
-      conn.setAutoCommit(false);
-      boolean committed = false;
-      try {
-        Runnable onCommitted = body.run(conn);
-        conn.commit();
-        committed = true;
-        if (onCommitted != null) {
-          onCommitted.run();
-        }
-      } catch (SQLException e) {
-        // Wrap the transaction-body SQLException (rollback happens once, in the finally).
-        throw new EventStoreException(bodyFailure, e);
-      } finally {
-        // The SINGLE rollback point for every non-committed exit — a RuntimeException (e.g. an
-        // updater IllegalStateException or the checkpoint fence's ProjectionCommitFencedException),
-        // the wrapped SQLException above, OR any OTHER Throwable (an Error such as
-        // StackOverflowError / OutOfMemoryError / AssertionError from user mapping code in the
-        // projection updater). It must run BEFORE restoring autoCommit: pgjdbc's
-        // setAutoCommit(true) COMMITS an open transaction, so without this rollback a
-        // partially-applied read-model write would become durable WITHOUT the offset advance, and
-        // the retried batch would re-apply the same events (the overlap guard passes because the
-        // checkpoint never moved) — double-applying a non-idempotent projection. Mirrors
-        // PostgresEventStore's append discipline. A FAILED rollback must not be followed by that
-        // restore, and the pool must not be left to commit the transaction on return (Agroal
-        // resets autoCommit with no rollback first), so the physical connection is aborted
-        // instead and autoCommit is left alone (PostgresTransactions). An Error from the rollback
-        // propagates after the abort.
-        if (committed || PostgresTransactions.rollbackOrAbort(conn, label)) {
-          // Restore auto-commit before the connection returns to the pool. Swallow a throw here:
-          // on the success path the tx has already committed (a throw must not fail a durable
-          // apply); on the abort path the rollback is already done.
+  void run(DataSource dataSource, Logger storeLog, Body body) {
+    try {
+      PostgresTransactions.runAndClose(
+          dataSource,
+          storeLog,
+          label,
+          conn -> {
+            runOn(conn, storeLog, body);
+            return null;
+          });
+    } catch (SQLException e) {
+      throw new EventStoreException(connectionFailure, e);
+    }
+  }
+
+  /** The transaction on {@code conn}: returns once it committed and its work on commit ran. */
+  private void runOn(Connection conn, Logger storeLog, Body body) throws SQLException {
+    conn.setAutoCommit(false);
+    boolean committed = false;
+    try {
+      Runnable onCommitted = body.run(conn);
+      conn.commit();
+      committed = true;
+      if (onCommitted != null) {
+        onCommitted.run();
+      }
+    } catch (SQLException e) {
+      // Wrap the transaction-body SQLException (rollback happens once, in the finally).
+      throw new EventStoreException(bodyFailure, e);
+    } finally {
+      // The SINGLE rollback point for every non-committed exit — a RuntimeException (e.g. an
+      // updater IllegalStateException or the checkpoint fence's ProjectionCommitFencedException),
+      // the wrapped SQLException above, OR any OTHER Throwable (an Error such as
+      // StackOverflowError / OutOfMemoryError / AssertionError from user mapping code in the
+      // projection updater). It must run BEFORE restoring autoCommit: pgjdbc's
+      // setAutoCommit(true) COMMITS an open transaction, so without this rollback a
+      // partially-applied read-model write would become durable WITHOUT the offset advance, and
+      // the retried batch would re-apply the same events (the overlap guard passes because the
+      // checkpoint never moved) — double-applying a non-idempotent projection. Mirrors
+      // PostgresEventStore's append discipline. A FAILED rollback must not be followed by that
+      // restore, and the pool must not be left to commit the transaction on return (Agroal
+      // resets autoCommit with no rollback first), so the physical connection is aborted
+      // instead and autoCommit is left alone (PostgresTransactions). An Error from the rollback
+      // propagates after the abort.
+      if (committed || PostgresTransactions.rollbackOrAbort(conn, label)) {
+        // Restore auto-commit before the connection returns to the pool. Swallow a throw here:
+        // on the success path the tx has already committed (a throw must not fail a durable
+        // apply); on the abort path the rollback is already done.
+        if (committed) {
+          PostgresTransactions.restoreAutoCommitAfterCommit(conn, true, storeLog, label);
+        } else {
           try {
             conn.setAutoCommit(true);
-          } catch (SQLException restoreEx) {
+          } catch (SQLException | RuntimeException restoreEx) {
             log.debug(
                 "Failed to restore autoCommit before returning connection to pool (benign — pool"
                     + " resets on return): {}",
@@ -134,8 +158,6 @@ enum CheckpointTransaction {
           }
         }
       }
-    } catch (SQLException e) {
-      throw new EventStoreException(connectionFailure, e);
     }
   }
 }

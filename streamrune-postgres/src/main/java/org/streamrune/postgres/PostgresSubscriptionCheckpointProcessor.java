@@ -2,6 +2,8 @@ package org.streamrune.postgres;
 
 import java.util.List;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.projection.AtomicBatchProcessor;
@@ -55,11 +57,14 @@ import org.streamrune.core.types.ProjectionName;
  *       that dies there leaves the same state: the server rolls the open transaction back, and the
  *       next leader re-applies the batch from the stored checkpoint.
  *   <li>After the commit: the checkpoint is advanced and its epoch is {@code GREATEST(stored,
- *       fencingEpoch)}. A failure to give the connection back is reported as a {@link
- *       ProjectionCheckpointSaveException} too, and resolves the same way.
+ *       fencingEpoch)}. A failure to give the connection back is logged at WARN and the batch
+ *       succeeds: it is committed, and nothing is left to resolve.
  * </ul>
  */
 public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatchProcessor {
+
+  private static final Logger log =
+      LoggerFactory.getLogger(PostgresSubscriptionCheckpointProcessor.class);
 
   private final DataSource dataSource;
 
@@ -97,8 +102,7 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
    * @param offsetStore ignored: the checkpoint is saved in this processor's transaction
    * @throws ProjectionCommitFencedException if a guard rejects the batch
    * @throws ProjectionCheckpointSaveException if the save or the commit failed after the updater
-   *     returned, or giving the connection back failed after the commit (the checkpoint then did
-   *     advance)
+   *     returned
    * @throws EventStoreException if the transaction failed before the updater ran
    * @throws IllegalArgumentException if {@code projectionName} is {@code null}
    */
@@ -115,6 +119,7 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
     try {
       CheckpointTransaction.BATCH.run(
           dataSource,
+          log,
           conn -> {
             // Reject a fenced-out (stale-epoch) or overlapping batch before the updater runs.
             checkpointFence.lockForBatch(
@@ -167,6 +172,7 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
     requireName(projectionName);
     CheckpointTransaction.REPLAY.run(
         dataSource,
+        log,
         conn -> {
           checkpointFence.lockForReplay(conn, projectionName);
           projectionUpdater.update(null);

@@ -65,6 +65,9 @@ final class RecordingDataSource implements DataSource {
   private boolean failAfterExecute;
   private Error injectedError;
   private Throwable rollbackFailure;
+  private Throwable closeFailure;
+  private java.sql.SQLException commitFailure;
+  private Throwable autoCommitRestoreFailure;
   private java.sql.SQLException abortFailure;
   private boolean agroalReturn;
   private int physicalAborts;
@@ -186,6 +189,30 @@ final class RecordingDataSource implements DataSource {
   /** The next {@code rollback()} throws {@code failure} and leaves the transaction open. */
   void failNextRollback(Throwable failure) {
     this.rollbackFailure = failure;
+  }
+
+  /** The next {@code commit()} throws {@code failure} and keeps nothing of the transaction. */
+  void failNextCommit(java.sql.SQLException failure) {
+    this.commitFailure = failure;
+  }
+
+  /** The next {@code close()} closes the connection and then throws {@code failure}. */
+  void failNextClose(Throwable failure) {
+    this.closeFailure = failure;
+  }
+
+  /**
+   * The next {@code setAutoCommit(true)} on a connection with autoCommit off throws {@code failure}
+   * and changes nothing.
+   */
+  void failNextAutoCommitRestore(Throwable failure) {
+    this.autoCommitRestoreFailure = failure;
+  }
+
+  private static void throwArmed(Throwable failure) throws Throwable {
+    if (failure != null) {
+      throw failure;
+    }
   }
 
   /** The next {@code abort()} throws {@code failure} and leaves the connection as it was. */
@@ -337,6 +364,11 @@ final class RecordingDataSource implements DataSource {
             }
             case "setAutoCommit" -> {
               boolean autoCommit = (Boolean) args[0];
+              if (autoCommit && manualCommit[0] && ds.autoCommitRestoreFailure != null) {
+                Throwable failure = ds.autoCommitRestoreFailure;
+                ds.autoCommitRestoreFailure = null;
+                throwArmed(failure);
+              }
               if (autoCommit == manualCommit[0]) {
                 // A real change. Turning autoCommit ON commits the open transaction (pgjdbc):
                 // its writes are already in the maps, so only the rollback point is dropped.
@@ -346,6 +378,11 @@ final class RecordingDataSource implements DataSource {
               return null;
             }
             case "commit" -> {
+              if (ds.commitFailure != null) {
+                java.sql.SQLException failure = ds.commitFailure;
+                ds.commitFailure = null;
+                throw failure;
+              }
               if (manualCommit[0]) {
                 txStart[0] = ds.snapshot();
               }
@@ -365,6 +402,9 @@ final class RecordingDataSource implements DataSource {
                 manualCommit[0] = false;
                 txStart[0] = null;
               }
+              Throwable failure = ds.closeFailure;
+              ds.closeFailure = null;
+              throwArmed(failure);
               return null;
             }
             default -> {

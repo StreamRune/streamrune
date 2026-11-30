@@ -1,11 +1,14 @@
 package org.streamrune.postgres;
 
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.projection.ProjectionDeadLetterEntry;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
@@ -19,6 +22,9 @@ import org.streamrune.core.types.ProjectionName;
  * V001__streamrune_baseline.sql}).
  */
 public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLetterStore {
+
+  private static final Logger log =
+      LoggerFactory.getLogger(PostgresProjectionDeadLetterStore.class);
 
   // The table's primary key is (projection_name, from_offset). A batch that fails again after a
   // replay attempt hits the same key — refresh the entry instead of violating the PK. attempts is
@@ -68,18 +74,24 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
     if (entry == null) {
       throw new IllegalArgumentException("entry is required");
     }
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(UPSERT)) {
-      ps.setString(1, entry.projectionName().value());
-      ps.setLong(2, entry.fromOffset().value());
-      ps.setLong(3, entry.toOffset().value());
-      ps.setInt(4, entry.batchSize());
-      ps.setString(5, entry.errorType());
-      ps.setString(6, entry.errorMessage());
-      ps.setInt(7, entry.attempts());
-      ps.setTimestamp(8, Timestamp.from(entry.failedAt()));
-      PostgresTransactions.commitIfManual(
-          conn, "projection dead letter save", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
+          "projection dead letter save",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(UPSERT)) {
+              ps.setString(1, entry.projectionName().value());
+              ps.setLong(2, entry.fromOffset().value());
+              ps.setLong(3, entry.toOffset().value());
+              ps.setInt(4, entry.batchSize());
+              ps.setString(5, entry.errorType());
+              ps.setString(6, entry.errorMessage());
+              ps.setInt(7, entry.attempts());
+              ps.setTimestamp(8, Timestamp.from(entry.failedAt()));
+              return ps.executeUpdate();
+            }
+          });
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to save projection dead letter entry: "
@@ -127,12 +139,18 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
     if (fromOffset == null) {
       throw new IllegalArgumentException("fromOffset is required");
     }
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(DELETE)) {
-      ps.setString(1, projectionName.value());
-      ps.setLong(2, fromOffset.value());
-      PostgresTransactions.commitIfManual(
-          conn, "projection dead letter discard", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
+          "projection dead letter discard",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(DELETE)) {
+              ps.setString(1, projectionName.value());
+              ps.setLong(2, fromOffset.value());
+              return ps.executeUpdate();
+            }
+          });
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to discard projection dead letter: " + projectionName.value() + "/" + fromOffset,

@@ -2,6 +2,7 @@ package org.streamrune.crypto.postgres;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -24,6 +25,11 @@ import org.slf4j.LoggerFactory;
  * opens a transaction implicitly on the first statement. A tombstone INSERT or a {@code pg_notify}
  * that assumed {@code autoCommit=true} then never committed; HikariCP rolled it back when the
  * connection returned to the pool, and the caller saw a success.
+ *
+ * <p>Once a write committed, it succeeded: a failure to restore autoCommit or to close the
+ * connection afterwards is logged at WARN on the store's logger and the write's result returned
+ * ({@link #runAndClose}, {@link #restoreAutoCommitAfterCommit}), as the event store's stores do. An
+ * {@link Error} from that cleanup propagates.
  */
 final class PostgresCryptoTransactions {
 
@@ -113,6 +119,86 @@ final class PostgresCryptoTransactions {
               + " transaction: {}",
           abortFailure.toString());
     }
+  }
+
+  /**
+   * Borrows a connection from {@code dataSource}, runs {@code work} on it and closes it, for a work
+   * that returns only once its writes are committed. Once the work returned, its result is
+   * returned: a {@link SQLException} or {@link RuntimeException} from closing the connection
+   * afterwards is logged at WARN on {@code storeLog} and suppressed; an {@link Error} propagates.
+   * When the work failed, its failure propagates and a close failure is handled by {@link
+   * #closeFailedOnFailure}.
+   *
+   * @param dataSource the pool to borrow from
+   * @param storeLog the store's logger
+   * @param transaction what the write is (a constant, never an id)
+   * @param work the work, which commits its writes before it returns
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws SQLException if borrowing the connection or the work fails
+   */
+  static <T> T runAndClose(
+      DataSource dataSource, Logger storeLog, String transaction, ConnectionWork<T> work)
+      throws SQLException {
+    Connection conn = dataSource.getConnection();
+    T result;
+    try {
+      result = work.run(conn);
+    } catch (Throwable workFailure) {
+      try {
+        conn.close();
+      } catch (Throwable closeFailure) {
+        closeFailedOnFailure(workFailure, closeFailure);
+      }
+      throw workFailure;
+    }
+    try {
+      conn.close();
+    } catch (SQLException | RuntimeException closeFailure) {
+      cleanupFailed(storeLog, transaction, "closing its connection", closeFailure);
+    }
+    return result;
+  }
+
+  /**
+   * What a close failure does when the work failed first: the work's failure stays the one thrown,
+   * with the close failure suppressed on it, except that the same throwable thrown twice stays
+   * itself, and an {@link Error} from the close is never demoted under a failure that is not one:
+   * it is thrown, with the work's failure suppressed on it. The rule of the event store's {@code
+   * CommittedWrites.cleanupFailedOnFailure}, kept here because this module does not depend on it.
+   */
+  private static void closeFailedOnFailure(Throwable workFailure, Throwable closeFailure) {
+    if (closeFailure == workFailure) {
+      return;
+    }
+    if (closeFailure instanceof Error error && !(workFailure instanceof Error)) {
+      error.addSuppressed(workFailure);
+      throw error;
+    }
+    workFailure.addSuppressed(closeFailure);
+  }
+
+  /**
+   * Restores autoCommit after a {@code commit()} that returned. A {@link SQLException} or {@link
+   * RuntimeException} is logged at WARN on {@code storeLog} and suppressed: the write is committed,
+   * and the pool resets the flag on return. An {@link Error} propagates.
+   */
+  static void restoreAutoCommitAfterCommit(
+      Connection conn, boolean autoCommit, Logger storeLog, String transaction) {
+    try {
+      conn.setAutoCommit(autoCommit);
+    } catch (SQLException | RuntimeException restoreFailure) {
+      cleanupFailed(storeLog, transaction, "restoring its connection's autoCommit", restoreFailure);
+    }
+  }
+
+  private static void cleanupFailed(
+      Logger storeLog, String transaction, String cleanup, Exception failure) {
+    storeLog.warn(
+        "The {} transaction committed, then {} failed; its result is returned: {}",
+        transaction,
+        cleanup,
+        failure.toString());
   }
 
   /** Restores autoCommit after a rollback, without replacing the exception in flight. */

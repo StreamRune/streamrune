@@ -5,6 +5,8 @@ import static org.streamrune.crypto.JdbcSubjectKeyStore.storedSubjectId;
 import java.sql.Connection;
 import java.sql.SQLException;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.crypto.ForgottenSubjectStore;
@@ -36,6 +38,8 @@ import org.streamrune.crypto.JdbcForgottenSubjects;
  * and holds no mutable state.
  */
 public final class JdbcForgottenSubjectStore implements ForgottenSubjectStore {
+
+  private static final Logger log = LoggerFactory.getLogger(JdbcForgottenSubjectStore.class);
 
   // The forgotten_subjects SQL, shared with the SQLite store; the insert and the timestamp read
   // are PostgreSQL's (ON CONFLICT DO NOTHING keeps the FIRST forget's row, evidence included).
@@ -165,14 +169,19 @@ public final class JdbcForgottenSubjectStore implements ForgottenSubjectStore {
    * mode ({@link PostgresCryptoTransactions#commitIfManual}).
    */
   private void write(SubjectId subjectId, String action, TombstoneWrite work) {
-    try (Connection conn = dataSource.getConnection()) {
+    try {
       String stored = storedSubjectId(subjectId);
-      PostgresCryptoTransactions.commitIfManual(
-          conn,
-          c -> {
-            work.run(c, stored);
-            return null;
-          });
+      PostgresCryptoTransactions.runAndClose(
+          dataSource,
+          log,
+          "forgotten-subject write",
+          conn ->
+              PostgresCryptoTransactions.commitIfManual(
+                  conn,
+                  c -> {
+                    work.run(c, stored);
+                    return null;
+                  }));
     } catch (Exception e) {
       // Redact the (possibly-PII) subject id to its hash — this message reaches the
       // GDPR audit_log FAILURE row via ForgetSubjectService and any log/DLQ error handler.

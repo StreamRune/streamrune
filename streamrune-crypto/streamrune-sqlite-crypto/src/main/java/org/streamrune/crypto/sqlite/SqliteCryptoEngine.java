@@ -137,7 +137,7 @@ public final class SqliteCryptoEngine implements CryptoEngine {
     this.tableName = validateTableName(builder.tableName);
     this.statements =
         new SqliteCryptoStatements(
-            builder.database.dataSource(), builder.database.file(), "crypto key-store write");
+            builder.database.dataSource(), builder.database.file(), "crypto key-store write", log);
     SqliteCryptoDialect dialect = new SqliteCryptoDialect(builder.clock);
     this.keys =
         new JdbcSubjectKeyStore(

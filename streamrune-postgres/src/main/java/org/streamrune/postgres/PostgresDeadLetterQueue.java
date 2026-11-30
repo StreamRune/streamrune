@@ -6,6 +6,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
@@ -76,6 +78,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * key.
  */
 public final class PostgresDeadLetterQueue implements DeadLetterQueue {
+
+  private static final Logger log = LoggerFactory.getLogger(PostgresDeadLetterQueue.class);
 
   private static final String COMMAND_ID_ARGUMENT = "commandId";
 
@@ -183,21 +187,30 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
   @Override
   public void publish(DeadLetterPublishRequest request) {
     requireArgument(request, "request");
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(INSERT)) {
-      ps.setString(1, request.commandId().value());
-      ps.setString(2, request.commandType());
-      ps.setString(3, request.commandPayload());
-      StreamKeys.bind(ps, 4, request.streamId());
-      ps.setString(6, request.errorType());
-      ps.setString(7, request.errorMessage());
-      ps.setInt(8, request.attempts());
-      ps.setTimestamp(9, Timestamp.from(request.timestamp()));
-      ps.setString(10, request.correlationId() != null ? request.correlationId().value() : null);
-      ps.setString(11, request.userId() != null ? request.userId().value() : null);
-      ps.setString(12, request.traceId() != null ? request.traceId().value() : null);
-      ps.setString(13, request.idempotencyKey() != null ? request.idempotencyKey().value() : null);
-      PostgresTransactions.commitIfManual(conn, "dead letter publish", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
+          "dead letter publish",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
+              ps.setString(1, request.commandId().value());
+              ps.setString(2, request.commandType());
+              ps.setString(3, request.commandPayload());
+              StreamKeys.bind(ps, 4, request.streamId());
+              ps.setString(6, request.errorType());
+              ps.setString(7, request.errorMessage());
+              ps.setInt(8, request.attempts());
+              ps.setTimestamp(9, Timestamp.from(request.timestamp()));
+              ps.setString(
+                  10, request.correlationId() != null ? request.correlationId().value() : null);
+              ps.setString(11, request.userId() != null ? request.userId().value() : null);
+              ps.setString(12, request.traceId() != null ? request.traceId().value() : null);
+              ps.setString(
+                  13, request.idempotencyKey() != null ? request.idempotencyKey().value() : null);
+              return ps.executeUpdate();
+            }
+          });
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to publish to dead letter queue: "
@@ -271,10 +284,17 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
   @Override
   public void discard(CommandId commandId) {
     requireArgument(commandId, COMMAND_ID_ARGUMENT);
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(DELETE)) {
-      ps.setString(1, commandId.value());
-      PostgresTransactions.commitIfManual(conn, "dead letter discard", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
+          "dead letter discard",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(DELETE)) {
+              ps.setString(1, commandId.value());
+              return ps.executeUpdate();
+            }
+          });
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to discard from dead letter queue: "
@@ -287,13 +307,19 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
   public void updateAttempts(CommandId commandId, int dlqAttempts, Instant lastAttemptAt) {
     requireArgument(commandId, COMMAND_ID_ARGUMENT);
     requireArgument(lastAttemptAt, "lastAttemptAt");
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(UPDATE_ATTEMPTS)) {
-      ps.setInt(1, dlqAttempts);
-      ps.setTimestamp(2, Timestamp.from(lastAttemptAt));
-      ps.setString(3, commandId.value());
-      PostgresTransactions.commitIfManual(
-          conn, "dead letter attempts update", c -> ps.executeUpdate());
+    try {
+      PostgresTransactions.onBorrowed(
+          dataSource,
+          log,
+          "dead letter attempts update",
+          conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(UPDATE_ATTEMPTS)) {
+              ps.setInt(1, dlqAttempts);
+              ps.setTimestamp(2, Timestamp.from(lastAttemptAt));
+              ps.setString(3, commandId.value());
+              return ps.executeUpdate();
+            }
+          });
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to update DLQ attempts: " + LogSanitizer.sanitizeForLog(commandId.value()), e);
@@ -372,13 +398,17 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
       return RetentionBatches.deleteUntilDrainedOrStopped(
           stop,
           () -> {
-            try (var conn = dataSource.getConnection();
-                var ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
-              ps.setTimestamp(1, Timestamp.from(cutoff));
-              ps.setInt(2, retentionBatchSize);
-              return PostgresTransactions.commitIfManual(
-                  conn, "dead letter retention", c -> ps.executeUpdate());
-            }
+            return PostgresTransactions.onBorrowed(
+                dataSource,
+                log,
+                "dead letter retention",
+                conn -> {
+                  try (PreparedStatement ps = conn.prepareStatement(DELETE_OLDER_THAN)) {
+                    ps.setTimestamp(1, Timestamp.from(cutoff));
+                    ps.setInt(2, retentionBatchSize);
+                    return ps.executeUpdate();
+                  }
+                });
           });
     } catch (SQLException e) {
       throw new EventStoreException("Failed to delete old dead letter queue entries", e);

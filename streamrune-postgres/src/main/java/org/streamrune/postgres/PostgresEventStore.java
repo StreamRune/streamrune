@@ -792,108 +792,113 @@ public final class PostgresEventStore implements EventStore {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
 
-    // Set true the instant conn.commit() returns — the events are durably persisted from then on.
-    // Any exception AFTER this point (post-commit connection cleanup: setAutoCommit / close on a
-    // connection that died in the window right after commit) must NOT be reported as an append
-    // failure: the bus would then treat a committed command as failed, dead-letter it, and a DLQ
-    // replay of an UNKEYED command (no inbox row to dedup) would re-append duplicate domain events.
-    // Mirrors notifyAfterCommit's "nothing after the commit can fail the append" intent.
-    boolean committed = false;
-    AppendResult appendResult = null;
-    try (var conn = dataSource.getConnection()) {
-      conn.setAutoCommit(false);
-      try {
-        // Pin READ COMMITTED for the append transaction. The gapless counter + 23505 conflict
-        // mapping assume READ COMMITTED semantics: when a blocked appender's RESERVE_OFFSETS UPDATE
-        // unblocks after the holder commits, READ COMMITTED re-reads the just-committed counter row
-        // and proceeds. Under REPEATABLE READ/SERIALIZABLE (a legitimate server/pool default) that
-        // same unblock instead aborts with serialization_failure (40001) — which, unpinned, would
-        // dead-letter appends under ANY concurrency. The pin removes the ambient-default dependency
-        // entirely, and being TRANSACTION-scoped it leaves nothing behind. The
-        // statement bound rides on the same round trip and is transaction-scoped too.
-        beginAppendTransaction(conn);
+    // Once conn.commit() returns the events are durable, and a failure of the post-commit
+    // connection cleanup (the autoCommit restore, the close, on a connection that died right after
+    // the commit) must NOT be reported as an append failure: the bus would then treat a committed
+    // command as failed, dead-letter it, and a DLQ replay of an UNKEYED command (no inbox row to
+    // dedup) would re-append duplicate domain events. The restore logs its failure at WARN
+    // (PostgresTransactions.restoreAutoCommitAfterCommit, in the finally below), and so does the
+    // close of the connection, which PostgresTransactions.runAndClose borrows and closes. Mirrors
+    // notifyAfterCommit's "nothing after the commit can fail the append" intent.
+    try {
+      return PostgresTransactions.runAndClose(
+          dataSource,
+          log,
+          "append",
+          conn -> {
+            conn.setAutoCommit(false);
+            boolean committed = false;
+            try {
+              // Pin READ COMMITTED for the append transaction. The gapless counter + 23505 conflict
+              // mapping assume READ COMMITTED semantics: when a blocked appender's RESERVE_OFFSETS
+              // UPDATE unblocks after the holder commits, READ COMMITTED re-reads the
+              // just-committed counter row and proceeds. Under REPEATABLE READ/SERIALIZABLE (a
+              // legitimate server/pool default) that same unblock instead aborts with
+              // serialization_failure (40001) — which, unpinned, would dead-letter appends under
+              // ANY concurrency. The pin removes the ambient-default dependency entirely, and being
+              // TRANSACTION-scoped it leaves nothing behind. The statement bound rides on the same
+              // round trip and is transaction-scoped too.
+              beginAppendTransaction(conn);
 
-        // insertEvents reserves the global-offset block from the single-row counter; that
-        // reservation takes the counter's row-exclusive lock and holds it until THIS transaction
-        // commits/rolls back, so every append — even to a different stream — serializes here. That
-        // is the deliberate price of a gap-free global offset (see the class javadoc for the
-        // single-writer throughput ceiling and the lock_timeout caveat), and it is exactly why
-        // gap-free global reads need no read-side visibility gate: the gapless commit-ordered
-        // counter (see READ_GLOBAL) guarantees it. Same-aggregate ordering is still enforced
-        // by UNIQUE (aggregate_type, aggregate_id, version).
-        List<GlobalOffset> globalOffsets = insertEvents(conn, streamId, rows, expectedVersion);
+              // insertEvents reserves the global-offset block from the single-row counter; that
+              // reservation takes the counter's row-exclusive lock and holds it until THIS
+              // transaction commits/rolls back, so every append — even to a different stream —
+              // serializes here. That is the deliberate price of a gap-free global offset (see the
+              // class javadoc for the single-writer throughput ceiling and the lock_timeout
+              // caveat), and it is exactly why gap-free global reads need no read-side visibility
+              // gate: the gapless commit-ordered counter (see READ_GLOBAL) guarantees it.
+              // Same-aggregate ordering is still enforced by UNIQUE (aggregate_type, aggregate_id,
+              // version).
+              List<GlobalOffset> globalOffsets =
+                  insertEvents(conn, streamId, rows, expectedVersion);
 
-        // Write outbox entries in the same transaction (transactional outbox pattern)
-        if (!outboxEntries.isEmpty()) {
-          outboxStore.saveAll(outboxEntries, conn);
-        }
+              // Write outbox entries in the same transaction (transactional outbox pattern)
+              if (!outboxEntries.isEmpty()) {
+                outboxStore.saveAll(outboxEntries, conn);
+              }
 
-        // Write event audit entries in the same transaction. Stream id and versions are derived
-        // from the append parameters exactly like the INSERT above — never trusted from the
-        // envelope — so audit rows always mirror what was written to event_stream even when a
-        // direct caller passes envelopes whose streamId/version fields diverge.
-        writeAuditEntries(conn, streamId, events, expectedVersion);
+              // Write event audit entries in the same transaction. Stream id and versions are
+              // derived from the append parameters exactly like the INSERT above — never trusted
+              // from the envelope — so audit rows always mirror what was written to event_stream
+              // even when a direct caller passes envelopes whose streamId/version fields diverge.
+              writeAuditEntries(conn, streamId, events, expectedVersion);
 
-        conn.commit();
-        committed = true;
-        long finalVersion = expectedVersion.value() + events.size();
-        appendResult = new AppendResult(List.copyOf(globalOffsets), new Version(finalVersion));
+              conn.commit();
+              committed = true;
+              long finalVersion = expectedVersion.value() + events.size();
+              AppendResult appendResult =
+                  new AppendResult(List.copyOf(globalOffsets), new Version(finalVersion));
 
-        // Notify subscribers about new events (best-effort — LISTEN connections will be woken up)
-        // Reset auto-commit so NOTIFY is actually sent, then restore for pool return
-        notifyAfterCommit(conn, globalOffsets);
+              // Notify subscribers about new events (best-effort: LISTEN connections are woken up).
+              // Auto-commit is reset so that the NOTIFY is sent, then restored for the pool.
+              notifyAfterCommit(conn, globalOffsets);
 
-        return appendResult;
-      } catch (SQLException e) {
-        // No rollback here — the finally below is the single rollback point (committed == false).
-        // Only an append that did not commit reaches this catch: a failure after the commit is
-        // post-commit cleanup, handled by the outer catch. The shared mapping discriminates BEFORE
-        // the retryable mapping: a 23505 naming the global_offset PRIMARY KEY is a desynced
-        // counter, not a version conflict, and no retry can resolve it — see
-        // isGlobalOffsetCollision. Any other failure is rethrown for the outer catch's plain wrap.
-        RuntimeException mapped =
-            EventAppendSupport.appendConflict(
-                e, PostgresAppendFailures.INSTANCE, shownStream, expectedVersion);
-        if (mapped != null) {
-          throw mapped;
-        }
-        throw e;
-      } finally {
-        // The SINGLE rollback point for every non-committed exit — SQLException,
-        // EventStoreException, and any OTHER Throwable (an Error such as OutOfMemoryError, or an
-        // unwrapped RuntimeException like GlobalOffset.of's IAE from a corrupted counter) escaping
-        // between insertEvents and conn.commit(). It must run BEFORE restoring autoCommit:
-        // pgjdbc's setAutoCommit(true) COMMITS an open transaction, so without this rollback a
-        // partial write would become durable (event + inbox rows WITHOUT their outbox and audit
-        // rows) while the caller sees a failure — silent outbox loss + an audit gap.
-        // A FAILED rollback must not be followed by that restore either, and the pool must not
-        // be left to commit it on return (Agroal resets autoCommit with no rollback first): the
-        // transaction may still be open, so the physical connection is aborted instead and
-        // autoCommit is left alone (PostgresTransactions). An Error from the rollback propagates
-        // after the abort.
-        if (committed || PostgresTransactions.rollbackOrAbort(conn, "append")) {
-          restoreAutoCommitQuietly(conn);
-        }
-      }
+              return appendResult;
+            } catch (SQLException e) {
+              // No rollback here — the finally below is the single rollback point (committed ==
+              // false). Only an append that did not commit reaches this catch: the cleanup after
+              // the commit swallows its own failures (the restore in the finally below, the close
+              // in runAndClose). The shared mapping discriminates BEFORE the retryable mapping: a
+              // 23505 naming the global_offset PRIMARY KEY is a desynced counter, not a version
+              // conflict, and no retry can resolve it — see isGlobalOffsetCollision. Any other
+              // failure is rethrown for the plain wrap around runAndClose.
+              RuntimeException mapped =
+                  EventAppendSupport.appendConflict(
+                      e, PostgresAppendFailures.INSTANCE, shownStream, expectedVersion);
+              if (mapped != null) {
+                throw mapped;
+              }
+              throw e;
+            } finally {
+              // The SINGLE rollback point for every non-committed exit — SQLException,
+              // EventStoreException, and any OTHER Throwable (an Error such as OutOfMemoryError, or
+              // an unwrapped RuntimeException like GlobalOffset.of's IAE from a corrupted counter)
+              // escaping between insertEvents and conn.commit(). It must run BEFORE restoring
+              // autoCommit: pgjdbc's setAutoCommit(true) COMMITS an open transaction, so without
+              // this rollback a partial write would become durable (event + inbox rows WITHOUT
+              // their outbox and audit rows) while the caller sees a failure — silent outbox loss +
+              // an audit gap. A FAILED rollback must not be followed by that restore either, and
+              // the pool must not be left to commit it on return (Agroal resets autoCommit with no
+              // rollback first): the transaction may still be open, so the physical connection is
+              // aborted instead and autoCommit is left alone (PostgresTransactions). An Error from
+              // the rollback propagates after the abort.
+              if (committed) {
+                PostgresTransactions.restoreAutoCommitAfterCommit(conn, true, log, "append");
+              } else if (PostgresTransactions.rollbackOrAbort(conn, "append")) {
+                restoreAutoCommitQuietly(conn);
+              }
+            }
+          });
     } catch (SQLException e) {
-      // A SQLException reaching here AFTER the commit is post-commit connection cleanup failing
-      // (e.g. conn.close() throwing because the connection died right after commit). The events are
-      // durable — return the already-built result rather than reporting a spurious failure.
-      // Static analysis reports this guard as always false; it is reachable, because closing a
-      // pooled connection can throw after the commit.
-      if (committed && appendResult != null) {
-        return appendResult;
-      }
       throw new EventStoreException("Failed to append events to stream: " + shownStream, e);
     }
   }
 
   /**
-   * Restores autoCommit before the connection returns to the pool, after a commit or a successful
-   * rollback. A failure is swallowed: after the commit the events are durable (a throw must not
-   * fail a durable append; see the committed flag in {@link #append}), and after the rollback
-   * re-throwing would only mask the real in-flight exception. Mirrors notifyAfterCommit's
-   * swallow-after-commit intent.
+   * Restores autoCommit before the connection returns to the pool, after a successful rollback. A
+   * failure is swallowed: re-throwing would only mask the real in-flight exception. (After a commit
+   * the restore goes through {@link PostgresTransactions#restoreAutoCommitAfterCommit}, which logs
+   * a failure at WARN: the events are durable, and a throw must not fail a durable append.)
    */
   private static void restoreAutoCommitQuietly(Connection conn) {
     try {
@@ -1037,89 +1042,104 @@ public final class PostgresEventStore implements EventStore {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
 
-    // Set when tryClaim loses the race (b): the append connection is released — closed by the
-    // try-with-resources below — BEFORE the inbox lookback read runs, so a claim-loser never
+    // The work returns null when tryClaim loses the race (b): the append connection is released —
+    // closed by runAndClose below — BEFORE the inbox lookback read runs, so a claim-loser never
     // holds one pool connection while demanding a second one from the same pool. Without this,
     // a retry storm of losers can each hold a connection while blocked waiting for another,
     // starving the pool until every one of them times out — a spurious failure that the caller
-    // would otherwise mistake for a primary-command failure and wrongly compensate.
-    boolean claimLost = false;
-    IdempotentAppendResult result = null;
+    // would otherwise mistake for a primary-command failure and wrongly compensate. A close that
+    // fails after a lost claim is logged as a close after a rollback (Objects::nonNull below).
+    //
     // See append(): once conn.commit() returns the events are durable, so a post-commit connection
     // cleanup failure (setAutoCommit / close) must not be reported as a failed append. Keyed
     // appends are additionally reconciled by the inbox on replay, but reporting a committed append
     // as failed would still trigger spurious caller compensation/retries — so we harden it
     // identically.
-    boolean committed = false;
-    try (var conn = dataSource.getConnection()) {
-      conn.setAutoCommit(false);
-      try {
-        // Pin READ COMMITTED for the keyed append transaction too — same reason as append(),
-        // and transaction-scoped for the same reason; so is the statement bound.
-        beginAppendTransaction(conn);
-        long finalVersionLong = expectedVersion.value() + events.size();
-        // (a) claim the key
-        boolean claimed =
-            commandInbox.tryClaim(
-                idempotencyKey, commandType, streamId, new Version(finalVersionLong), conn);
-        if (!claimed) {
-          // (b) concurrent winner already committed — ON CONFLICT DO NOTHING blocks on the
-          // uncommitted row, then loses once it commits, so by the time tryClaim returns false the
-          // winning row is durable and visible on a fresh connection. The empty case is a
-          // should-not-happen guard (e.g. the row was pruned by retention in the tiny window
-          // between claim and find); throwing EventStoreException lets the caller retry safely.
-          // No rollback here — committed stays false, so the finally below rolls back (its single
-          // rollback point) before this connection is released for the fresh lookback read.
-          claimLost = true;
-        } else {
-          // (c) fence a saga's forward command, then append events, backfill offsets,
-          // outbox/audit, commit, notify. A refusal throws here with committed == false, so the
-          // finally below rolls back the inbox claim.
-          if (forwardOf != null) {
-            requireSagaForward(conn, forwardOf);
-          }
-          List<GlobalOffset> globalOffsets = insertEvents(conn, streamId, rows, expectedVersion);
-          commandInbox.backfillOffsets(idempotencyKey, globalOffsets, conn);
-          if (!outboxEntries.isEmpty()) {
-            outboxStore.saveAll(outboxEntries, conn);
-          }
-          writeAuditEntries(conn, streamId, events, expectedVersion);
-          conn.commit();
-          committed = true;
-          result =
-              new IdempotentAppendResult(
-                  List.copyOf(globalOffsets), new Version(finalVersionLong), false);
-          notifyAfterCommit(conn, globalOffsets);
-        }
-      } catch (SQLException e) {
-        // No rollback here — the finally below is the single rollback point (committed == false).
-        // Only a keyed append that did not commit reaches this catch. It reaches the same verdict
-        // as append() — one guard, both call sites, so the classification cannot depend on whether
-        // the caller passed a key.
-        throw EventAppendSupport.keyedAppendFailure(
-            e, PostgresAppendFailures.INSTANCE, shownStream);
-      } finally {
-        // The SINGLE rollback point for every non-committed exit — the claim-lost
-        // branch, SQLException/EventStoreException aborts, and any OTHER Throwable (an Error, or
-        // an unwrapped RuntimeException) escaping between the inbox claim and conn.commit(). It
-        // must run BEFORE restoring autoCommit: pgjdbc's setAutoCommit(true) would otherwise
-        // COMMIT that partial write (durable events + inbox claim WITHOUT their outbox/audit
-        // rows). A failed rollback aborts the connection instead of restoring autoCommit. See
-        // append()'s finally for the full rationale.
-        if (committed || PostgresTransactions.rollbackOrAbort(conn, "keyed append")) {
-          restoreAutoCommitQuietly(conn);
-        }
-      }
+    IdempotentAppendResult result;
+    try {
+      result =
+          PostgresTransactions.runAndClose(
+              dataSource,
+              log,
+              "keyed append",
+              conn -> {
+                conn.setAutoCommit(false);
+                boolean committed = false;
+                try {
+                  // Pin READ COMMITTED for the keyed append transaction too — same reason as
+                  // append(), and transaction-scoped for the same reason; so is the statement
+                  // bound.
+                  beginAppendTransaction(conn);
+                  long finalVersionLong = expectedVersion.value() + events.size();
+                  // (a) claim the key
+                  boolean claimed =
+                      commandInbox.tryClaim(
+                          idempotencyKey,
+                          commandType,
+                          streamId,
+                          new Version(finalVersionLong),
+                          conn);
+                  if (!claimed) {
+                    // (b) concurrent winner already committed — ON CONFLICT DO NOTHING blocks on
+                    // the uncommitted row, then loses once it commits, so by the time tryClaim
+                    // returns false the winning row is durable and visible on a fresh connection.
+                    // The empty case is a should-not-happen guard (e.g. the row was pruned by
+                    // retention in the tiny window between claim and find); throwing
+                    // EventStoreException lets the caller retry safely. No rollback here —
+                    // committed stays false, so the finally below rolls back (its single rollback
+                    // point) before this connection is released for the fresh lookback read.
+                    return null;
+                  } else {
+                    // (c) fence a saga's forward command, then append events, backfill offsets,
+                    // outbox/audit, commit, notify. A refusal throws here with committed == false,
+                    // so the finally below rolls back the inbox claim.
+                    if (forwardOf != null) {
+                      requireSagaForward(conn, forwardOf);
+                    }
+                    List<GlobalOffset> globalOffsets =
+                        insertEvents(conn, streamId, rows, expectedVersion);
+                    commandInbox.backfillOffsets(idempotencyKey, globalOffsets, conn);
+                    if (!outboxEntries.isEmpty()) {
+                      outboxStore.saveAll(outboxEntries, conn);
+                    }
+                    writeAuditEntries(conn, streamId, events, expectedVersion);
+                    conn.commit();
+                    committed = true;
+                    var appended =
+                        new IdempotentAppendResult(
+                            List.copyOf(globalOffsets), new Version(finalVersionLong), false);
+                    notifyAfterCommit(conn, globalOffsets);
+                    return appended;
+                  }
+                } catch (SQLException e) {
+                  // No rollback here — the finally below is the single rollback point (committed ==
+                  // false). Only a keyed append that did not commit reaches this catch. It reaches
+                  // the same verdict as append() — one guard, both call sites, so the
+                  // classification cannot depend on whether the caller passed a key.
+                  throw EventAppendSupport.keyedAppendFailure(
+                      e, PostgresAppendFailures.INSTANCE, shownStream);
+                } finally {
+                  // The SINGLE rollback point for every non-committed exit — the claim-lost branch,
+                  // SQLException/EventStoreException aborts, and any OTHER Throwable (an Error, or
+                  // an unwrapped RuntimeException) escaping between the inbox claim and
+                  // conn.commit(). It must run BEFORE restoring autoCommit: pgjdbc's
+                  // setAutoCommit(true) would otherwise COMMIT that partial write (durable events +
+                  // inbox claim WITHOUT their outbox/audit rows). A failed rollback aborts the
+                  // connection instead of restoring autoCommit. See append()'s finally for the full
+                  // rationale.
+                  if (committed) {
+                    PostgresTransactions.restoreAutoCommitAfterCommit(
+                        conn, true, log, "keyed append");
+                  } else if (PostgresTransactions.rollbackOrAbort(conn, "keyed append")) {
+                    restoreAutoCommitQuietly(conn);
+                  }
+                }
+              },
+              Objects::nonNull);
     } catch (SQLException e) {
-      // Post-commit connection cleanup (e.g. conn.close()) failing after a durable commit: return
-      // the committed result instead of reporting a spurious failure. claimLost is never set on the
-      // committed path, so the claim-lookback below is unaffected.
-      if (committed && result != null) {
-        return result;
-      }
       throw new EventStoreException("Failed idempotent append to stream: " + shownStream, e);
     }
-    if (claimLost) {
+    if (result == null) {
       // The append connection above is already closed/returned to the pool at this point — the
       // inbox lookback opens its own connection without holding onto the append one. It fails
       // closed unless the winning row was recorded by the SAME command on the SAME stream: without
@@ -1516,24 +1536,32 @@ public final class PostgresEventStore implements EventStore {
         support.serializeSnapshot(
             state, shownStream, (json, what) -> requireNoNulCharacter(json, what, shownStream));
 
-    try (var conn = dataSource.getConnection();
-        var ps = conn.prepareStatement(UPSERT_SNAPSHOT_VERSIONED)) {
-      statementTimeout.applyTo(ps);
-      StreamKeys.bind(ps, 1, streamId);
-      ps.setLong(3, version.value());
-      ps.setString(4, snapshot.stateType());
-      ps.setString(5, snapshot.stateJson());
-      ps.setInt(6, snapshotVersion);
-      ps.setLong(7, snapshotPurgeGeneration);
-      int written =
-          PostgresTransactions.commitIfManual(conn, "snapshot save", c -> ps.executeUpdate());
-      if (written == 0) {
-        return support.snapshotNotStored(shownStream, version, snapshotPurgeGeneration);
-      }
-      return true;
+    int written;
+    try {
+      written =
+          PostgresTransactions.onBorrowed(
+              dataSource,
+              log,
+              "snapshot save",
+              conn -> {
+                try (var ps = conn.prepareStatement(UPSERT_SNAPSHOT_VERSIONED)) {
+                  statementTimeout.applyTo(ps);
+                  StreamKeys.bind(ps, 1, streamId);
+                  ps.setLong(3, version.value());
+                  ps.setString(4, snapshot.stateType());
+                  ps.setString(5, snapshot.stateJson());
+                  ps.setInt(6, snapshotVersion);
+                  ps.setLong(7, snapshotPurgeGeneration);
+                  return ps.executeUpdate();
+                }
+              });
     } catch (SQLException e) {
       throw new EventStoreException("Failed to save snapshot for stream: " + shownStream, e);
     }
+    if (written == 0) {
+      return support.snapshotNotStored(shownStream, version, snapshotPurgeGeneration);
+    }
+    return true;
   }
 
   /**

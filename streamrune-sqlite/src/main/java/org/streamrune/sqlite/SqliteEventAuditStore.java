@@ -7,6 +7,8 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Objects;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.audit.EventAuditStore;
@@ -37,6 +39,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * NullPointerException} before any I/O, as the interface says.
  */
 public final class SqliteEventAuditStore implements EventAuditStore {
+
+  private static final Logger log = LoggerFactory.getLogger(SqliteEventAuditStore.class);
 
   private static final String INSERT =
       "INSERT INTO event_audit_log "
@@ -97,6 +101,7 @@ public final class SqliteEventAuditStore implements EventAuditStore {
     }
     SqliteTransactions.write(
         dataSource,
+        log,
         "event audit save",
         "event audit save",
         FAILED,

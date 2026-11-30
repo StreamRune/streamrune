@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.sqlite.SqliteTransactions;
@@ -45,14 +46,18 @@ final class SqliteCryptoStatements {
   private final DataSource dataSource;
   private final Path file;
   private final String transaction;
+  private final Logger log;
 
   /**
-   * @param transaction what the writes are, for the log record of a failed rollback (a constant)
+   * @param transaction what the writes are, for the log records of a failed rollback or of a close
+   *     that fails after the commit (a constant)
+   * @param log the store's logger, for the WARN of a close that fails after the commit
    */
-  SqliteCryptoStatements(DataSource dataSource, Path file, String transaction) {
+  SqliteCryptoStatements(DataSource dataSource, Path file, String transaction, Logger log) {
     this.dataSource = dataSource;
     this.file = file;
     this.transaction = transaction;
+    this.log = log;
   }
 
   /** Runs reads: in the batch's transaction on this thread, or on a borrowed connection. */
@@ -76,14 +81,15 @@ final class SqliteCryptoStatements {
 
   /**
    * Runs an erasure's writes in a write transaction of their own, committed before this returns.
+   * Once the {@code COMMIT} returned the erasure succeeded: a failure to close the connection after
+   * it is logged at WARN and the result returned ({@link
+   * SqliteTransactions#inTransactionOnBorrowed}).
    *
    * @throws IllegalStateException inside a projection batch on the same file, before anything runs
    */
   <T> T writeAlone(Work<T> writes) throws SQLException {
     refuseInsideABatch();
-    try (Connection conn = dataSource.getConnection()) {
-      return SqliteTransactions.inTransaction(conn, transaction, writes::run);
-    }
+    return SqliteTransactions.inTransactionOnBorrowed(dataSource, log, transaction, writes::run);
   }
 
   /**
@@ -106,9 +112,7 @@ final class SqliteCryptoStatements {
     if (joined != null) {
       return joined(joined, writes, true);
     }
-    try (Connection conn = dataSource.getConnection()) {
-      return SqliteTransactions.inTransaction(conn, transaction, writes::run);
-    }
+    return SqliteTransactions.inTransactionOnBorrowed(dataSource, log, transaction, writes::run);
   }
 
   private static <T> T joined(SqliteWriteTransaction joined, Work<T> work, boolean writes)
