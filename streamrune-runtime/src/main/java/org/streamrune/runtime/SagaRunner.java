@@ -858,8 +858,10 @@ public final class SagaRunner<S extends SagaState> {
    * exception never replaces the page's failure: the exception is logged and dropped. The metrics
    * are guarded ({@link GuardedMetrics}), so a non-VM {@link Error} of the backend is dropped too,
    * logged at most once per 5 minutes. A {@link VirtualMachineError} of the backend, and an {@link
-   * Error} of the classifier, always leave the listener, the page's own failure attached to it as
-   * suppressed; the page is then not acknowledged and its redelivery is answered from the rows.
+   * Error} of the classifier, always leave the listener: the page's own failure is attached to it
+   * as suppressed, except a page that failed with an Error, whose Error stays the one thrown and
+   * carries the later one. The page is then not acknowledged and its redelivery is answered from
+   * the rows.
    *
    * <p><b>{@code close()} from inside a step.</b> At a parallelism above 1 a step runs on a worker
    * thread, not on the subscription's poll thread: a subscription's {@code close()} called from
@@ -932,9 +934,16 @@ public final class SagaRunner<S extends SagaState> {
       pageAccounting.endPage(pageGauges);
       pageAccounting.afterPage(result, items);
     } catch (Error metricsOrClassifierError) {
-      if (result.failure() != null && result.failure() != metricsOrClassifierError) {
-        metricsOrClassifierError.addSuppressed(result.failure());
+      Throwable pageFailure = result.failure();
+      if (pageFailure == null || pageFailure == metricsOrClassifierError) {
+        throw metricsOrClassifierError;
       }
+      if (pageFailure instanceof Error first) {
+        // An Error is never demoted, and the first Error stays primary.
+        first.addSuppressed(metricsOrClassifierError);
+        throw first;
+      }
+      metricsOrClassifierError.addSuppressed(pageFailure);
       throw metricsOrClassifierError;
     }
     result.rethrow();

@@ -977,6 +977,25 @@ class SagaRunnerParallelTest {
   }
 
   @Test
+  void aPageThatFailedWithAnErrorKeepsItPrimary_overAVirtualMachineErrorOfTheMetrics() {
+    var stepError = new NoClassDefFoundError("a class of the step is missing");
+    var metricsError = new OutOfMemoryError("metrics error");
+    var throwing =
+        new org.streamrune.test.RecordingStreamRuneMetrics() {
+          @Override
+          public void recordSagaPageEffectiveParallelism(String sagaType, double value) {
+            throw metricsError;
+          }
+        };
+    var runner = builder().metrics(throwing).parallelism(4).build();
+    bus.failing("b", () -> stepError);
+
+    assertThatThrownBy(() -> runner.asEventListener().onEvents(page(1, started("a", "b"))))
+        .isSameAs(stepError)
+        .satisfies(t -> assertThat(t.getSuppressed()).contains(metricsError));
+  }
+
+  @Test
   void anErrorFromTheClassifierAfterAFailedPageLeaves_withThePagesFailureSuppressed() {
     var runner =
         builder()
