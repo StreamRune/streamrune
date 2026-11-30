@@ -1431,6 +1431,55 @@ class CryptoShreddingModuleTest {
   }
 
   @Test
+  void metricsThatThrow_neverStopARedactionOrTheSystemicAlarm() throws Exception {
+    var metrics = new ThrowingCryptoMetrics(new IllegalStateException("registry refused"));
+    CryptoEngine wipedOnRead =
+        new CryptoEngine() {
+          private final InMemoryCryptoEngine backing = new InMemoryCryptoEngine();
+
+          @Override
+          public byte[] encrypt(SubjectId subjectId, byte[] plaintext) {
+            return backing.encrypt(subjectId, plaintext);
+          }
+
+          @Override
+          public byte[] decrypt(SubjectId subjectId, byte[] ciphertext) {
+            throw new KeyNotFoundException("key store wiped: " + subjectId);
+          }
+
+          @Override
+          public void deleteKey(SubjectId subjectId) {}
+
+          @Override
+          public boolean isKeyAvailable(SubjectId subjectId) {
+            return false;
+          }
+        };
+    int threshold = 2;
+    var m = new ObjectMapper();
+    m.registerModule(new CryptoShreddingModule(wipedOnRead, metrics, threshold));
+
+    try (LogCapture moduleLogs = LogCapture.attach(CryptoShreddingModule.class);
+        LogCapture guardLogs = LogCapture.attach(CryptoMetricsGuard.class)) {
+      for (int i = 0; i < threshold + 1; i++) {
+        var event = new UserRegistered("subj-" + i, "pii-" + i + "@example.com", "en_US");
+        String json = m.writeValueAsString(event);
+        assertEquals(
+            CryptoShreddingModule.REDACTED, m.readValue(json, UserRegistered.class).email());
+      }
+
+      assertEquals(
+          1,
+          moduleLogs.errors().stream()
+              .filter(e -> e.getFormattedMessage().startsWith("SYSTEMIC key-store failure"))
+              .count(),
+          "the systemic alarm is raised although its metric throws");
+      assertEquals(1, guardLogs.warnings().size());
+    }
+    assertEquals(threshold + 2, metrics.calls.get(), "every redaction and the alarm were sampled");
+  }
+
+  @Test
   void systemicAlarmReArmsAfterRecovery_evenWhenTheRunSetWasBoundCleared() throws Exception {
     // "once per outage EPISODE" means the alarm must RE-ARM when the key store comes
     // back. The bound-clear branch (distinct > threshold*2) cleared the run set but left the

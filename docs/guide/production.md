@@ -442,7 +442,10 @@ defect in an implementation of your own), the runtime's components (the command 
 projection and saga runners, the subscriptions, the outbox poller, the sweepers, the query
 buses, and the read path and subscriptions the stores use) and the PostgreSQL LISTEN listener
 lose the sample, and the work goes on with its true outcome: a committed command returns its
-result, so a caller does not retry it and append its events twice. The crypto engines count in the metrics without this guard. The one exception is
+result, so a caller does not retry it and append its events twice. The crypto engines and
+`CryptoShreddingModule` keep the same rule with a guard of their own, which logs under
+`org.streamrune.crypto.CryptoMetricsGuard`: a decryption keeps its result, a failed self-check
+stays transient, and a forgotten subject's field is still redacted. The one exception is
 a `VirtualMachineError` (`OutOfMemoryError`, `StackOverflowError`, `InternalError`,
 `UnknownError`), which reaches the caller; when the work is already failing with an exception
 it carries that exception as suppressed, and when the work is failing with an `Error` the work's

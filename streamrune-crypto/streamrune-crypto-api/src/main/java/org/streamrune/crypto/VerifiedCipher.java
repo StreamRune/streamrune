@@ -84,18 +84,20 @@ public final class VerifiedCipher {
         return cipher;
       };
 
-  private final StreamRuneMetrics metrics;
+  private final CryptoMetricsGuard metrics;
   private final Logger log;
   private final CipherFactory ciphers;
 
   /**
-   * @param metrics counts failed self-checks and retried decryptions
+   * @param metrics counts failed self-checks and retried decryptions; a sample it fails to record
+   *     never changes the outcome of the operation
    * @param log the owning engine's logger; the WARN lines are logged under its category
    * @param ciphers creates the cipher of each operation; production passes {@link #FRESH_CIPHERS}
    */
   public VerifiedCipher(StreamRuneMetrics metrics, Logger log, CipherFactory ciphers) {
-    this.metrics = Objects.requireNonNull(metrics, "metrics must not be null");
+    Objects.requireNonNull(metrics, "metrics must not be null");
     this.log = Objects.requireNonNull(log, "log must not be null");
+    this.metrics = new CryptoMetricsGuard(metrics, log.getName());
     this.ciphers = Objects.requireNonNull(ciphers, "ciphers must not be null");
   }
 
@@ -131,7 +133,7 @@ public final class VerifiedCipher {
    * those types as permanent evidence, while a failed check is transient whatever raised it.
    */
   private CryptoOperationException selfCheckFailed(SubjectId subjectId, Exception failure) {
-    metrics.recordEncryptSelfCheckFailed();
+    metrics.encryptSelfCheckFailed(failure);
     log.warn(
         "Encryption self-check failed for subject {}: the encrypted value did not decrypt to its"
             + " plaintext and is discarded; the operation fails as transient and is retried",
@@ -161,19 +163,22 @@ public final class VerifiedCipher {
     } catch (AEADBadTagException first) {
       try {
         byte[] plaintext = openOnce.run();
-        retried(subjectId, RETRY_RECOVERED);
+        retried(subjectId, RETRY_RECOVERED, null);
         return plaintext;
       } catch (AEADBadTagException second) {
-        retried(subjectId, RETRY_FAILED);
         second.addSuppressed(first);
+        retried(subjectId, RETRY_FAILED, second);
         throw second;
       }
     }
   }
 
-  /** Counts and logs a retried decryption with its outcome. */
-  private void retried(SubjectId subjectId, String outcome) {
-    metrics.recordDecryptRetried(outcome);
+  /**
+   * Counts and logs a retried decryption with its outcome; {@code inFlight} is the failure the
+   * decryption throws, {@code null} when the retry recovered.
+   */
+  private void retried(SubjectId subjectId, String outcome, Throwable inFlight) {
+    metrics.decryptRetried(outcome, inFlight);
     log.warn(
         "Decryption for subject {} failed its authentication tag and was retried once with a fresh"
             + " cipher; outcome {}",

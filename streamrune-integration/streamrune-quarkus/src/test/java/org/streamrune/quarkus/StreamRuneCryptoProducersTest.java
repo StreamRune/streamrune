@@ -702,7 +702,10 @@ class StreamRuneCryptoProducersTest {
                 metrics)));
   }
 
-  /** The engine's metrics collector, read from its own or its VerifiedCipher's private field. */
+  /**
+   * The engine's metrics collector, read from its own or its VerifiedCipher's private field, and
+   * from the guard that wraps it there.
+   */
   private static Object metricsOf(Object engine) throws ReflectiveOperationException {
     Object holder = engine;
     java.lang.reflect.Field field;
@@ -715,7 +718,13 @@ class StreamRuneCryptoProducersTest {
       field = holder.getClass().getDeclaredField("metrics");
     }
     field.setAccessible(true);
-    return field.get(holder);
+    Object metrics = field.get(holder);
+    if (metrics.getClass().getSimpleName().equals("CryptoMetricsGuard")) {
+      java.lang.reflect.Field delegate = metrics.getClass().getDeclaredField("delegate");
+      delegate.setAccessible(true);
+      return delegate.get(metrics);
+    }
+    return metrics;
   }
 
   /** A decryption of an altered value is retried once, and the failed retry is counted. */

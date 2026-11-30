@@ -70,7 +70,7 @@ class PostgresCryptoBackendTest {
         Set.of("cryptokeys", "forgotten_subjects", "erased_key_generations"),
         engine.requiredCryptoTables());
     // The engine hands its metrics to its VerifiedCipher, which records both crypto meters.
-    assertSame(metrics, field(field(engine, "verified"), "metrics"));
+    assertSame(metrics, field(field(field(engine, "verified"), "metrics"), "delegate"));
     assertNotSame(
         engine,
         backend.keyStoreEngine(DATA_SOURCE, new KeyStoreEngineSettings("CryptoKeys", metrics)));
