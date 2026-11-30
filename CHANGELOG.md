@@ -507,7 +507,9 @@ Unreleased fixes to failure reporting (Fixed):
   `isListeningTerminated()` turns `true` and `crypto-forget-listen` reads `DOWN` until a restart,
   and the `deleteKey` that published the forget returns. A `VirtualMachineError` ends no signal and
   reaches the caller once every other subscriber had the forget, after the key deletion
-  committed; calling the erasure again converges. An `Error` of a subscriber's `onListening` ends
+  committed; such an erasure must be called again, which converges, since an engine the error
+  stopped may still serve the subject's plaintext until then, with health `UP`. An `Error` of a
+  subscriber's `onListening` ends
   the signal too, removes that subscriber and is thrown to the subscribing thread.
   `CachedCryptoEngine.deleteKey` catches anything a signal's publish throws, an `Error` included,
   except a `VirtualMachineError`.

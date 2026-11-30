@@ -364,6 +364,10 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     } catch (Exception | Error e) {
       // An Error of a channel's subscriber is the channel's to report (an in-process channel ends
       // the subscriber's listening side, which health reads as DOWN); the erasure committed.
+      if (e instanceof InterruptedException) {
+        // A blocking channel let an interrupt out undeclared: the thread keeps its status.
+        Thread.currentThread().interrupt();
+      }
       log.warn(
           "Failed to publish a cross-instance crypto-forget signal after deleteKey; the local"
               + " erasure succeeded and peer replicas will still converge within the cache write-TTL"

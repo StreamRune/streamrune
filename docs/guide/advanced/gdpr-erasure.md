@@ -923,6 +923,9 @@ returns once its key deletion committed:
   caller of `deleteKey`, or `ForgetSubjectService.forget`, once every other engine on the file has
   had the forget. The key deletion has committed by then, so calling the erasure again converges:
   `deleteKey` of a deleted key deletes nothing, publishes the forget again and is audited again.
+  An erasure that fails this way must be called again: the error can stop the forget before it
+  reaches an engine, and until the retry that engine may still serve the subject's plaintext,
+  bounded by the write TTL, while `crypto-forget-listen` reads `UP`.
 
 An `Error` an engine's first eviction throws when it subscribes (in its constructor) ends the signal
 in the same way, removes that engine from it and reaches the code that built the engine.

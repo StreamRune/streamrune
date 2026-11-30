@@ -53,7 +53,7 @@ class CatchThrowableRatchetTest {
               2),
           entry(
               "streamrune-crypto/streamrune-sqlite-crypto/src/main/java/org/streamrune/crypto/sqlite/InProcessCryptoForgetSignal.java",
-              2),
+              3),
           entry(
               "streamrune-integration/streamrune-micronaut/src/main/java/org/streamrune/micronaut/SseController.java",
               3),

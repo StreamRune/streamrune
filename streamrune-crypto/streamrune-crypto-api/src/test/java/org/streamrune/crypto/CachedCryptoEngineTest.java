@@ -717,6 +717,21 @@ class CachedCryptoEngineTest {
   }
 
   @Test
+  void deleteKeyReturnsWhenItsForgetSignalLetsAnInterruptOut_andTheThreadKeepsItsInterrupt() {
+    SubjectId subject = SubjectId.of("erased-subject");
+    var channel = new ThrowingForgetSignal(new InterruptedException("the transport wait"));
+    var erasing = CachedCryptoEngine.builder().delegate(delegate).forgetSignal(channel).build();
+
+    try {
+      erasing.deleteKey(subject);
+      assertTrue(Thread.currentThread().isInterrupted(), "the interrupt status is restored");
+    } finally {
+      Thread.interrupted();
+    }
+    verify(delegate).deleteKey(subject);
+  }
+
+  @Test
   void aVirtualMachineErrorOfTheForgetSignalReachesTheCallerAfterTheKeyIsDeleted() {
     SubjectId subject = SubjectId.of("erased-subject");
     var outOfMemory = new OutOfMemoryError("the channel's heap");

@@ -362,7 +362,9 @@ class InProcessCryptoForgetSignalTest {
   /**
    * A token published while a subscriber's {@code onListening} runs, and that waits for it, is not
    * delivered to that subscriber when {@code onListening} throws an {@link Error}: the subscriber
-   * never finished its first eviction.
+   * never finished its first eviction. The test holds the signal's lifecycle lock while {@code
+   * onListening} fails, so the end of the signal cannot remove the subscriber before the waiting
+   * publisher reaches it: only the mark the subscriber gets under its own lock keeps the token out.
    */
   @Test
   @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -390,15 +392,80 @@ class InProcessCryptoForgetSignalTest {
                                   })));
       assertThat(listeningStarted.await(10, TimeUnit.SECONDS)).isTrue();
       Thread publishing = Thread.ofPlatform().start(() -> publisher.publish("token"));
-      publishing.join(200);
+      // The publisher's only wait is the monitor of the subscriber whose onListening runs.
+      awaitState(publishing, Thread.State.BLOCKED);
 
-      releaseListening.countDown();
+      synchronized (lifecycleLock(signal)) {
+        releaseListening.countDown();
+        publishing.join(TimeUnit.SECONDS.toMillis(10));
+        assertThat(publishing.isAlive()).as("the publish needs no lifecycle lock").isFalse();
+        // The subscribing thread waits for the lifecycle lock to end the signal.
+        awaitState(subscriber, Thread.State.BLOCKED);
+      }
       subscriber.join();
-      publishing.join();
 
       assertThat(events).isEmpty();
       assertThat(peer).containsExactly("token");
       assertThat(signal.isListeningTerminated()).isTrue();
+    }
+  }
+
+  /**
+   * A subscriber's throwable whose {@code getMessage()} throws makes the log call that reports it
+   * throw too; the other signals on the file still get the token and the publish returns.
+   */
+  @Test
+  void aFailureThatCannotBeLoggedStopsNeitherTheOtherSignalsNorThePublisher() {
+    List<String> first = new CopyOnWriteArrayList<>();
+    List<String> second = new CopyOnWriteArrayList<>();
+    try (var logs = LogCapture.attach(InProcessCryptoForgetSignal.class);
+        var publisher = new InProcessCryptoForgetSignal(database);
+        var throwingException = new InProcessCryptoForgetSignal(database);
+        var throwingError = new InProcessCryptoForgetSignal(database);
+        var other = new InProcessCryptoForgetSignal(database)) {
+      publisher.subscribe(first::add);
+      throwingException.subscribe(
+          token -> {
+            throw new IllegalStateException() {
+              @Override
+              public String getMessage() {
+                throw new IllegalArgumentException("the message cannot be read");
+              }
+            };
+          });
+      throwingError.subscribe(
+          token -> {
+            throw new AssertionError() {
+              @Override
+              public String getMessage() {
+                throw new IllegalArgumentException("the message cannot be read");
+              }
+            };
+          });
+      other.subscribe(second::add);
+
+      publisher.publish("token");
+      publisher.publish("again");
+
+      assertThat(first).containsExactly("token", "again");
+      assertThat(second).containsExactly("token", "again");
+      assertThat(throwingError.isListeningTerminated()).isTrue();
+      assertThat(throwingException.isListening()).isTrue();
+    }
+  }
+
+  private static Object lifecycleLock(InProcessCryptoForgetSignal signal) throws Exception {
+    java.lang.reflect.Field lifecycle =
+        InProcessCryptoForgetSignal.class.getDeclaredField("lifecycle");
+    lifecycle.setAccessible(true);
+    return lifecycle.get(signal);
+  }
+
+  private static void awaitState(Thread thread, Thread.State state) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (thread.getState() != state) {
+      assertThat(System.nanoTime()).as("%s reaches %s", thread, state).isLessThan(deadline);
+      Thread.sleep(1);
     }
   }
 

@@ -75,8 +75,9 @@ table `flyway_schema_history_crypto`) when the engine reports crypto tables.
   every engine on the file on the erasing thread, each isolated from the others. An exception one
   throws is logged; any other `Error` ends that engine's signal for good (`crypto-forget-listen`
   reads `DOWN` until a restart) and the erasure returns; a `VirtualMachineError` reaches the
-  erasure once every other engine had the forget, after the key deletion committed, so calling
-  the erasure again converges. See
+  erasure once every other engine had the forget, after the key deletion committed: call the
+  erasure again, which converges, since an engine the error stopped may still serve the subject's
+  plaintext until then. See
   [the GDPR erasure guide](../../docs/guide/advanced/gdpr-erasure.md#on-the-sqlite-backend).
 - `streamrune.crypto.sqlite.enabled=true` with `streamrune.backend=postgres` fails the start, as
   `streamrune.crypto.postgres.enabled=true` does with `sqlite`.

@@ -57,7 +57,8 @@ import org.streamrune.sqlite.SqliteDatabase;
  * afterwards, while the other signals on the file keep hearing. A subscribe after the close, or
  * after the signal ended, registers nothing; a publish after either still reaches the other
  * signals. Callbacks run under a lock of their subscriber, so they must not block on another
- * subscriber's work.
+ * subscriber's work, nor call a method of this signal: closing or ending a signal waits for its
+ * running callbacks.
  */
 public final class InProcessCryptoForgetSignal implements CryptoForgetSignal {
 
@@ -95,9 +96,11 @@ public final class InProcessCryptoForgetSignal implements CryptoForgetSignal {
 
   /**
    * One registered listener. Its monitor orders delivery after its {@code onListening} and stops
-   * delivery once it is removed. It never takes its signal's {@code lifecycle} lock while it holds
-   * its own monitor: ending the signal happens after a callback returned, so the lock order stays
-   * {@code lifecycle} before subscriber.
+   * delivery once it is removed. {@link #close()} and the end of the signal take {@code lifecycle}
+   * first and then each subscriber's monitor, waiting for a callback that runs. The one place that
+   * takes {@code lifecycle} under a subscriber's monitor is {@link #subscribe(Consumer, Runnable)},
+   * while it registers a subscriber that no other thread can reach yet; the signal is ended only
+   * after a callback returned and its subscriber's monitor was released.
    */
   private final class Subscriber {
     private final Consumer<String> onForget;
@@ -158,6 +161,10 @@ public final class InProcessCryptoForgetSignal implements CryptoForgetSignal {
         }
       } catch (VirtualMachineError e) {
         fatal = firstOf(fatal, e);
+      } catch (Exception | Error reportFailure) {
+        // Reporting this subscriber's failure failed: a log call threw, for one on a throwable
+        // whose getMessage() throws. What health reads is written before any log call, so the
+        // remaining subscribers still get the token, and nothing is left to report it with.
       }
     }
     if (fatal != null) {
@@ -276,10 +283,14 @@ public final class InProcessCryptoForgetSignal implements CryptoForgetSignal {
               + " while the other signals on the database file keep hearing. What their caches"
               + " hold stays bounded by the cache write-TTL, and a cache whose own eviction failed"
               + " serves nothing that eviction should have removed. Health reports DOWN; restart"
-              + " the application",
+              + " the application. Signal: {}",
+          this,
           fatal);
     } else {
-      log.warn("A crypto-forget subscriber of an ended or closed in-process signal threw", fatal);
+      log.warn(
+          "A crypto-forget subscriber of an ended or closed in-process signal threw. Signal: {}",
+          this,
+          fatal);
     }
   }
 
