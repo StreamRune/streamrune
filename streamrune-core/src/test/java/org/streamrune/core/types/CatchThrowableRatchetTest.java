@@ -121,7 +121,7 @@ class CatchThrowableRatchetTest {
               1),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/VirtualThreadCommandBus.java",
-              10),
+              11),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/gdpr/ExportSubjectDataService.java",
               1),

@@ -103,6 +103,25 @@ class CommandSpanErrorTest {
         .build();
   }
 
+  /** The ERROR events the bus logs while {@code action} runs. */
+  private static List<ch.qos.logback.classic.spi.ILoggingEvent> busErrorsDuring(Runnable action) {
+    ch.qos.logback.classic.Logger busLog =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(VirtualThreadCommandBus.class);
+    ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+        new ch.qos.logback.core.read.ListAppender<>();
+    appender.start();
+    busLog.addAppender(appender);
+    try {
+      action.run();
+    } finally {
+      busLog.detachAppender(appender);
+    }
+    return appender.list.stream()
+        .filter(e -> e.getLevel() == ch.qos.logback.classic.Level.ERROR)
+        .toList();
+  }
+
   private static List<SpanData> commandSpans() {
     return otelTesting.getSpans().stream().filter(s -> s.getName().equals(COMMAND_SPAN)).toList();
   }
@@ -386,13 +405,106 @@ class CommandSpanErrorTest {
           .satisfies(
               error -> {
                 assertThat(error.getFormattedMessage())
-                    .startsWith("Command Switch on stream lamp:l-9 completed at version 1, then an")
-                    .contains("what the command committed stays committed");
+                    .startsWith(
+                        "Command Switch on stream lamp:l-9 committed 1 event(s) at version 1, then")
+                    .contains("the events stay committed");
                 assertThat(error.getThrowableProxy().getMessage())
                     .isEqualTo("after failed an assertion");
               });
     } finally {
       busLog.detachAppender(appender);
+    }
+  }
+
+  /** A decider whose fold throws: the snapshot after the append is the first fold of its events. */
+  static final class FoldFails implements Decider<Switch, Lamp, Switched> {
+    @Override
+    public Lamp initialState() {
+      return new Lamp();
+    }
+
+    @Override
+    public List<Switched> decide(Switch command, Lamp state) {
+      return List.of(new Switched(command.lampId()));
+    }
+
+    @Override
+    public Lamp evolve(Lamp state, Switched event) {
+      throw new AssertionError("the fold of the snapshot failed an assertion");
+    }
+  }
+
+  @Test
+  void anErrorBetweenTheCommitAndAfter_givesAfterNotOnError_isNotCountedFailed_andIsLogged() {
+    Recording recording = new Recording();
+    CountingMetrics metrics = new CountingMetrics();
+    InMemoryEventStore store = new InMemoryEventStore(TYPES);
+    try (VirtualThreadCommandBus bus =
+        VirtualThreadCommandBus.builder()
+            .eventStore(store)
+            .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new FoldFails())
+            .snapshotPolicy(org.streamrune.core.SnapshotPolicy.everyNEvents(1))
+            .metrics(metrics)
+            .interceptors(recording)
+            .build()) {
+      var errors =
+          busErrorsDuring(
+              () ->
+                  assertThatThrownBy(() -> bus.execute(new Switch("l-7", false)))
+                      .isInstanceOf(AssertionError.class)
+                      .hasMessage("the fold of the snapshot failed an assertion"));
+
+      // The append committed before the snapshot: the result stands.
+      assertThat(
+              store.readStream(
+                  org.streamrune.core.types.StreamId.of(LAMP, AggregateId.of("l-7")),
+                  org.streamrune.core.types.Version.initial(),
+                  10))
+          .hasSize(1);
+      assertThat(recording.calls).containsExactly("before", "after");
+      assertThat(metrics.failed.get()).isZero();
+      assertThat(errors)
+          .singleElement()
+          .satisfies(
+              e ->
+                  assertThat(e.getFormattedMessage())
+                      .startsWith(
+                          "Command Switch on stream lamp:l-7 committed 1 event(s) at version 1,"
+                              + " then an Error left it"));
+    }
+  }
+
+  @Test
+  void anErrorLeavingAVetoedCommandSaysNothingWasCommitted() {
+    CommandInterceptor afterFails =
+        new CommandInterceptor() {
+          @Override
+          public void after(CommandContext ctx) {
+            throw new AssertionError("after failed an assertion");
+          }
+        };
+    CommandInterceptor vetoes =
+        new CommandInterceptor() {
+          @Override
+          public boolean before(CommandContext ctx) {
+            return false;
+          }
+        };
+    CountingMetrics metrics = new CountingMetrics();
+    try (VirtualThreadCommandBus bus = bus(metrics, afterFails, vetoes)) {
+      var errors =
+          busErrorsDuring(
+              () ->
+                  assertThatThrownBy(() -> bus.execute(new Switch("l-8", false)))
+                      .isInstanceOf(AssertionError.class));
+      assertThat(metrics.failed.get()).isZero();
+      assertThat(errors)
+          .singleElement()
+          .satisfies(
+              e ->
+                  assertThat(e.getFormattedMessage())
+                      .startsWith("Command Switch on stream lamp:l-8 was vetoed by ")
+                      .endsWith("nothing was committed."));
     }
   }
 
@@ -611,8 +723,9 @@ class CommandSpanErrorTest {
             .metrics(broken)
             .build()) {
       // Telemetry is best effort: the committed command returns its result, so a caller does not
-      // retry it and append its events a second time.
+      // retry it and append its events a second time; on the async path too.
       assertThat(bus.execute(new Switch("l-2", false)).events()).hasSize(1);
+      assertThat(bus.executeAsync(new Switch("l-3", false)).join().events()).hasSize(1);
       assertThat(
               store.readStream(
                   org.streamrune.core.types.StreamId.of(LAMP, AggregateId.of("l-2")),
@@ -655,11 +768,22 @@ class CommandSpanErrorTest {
             .metrics(broken)
             .build()) {
       // A VirtualMachineError is never swallowed, not even after the commit: the caller sees it in
-      // place of the result, and the command is not dead-lettered.
-      assertThatThrownBy(() -> bus.execute(new Switch("l-2", false)))
-          .isInstanceOf(OutOfMemoryError.class)
-          .hasMessage("the metrics backend ran out of memory (duration)")
-          .satisfies(thrown -> assertThat(thrown.getSuppressed()).isEmpty());
+      // place of the result, the command is not dead-lettered, and one ERROR says it committed.
+      var errors =
+          busErrorsDuring(
+              () ->
+                  assertThatThrownBy(() -> bus.execute(new Switch("l-2", false)))
+                      .isInstanceOf(OutOfMemoryError.class)
+                      .hasMessage("the metrics backend ran out of memory (duration)")
+                      .satisfies(thrown -> assertThat(thrown.getSuppressed()).isEmpty()));
+      assertThat(errors)
+          .singleElement()
+          .satisfies(
+              e ->
+                  assertThat(e.getFormattedMessage())
+                      .startsWith(
+                          "Command Switch on stream lamp:l-2 committed 1 event(s) at version 1,"
+                              + " then an Error left it"));
       assertThat(
               store.readStream(
                   org.streamrune.core.types.StreamId.of(LAMP, AggregateId.of("l-2")),
