@@ -15,6 +15,8 @@ micronaut-application = "4.2.1"
 # Core
 # 2.19+ required: jackson-databind 2.19 added creator-property renaming for @JsonUnwrapped
 # targets (records) — the framework's unwrapped-envelope crypto round-trip depends on it.
+# This is a floor: streamrune-crypto-api exposes Jackson as an api dependency, so a higher version
+# here would raise the Jackson of every application above the one its framework manages.
 jackson = "2.19.2"
 hikaricp = "6.2.1"
 dropwizard-metrics = "4.2.40"
