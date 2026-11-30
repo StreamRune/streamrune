@@ -233,7 +233,9 @@ public final class EventReadPath {
         Objects.requireNonNull(snapshotMigrations, "snapshotMigrations is required");
     Objects.requireNonNull(telemetry, "telemetry is required");
     this.metrics =
-        GuardedMetrics.of(Objects.requireNonNull(telemetry.metrics(), "metrics is required"));
+        GuardedMetrics.of(
+            Objects.requireNonNull(telemetry.metrics(), "metrics is required"),
+            Objects.requireNonNull(telemetry.log(), "log is required").getName());
     this.tracing = Objects.requireNonNull(telemetry.guardedTracing(), "guardedTracing is required");
     this.traced = telemetry.traced();
     this.log = Objects.requireNonNull(telemetry.log(), "log is required");

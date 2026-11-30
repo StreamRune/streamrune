@@ -350,7 +350,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     this.commandTypeRegistry = Map.copyOf(commandTypeRegistry);
     this.clock = clock;
     this.leadership = Objects.requireNonNull(leadership, "leadership is required");
-    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, METRICS_REQUIRED));
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, METRICS_REQUIRED), "DeadLetterRetryRunner");
     // Zero or negative is the inbox retention sweeper's "pruning disabled": no key ever goes stale,
     // so the guard has nothing to protect and is inert — the same normalization as
     // SagaDeadLetterReplayer. Comparing ages against a zero-width window would refuse every keyed

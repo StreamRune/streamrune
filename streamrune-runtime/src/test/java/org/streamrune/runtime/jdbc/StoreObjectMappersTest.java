@@ -77,6 +77,34 @@ class StoreObjectMappersTest {
   }
 
   @Test
+  void aRedactionWhoseMetricsThrowStillReadsRedacted() throws Exception {
+    var customer = new Customer("customer-2", "grace@example.com");
+    StreamRuneMetrics throwing =
+        new StreamRuneMetrics() {
+          @Override
+          public void recordSubjectRedacted() {
+            throw new NoClassDefFoundError("a class of the registry is missing");
+          }
+        };
+    java.util.List<
+            java.util.function.BiFunction<
+                org.streamrune.core.crypto.CryptoEngine, StreamRuneMetrics, ObjectMapper>>
+        factories =
+            java.util.List.of(StoreObjectMappers::eventsAndSagas, StoreObjectMappers::readModels);
+
+    for (var factory : factories) {
+      var engine = new InMemoryCryptoEngine();
+      ObjectMapper mapper = factory.apply(engine, throwing);
+      String json = mapper.writeValueAsString(customer);
+      engine.deleteKey(org.streamrune.core.types.SubjectId.of("customer-2"));
+
+      // The redaction on the decrypt path is counted through the guard: the read goes on.
+      assertThat(mapper.readValue(json, Customer.class).email())
+          .isEqualTo(org.streamrune.crypto.CryptoShreddingModule.REDACTED);
+    }
+  }
+
+  @Test
   void eachCallBuildsAnIndependentMapper() {
     assertThat(StoreObjectMappers.eventsAndSagas(null, StreamRuneMetrics.NOOP))
         .isNotSameAs(StoreObjectMappers.eventsAndSagas(null, StreamRuneMetrics.NOOP));

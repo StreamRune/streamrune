@@ -82,7 +82,7 @@ public final class OutboxRetentionSweeper implements RetentionSweeper {
     this.maxAge = maxAge;
     this.skippedMaxAge = skippedMaxAge;
     this.clock = clock;
-    this.metrics = GuardedMetrics.of(metrics);
+    this.metrics = GuardedMetrics.of(metrics, "OutboxRetentionSweeper");
     this.loop =
         new RetentionSweepLoop(
             OutboxRetentionSweeper.class.getSimpleName(), NAME, interval, this::sweepOnce);

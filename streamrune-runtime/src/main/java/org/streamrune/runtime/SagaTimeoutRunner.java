@@ -414,7 +414,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     this.pollInterval = pollInterval;
     this.batchSize = batchSize;
     this.clock = clock;
-    this.metrics = GuardedMetrics.of(metrics);
+    this.metrics = GuardedMetrics.of(metrics, "SagaTimeoutRunner[" + sagaType.value() + "]");
     this.maxCompensatingDwell = maxCompensatingDwell;
     // zero/negative means inbox pruning is disabled (keys never swept), so the key-age
     // guard is inert — same as when the window is unknown (null).

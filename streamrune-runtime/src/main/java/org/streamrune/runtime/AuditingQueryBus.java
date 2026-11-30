@@ -75,7 +75,9 @@ public final class AuditingQueryBus implements QueryBus {
   public AuditingQueryBus(QueryBus delegate, AuditStore auditStore, StreamRuneMetrics metrics) {
     this.delegate = Objects.requireNonNull(delegate, "delegate");
     this.auditStore = Objects.requireNonNull(auditStore, "auditStore");
-    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"), "AuditingQueryBus");
   }
 
   @Override

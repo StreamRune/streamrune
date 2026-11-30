@@ -1,12 +1,16 @@
 package org.streamrune.runtime;
 
 import java.util.Objects;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.ObjLongConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.Internal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
 
@@ -17,8 +21,9 @@ import org.streamrune.core.types.SubscriptionName;
  *
  * <p>A {@link StreamRuneMetrics} must not throw, but one can: a hand-written implementation with a
  * defect, or a metrics registry that throws on a sample (a meter filter, a tag-limit check, a
- * {@link NoClassDefFoundError} after a bad deployment). Every StreamRune component of this module
- * that takes metrics wraps them with {@link #of}, so a sample that cannot be recorded never fails a
+ * {@link NoClassDefFoundError} after a bad deployment). Every StreamRune component of this module,
+ * and the stores of the PostgreSQL and SQLite backends, wrap the metrics they are handed with
+ * {@link #of(StreamRuneMetrics, String)}, so a sample that cannot be recorded never fails a
  * command, never turns a committed command into a reported failure, never loses a lock and never
  * stalls a runner.
  *
@@ -27,16 +32,22 @@ import org.streamrune.core.types.SubscriptionName;
  * InternalError}, {@link UnknownError}), which propagates to the caller as it is: a JVM in that
  * state is not one in which the measured work can be said to continue. An {@link
  * InterruptedException} the metrics let out is caught too, and the thread's interrupt status is set
- * again. The sample is lost; the work goes on.
+ * again at once, as {@link GuardedTracing} does; a caller that has to finish blocking work first
+ * (the post-shred purgers of a GDPR forget) then runs it with the flag set. The sample is lost; the
+ * work goes on.
  *
- * <p>A failure is logged with one WARN, and after that at most once per {@value
- * #LOG_INTERVAL_MINUTES} minutes with the number of failures since, per guard; {@link
+ * <p>A failure is logged with one WARN that names the operation and the guard's owner (the
+ * component, and the projection, subscription or saga type it serves), and after that at most once
+ * per {@value #LOG_INTERVAL_MINUTES} minutes with the number of failures since, per guard; {@link
  * #failureCount()} counts them all. The WARN is written by the logger named after this class,
  * {@code org.streamrune.runtime.GuardedMetrics}, which the operator documentation names.
  *
- * <p>{@link #of} returns {@link StreamRuneMetrics#NOOP} and an already guarded metrics as they are,
- * so a component without metrics pays nothing for the guard, and metrics handed on from one
- * component to another keep one guard and one WARN stream.
+ * <p>{@link StreamRuneMetrics#NOOP} is returned as it is, so a component without metrics pays
+ * nothing for the guard. A guard handed on to another component is unwrapped and guarded again
+ * under the new owner, so each component reports under its own name.
+ *
+ * <p>The recording methods with no argument, or one, call the delegate through a method reference
+ * that captures nothing, so the samples of a hot loop allocate nothing.
  *
  * @hidden
  */
@@ -49,16 +60,21 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   private final StreamRuneMetrics delegate;
 
+  /** Who the guard reports for, sanitized for the log. */
+  private final String owner;
+
   /** The failure count and the WARN limiter of this guard. */
   private final FailureLogLimiter reporting = new FailureLogLimiter();
 
-  private GuardedMetrics(StreamRuneMetrics delegate) {
+  private GuardedMetrics(StreamRuneMetrics delegate, String owner) {
     this.delegate = delegate;
+    this.owner = owner;
   }
 
   /**
-   * {@code metrics} guarded so that recording a sample can never fail the work it measures. {@link
-   * StreamRuneMetrics#NOOP} and metrics that are already guarded are returned as they are.
+   * {@code metrics} guarded so that recording a sample can never fail the work it measures, with
+   * failures reported under the delegate's class name. {@link StreamRuneMetrics#NOOP} and metrics
+   * that are already guarded are returned as they are.
    *
    * @param metrics the metrics to guard
    * @return the guarded metrics
@@ -69,7 +85,30 @@ public final class GuardedMetrics implements StreamRuneMetrics {
     if (metrics == StreamRuneMetrics.NOOP || metrics instanceof GuardedMetrics) {
       return metrics;
     }
-    return new GuardedMetrics(metrics);
+    return new GuardedMetrics(metrics, LogSanitizer.sanitizeForLog(metrics.getClass().getName()));
+  }
+
+  /**
+   * {@code metrics} guarded so that recording a sample can never fail the work it measures, with
+   * failures reported under {@code owner}. {@link StreamRuneMetrics#NOOP} is returned as it is; a
+   * guard with the same owner too; any other guard gives a new guard of the metrics it wraps.
+   *
+   * @param metrics the metrics to guard
+   * @param owner the component the guard reports for, with the projection, subscription or saga
+   *     type it serves when it has one
+   * @return the guarded metrics
+   * @throws NullPointerException if an argument is {@code null}
+   */
+  public static StreamRuneMetrics of(StreamRuneMetrics metrics, String owner) {
+    Objects.requireNonNull(metrics, "metrics is required");
+    String shown = LogSanitizer.sanitizeForLog(Objects.requireNonNull(owner, "owner is required"));
+    if (metrics == StreamRuneMetrics.NOOP) {
+      return metrics;
+    }
+    if (metrics instanceof GuardedMetrics guarded) {
+      return guarded.owner.equals(shown) ? guarded : new GuardedMetrics(guarded.delegate, shown);
+    }
+    return new GuardedMetrics(metrics, shown);
   }
 
   /**
@@ -92,10 +131,37 @@ public final class GuardedMetrics implements StreamRuneMetrics {
     return reporting.total();
   }
 
-  /**
-   * Runs {@code sample}, one call of the delegate; what it throws is counted and logged, except a
-   * {@link VirtualMachineError}, which propagates.
-   */
+  /** One call of the delegate without arguments, through a method reference. */
+  private void sample(String operation, Consumer<StreamRuneMetrics> call) {
+    try {
+      call.accept(delegate);
+    } catch (Throwable t) {
+      rethrowIfFatal(t);
+      failed(operation, t);
+    }
+  }
+
+  /** One call of the delegate with one {@code long}, through a method reference. */
+  private void sampleLong(String operation, long value, ObjLongConsumer<StreamRuneMetrics> call) {
+    try {
+      call.accept(delegate, value);
+    } catch (Throwable t) {
+      rethrowIfFatal(t);
+      failed(operation, t);
+    }
+  }
+
+  /** One call of the delegate with one argument, through a method reference. */
+  private <T> void sampleWith(String operation, T value, BiConsumer<StreamRuneMetrics, T> call) {
+    try {
+      call.accept(delegate, value);
+    } catch (Throwable t) {
+      rethrowIfFatal(t);
+      failed(operation, t);
+    }
+  }
+
+  /** One call of the delegate with several arguments. */
   private void guard(String operation, Runnable sample) {
     try {
       sample.run();
@@ -122,11 +188,12 @@ public final class GuardedMetrics implements StreamRuneMetrics {
         return; // logged within the interval, or by another thread
       }
       LOG.warn(
-          "Metrics failed in {} ({} failure(s) since the last report); the work continues and the"
-              + " sample is lost. A StreamRuneMetrics must not throw: check the metrics"
+          "Metrics failed in {} of {} ({} failure(s) since the last report); the work continues and"
+              + " the sample is lost. A StreamRuneMetrics must not throw: check the metrics"
               + " implementation or its registry. Further failures are reported at most once per"
               + " {} minutes.",
           operation,
+          owner,
           unlogged,
           LOG_INTERVAL_MINUTES,
           failure);
@@ -145,42 +212,42 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public String toString() {
-    return "GuardedMetrics[" + delegate.getClass().getName() + "]";
+    return "GuardedMetrics[" + owner + "]";
   }
 
   @Override
   public void recordCommandDispatched() {
-    guard("recordCommandDispatched", () -> delegate.recordCommandDispatched());
+    sample("recordCommandDispatched", StreamRuneMetrics::recordCommandDispatched);
   }
 
   @Override
   public void recordCommandDispatched(String commandType) {
-    guard("recordCommandDispatched", () -> delegate.recordCommandDispatched(commandType));
+    sampleWith("recordCommandDispatched", commandType, StreamRuneMetrics::recordCommandDispatched);
   }
 
   @Override
   public void recordCommandSucceeded() {
-    guard("recordCommandSucceeded", () -> delegate.recordCommandSucceeded());
+    sample("recordCommandSucceeded", StreamRuneMetrics::recordCommandSucceeded);
   }
 
   @Override
   public void recordCommandSucceeded(String commandType) {
-    guard("recordCommandSucceeded", () -> delegate.recordCommandSucceeded(commandType));
+    sampleWith("recordCommandSucceeded", commandType, StreamRuneMetrics::recordCommandSucceeded);
   }
 
   @Override
   public void recordCommandFailed() {
-    guard("recordCommandFailed", () -> delegate.recordCommandFailed());
+    sample("recordCommandFailed", StreamRuneMetrics::recordCommandFailed);
   }
 
   @Override
   public void recordCommandFailed(String commandType) {
-    guard("recordCommandFailed", () -> delegate.recordCommandFailed(commandType));
+    sampleWith("recordCommandFailed", commandType, StreamRuneMetrics::recordCommandFailed);
   }
 
   @Override
   public void recordCommandDuration(long durationNanos) {
-    guard("recordCommandDuration", () -> delegate.recordCommandDuration(durationNanos));
+    sampleLong("recordCommandDuration", durationNanos, StreamRuneMetrics::recordCommandDuration);
   }
 
   @Override
@@ -191,153 +258,165 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public void recordCommandRetried(String commandType) {
-    guard("recordCommandRetried", () -> delegate.recordCommandRetried(commandType));
+    sampleWith("recordCommandRetried", commandType, StreamRuneMetrics::recordCommandRetried);
   }
 
   @Override
   public void recordCommandShortCircuited(String commandType) {
-    guard("recordCommandShortCircuited", () -> delegate.recordCommandShortCircuited(commandType));
+    sampleWith(
+        "recordCommandShortCircuited", commandType, StreamRuneMetrics::recordCommandShortCircuited);
   }
 
   @Override
   public void recordCommandAsyncRejected() {
-    guard("recordCommandAsyncRejected", () -> delegate.recordCommandAsyncRejected());
+    sample("recordCommandAsyncRejected", StreamRuneMetrics::recordCommandAsyncRejected);
   }
 
   @Override
   public void registerInFlightCommandsGauge(LongSupplier inFlightSupplier) {
-    guard(
+    sampleWith(
         "registerInFlightCommandsGauge",
-        () -> delegate.registerInFlightCommandsGauge(inFlightSupplier));
+        inFlightSupplier,
+        StreamRuneMetrics::registerInFlightCommandsGauge);
   }
 
   @Override
   public void recordDeadLetterPublished(String commandType) {
-    guard("recordDeadLetterPublished", () -> delegate.recordDeadLetterPublished(commandType));
+    sampleWith(
+        "recordDeadLetterPublished", commandType, StreamRuneMetrics::recordDeadLetterPublished);
   }
 
   @Override
   public void recordDeadLetterExhausted(String commandType) {
-    guard("recordDeadLetterExhausted", () -> delegate.recordDeadLetterExhausted(commandType));
+    sampleWith(
+        "recordDeadLetterExhausted", commandType, StreamRuneMetrics::recordDeadLetterExhausted);
   }
 
   @Override
   public void recordDeadLetterStaleReplayBlocked(String commandType) {
-    guard(
+    sampleWith(
         "recordDeadLetterStaleReplayBlocked",
-        () -> delegate.recordDeadLetterStaleReplayBlocked(commandType));
+        commandType,
+        StreamRuneMetrics::recordDeadLetterStaleReplayBlocked);
   }
 
   @Override
   public void recordDeadLetterReaderBehind(String commandType) {
-    guard("recordDeadLetterReaderBehind", () -> delegate.recordDeadLetterReaderBehind(commandType));
+    sampleWith(
+        "recordDeadLetterReaderBehind",
+        commandType,
+        StreamRuneMetrics::recordDeadLetterReaderBehind);
   }
 
   @Override
   public void recordLockWait(long durationNanos) {
-    guard("recordLockWait", () -> delegate.recordLockWait(durationNanos));
+    sampleLong("recordLockWait", durationNanos, StreamRuneMetrics::recordLockWait);
   }
 
   @Override
   public void recordEventAppended() {
-    guard("recordEventAppended", () -> delegate.recordEventAppended());
+    sample("recordEventAppended", StreamRuneMetrics::recordEventAppended);
   }
 
   @Override
   public void recordEventAppended(String eventType) {
-    guard("recordEventAppended", () -> delegate.recordEventAppended(eventType));
+    sampleWith("recordEventAppended", eventType, StreamRuneMetrics::recordEventAppended);
   }
 
   @Override
   public void recordEventReplayed() {
-    guard("recordEventReplayed", () -> delegate.recordEventReplayed());
+    sample("recordEventReplayed", StreamRuneMetrics::recordEventReplayed);
   }
 
   @Override
   public void recordEventAppendDuration(long durationNanos) {
-    guard("recordEventAppendDuration", () -> delegate.recordEventAppendDuration(durationNanos));
+    sampleLong(
+        "recordEventAppendDuration", durationNanos, StreamRuneMetrics::recordEventAppendDuration);
   }
 
   @Override
   public void recordSnapshotCreated() {
-    guard("recordSnapshotCreated", () -> delegate.recordSnapshotCreated());
+    sample("recordSnapshotCreated", StreamRuneMetrics::recordSnapshotCreated);
   }
 
   @Override
   public void recordSnapshotLoaded() {
-    guard("recordSnapshotLoaded", () -> delegate.recordSnapshotLoaded());
+    sample("recordSnapshotLoaded", StreamRuneMetrics::recordSnapshotLoaded);
   }
 
   @Override
   public void recordSnapshotRefused() {
-    guard("recordSnapshotRefused", () -> delegate.recordSnapshotRefused());
+    sample("recordSnapshotRefused", StreamRuneMetrics::recordSnapshotRefused);
   }
 
   @Override
   public void recordSnapshotDiscarded(String reason) {
-    guard("recordSnapshotDiscarded", () -> delegate.recordSnapshotDiscarded(reason));
+    sampleWith("recordSnapshotDiscarded", reason, StreamRuneMetrics::recordSnapshotDiscarded);
   }
 
   @Override
   public void recordSubjectRedacted() {
-    guard("recordSubjectRedacted", () -> delegate.recordSubjectRedacted());
+    sample("recordSubjectRedacted", StreamRuneMetrics::recordSubjectRedacted);
   }
 
   @Override
   public void recordSystemicKeyStoreFailure() {
-    guard("recordSystemicKeyStoreFailure", () -> delegate.recordSystemicKeyStoreFailure());
+    sample("recordSystemicKeyStoreFailure", StreamRuneMetrics::recordSystemicKeyStoreFailure);
   }
 
   @Override
   public void recordEncryptSelfCheckFailed() {
-    guard("recordEncryptSelfCheckFailed", () -> delegate.recordEncryptSelfCheckFailed());
+    sample("recordEncryptSelfCheckFailed", StreamRuneMetrics::recordEncryptSelfCheckFailed);
   }
 
   @Override
   public void recordDecryptRetried(String outcome) {
-    guard("recordDecryptRetried", () -> delegate.recordDecryptRetried(outcome));
+    sampleWith("recordDecryptRetried", outcome, StreamRuneMetrics::recordDecryptRetried);
   }
 
   @Override
   public void recordGdprPurgeFailed(String purgerName) {
-    guard("recordGdprPurgeFailed", () -> delegate.recordGdprPurgeFailed(purgerName));
+    sampleWith("recordGdprPurgeFailed", purgerName, StreamRuneMetrics::recordGdprPurgeFailed);
   }
 
   @Override
   public void recordProjectionProcessed() {
-    guard("recordProjectionProcessed", () -> delegate.recordProjectionProcessed());
+    sample("recordProjectionProcessed", StreamRuneMetrics::recordProjectionProcessed);
   }
 
   @Override
   public void recordProjectionProcessed(ProjectionName projectionName) {
-    guard("recordProjectionProcessed", () -> delegate.recordProjectionProcessed(projectionName));
+    sampleWith(
+        "recordProjectionProcessed", projectionName, StreamRuneMetrics::recordProjectionProcessed);
   }
 
   @Override
   public void recordProjectionFailed() {
-    guard("recordProjectionFailed", () -> delegate.recordProjectionFailed());
+    sample("recordProjectionFailed", StreamRuneMetrics::recordProjectionFailed);
   }
 
   @Override
   public void recordProjectionFailed(ProjectionName projectionName) {
-    guard("recordProjectionFailed", () -> delegate.recordProjectionFailed(projectionName));
+    sampleWith("recordProjectionFailed", projectionName, StreamRuneMetrics::recordProjectionFailed);
   }
 
   @Override
   public void recordProjectionDeadLettered() {
-    guard("recordProjectionDeadLettered", () -> delegate.recordProjectionDeadLettered());
+    sample("recordProjectionDeadLettered", StreamRuneMetrics::recordProjectionDeadLettered);
   }
 
   @Override
   public void recordProjectionDeadLettered(ProjectionName projectionName) {
-    guard(
+    sampleWith(
         "recordProjectionDeadLettered",
-        () -> delegate.recordProjectionDeadLettered(projectionName));
+        projectionName,
+        StreamRuneMetrics::recordProjectionDeadLettered);
   }
 
   @Override
   public void recordProjectionDuration(long durationNanos) {
-    guard("recordProjectionDuration", () -> delegate.recordProjectionDuration(durationNanos));
+    sampleLong(
+        "recordProjectionDuration", durationNanos, StreamRuneMetrics::recordProjectionDuration);
   }
 
   @Override
@@ -349,9 +428,10 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public void recordProjectionDeadLetterBacklog(long count) {
-    guard(
+    sampleLong(
         "recordProjectionDeadLetterBacklog",
-        () -> delegate.recordProjectionDeadLetterBacklog(count));
+        count,
+        StreamRuneMetrics::recordProjectionDeadLetterBacklog);
   }
 
   @Override
@@ -364,21 +444,23 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public void recordSubscriptionEventReceived() {
-    guard("recordSubscriptionEventReceived", () -> delegate.recordSubscriptionEventReceived());
+    sample("recordSubscriptionEventReceived", StreamRuneMetrics::recordSubscriptionEventReceived);
   }
 
   @Override
   public void recordSubscriptionEventReceived(SubscriptionName subscriptionName) {
-    guard(
+    sampleWith(
         "recordSubscriptionEventReceived",
-        () -> delegate.recordSubscriptionEventReceived(subscriptionName));
+        subscriptionName,
+        StreamRuneMetrics::recordSubscriptionEventReceived);
   }
 
   @Override
   public void recordSubscriptionDeliveryLatency(long durationNanos) {
-    guard(
+    sampleLong(
         "recordSubscriptionDeliveryLatency",
-        () -> delegate.recordSubscriptionDeliveryLatency(durationNanos));
+        durationNanos,
+        StreamRuneMetrics::recordSubscriptionDeliveryLatency);
   }
 
   @Override
@@ -404,17 +486,17 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public void recordTracingFailure(String operation) {
-    guard("recordTracingFailure", () -> delegate.recordTracingFailure(operation));
+    sampleWith("recordTracingFailure", operation, StreamRuneMetrics::recordTracingFailure);
   }
 
   @Override
   public void recordListenerReconnect(String channel) {
-    guard("recordListenerReconnect", () -> delegate.recordListenerReconnect(channel));
+    sampleWith("recordListenerReconnect", channel, StreamRuneMetrics::recordListenerReconnect);
   }
 
   @Override
   public void recordQueryDispatched(String queryType) {
-    guard("recordQueryDispatched", () -> delegate.recordQueryDispatched(queryType));
+    sampleWith("recordQueryDispatched", queryType, StreamRuneMetrics::recordQueryDispatched);
   }
 
   @Override
@@ -424,27 +506,30 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public void recordQueryCacheHit(String queryType) {
-    guard("recordQueryCacheHit", () -> delegate.recordQueryCacheHit(queryType));
+    sampleWith("recordQueryCacheHit", queryType, StreamRuneMetrics::recordQueryCacheHit);
   }
 
   @Override
   public void recordQueryCacheMiss(String queryType) {
-    guard("recordQueryCacheMiss", () -> delegate.recordQueryCacheMiss(queryType));
+    sampleWith("recordQueryCacheMiss", queryType, StreamRuneMetrics::recordQueryCacheMiss);
   }
 
   @Override
   public void recordSagaQuarantined(String sagaType) {
-    guard("recordSagaQuarantined", () -> delegate.recordSagaQuarantined(sagaType));
+    sampleWith("recordSagaQuarantined", sagaType, StreamRuneMetrics::recordSagaQuarantined);
   }
 
   @Override
   public void recordSagaFaulted(String sagaType) {
-    guard("recordSagaFaulted", () -> delegate.recordSagaFaulted(sagaType));
+    sampleWith("recordSagaFaulted", sagaType, StreamRuneMetrics::recordSagaFaulted);
   }
 
   @Override
   public void recordSagaSkippedWhileFaulted(String sagaType) {
-    guard("recordSagaSkippedWhileFaulted", () -> delegate.recordSagaSkippedWhileFaulted(sagaType));
+    sampleWith(
+        "recordSagaSkippedWhileFaulted",
+        sagaType,
+        StreamRuneMetrics::recordSagaSkippedWhileFaulted);
   }
 
   @Override
@@ -454,7 +539,7 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public void recordSagaReplayDeferred(String sagaType) {
-    guard("recordSagaReplayDeferred", () -> delegate.recordSagaReplayDeferred(sagaType));
+    sampleWith("recordSagaReplayDeferred", sagaType, StreamRuneMetrics::recordSagaReplayDeferred);
   }
 
   @Override
@@ -464,30 +549,34 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public void recordSagaCompensationRetry(String sagaType) {
-    guard("recordSagaCompensationRetry", () -> delegate.recordSagaCompensationRetry(sagaType));
+    sampleWith(
+        "recordSagaCompensationRetry", sagaType, StreamRuneMetrics::recordSagaCompensationRetry);
   }
 
   @Override
   public void recordSagaCasConflict(String sagaType) {
-    guard("recordSagaCasConflict", () -> delegate.recordSagaCasConflict(sagaType));
+    sampleWith("recordSagaCasConflict", sagaType, StreamRuneMetrics::recordSagaCasConflict);
   }
 
   @Override
   public void recordSagaCompensationUnderForwardStep(String sagaType) {
-    guard(
+    sampleWith(
         "recordSagaCompensationUnderForwardStep",
-        () -> delegate.recordSagaCompensationUnderForwardStep(sagaType));
+        sagaType,
+        StreamRuneMetrics::recordSagaCompensationUnderForwardStep);
   }
 
   @Override
   public void recordSagaForwardCommandFenced(String sagaType) {
-    guard(
-        "recordSagaForwardCommandFenced", () -> delegate.recordSagaForwardCommandFenced(sagaType));
+    sampleWith(
+        "recordSagaForwardCommandFenced",
+        sagaType,
+        StreamRuneMetrics::recordSagaForwardCommandFenced);
   }
 
   @Override
   public void recordSagaDeliveryRetried(String sagaType) {
-    guard("recordSagaDeliveryRetried", () -> delegate.recordSagaDeliveryRetried(sagaType));
+    sampleWith("recordSagaDeliveryRetried", sagaType, StreamRuneMetrics::recordSagaDeliveryRetried);
   }
 
   @Override
@@ -523,13 +612,15 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public void recordSagaTimeoutClaimDeferred(String sagaType) {
-    guard(
-        "recordSagaTimeoutClaimDeferred", () -> delegate.recordSagaTimeoutClaimDeferred(sagaType));
+    sampleWith(
+        "recordSagaTimeoutClaimDeferred",
+        sagaType,
+        StreamRuneMetrics::recordSagaTimeoutClaimDeferred);
   }
 
   @Override
   public void recordSagaFaultedBacklog(long count) {
-    guard("recordSagaFaultedBacklog", () -> delegate.recordSagaFaultedBacklog(count));
+    sampleLong("recordSagaFaultedBacklog", count, StreamRuneMetrics::recordSagaFaultedBacklog);
   }
 
   @Override
@@ -544,7 +635,8 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public void recordSagaForcedStaleResume(String sagaType) {
-    guard("recordSagaForcedStaleResume", () -> delegate.recordSagaForcedStaleResume(sagaType));
+    sampleWith(
+        "recordSagaForcedStaleResume", sagaType, StreamRuneMetrics::recordSagaForcedStaleResume);
   }
 
   @Override
@@ -561,98 +653,102 @@ public final class GuardedMetrics implements StreamRuneMetrics {
 
   @Override
   public void recordInboxReplayHit(String commandType) {
-    guard("recordInboxReplayHit", () -> delegate.recordInboxReplayHit(commandType));
+    sampleWith("recordInboxReplayHit", commandType, StreamRuneMetrics::recordInboxReplayHit);
   }
 
   @Override
   public void recordInboxSwept(long rows) {
-    guard("recordInboxSwept", () -> delegate.recordInboxSwept(rows));
+    sampleLong("recordInboxSwept", rows, StreamRuneMetrics::recordInboxSwept);
   }
 
   @Override
   public void recordSagaDeadLetterSwept(long rows) {
-    guard("recordSagaDeadLetterSwept", () -> delegate.recordSagaDeadLetterSwept(rows));
+    sampleLong("recordSagaDeadLetterSwept", rows, StreamRuneMetrics::recordSagaDeadLetterSwept);
   }
 
   @Override
   public void recordOutboxSwept(long rows) {
-    guard("recordOutboxSwept", () -> delegate.recordOutboxSwept(rows));
+    sampleLong("recordOutboxSwept", rows, StreamRuneMetrics::recordOutboxSwept);
   }
 
   @Override
   public void recordOutboxDeliveryFailed() {
-    guard("recordOutboxDeliveryFailed", () -> delegate.recordOutboxDeliveryFailed());
+    sample("recordOutboxDeliveryFailed", StreamRuneMetrics::recordOutboxDeliveryFailed);
   }
 
   @Override
   public void recordOutboxBacklog(long pending) {
-    guard("recordOutboxBacklog", () -> delegate.recordOutboxBacklog(pending));
+    sampleLong("recordOutboxBacklog", pending, StreamRuneMetrics::recordOutboxBacklog);
   }
 
   @Override
   public void recordOutboxInFlight(long inFlight) {
-    guard("recordOutboxInFlight", () -> delegate.recordOutboxInFlight(inFlight));
+    sampleLong("recordOutboxInFlight", inFlight, StreamRuneMetrics::recordOutboxInFlight);
   }
 
   @Override
   public void recordOutboxInFlightHorizonViolation() {
-    guard(
+    sample(
         "recordOutboxInFlightHorizonViolation",
-        () -> delegate.recordOutboxInFlightHorizonViolation());
+        StreamRuneMetrics::recordOutboxInFlightHorizonViolation);
   }
 
   @Override
   public void recordOutboxReplayed(long rows) {
-    guard("recordOutboxReplayed", () -> delegate.recordOutboxReplayed(rows));
+    sampleLong("recordOutboxReplayed", rows, StreamRuneMetrics::recordOutboxReplayed);
   }
 
   @Override
   public void recordOutboxBlockedAggregates(long failedAggregates) {
-    guard(
+    sampleLong(
         "recordOutboxBlockedAggregates",
-        () -> delegate.recordOutboxBlockedAggregates(failedAggregates));
+        failedAggregates,
+        StreamRuneMetrics::recordOutboxBlockedAggregates);
   }
 
   @Override
   public void recordOutboxBlockageAge(long seconds) {
-    guard("recordOutboxBlockageAge", () -> delegate.recordOutboxBlockageAge(seconds));
+    sampleLong("recordOutboxBlockageAge", seconds, StreamRuneMetrics::recordOutboxBlockageAge);
   }
 
   @Override
   public void recordOutboxSkipped() {
-    guard("recordOutboxSkipped", () -> delegate.recordOutboxSkipped());
+    sample("recordOutboxSkipped", StreamRuneMetrics::recordOutboxSkipped);
   }
 
   @Override
   public void recordOutboxSkippedSwept(long rows) {
-    guard("recordOutboxSkippedSwept", () -> delegate.recordOutboxSkippedSwept(rows));
+    sampleLong("recordOutboxSkippedSwept", rows, StreamRuneMetrics::recordOutboxSkippedSwept);
   }
 
   @Override
   public void recordDeadLetterSwept(long rows) {
-    guard("recordDeadLetterSwept", () -> delegate.recordDeadLetterSwept(rows));
+    sampleLong("recordDeadLetterSwept", rows, StreamRuneMetrics::recordDeadLetterSwept);
   }
 
   @Override
   public void recordDlqBacklog(long pending) {
-    guard("recordDlqBacklog", () -> delegate.recordDlqBacklog(pending));
+    sampleLong("recordDlqBacklog", pending, StreamRuneMetrics::recordDlqBacklog);
   }
 
   @Override
   public void recordDlqAwaitingOperator(long awaiting) {
-    guard("recordDlqAwaitingOperator", () -> delegate.recordDlqAwaitingOperator(awaiting));
+    sampleLong("recordDlqAwaitingOperator", awaiting, StreamRuneMetrics::recordDlqAwaitingOperator);
   }
 
   @Override
   public void recordOutboxRelayDegradation(long consecutiveFailures) {
-    guard(
+    sampleLong(
         "recordOutboxRelayDegradation",
-        () -> delegate.recordOutboxRelayDegradation(consecutiveFailures));
+        consecutiveFailures,
+        StreamRuneMetrics::recordOutboxRelayDegradation);
   }
 
   @Override
   public void recordDlqRetryDegradation(long consecutiveFailures) {
-    guard(
-        "recordDlqRetryDegradation", () -> delegate.recordDlqRetryDegradation(consecutiveFailures));
+    sampleLong(
+        "recordDlqRetryDegradation",
+        consecutiveFailures,
+        StreamRuneMetrics::recordDlqRetryDegradation);
   }
 }

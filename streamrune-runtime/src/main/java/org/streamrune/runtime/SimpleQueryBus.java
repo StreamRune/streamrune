@@ -46,7 +46,8 @@ public final class SimpleQueryBus implements QueryBus {
    *     {@code null}
    */
   public SimpleQueryBus(StreamRuneMetrics metrics) {
-    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
+    this.metrics =
+        GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"), "SimpleQueryBus");
   }
 
   @Override

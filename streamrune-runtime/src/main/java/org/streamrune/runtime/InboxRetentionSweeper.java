@@ -72,7 +72,7 @@ public final class InboxRetentionSweeper implements RetentionSweeper {
     this.inbox = inbox;
     this.maxAge = maxAge;
     this.clock = clock;
-    this.metrics = GuardedMetrics.of(metrics);
+    this.metrics = GuardedMetrics.of(metrics, "InboxRetentionSweeper");
     this.loop =
         new RetentionSweepLoop(
             InboxRetentionSweeper.class.getSimpleName(), NAME, interval, this::sweepOnce);

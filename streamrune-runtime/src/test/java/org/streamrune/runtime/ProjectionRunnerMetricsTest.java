@@ -179,7 +179,9 @@ class ProjectionRunnerMetricsTest {
           .satisfies(
               event -> {
                 assertThat(event.getFormattedMessage())
-                    .startsWith("Metrics failed in recordProjectionProcessed (1 failure(s)");
+                    .startsWith(
+                        "Metrics failed in recordProjectionProcessed of"
+                            + " ProjectionRunnerMetricsTest[orders] (1 failure(s)");
                 assertThat(event.getThrowableProxy().getMessage()).isEqualTo("sink down");
               });
     }

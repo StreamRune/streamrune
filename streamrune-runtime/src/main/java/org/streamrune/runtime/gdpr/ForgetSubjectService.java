@@ -150,7 +150,9 @@ public final class ForgetSubjectService {
     this.cryptoEngine = cryptoEngine;
     this.auditWriter = new GdprAuditWriter(auditStore);
     this.purgers = List.copyOf(purgers);
-    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"), "ForgetSubjectService");
     this.queryCache = queryCache;
   }
 

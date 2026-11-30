@@ -11,6 +11,7 @@ import org.postgresql.PGNotification;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.runtime.GuardedMetrics;
 
 /**
  * Daemon listener that receives PostgreSQL NOTIFY events on the 'streamrune_events' channel. Runs
@@ -217,7 +218,10 @@ public final class PgNotificationListener implements AutoCloseable {
     this.maxBackoffMs = maxBackoffMs;
     this.probe = new ListenConnectionProbe(livenessProbeIntervalMs, livenessProbeTimeoutMs);
     this.reconnectGraceNanos = reconnectGraceMs * 1_000_000L;
-    this.metrics = Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"),
+            "PgNotificationListener[" + channel + "]");
   }
 
   public void start() {
@@ -448,13 +452,12 @@ public final class PgNotificationListener implements AutoCloseable {
     return dataSource;
   }
 
-  /** Records a reconnect attempt; a metrics failure never disrupts the listen loop. */
+  /**
+   * Records a reconnect attempt; the metrics are guarded ({@link GuardedMetrics}), so a metrics
+   * failure never disrupts the listen loop.
+   */
   private void recordReconnect() {
-    try {
-      metrics.recordListenerReconnect(channel);
-    } catch (RuntimeException e) {
-      log.warn("Metrics recordListenerReconnect failed for channel '{}'", channel, e);
-    }
+    metrics.recordListenerReconnect(channel);
   }
 
   /** Returns {@code false} if interrupted. */

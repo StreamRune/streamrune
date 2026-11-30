@@ -314,7 +314,8 @@ public final class SagaDeadLetterReplayer {
     this.sagaStore = builder.sagaStore;
     this.eventStore = builder.eventStore;
     this.sagaRunner = builder.sagaRunner;
-    this.metrics = GuardedMetrics.of(builder.metrics);
+    this.metrics =
+        GuardedMetrics.of(builder.metrics, "SagaDeadLetterReplayer[" + sagaType().value() + "]");
     // zero/negative means the inbox retention sweeper is DISABLED (dedup keys are
     // never pruned — the InboxRetentionSweeper/SagaRetentionValidator convention), so no key can
     // ever go stale and the staleness guards have nothing to protect against. Normalize to null

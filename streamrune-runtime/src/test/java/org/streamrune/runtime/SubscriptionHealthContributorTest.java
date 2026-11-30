@@ -166,7 +166,10 @@ class SubscriptionHealthContributorTest {
           guard.warns().stream()
               .filter(
                   e ->
-                      e.getFormattedMessage().startsWith("Metrics failed in recordSubscriptionLag"))
+                      e.getFormattedMessage()
+                          .startsWith(
+                              "Metrics failed in recordSubscriptionLag of"
+                                  + " SubscriptionHealthContributor"))
               .count();
     }
     assertEquals(

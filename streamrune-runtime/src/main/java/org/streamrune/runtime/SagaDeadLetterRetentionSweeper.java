@@ -106,7 +106,7 @@ public final class SagaDeadLetterRetentionSweeper implements RetentionSweeper {
     this.store = store;
     this.maxAge = maxAge;
     this.clock = clock;
-    this.metrics = GuardedMetrics.of(metrics);
+    this.metrics = GuardedMetrics.of(metrics, "SagaDeadLetterRetentionSweeper");
     this.loop =
         new RetentionSweepLoop(
             SagaDeadLetterRetentionSweeper.class.getSimpleName(), NAME, interval, this::sweepOnce);

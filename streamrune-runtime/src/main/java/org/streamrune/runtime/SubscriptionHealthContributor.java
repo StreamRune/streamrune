@@ -173,7 +173,10 @@ public final class SubscriptionHealthContributor {
     this.eventStore = eventStore;
     this.offsetStore = offsetStore;
     this.lagThreshold = lagThreshold;
-    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"),
+            "SubscriptionHealthContributor");
   }
 
   /**

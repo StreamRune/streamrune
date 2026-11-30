@@ -159,7 +159,9 @@ public final class PollingEventSubscription
     this.config = builder.config;
     this.fetchSize = builder.fetchSize;
     this.metrics =
-        GuardedMetrics.of(Objects.requireNonNull(builder.metrics, "metrics is required"));
+        GuardedMetrics.of(
+            Objects.requireNonNull(builder.metrics, "metrics is required"),
+            "PollingEventSubscription[" + subscriptionName.value() + "]");
     this.readPoisonStreak = new ReadPoisonStreak(builder.readPoisonBound);
     // Backoff starts at the polling interval and is capped at MAX_FAILURE_BACKOFF (or the
     // polling interval itself when that is already larger).

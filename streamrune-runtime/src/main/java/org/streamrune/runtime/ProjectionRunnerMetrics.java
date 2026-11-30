@@ -1,6 +1,8 @@
 package org.streamrune.runtime;
 
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
@@ -10,7 +12,8 @@ import org.streamrune.core.types.ProjectionName;
 /**
  * The metrics recording a projection runner does, shared by {@link ScheduledProjectionRunner} and
  * {@link ContinuousProjectionRunner}. The sink is guarded ({@link GuardedMetrics}), so a metrics
- * failure never disrupts projection processing.
+ * failure never disrupts projection processing; a sample of one projection goes through a guard
+ * owned by the runner and that projection, so its WARN names both.
  *
  * <p>Each runner owns one instance and passes in its own logger, so every line keeps the runner's
  * logger name. One instance per runner also means one backlog-sampling flag per runner: a scheduled
@@ -18,7 +21,13 @@ import org.streamrune.core.types.ProjectionName;
  */
 final class ProjectionRunnerMetrics {
 
+  /** The runner's guard, for the samples that name no projection. */
   private final StreamRuneMetrics metrics;
+
+  /** One guard per projection, created on its first sample. */
+  private final Map<ProjectionName, StreamRuneMetrics> perProjection = new ConcurrentHashMap<>();
+
+  private final String owner;
   private final ProjectionDeadLetterStore deadLetterStore;
   private final Logger logger;
   // Set false the first time countPending() throws UnsupportedOperationException (a store that does
@@ -33,36 +42,45 @@ final class ProjectionRunnerMetrics {
    */
   ProjectionRunnerMetrics(
       StreamRuneMetrics metrics, ProjectionDeadLetterStore deadLetterStore, Logger logger) {
-    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
-    this.deadLetterStore = deadLetterStore;
     this.logger = Objects.requireNonNull(logger, "logger is required");
+    String name = logger.getName();
+    this.owner = name.substring(name.lastIndexOf('.') + 1);
+    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"), owner);
+    this.deadLetterStore = deadLetterStore;
+  }
+
+  /** The guard whose WARN names this runner and {@code projectionName}. */
+  private StreamRuneMetrics of(ProjectionName projectionName) {
+    return perProjection.computeIfAbsent(
+        projectionName, p -> GuardedMetrics.of(metrics, owner + "[" + p.value() + "]"));
   }
 
   /** Records {@code count} processed events. */
   void recordProcessed(ProjectionName projectionName, int count) {
+    StreamRuneMetrics guarded = of(projectionName);
     for (int i = 0; i < count; i++) {
-      metrics.recordProjectionProcessed(projectionName);
+      guarded.recordProjectionProcessed(projectionName);
     }
   }
 
   /** Records a failed batch. */
   void recordFailed(ProjectionName projectionName) {
-    metrics.recordProjectionFailed(projectionName);
+    of(projectionName).recordProjectionFailed(projectionName);
   }
 
   /** Records the delivery-mode gauge. */
   void recordDeliveryMode(ProjectionName projectionName, ProjectionDeliveryMode mode) {
-    metrics.recordProjectionDeliveryMode(projectionName, mode);
+    of(projectionName).recordProjectionDeliveryMode(projectionName, mode);
   }
 
   /** Records a dead-letter. */
   void recordDeadLettered(ProjectionName projectionName) {
-    metrics.recordProjectionDeadLettered(projectionName);
+    of(projectionName).recordProjectionDeadLettered(projectionName);
   }
 
   /** Records a batch's duration. */
   void recordDuration(ProjectionName projectionName, long durationNanos) {
-    metrics.recordProjectionDuration(projectionName, durationNanos);
+    of(projectionName).recordProjectionDuration(projectionName, durationNanos);
   }
 
   /**

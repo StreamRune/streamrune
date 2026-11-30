@@ -51,7 +51,10 @@ final class SagaPageAccounting {
       SagaPageStopRule stopRule,
       LongSupplier nanoTime) {
     this.sagaType = Objects.requireNonNull(sagaType, "sagaType is required");
-    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"),
+            "SagaRunner[" + sagaType.value() + "]");
     this.stopRule = Objects.requireNonNull(stopRule, "stopRule is required");
     this.pageWarnings = new FailureLogLimiter(Objects.requireNonNull(nanoTime, "nanoTime"));
   }

@@ -223,7 +223,8 @@ class SagaPageAccountingTest {
           .satisfies(
               e ->
                   assertThat(e.getFormattedMessage())
-                      .startsWith("Metrics failed in recordSagaPageEffectiveParallelism"));
+                      .startsWith(
+                          "Metrics failed in recordSagaPageEffectiveParallelism of SagaRunner["));
     }
 
     var fatal =

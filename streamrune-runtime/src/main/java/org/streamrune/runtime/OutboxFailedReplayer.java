@@ -68,7 +68,9 @@ public final class OutboxFailedReplayer {
    */
   public OutboxFailedReplayer(OutboxStore store, StreamRuneMetrics metrics) {
     this.store = Objects.requireNonNull(store, "store is required");
-    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"), "OutboxFailedReplayer");
   }
 
   /**

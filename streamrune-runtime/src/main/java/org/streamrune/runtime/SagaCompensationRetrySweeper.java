@@ -273,7 +273,8 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     this.drainTicker = b.drainTicker;
     this.drainBudgetNanos = drainBudgetNanos(b.retryInterval);
     this.clock = b.clock;
-    this.metrics = GuardedMetrics.of(b.metrics);
+    this.metrics =
+        GuardedMetrics.of(b.metrics, "SagaCompensationRetrySweeper[" + sagaTypeName + "]");
     Duration maxBackoff =
         retryInterval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? retryInterval : MAX_FAILURE_BACKOFF;
     this.pollLoop =

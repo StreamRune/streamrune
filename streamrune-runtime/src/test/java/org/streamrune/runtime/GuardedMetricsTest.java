@@ -94,6 +94,27 @@ class GuardedMetricsTest {
     StreamRuneMetrics raw = delegate(new ArrayList<>(), null);
     assertThat(GuardedMetrics.delegateOf(GuardedMetrics.of(raw))).isSameAs(raw);
     assertThat(GuardedMetrics.delegateOf(raw)).isSameAs(raw);
+  }
+
+  @Test
+  void anOwnerLabelsTheGuard_aGuardOfAnotherOwnerWrapsTheSameDelegate() {
+    StreamRuneMetrics raw = delegate(new ArrayList<>(), null);
+    assertThat(GuardedMetrics.of(StreamRuneMetrics.NOOP, "x")).isSameAs(StreamRuneMetrics.NOOP);
+    StreamRuneMetrics first = GuardedMetrics.of(raw, "Runner[orders]");
+    assertThat(first.toString()).isEqualTo("GuardedMetrics[Runner[orders]]");
+    assertThat(GuardedMetrics.of(first, "Runner[orders]")).isSameAs(first);
+    StreamRuneMetrics second = GuardedMetrics.of(first, "Other");
+    assertThat(second).isNotSameAs(first).hasToString("GuardedMetrics[Other]");
+    assertThat(GuardedMetrics.delegateOf(second)).isSameAs(raw);
+    assertThat(GuardedMetrics.of(raw).toString()).contains("$Proxy");
+    // The owner is written to the log: it is sanitized.
+    assertThat(GuardedMetrics.of(raw, "a\nb").toString()).doesNotContain("\n");
+    assertThatThrownBy(() -> GuardedMetrics.of(raw, null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("owner is required");
+    assertThatThrownBy(() -> GuardedMetrics.of(null, "x"))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("metrics is required");
     assertThatThrownBy(() -> GuardedMetrics.of(null))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("metrics is required");
@@ -152,7 +173,8 @@ class GuardedMetricsTest {
   @Test
   void theFirstFailureIsLogged_laterOnesWithinTheIntervalAreCountedOnly() {
     var failure = new IllegalStateException("registry closed");
-    StreamRuneMetrics guarded = GuardedMetrics.of(delegate(new ArrayList<>(), failure));
+    StreamRuneMetrics guarded =
+        GuardedMetrics.of(delegate(new ArrayList<>(), failure), "the owner");
     try (GuardedMetricsLog log = GuardedMetricsLog.attach()) {
       guarded.recordCommandDispatched();
       guarded.recordCommandSucceeded();
@@ -164,7 +186,7 @@ class GuardedMetricsTest {
               warn -> {
                 assertThat(warn.getFormattedMessage())
                     .isEqualTo(
-                        "Metrics failed in recordCommandDispatched (1 failure(s) since the last"
+                        "Metrics failed in recordCommandDispatched of the owner (1 failure(s) since the last"
                             + " report); the work continues and the sample is lost. A"
                             + " StreamRuneMetrics must not throw: check the metrics"
                             + " implementation or its registry. Further failures are reported at"

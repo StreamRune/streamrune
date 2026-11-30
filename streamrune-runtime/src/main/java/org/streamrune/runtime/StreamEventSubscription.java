@@ -160,7 +160,9 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
     this.config = builder.config;
     this.fetchSize = builder.fetchSize;
     this.metrics =
-        GuardedMetrics.of(Objects.requireNonNull(builder.metrics, "metrics is required"));
+        GuardedMetrics.of(
+            Objects.requireNonNull(builder.metrics, "metrics is required"),
+            "StreamEventSubscription[" + subscriptionName.value() + "]");
     this.readPoisonStreak = new ReadPoisonStreak(builder.readPoisonBound);
     Duration maxBackoff =
         this.config.pollingInterval().compareTo(MAX_FAILURE_BACKOFF) > 0

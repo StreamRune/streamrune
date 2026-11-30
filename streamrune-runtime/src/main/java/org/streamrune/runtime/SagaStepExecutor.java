@@ -285,7 +285,7 @@ final class SagaStepExecutor<S extends SagaState> {
     this.orchestrator = orchestrator;
     this.sagaStore = sagaStore;
     this.commandBus = commandBus;
-    this.metrics = GuardedMetrics.of(metrics);
+    this.metrics = GuardedMetrics.of(metrics, "SagaRunner[" + sagaTypeTag() + "]");
     this.inboxRetentionMaxAge = normalizeRetentionWindow(inboxRetentionMaxAge);
     this.clock = clock;
   }

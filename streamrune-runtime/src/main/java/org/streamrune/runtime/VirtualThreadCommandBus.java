@@ -220,7 +220,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     this.objectMapper = builder.objectMapper;
     this.deadLetterQueue = builder.deadLetterQueue;
     this.metrics =
-        GuardedMetrics.of(Objects.requireNonNull(builder.metrics, "metrics is required"));
+        GuardedMetrics.of(
+            Objects.requireNonNull(builder.metrics, "metrics is required"),
+            "VirtualThreadCommandBus");
     this.interceptors = List.copyOf(interceptors);
     this.commandSpans = commandSpansOf(this.interceptors);
     this.asyncTracing = commandSpans != null ? commandSpans.tracing() : builder.tracing;

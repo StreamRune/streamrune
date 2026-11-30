@@ -136,7 +136,9 @@ public final class PollingProjectionRunner implements ProjectionRunner {
     this.ownPair = new RegistrationCheckpoints(offsetStore, atomicProcessor, null);
     this.fetchSize = fetchSize;
     this.batchSize = batchSize;
-    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"), "PollingProjectionRunner");
   }
 
   @Override

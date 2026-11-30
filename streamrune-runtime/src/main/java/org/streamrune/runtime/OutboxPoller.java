@@ -384,7 +384,7 @@ public final class OutboxPoller implements AutoCloseable {
     this.pollInterval = builder.pollInterval;
     this.drainBudgetNanos = drainBudgetNanos(builder.pollInterval);
     this.drainTicker = builder.drainTicker;
-    this.metrics = GuardedMetrics.of(builder.metrics);
+    this.metrics = GuardedMetrics.of(builder.metrics, "OutboxPoller");
     this.orderingMode = builder.orderingMode;
     this.claimLease = builder.claimLease;
     this.time = TimeSource.of(builder.clock);

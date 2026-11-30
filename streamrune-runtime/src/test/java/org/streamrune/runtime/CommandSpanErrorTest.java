@@ -626,7 +626,9 @@ class CommandSpanErrorTest {
           .satisfies(
               warn -> {
                 assertThat(warn.getLevel()).isEqualTo(ch.qos.logback.classic.Level.WARN);
-                assertThat(warn.getFormattedMessage()).startsWith("Metrics failed in ");
+                assertThat(warn.getFormattedMessage())
+                    .startsWith(
+                        "Metrics failed in recordCommandSucceeded of VirtualThreadCommandBus");
               });
     } finally {
       guardLog.detachAppender(appender);

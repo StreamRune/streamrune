@@ -1671,7 +1671,9 @@ class SagaCompensationRetrySweeperTest {
         .satisfies(
             e ->
                 assertThat(e.getFormattedMessage())
-                    .startsWith("Metrics failed in recordSagaCompensatingBacklog"));
+                    .startsWith(
+                        "Metrics failed in recordSagaCompensatingBacklog of"
+                            + " SagaCompensationRetrySweeper["));
     assertThat(
             appender.list.stream()
                 .noneMatch(e -> e.getLevel() == ch.qos.logback.classic.Level.ERROR))

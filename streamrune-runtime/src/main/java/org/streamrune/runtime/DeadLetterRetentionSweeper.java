@@ -76,7 +76,7 @@ public final class DeadLetterRetentionSweeper implements RetentionSweeper {
     this.deadLetterQueue = deadLetterQueue;
     this.maxAge = maxAge;
     this.clock = clock;
-    this.metrics = GuardedMetrics.of(metrics);
+    this.metrics = GuardedMetrics.of(metrics, "DeadLetterRetentionSweeper");
     this.loop =
         new RetentionSweepLoop(
             DeadLetterRetentionSweeper.class.getSimpleName(), NAME, interval, this::sweepOnce);

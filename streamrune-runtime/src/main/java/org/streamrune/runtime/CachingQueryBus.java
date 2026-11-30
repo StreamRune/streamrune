@@ -84,7 +84,9 @@ public final class CachingQueryBus implements QueryBus {
       QueryBus delegate, Ticker ticker, StreamRuneMetrics metrics, QueryAuthorizer authorizer) {
     this.delegate = delegate;
     this.ticker = ticker;
-    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
+    this.metrics =
+        GuardedMetrics.of(
+            Objects.requireNonNull(metrics, "metrics is required"), "CachingQueryBus");
     this.authorizer = authorizer;
   }
 

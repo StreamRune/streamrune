@@ -435,7 +435,7 @@ public final class SagaRunner<S extends SagaState> {
     this.sagaStore = builder.sagaStore;
     this.commandBus = builder.commandBus;
     this.sagaDeadLetterStore = builder.sagaDeadLetterStore;
-    this.metrics = GuardedMetrics.of(builder.metrics);
+    this.metrics = GuardedMetrics.of(builder.metrics, "SagaRunner[" + sagaType.value() + "]");
     this.clock = builder.clock;
     this.inboxRetentionMaxAgeConfigured = builder.inboxRetentionMaxAge != null;
     this.stepLock = builder.stepLock != null ? builder.stepLock : new SagaStepLock();
