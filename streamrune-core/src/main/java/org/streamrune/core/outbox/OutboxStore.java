@@ -14,6 +14,12 @@ import org.streamrune.core.types.StoredLength;
  * <p>Implementations must guarantee idempotent saves: a second {@link #save} with the same {@link
  * OutboxEntryId} must be a no-op (duplicate detection).
  *
+ * <p><b>Payload text.</b> An entry's payload is a JSON document, and a store may keep it as text or
+ * as a parsed document. {@code SqliteOutboxStore} keeps the text verbatim; {@code
+ * PostgresOutboxStore} keeps it in a {@code jsonb} column, which drops insignificant whitespace,
+ * reorders object keys and keeps the last of a repeated key. Read back, a payload is therefore the
+ * same JSON document but not necessarily the same characters; callers compare it as JSON.
+ *
  * <p><b>Writing an entry with its events.</b> The SPI offers no way to enlist {@link #save} in the
  * event store's append: {@code PostgresOutboxStore} commits it on its own connection. Writing
  * entries in the same atomic step as the events that cause them is the event store's part, and it

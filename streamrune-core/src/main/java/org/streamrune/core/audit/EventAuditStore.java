@@ -29,8 +29,7 @@ public interface EventAuditStore {
    *
    * <p>The batch is atomic: either every entry is persisted or none is. A failed call never leaves
    * a partial batch behind — partially persisted batches would punch holes into correlation chains
-   * that read as missing activity. Implementations that cannot provide batch atomicity must
-   * document the deviation and define which entries survive a mid-batch failure.
+   * that read as missing activity. Every implementation provides this atomicity.
    *
    * <p>Not idempotent: entries are identified by their unique {@link EventAuditEntry#eventId()
    * eventId}. Retrying a call that failed cleanly is safe — atomicity guarantees the failed attempt

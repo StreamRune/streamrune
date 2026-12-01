@@ -12,9 +12,11 @@ import org.streamrune.core.types.StreamId;
  *
  * <p>Use the {@link #pending} factories to create a new entry ready for delivery. The {@code
  * payload} is a JSON string (produced by the caller) and {@code payloadType} names the event type
- * for receivers. {@code payloadType} is at most {@value #MAX_PAYLOAD_TYPE_LENGTH} characters,
- * counted in code points as the {@code outbox_events.payload_type VARCHAR(255)} column counts it,
- * so an entry that is accepted here is stored by every outbox store.
+ * for receivers. A store may normalise the payload text (whitespace, key order): an entry read back
+ * from a store carries the same JSON document, not necessarily the same characters. {@code
+ * payloadType} is at most {@value #MAX_PAYLOAD_TYPE_LENGTH} characters, counted in code points as
+ * the {@code outbox_events.payload_type VARCHAR(255)} column counts it, so an entry that is
+ * accepted here is stored by every outbox store.
  *
  * <p>{@code streamId} names the stream whose delivery order the consumer depends on — normally the
  * event's own stream. On a {@link OutboxOrderingMode#STRICT_PER_AGGREGATE} channel it is mandatory
