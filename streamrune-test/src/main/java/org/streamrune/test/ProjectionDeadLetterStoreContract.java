@@ -103,6 +103,23 @@ public abstract class ProjectionDeadLetterStoreContract {
   }
 
   @Test
+  void theListsReadAndReadAllReturnAreImmutable() {
+    ProjectionDeadLetterEntry saved = entry(ORDERS, 1, T0);
+    store.save(saved);
+
+    List<ProjectionDeadLetterEntry> filled = store.read(ORDERS, 10);
+    List<ProjectionDeadLetterEntry> filledAll = store.readAll(10);
+    List<ProjectionDeadLetterEntry> empty = store.read(STOCK, 10);
+
+    assertThrows(UnsupportedOperationException.class, filled::clear);
+    assertThrows(UnsupportedOperationException.class, () -> filled.add(saved));
+    assertThrows(UnsupportedOperationException.class, filledAll::clear);
+    assertThrows(UnsupportedOperationException.class, () -> filledAll.add(saved));
+    assertThrows(UnsupportedOperationException.class, () -> empty.add(saved));
+    assertEquals(1, store.countPending());
+  }
+
+  @Test
   void readOfAProjectionWithNoEntriesIsEmptyEvenWhenOthersHaveSome() {
     store.save(entry(ORDERS, 1, T0));
 
