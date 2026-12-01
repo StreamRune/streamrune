@@ -38,6 +38,7 @@ import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.crypto.CryptoBackend;
 import org.streamrune.integration.BackendSelection;
 import org.streamrune.integration.ReadModelStores;
+import org.streamrune.integration.tck.SqliteDataSources;
 import org.streamrune.postgres.PostgresBackend;
 
 /**

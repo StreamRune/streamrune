@@ -1,4 +1,4 @@
-package org.streamrune.spring;
+package org.streamrune.integration.tck;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.ArrayList;
@@ -10,20 +10,20 @@ import org.streamrune.sqlite.SqliteNativeDowncalls;
  * The foreign downcalls of the SQLite backend's instance guard as a reachability-metadata document
  * registers them, read in the one-line form of {@link SqliteNativeDowncalls}.
  */
-final class SqliteForeignDowncalls {
+public final class SqliteForeignDowncalls {
 
   /**
    * The lines the metadata must hold, derived from the descriptors the guard binds with, so a
    * changed descriptor fails the parity test until the metadata follows.
    */
-  static final List<String> EXPECTED = SqliteNativeDowncalls.reachabilityMetadata();
+  public static final List<String> EXPECTED = SqliteNativeDowncalls.reachabilityMetadata();
 
   private static final Set<String> ALLOWED = Set.of("returnType", "parameterTypes", "options");
 
   private SqliteForeignDowncalls() {}
 
   /** The downcalls of a reachability-metadata document, in the form of {@link #EXPECTED}. */
-  static List<String> of(JsonNode metadata) {
+  public static List<String> of(JsonNode metadata) {
     List<String> downcalls = new ArrayList<>();
     for (JsonNode downcall : metadata.path("foreign").path("downcalls")) {
       List<String> parameters = new ArrayList<>();

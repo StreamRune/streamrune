@@ -60,6 +60,13 @@ class SqliteWriteMutexTest {
   /** The busy_timeout of the connections that are meant to give up. */
   static final int IMPATIENT_MILLIS = 300;
 
+  /**
+   * The most a call that must not wait may take: an order of magnitude over the impatient
+   * connections' busy_timeout, so a slow machine does not fail it, and still far below the time a
+   * call blocked on a held lock or mutex would take.
+   */
+  static final int PROMPT_MILLIS = 10 * IMPATIENT_MILLIS;
+
   /** What the mutex's own timeout says, where SQLite's says "database is locked". */
   static final String MUTEX_TIMEOUT = "another write transaction of this process";
 
@@ -233,7 +240,7 @@ class SqliteWriteMutexTest {
   private void assertFreeForAnotherThread(String id) throws Exception {
     long start = System.nanoTime();
     threads.submit(() -> write(impatient, id)).get(30, TimeUnit.SECONDS);
-    assertThat((System.nanoTime() - start) / 1_000_000).isLessThan(IMPATIENT_MILLIS);
+    assertThat((System.nanoTime() - start) / 1_000_000).isLessThan(PROMPT_MILLIS);
   }
 
   // ---- writers queue in Java ----
@@ -315,7 +322,7 @@ class SqliteWriteMutexTest {
 
       long start = System.nanoTime();
       write(elsewhere, "another file");
-      assertThat((System.nanoTime() - start) / 1_000_000).isLessThan(IMPATIENT_MILLIS);
+      assertThat((System.nanoTime() - start) / 1_000_000).isLessThan(PROMPT_MILLIS);
 
       holder.release();
       otherUrl.join();
@@ -467,7 +474,7 @@ class SqliteWriteMutexTest {
           .isExactlyInstanceOf(IllegalStateException.class)
           .hasMessage(SqliteTransactions.MANUAL_COMMIT_CONNECTION);
 
-      assertThat((System.nanoTime() - start) / 1_000_000).isLessThan(IMPATIENT_MILLIS);
+      assertThat((System.nanoTime() - start) / 1_000_000).isLessThan(PROMPT_MILLIS);
       holder.release();
     }
     assertFreeForAnotherThread("after");

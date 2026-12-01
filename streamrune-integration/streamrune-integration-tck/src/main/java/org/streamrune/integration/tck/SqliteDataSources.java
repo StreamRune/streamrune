@@ -1,4 +1,4 @@
-package org.streamrune.micronaut;
+package org.streamrune.integration.tck;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -15,17 +15,22 @@ import org.sqlite.SQLiteDataSource;
  * of truth is {@code SqliteSetup.verify} in streamrune-sqlite, so a setting added there fails the
  * tests that use this helper loudly.
  */
-final class SqliteDataSources {
+public final class SqliteDataSources {
 
   private SqliteDataSources() {}
 
   /** A data source on {@code file}, with WAL, synchronous=FULL, foreign keys and IMMEDIATE. */
-  static SQLiteDataSource file(Path file) {
+  public static SQLiteDataSource file(Path file) {
+    return file(file, 5000);
+  }
+
+  /** {@link #file(Path)} with the given busy_timeout. */
+  public static SQLiteDataSource file(Path file, int busyTimeoutMillis) {
     var config = new SQLiteConfig();
     config.setJournalMode(SQLiteConfig.JournalMode.WAL);
     config.setSynchronous(SQLiteConfig.SynchronousMode.FULL);
     config.enforceForeignKeys(true);
-    config.setBusyTimeout(5000);
+    config.setBusyTimeout(busyTimeoutMillis);
     config.setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE);
     var dataSource = new SQLiteDataSource(config);
     dataSource.setUrl("jdbc:sqlite:" + file);
@@ -36,7 +41,7 @@ final class SqliteDataSources {
    * A data source on {@code file} with the driver's defaults: rollback journal, not WAL, so the
    * backend's setup check refuses it.
    */
-  static SQLiteDataSource wrongSetup(Path file) {
+  public static SQLiteDataSource wrongSetup(Path file) {
     var dataSource = new SQLiteDataSource();
     dataSource.setUrl("jdbc:sqlite:" + file);
     return dataSource;
@@ -46,7 +51,7 @@ final class SqliteDataSources {
    * {@link #file} counting the connections borrowed and not yet closed in {@code open}: a shutdown
    * test reads it when the backend's stores are closed.
    */
-  static DataSource counting(Path file, AtomicInteger open) {
+  public static DataSource counting(Path file, AtomicInteger open) {
     DataSource real = file(file);
     ClassLoader loader = SqliteDataSources.class.getClassLoader();
     return (DataSource)

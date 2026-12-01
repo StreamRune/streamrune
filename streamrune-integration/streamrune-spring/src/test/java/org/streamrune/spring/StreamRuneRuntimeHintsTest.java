@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.aot.hint.MemberCategory;
 import org.springframework.aot.hint.ReflectionHints;
 import org.springframework.aot.hint.RuntimeHints;
+import org.streamrune.integration.tck.SqliteForeignDowncalls;
 import org.streamrune.spring.nativehintsfixture.SampleCommand;
 import org.streamrune.spring.nativehintsfixture.SampleEvent;
 import org.streamrune.spring.nativehintsfixture.SampleMoney;
