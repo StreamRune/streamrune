@@ -705,7 +705,8 @@ public interface SagaStore {
    * <p>Optional capability, needed only by the compensation-retry sweeper: the default throws
    * {@link UnsupportedOperationException}, so a store that does not support it fails loudly the
    * first time the sweeper polls it, rather than silently never recovering a stuck compensation.
-   * The framework's {@code PostgresSagaStore} and {@code InMemorySagaStore} override it.
+   * The framework's {@code PostgresSagaStore}, {@code SqliteSagaStore} and {@code
+   * InMemorySagaStore} override it.
    *
    * @param sagaType the saga type to filter by
    * @param updatedBefore return only sagas last updated before this instant
@@ -722,6 +723,9 @@ public interface SagaStore {
     }
     if (updatedBefore == null) {
       throw new IllegalArgumentException("updatedBefore must not be null");
+    }
+    if (limit <= 0) {
+      throw new IllegalArgumentException("limit must be > 0");
     }
     throw new UnsupportedOperationException(
         "findCompensating is not implemented by this SagaStore; the compensation-retry sweeper "

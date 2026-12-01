@@ -163,4 +163,14 @@ class SagaStoreDefaultMethodsTest {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("updatedBefore must not be null");
   }
+
+  @Test
+  void findCompensating_default_rejectsANonPositiveLimit_beforeReportingTheMissingCapability() {
+    assertThatThrownBy(() -> STORE.findCompensating(TYPE, Instant.EPOCH, 0))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("limit must be > 0");
+    assertThatThrownBy(() -> STORE.findCompensating(TYPE, Instant.EPOCH, -1))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("limit must be > 0");
+  }
 }

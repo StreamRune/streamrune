@@ -217,6 +217,7 @@ public interface SagaDeadLetterStore {
    *
    * @param limit maximum number of entries to return; must be positive
    * @return entries ordered by {@code faultedAt} descending
+   * @throws IllegalArgumentException if {@code limit} is not positive
    */
   List<SagaDeadLetterEntry> findAll(int limit);
 

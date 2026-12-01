@@ -3,8 +3,8 @@ package org.streamrune.runtime.jdbc;
 import org.streamrune.core.Internal;
 
 /**
- * The argument checks the dead-letter stores share, held once so every backend and the in-memory
- * test stores refuse a bad argument with the same message.
+ * The argument checks the dead-letter and saga stores share, held once so every backend and the
+ * in-memory test stores refuse a bad argument with the same message.
  *
  * @hidden
  */
