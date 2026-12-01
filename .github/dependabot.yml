@@ -7,6 +7,14 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: build
+    # Floors: the lowest version the published artifacts require, kept low on purpose so an
+    # application's own framework or BOM decides the version it runs (see the comments on each
+    # entry in gradle/libs.versions.toml). Raise these by hand when a floor has to move.
+    ignore:
+      - dependency-name: "org.junit.jupiter:junit-jupiter-api"
+      - dependency-name: "com.fasterxml.jackson.core:*"
+      - dependency-name: "com.fasterxml.jackson.datatype:*"
+      - dependency-name: "io.micrometer:micrometer-core"
   - package-ecosystem: github-actions
     directory: /
     schedule:
