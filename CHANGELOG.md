@@ -438,8 +438,15 @@ Unreleased fixes to the SQLite backend (Fixed):
   batch, is refused at once with the failure that names the thread's own batch, instead of after
   `busy_timeout`. A broken write connection is returned and replaced on the next write;
   `SqliteDatabase.close()` returns the write connection, waiting at most `busy_timeout` for a write
-  in flight, which returns it when it ends. A store built on a closed handle (the products of
-  `SqliteCryptoBackend` are) borrows a connection for each write and returns it.
+  in flight, which returns it when it ends. A store built on a closed handle borrows a connection
+  for each write and returns it. The products of `SqliteCryptoBackend`, built on a handle it closes
+  at once, write their keys and tombstones on the write connection of the open handle on the same
+  `DataSource` (the bundle's), and borrow per write when none is open.
+- **`BackendStores.releaseConnections()`.** A shutdown step that returns every connection a backend
+  holds for its lifetime to the application's pool; the stores stay usable (a write borrows a
+  connection for itself) and the backend keeps its instance guard until `close()`. A no-op by
+  default; the SQLite bundle returns its write connection. The Quarkus integration calls it after
+  the runners stop, because Arc destroys the `DataSource` before the bundle.
 
 Unreleased fixes to failure reporting (Fixed):
 

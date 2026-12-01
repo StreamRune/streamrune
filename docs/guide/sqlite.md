@@ -79,10 +79,12 @@ idle connection; `SqliteDatabase` refuses such a pool at startup. StreamRune's o
 write transaction with explicit `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK` statements on an
 autocommit connection, and never change the connection's autocommit flag.
 
-The pool must allow **at least two connections**. A `SqliteDatabase` handle borrows one connection
+The pool must allow **at least two connections**; StreamRune cannot read a pool's size through
+`DataSource`, so it does not check this at startup. A `SqliteDatabase` handle borrows one connection
 from the pool on its first store write and holds it until the handle is closed: every store write of
 the handle runs on that connection, one write of the file at a time, and reads borrow the pool's
-other connections. Between writes the connection idles in autocommit and holds no lock. HikariCP's
+other connections. The SQLite crypto products (`SqliteCryptoBackend`) write on the same connection
+when they are built on the same `DataSource`. Between writes the connection idles in autocommit and holds no lock. HikariCP's
 `leakDetectionThreshold`, when it is set, reports that connection once as a possible leak after the
 threshold; the report is expected and needs no action. `maxLifetime` does not retire a connection
 that is in use, and a connection to a local SQLite file does not go stale.
@@ -563,7 +565,11 @@ What the wiring has to get right:
   projection's updater.
 - **Close in order, and on every path.** Stop the runners and subscriptions, then the command bus,
   then close the bundle (which returns the write connection to the pool and releases the guard),
-  then the pool. A store still in use after
+  then the pool. Where the pool may close before the bundle, call `stores.releaseConnections()`
+  once the runners have stopped: it returns the write connection and keeps the guard, and a store
+  write after it borrows a connection for itself. The Quarkus integration does this on shutdown,
+  since Arc destroys the `DataSource` before the bundle; Spring and Micronaut close the bundle
+  before the pool. A store still in use after
   `stores.close()` keeps writing the file without the guard. Wrap the start in `try`/`finally` (or
   try-with-resources) so a failure half-way through closes what was already opened: an open bundle
   keeps holding the guard until the process ends. The order for every component is in
