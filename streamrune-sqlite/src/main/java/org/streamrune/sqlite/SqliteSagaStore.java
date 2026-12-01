@@ -1,5 +1,7 @@
 package org.streamrune.sqlite;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.nio.file.Path;
@@ -115,9 +117,9 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  *
  * <p><b>No untyped mode, no {@code null} argument.</b> Every operation rejects a {@code null} saga
  * type, saga id, state, status, applied event, state class or query bound with {@link
- * IllegalArgumentException} naming it, before it serializes or borrows a connection, and a negative
- * {@code limit} likewise (SQLite would read it as "no limit"). Saga ids in exception messages pass
- * through {@link LogSanitizer#sanitizeForLog(String)}.
+ * IllegalArgumentException} naming it, before it serializes or borrows a connection, and a
+ * non-positive {@code limit} likewise (SQLite would read a negative one as "no limit"). Saga ids in
+ * exception messages pass through {@link LogSanitizer#sanitizeForLog(String)}.
  *
  * <p>The argument checks, the log-safe rendering, the refusals of a stale view and of a conflicting
  * create, the state conversion and the decoding of the rows read are {@link SagaRows}'s; this store
@@ -765,7 +767,7 @@ public final class SqliteSagaStore implements SagaStore {
   /**
    * {@inheritDoc}
    *
-   * @throws IllegalArgumentException also if {@code limit} is negative
+   * @throws IllegalArgumentException also if {@code limit} is not positive
    */
   @Override
   public List<SagaId> findTimedOut(SagaType sagaType, Instant cutoff, int limit) {
@@ -773,7 +775,7 @@ public final class SqliteSagaStore implements SagaStore {
     if (cutoff == null) {
       throw new IllegalArgumentException("cutoff must not be null");
     }
-    requireLimit(limit);
+    requirePositiveLimit(limit);
     long cutoffMicros = SqliteTimestamps.toMicros(cutoff);
     return SqliteQueries.list(
         dataSource,
@@ -794,13 +796,13 @@ public final class SqliteSagaStore implements SagaStore {
   /**
    * {@inheritDoc}
    *
-   * @throws IllegalArgumentException also if {@code limit} is negative
+   * @throws IllegalArgumentException also if {@code limit} is not positive
    */
   @Override
   public List<SagaId> findByStatus(SagaType sagaType, SagaStatus status, int limit) {
     SagaRows.requireType(sagaType);
     SagaRows.requireStatus(status);
-    requireLimit(limit);
+    requirePositiveLimit(limit);
     return SqliteQueries.list(
         dataSource,
         rs -> SagaId.of(rs.getString("saga_id")),
@@ -832,7 +834,7 @@ public final class SqliteSagaStore implements SagaStore {
   /**
    * {@inheritDoc}
    *
-   * @throws IllegalArgumentException also if {@code limit} is negative
+   * @throws IllegalArgumentException also if {@code limit} is not positive
    */
   @Override
   public List<CompensatingSaga> findCompensating(
@@ -841,7 +843,7 @@ public final class SqliteSagaStore implements SagaStore {
     if (updatedBefore == null) {
       throw new IllegalArgumentException("updatedBefore must not be null");
     }
-    requireLimit(limit);
+    requirePositiveLimit(limit);
     try (Connection conn = dataSource.getConnection();
         PreparedStatement ps = conn.prepareStatement(SELECT_COMPENSATING)) {
       ps.setString(1, sagaType.value());
@@ -901,13 +903,6 @@ public final class SqliteSagaStore implements SagaStore {
       ps.setNull(index, Types.INTEGER);
     } else {
       ps.setLong(index, value);
-    }
-  }
-
-  /** SQLite reads a negative {@code LIMIT} as "no limit"; the store refuses it instead. */
-  static void requireLimit(int limit) {
-    if (limit < 0) {
-      throw new IllegalArgumentException("limit must not be negative, got " + limit);
     }
   }
 }

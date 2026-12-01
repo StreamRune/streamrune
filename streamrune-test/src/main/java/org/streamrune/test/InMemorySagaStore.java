@@ -1,5 +1,7 @@
 package org.streamrune.test;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -463,6 +465,7 @@ public final class InMemorySagaStore implements SagaStore {
     if (cutoff == null) {
       throw new IllegalArgumentException("cutoff must not be null");
     }
+    requirePositiveLimit(limit);
     // Mirrors PostgresSagaStore.SELECT_TIMED_OUT: each population in its own deadline order, each
     // limited to the whole batch, then interleaved by rank, forward first (SagaStore#findTimedOut).
     List<SagaId> forward =
@@ -517,6 +520,7 @@ public final class InMemorySagaStore implements SagaStore {
   public List<SagaId> findByStatus(SagaType sagaType, SagaStatus status, int limit) {
     requireType(sagaType);
     requireStatus(status);
+    requirePositiveLimit(limit);
     return store.entrySet().stream()
         .filter(e -> e.getValue().sagaType().equals(sagaType))
         .filter(e -> e.getValue().status() == status)
@@ -546,6 +550,7 @@ public final class InMemorySagaStore implements SagaStore {
     if (updatedBefore == null) {
       throw new IllegalArgumentException("updatedBefore must not be null");
     }
+    requirePositiveLimit(limit);
     return store.entrySet().stream()
         .filter(e -> e.getValue().sagaType().equals(sagaType))
         .filter(e -> e.getValue().status() == SagaStatus.COMPENSATING)

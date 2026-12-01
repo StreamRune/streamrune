@@ -1,5 +1,7 @@
 package org.streamrune.sqlite;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -494,11 +496,11 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
   /**
    * {@inheritDoc}
    *
-   * @throws IllegalArgumentException also if {@code limit} is negative
+   * @throws IllegalArgumentException also if {@code limit} is not positive
    */
   @Override
   public List<SagaDeadLetterEntry> findAll(int limit) {
-    SqliteSagaStore.requireLimit(limit);
+    requirePositiveLimit(limit);
     return SqliteQueries.list(
         dataSource,
         SqliteSagaDeadLetterStore::fromRow,

@@ -510,14 +510,17 @@ public abstract class ProjectionRepositoryQueryContract {
   @Test
   public void nonAsciiIdsAndValuesSortBytewise() {
     var name = freshName();
-    for (String id : List.of("é", "z", "😀", "Z", "～")) {
-      saveMap(name, id, "v", id, true);
-    }
-    var expected = List.<Object>of("Z", "z", "é", "～", "😀");
+    // each value differs from its id and the value order differs from the id order, so a store
+    // that sorts or filters by the id cannot pass
+    Map<String, String> valueOfId = Map.of("é", "～", "z", "😀", "😀", "Z", "Z", "é", "～", "z");
+    valueOfId.forEach((id, value) -> saveMap(name, id, "v", value, true));
 
-    assertEquals(expected, mapSort(name, "v", SortDirection.ASC));
-    assertEquals(expected, mapIds(repository().findAll(name, Map.class, PageRequest.of(0, 10))));
-    assertEquals(List.of("é"), mapFilter(name, "v", "é"));
+    assertEquals(List.<Object>of("😀", "～", "Z", "é", "z"), mapSort(name, "v", SortDirection.ASC));
+    assertEquals(
+        List.<Object>of("Z", "z", "é", "～", "😀"),
+        mapIds(repository().findAll(name, Map.class, PageRequest.of(0, 10))));
+    assertEquals(List.of("Z"), mapFilter(name, "v", "é"));
+    assertEquals(List.of("é"), mapFilter(name, "v", "～"));
   }
 
   /** A whole number filters by its text and sorts as text. */

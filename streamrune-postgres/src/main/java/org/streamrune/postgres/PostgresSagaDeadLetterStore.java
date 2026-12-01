@@ -1,5 +1,7 @@
 package org.streamrune.postgres;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -746,6 +748,7 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
 
   @Override
   public List<SagaDeadLetterEntry> findAll(int limit) {
+    requirePositiveLimit(limit);
     try (var conn = dataSource.getConnection();
         var ps = conn.prepareStatement(SELECT_ALL)) {
       ps.setInt(1, limit);

@@ -196,6 +196,25 @@ public abstract class EventAuditStoreContract {
     assertFalse(persisted("after"));
   }
 
+  /**
+   * A batch refused for a duplicate eventId is an {@link EventStoreException} and takes nothing
+   * from the batches saved before it: every entry of the earlier batch is still persisted.
+   */
+  @Test
+  void aDuplicateEventIdAppendFailsWithAnEventStoreExceptionAndLeavesTheEarlierBatchIntact() {
+    store.saveAll(List.of(entry("early-1"), entry("early-2"), entry("early-3")));
+
+    assertThrows(
+        EventStoreException.class,
+        () -> store.saveAll(List.of(entry("late-1"), entry("early-2"), entry("late-2"))));
+
+    assertTrue(persisted("early-1"));
+    assertTrue(persisted("early-2"));
+    assertTrue(persisted("early-3"));
+    assertFalse(persisted("late-1"));
+    assertFalse(persisted("late-2"));
+  }
+
   @Test
   void aBatchRepeatingAnEventIdWithinItselfFailsAndPersistsNoneOfItsEntries() {
     assertThrows(

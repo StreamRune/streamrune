@@ -247,7 +247,8 @@ public abstract class ForgottenSubjectStoreContract {
 
   @Test
   @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-  void concurrentErasuresOfOneSubjectAllSucceed_andExactlyOneEvidenceWins() throws Exception {
+  void concurrentErasuresOfOneSubjectAllSucceed_andTheStoredEvidenceIsOneThatWasOffered()
+      throws Exception {
     int threads = 6;
     for (int round = 0; round < 5; round++) {
       var subject = subject();

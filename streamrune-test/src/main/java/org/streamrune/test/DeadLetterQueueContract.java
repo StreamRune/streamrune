@@ -596,11 +596,15 @@ public abstract class DeadLetterQueueContract {
   @Test
   void aStoredCommandIdUnderAnotherKeyIsRejected() {
     queue.publish(request("c-1", TYPE, stream("order-1"), IdempotencyKey.of("k1"), T0));
+    DeadLetterEntry before = queue.find(CommandId.of("c-1")).orElseThrow();
 
     assertThrows(
         EventStoreException.class,
         () -> queue.publish(request("c-1", TYPE, stream("order-1"), IdempotencyKey.of("k2"), T0)));
 
+    assertEquals(List.of(before), queue.read(10));
+    assertEquals(List.of(before), queue.findByIdempotencyKey(IdempotencyKey.of("k1")));
+    assertTrue(queue.findByIdempotencyKey(IdempotencyKey.of("k2")).isEmpty());
     assertEquals(1, queue.countPending());
   }
 

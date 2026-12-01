@@ -839,13 +839,12 @@ class SqliteSagaStoreCharacterizationTest {
   // ── Argument refusals ───────────────────────────────────────────────────────────────────────
 
   @Test
-  void negativeLimit_isIllegalArgument() {
-    assertRefused(
-        () -> store.findCompensating(TYPE, NOW, -1), "limit must not be negative, got -1");
-    assertRefused(() -> store.findTimedOut(TYPE, NOW, -1), "limit must not be negative, got -1");
-    assertRefused(
-        () -> store.findByStatus(TYPE, SagaStatus.RUNNING, -1),
-        "limit must not be negative, got -1");
+  void nonPositiveLimit_isIllegalArgument() {
+    for (int limit : new int[] {0, -1}) {
+      assertRefused(() -> store.findCompensating(TYPE, NOW, limit), "limit must be > 0");
+      assertRefused(() -> store.findTimedOut(TYPE, NOW, limit), "limit must be > 0");
+      assertRefused(() -> store.findByStatus(TYPE, SagaStatus.RUNNING, limit), "limit must be > 0");
+    }
   }
 
   @Test

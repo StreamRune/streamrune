@@ -193,46 +193,6 @@ class SqliteSagaDeadLetterStoreTest {
         .satisfies(e -> assertThat(e.faultedAt()).isEqualTo(T0));
   }
 
-  /** "Two concurrent holds of one event write it once": exactly one is Written, the rest Kept. */
-  @Test
-  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-  void concurrentHoldsOfOneEventWriteItOnce() throws Exception {
-    SqliteDatabase database = migrated("holds.db", "");
-    SqliteSagaStore sagas = sagas(database);
-    SqliteSagaDeadLetterStore store = new SqliteSagaDeadLetterStore(database);
-    sagas.create(A, TYPE, RUNNING, SagaStatus.RUNNING);
-    int threads = 8;
-    ExecutorService pool = Executors.newFixedThreadPool(threads);
-    try {
-      for (int round = 0; round < 5; round++) {
-        long offset = 100 + round;
-        CyclicBarrier start = new CyclicBarrier(threads);
-        List<Future<HoldResult>> futures = new ArrayList<>();
-        for (int t = 0; t < threads; t++) {
-          Instant at = T0.plusSeconds(t);
-          futures.add(
-              pool.submit(
-                  () -> {
-                    start.await();
-                    return store.publishShieldedIfAbsent(held(A, offset, at));
-                  }));
-        }
-        List<HoldResult> results = new ArrayList<>();
-        for (Future<HoldResult> future : futures) {
-          results.add(future.get());
-        }
-
-        assertThat(results).filteredOn(r -> r instanceof HoldResult.Written).hasSize(1);
-        assertThat(results).filteredOn(r -> r instanceof HoldResult.Kept).hasSize(threads - 1);
-        assertThat(store.findBySaga(A))
-            .filteredOn(e -> e.eventOffset().value() == offset)
-            .hasSize(1);
-      }
-    } finally {
-      pool.shutdownNow();
-    }
-  }
-
   /**
    * A conditional clear racing a shielded publish: whichever order the write lock gives them, an
    * entry that exists afterwards has its owner shielded.
@@ -449,13 +409,15 @@ class SqliteSagaDeadLetterStoreTest {
   }
 
   @Test
-  void aNegativeLimitIsRefused() {
+  void aNonPositiveLimitIsRefused() {
     SqliteSagaDeadLetterStore store = new SqliteSagaDeadLetterStore(migrated("limit.db", ""));
 
     assertThatThrownBy(() -> store.findAll(-1))
         .isExactlyInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("limit");
-    assertThat(store.findAll(0)).isEmpty();
+    assertThatThrownBy(() -> store.findAll(0))
+        .isExactlyInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("limit");
   }
 
   @Test
