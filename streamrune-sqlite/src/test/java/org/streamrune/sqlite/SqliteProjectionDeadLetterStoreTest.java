@@ -123,7 +123,8 @@ class SqliteProjectionDeadLetterStoreTest {
   void aConnectionInManualCommitModeIsRefusedBeforeAnythingIsWritten() {
     SqliteDatabase database = migrated("manual.db", "");
     var source = new SwitchableDataSource(TestDatabases.dataSource(database.file()));
-    var store = new SqliteProjectionDeadLetterStore(open(source));
+    SqliteDatabase handle = open(source);
+    var store = new SqliteProjectionDeadLetterStore(handle);
     new SqliteProjectionDeadLetterStore(database).save(entry(1, 1, T0));
     source.manualCommit();
 
@@ -207,7 +208,8 @@ class SqliteProjectionDeadLetterStoreTest {
   void aStorageFailureIsAnEventStoreExceptionForEveryReadAndWrite() throws SQLException {
     SqliteDatabase database = migrated("missing.db", "");
     var source = new SwitchableDataSource(TestDatabases.dataSource(database.file()));
-    var store = new SqliteProjectionDeadLetterStore(open(source));
+    SqliteDatabase handle = open(source);
+    var store = new SqliteProjectionDeadLetterStore(handle);
     try (Connection conn = database.dataSource().getConnection();
         Statement st = conn.createStatement()) {
       st.execute("DROP TABLE projection_dead_letters");
@@ -225,6 +227,9 @@ class SqliteProjectionDeadLetterStoreTest {
           .hasCauseInstanceOf(SQLException.class);
     }
 
+    // The handle holds its write connection; a closed handle borrows one for every write, so the
+    // pool's failure reaches the writes too.
+    handle.close();
     source.failWith(() -> new IllegalStateException("pool closed"));
     for (Runnable call : calls) {
       assertThatThrownBy(call::run)

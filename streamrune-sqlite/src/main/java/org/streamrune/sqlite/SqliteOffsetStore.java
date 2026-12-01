@@ -40,6 +40,7 @@ import org.streamrune.core.types.ProjectionName;
 public final class SqliteOffsetStore implements OffsetStore {
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
 
   /** The fence over {@code subscription_checkpoint}, whose unfenced statements this store runs. */
   private final SqliteCheckpointFence fence;
@@ -64,6 +65,7 @@ public final class SqliteOffsetStore implements OffsetStore {
    */
   public SqliteOffsetStore(SqliteDatabase database, Clock clock) {
     this.dataSource = Objects.requireNonNull(database, "database is required").dataSource();
+    this.writer = database.writer();
     this.fence =
         new SqliteCheckpointFence(
             CheckpointTable.SUBSCRIPTION, Objects.requireNonNull(clock, "clock is required"));
@@ -90,12 +92,12 @@ public final class SqliteOffsetStore implements OffsetStore {
    * @throws NullPointerException if an argument is {@code null}, before any I/O, as on Postgres
    * @throws EventStoreException if the save fails, including when SQLite's write lock is not
    *     granted within {@code busy_timeout} or the connection has a transaction open
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
   public void saveOffset(ProjectionName projectionName, GlobalOffset offset) {
-    fence.saveUnlocked(dataSource, projectionName, offset);
+    fence.saveUnlocked(writer, projectionName, offset);
   }
 
   /**
@@ -106,11 +108,11 @@ public final class SqliteOffsetStore implements OffsetStore {
    * @throws NullPointerException if {@code projectionName} is {@code null}, before any I/O, as on
    *     Postgres
    * @throws EventStoreException if the reset fails, as for {@link #saveOffset}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
   public void reset(ProjectionName projectionName) {
-    fence.reset(dataSource, projectionName);
+    fence.reset(writer, projectionName);
   }
 }

@@ -270,8 +270,9 @@ Added
   `DataSource` that is not SQLite (naming the backend and the database), wrong connection settings
   (`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys`, a `busy_timeout`,
   `transaction_mode=IMMEDIATE`; the message names the setting), a pool that hands out
-  `autoCommit=false` connections (a store write on a connection in manual-commit mode is refused
-  too, with a message that names both causes, such a pool and an application transaction), an
+  `autoCommit=false` connections (a store write that borrows a connection in manual-commit mode is
+  refused too, with a message that names both causes, such a pool and an application transaction;
+  see the guide for a write on the connection the handle already holds), an
   in-memory or temporary database, attached databases, a file not encoded in UTF-8 and a SQLite
   library older than 3.45.0. The integrations run these checks when
   the application starts.
@@ -292,6 +293,12 @@ Added
   reflection, the SQLite schema scripts as resources and the instance guard's foreign downcalls; a
   native image of a SQLite application has not been verified end-to-end. Pass
   `--enable-native-access=ALL-UNNAMED` to `native-image` as well.
+- **`BackendStores.releaseConnections()`.** A shutdown step that returns every connection a backend
+  holds for its lifetime to the application's pool; the stores stay usable (a write borrows a
+  connection for itself) and the backend keeps its instance guard until `close()`. A no-op by
+  default; the SQLite bundle returns its write connection, and `SqliteDatabase.releaseWriteConnection()`
+  does the same for a handle the application opened. The Quarkus integration calls it on shutdown,
+  also after a refused start, because Arc may destroy the `DataSource` before the bundle.
 - **`AtomicBatchProcessorContract.locksPerProjection()`.** A store whose write lock spans every
   projection returns `false`, which skips the one case that needs a lock per projection.
 
@@ -419,12 +426,29 @@ Unreleased fixes to the SQLite backend (Fixed):
   a store's `BEGIN IMMEDIATE` took effect (an out-of-memory error in its own code, a failed
   statement close), the store rolls the transaction back before it releases the file's write mutex
   and rethrows the failure unchanged; a failed rollback closes the physical connection. So the
-  connection does not go back to the pool with the write transaction open, where, until the pool
-  retired it, it would hold SQLite's write lock (every other writer failing with `SQLITE_BUSY`),
-  refuse its next begin, and keep the writes of a one-statement write on it from ever committing.
+  connection is never left with the write transaction open, where it would hold SQLite's write lock
+  (every other writer failing with `SQLITE_BUSY`), refuse its next begin, and keep the writes of a
+  one-statement write on it from ever committing.
   A begin refused the write lock (`SQLITE_BUSY`) opened nothing and is not followed by a rollback,
   nor is one refused because the connection is in manual-commit mode or already has a transaction
   open: that transaction is not the store's.
+
+- **Store writes and reads do not compete for the pool's connections.** A `SqliteDatabase` handle
+  borrows one connection from the application's pool on its first store write and holds it until
+  `close()`; every store write of the handle runs on it, one write of the file at a time, and
+  reads borrow the pool's other connections. A store writer that queues behind another write holds
+  no connection, so reads go on while a long projection batch holds the write lock and writers
+  queue behind it, and a batch's updater can borrow a connection; reads that hold every other
+  connection of the pool do not stop the store writes. The pool must allow at least two
+  connections, and HikariCP's `leakDetectionThreshold` reports the held connection once. A store
+  write made from inside a projection batch's updater on the batch's own file, without joining the
+  batch, is refused at once with the failure that names the thread's own batch, instead of after
+  `busy_timeout`. A broken write connection is returned and replaced on the next write;
+  `SqliteDatabase.close()` returns the write connection, waiting at most `busy_timeout` for a write
+  in flight, which returns it when it ends. A store built on a closed handle borrows a connection
+  for each write and returns it. The products of `SqliteCryptoBackend`, built on a handle it closes
+  at once, write their keys and tombstones on the write connection of the open handle on the same
+  `DataSource` (the bundle's), and borrow per write when none is open.
 
 Unreleased fixes to failure reporting (Fixed):
 

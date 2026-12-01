@@ -11,6 +11,7 @@ import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Singleton;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.backend.BackendStores;
 import org.streamrune.runtime.DeadLetterRetentionSweeper;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.MultiProjectionRunner;
@@ -186,6 +187,52 @@ class StreamRuneLifecycleTest {
     assertDoesNotThrow(() -> lifecycle.onStart(mock(StartupEvent.class)));
     assertNull(lifecycle.multiProjectionRunner());
     assertNull(lifecycle.outboxPoller());
+  }
+
+  /**
+   * The last step of the stop asks the backend bundle the container created to return the
+   * connections it holds, so the pool closes with every connection back; a bundle nothing created
+   * is not looked up into existence, and a failure is logged, not thrown.
+   */
+  @Test
+  @SuppressWarnings({"unchecked", "rawtypes"})
+  void theStopReturnsTheConnectionsOfTheBundleTheContainerCreated() {
+    BackendStores stores = mock(BackendStores.class);
+    BeanManager beanManager = mock(BeanManager.class);
+    Bean<BackendStores> bean = mock(Bean.class);
+    when(bean.getScope()).thenReturn((Class) Singleton.class);
+    when(beanManager.getBeans(BackendStores.class))
+        .thenReturn((java.util.Set) java.util.Set.of(bean));
+    when(beanManager.resolve(any())).thenReturn((Bean) bean);
+    Context context = mock(Context.class);
+    when(context.get(bean)).thenReturn(stores);
+    when(beanManager.getContext(Singleton.class)).thenReturn(context);
+    StreamRuneLifecycle lifecycle = lifecycleOn(beanManager);
+
+    lifecycle.onStop(mock(ShutdownEvent.class));
+    lifecycle.onStop(mock(ShutdownEvent.class));
+
+    verify(stores, times(1)).releaseConnections();
+    verify(stores, never()).close();
+
+    BeanManager failing = mock(BeanManager.class);
+    when(failing.getBeans(BackendStores.class)).thenThrow(new IllegalStateException("boom"));
+    assertDoesNotThrow(() -> lifecycleOn(failing).onStop(mock(ShutdownEvent.class)));
+  }
+
+  private static StreamRuneLifecycle lifecycleOn(BeanManager beanManager) {
+    return new StreamRuneLifecycle(
+        unsatisfied(),
+        unsatisfied(),
+        unsatisfied(),
+        unsatisfied(),
+        unsatisfied(),
+        unsatisfied(),
+        unsatisfied(),
+        unsatisfied(),
+        unsatisfied(),
+        unsatisfied(),
+        beanManager);
   }
 
   @Test

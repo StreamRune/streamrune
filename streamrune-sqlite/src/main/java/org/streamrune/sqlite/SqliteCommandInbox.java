@@ -79,6 +79,7 @@ public final class SqliteCommandInbox implements CommandInbox {
   private static final ObjectMapper JSON = new ObjectMapper();
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
   private final Path file;
   private final Clock clock;
 
@@ -108,6 +109,7 @@ public final class SqliteCommandInbox implements CommandInbox {
       throw new IllegalArgumentException("clock is required");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
     this.file = database.file();
     this.clock = clock;
   }
@@ -212,7 +214,7 @@ public final class SqliteCommandInbox implements CommandInbox {
    *
    * @throws NullPointerException if {@code cutoff} is {@code null}, as on Postgres
    * @throws IllegalArgumentException if {@code stop} is {@code null}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode
+   * @throws IllegalStateException if the write connection is in manual-commit mode
    * @throws EventStoreException if a chunk fails; the chunks before it stay deleted
    */
   @Override
@@ -221,8 +223,7 @@ public final class SqliteCommandInbox implements CommandInbox {
     return RetentionBatches.deleteUntilDrainedOrStopped(
         stop,
         () ->
-            SqliteTransactions.write(
-                dataSource,
+            writer.write(
                 log,
                 "command inbox retention",
                 "command inbox retention",

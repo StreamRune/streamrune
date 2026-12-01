@@ -74,9 +74,8 @@ import org.streamrune.runtime.jdbc.RetentionBatches;
  * <p><b>Failures.</b> A storage failure — a lost connection, the write lock not granted in time, a
  * constraint — is an {@link EventStoreException}. A connection handed out in manual-commit mode is
  * refused with an {@link IllegalStateException} before anything is written, as every SQLite store
- * refuses it (see {@code SqliteTransactions#write}). A {@code null} argument the interface
- * requires, and a negative {@code limit}, are refused with {@link IllegalArgumentException} before
- * any I/O.
+ * refuses it (see {@code SqliteWriter#write}). A {@code null} argument the interface requires, and
+ * a negative {@code limit}, are refused with {@link IllegalArgumentException} before any I/O.
  */
 public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
 
@@ -239,6 +238,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
   private volatile int retentionBatchSize = DELETE_BATCH_SIZE;
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
 
   /**
    * Creates the store over {@code database}.
@@ -252,6 +252,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
       throw new IllegalArgumentException("database is required");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
   }
 
   /**
@@ -259,7 +260,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -291,7 +292,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -317,7 +318,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -438,7 +439,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -470,7 +471,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -566,7 +567,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -594,7 +595,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -628,7 +629,7 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}
    * @throws EventStoreException if a batch fails, including when the write lock is not granted
    *     within {@code busy_timeout}; the batches before it stay deleted
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -661,10 +662,9 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
         SqliteQueries.NO_PARAMETERS);
   }
 
-  /** Runs {@code work} as one write transaction, through {@link SqliteTransactions#write}. */
+  /** Runs {@code work} as one write transaction, through {@link SqliteWriter#write}. */
   private <T> T write(String transaction, String failureMessage, SqliteTransactions.Work<T> work) {
-    return SqliteTransactions.write(
-        dataSource, log, transaction, transaction, failureMessage, work);
+    return writer.write(log, transaction, transaction, failureMessage, work);
   }
 
   private static SagaDeadLetterEntry fromRow(ResultSet rs) throws SQLException {

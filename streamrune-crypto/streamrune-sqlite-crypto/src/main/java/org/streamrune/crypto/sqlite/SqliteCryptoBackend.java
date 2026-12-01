@@ -26,10 +26,14 @@ import org.streamrune.sqlite.SqliteDatabase;
  * <p><b>What each call holds.</b> Each call opens a {@link SqliteDatabase} on the data source for
  * the call only: it checks the connection settings and that no other process holds the file's
  * instance guard, builds the product over the data source and closes the handle before it returns.
- * The products hold nothing that needs releasing: the store and the engine borrow a connection per
- * operation, and the signal keeps only the file's path. The instance guard stays held, for the
- * whole run, by the handle of the backend's store half, which the application opens on the same
- * file. Each call builds a new instance and touches no table.
+ * The products hold nothing that needs releasing. Their reads borrow a connection per operation;
+ * their writes (a key's mint, an erasure, a tombstone) run on the write connection of the open
+ * handle the application holds on the same {@code DataSource} instance, the store half's, so they
+ * queue for the file's write mutex holding no connection of the pool and follow that handle's
+ * release and close. With no such handle open, each write borrows a connection and returns it. The
+ * signal keeps only the file's path. The instance guard stays held, for the whole run, by the
+ * handle of the backend's store half, which the application opens on the same file. Each call
+ * builds a new instance and touches no table.
  */
 public final class SqliteCryptoBackend implements CryptoBackend {
 

@@ -276,9 +276,22 @@ final class SqliteBackendStores implements BackendStores {
   }
 
   /**
-   * Closes the bundle's handle, which releases its reference to the instance guard. Idempotent: the
-   * handle releases its reference once. No store of the bundle is an {@link AutoCloseable}, and the
-   * NOOP leadership holds nothing, so the handle is all there is to close.
+   * Returns the handle's write connection to the application's pool, waiting at most {@code
+   * busy_timeout} for a store write in flight (which returns it when it ends, when it runs longer).
+   * The stores stay usable: each later write borrows a connection for itself and returns it. The
+   * instance guard stays held until {@link #close()}. The products of {@code SqliteCryptoBackend}
+   * on the same data source write through this handle, so their writes follow it. Idempotent.
+   */
+  @Override
+  public void releaseConnections() {
+    database.releaseWriteConnection();
+  }
+
+  /**
+   * Closes the bundle's handle, which returns its write connection and releases its reference to
+   * the instance guard. Idempotent: the handle releases its reference once. No store of the bundle
+   * is an {@link AutoCloseable}, and the NOOP leadership holds nothing, so the handle is all there
+   * is to close.
    *
    * @throws SqliteGuardException if the lock file's descriptor cannot be closed
    */

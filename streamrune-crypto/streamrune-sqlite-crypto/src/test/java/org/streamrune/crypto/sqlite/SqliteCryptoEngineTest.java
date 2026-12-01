@@ -338,6 +338,11 @@ class SqliteCryptoEngineTest {
   @Test
   void anUnreachableDatabaseFailsEveryOperationWithTheSubjectsHashOnly() {
     var subject = SubjectId.of("unreachable@example.com");
+    // On a closed handle no open handle shares a data source with: every write borrows, so the
+    // pool's failure reaches the writes too (an open handle's writes run on the connection it
+    // holds).
+    SqliteCryptoEngine engine =
+        SqliteCryptoEngine.builder().database(SqliteFiles.closedHandle(dataSource)).build();
     byte[] blob = engine.encrypt(subject, PLAINTEXT);
     dataSource.fail();
 

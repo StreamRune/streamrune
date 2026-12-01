@@ -14,10 +14,10 @@ import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.SagaDeadLetterStoreContract;
 
 /**
- * The shared saga dead-letter contract once more, on a HikariCP pool of one connection that the
- * dead-letter store and the saga store share: the row counts behind {@code Written} and {@code
- * Kept}, the {@code discard} and shield-clear answers and the end of the retention loop are read on
- * a reused physical connection.
+ * The shared saga dead-letter contract once more, on a HikariCP pool of two connections, the
+ * smallest StreamRune supports, that the dead-letter store and the saga store share: the row counts
+ * behind {@code Written} and {@code Kept}, the {@code discard} and shield-clear answers and the end
+ * of the retention loop are read on reused physical connections.
  */
 class SqliteSagaDeadLetterStoreContractOnAPoolTest extends SagaDeadLetterStoreContract {
 
@@ -40,7 +40,7 @@ class SqliteSagaDeadLetterStoreContractOnAPoolTest extends SagaDeadLetterStoreCo
   @Override
   protected SagaStore newSagaStore() {
     HikariDataSource pool =
-        TestDatabases.poolOfOne(
+        TestDatabases.smallestPool(
             dir.resolve("pooled-dead-" + files++ + ".db"), "dead-letter-contract-pool");
     resources.add(pool);
     current = SqliteDatabase.open(pool);

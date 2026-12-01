@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
@@ -197,12 +198,15 @@ class SqliteProjectionRepositoryJoinTest {
     assertThat(checkpoints.getLastOffset(ORDERS)).isEqualTo(GlobalOffset.of(1));
   }
 
-  /** The same through a dead-letter replay, on a pool of one connection: no second one is used. */
+  /**
+   * The same through a dead-letter replay, on the smallest pool: everything runs on the write
+   * connection.
+   */
   @Test
   @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-  void aReplayOnAPoolOfOneJoinsTheCapturedRepositorysCalls() throws SQLException {
+  void aReplayOnTheSmallestPoolJoinsTheCapturedRepositorysCalls() throws SQLException {
     database.close();
-    HikariDataSource pool = TestDatabases.poolOfOne(file, "join-pool-of-one");
+    HikariDataSource pool = TestDatabases.smallestPool(file, "join-pool-of-one");
     closeables.add(pool);
     database = SqliteDatabase.open(pool);
     checkpoints = new SqliteReadModelCheckpoints(database);
@@ -500,8 +504,9 @@ class SqliteProjectionRepositoryJoinTest {
 
   /**
    * A write from inside the updater that cannot join (a nested batch, a checkpoint reset, any other
-   * store of the file) waits busy_timeout for the lock its own thread holds. Its failure says so,
-   * instead of blaming an application transaction; the batch itself is unharmed.
+   * store of the file) could not run before the batch ends: it is refused at once, and its failure
+   * says that its own batch holds the lock, instead of blaming an application transaction; the
+   * batch itself is unharmed.
    */
   @Test
   @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -523,15 +528,18 @@ class SqliteProjectionRepositoryJoinTest {
           } catch (EventStoreException e) {
             failures.add(e);
           }
-          try (Connection own = database.dataSource().getConnection()) {
-            SqliteTransactions.writeStatement(
-                own,
-                c -> {
-                  try (var st = c.createStatement()) {
-                    return st.executeUpdate(
-                        "DELETE FROM readmodel_checkpoint WHERE projection_name = 'none'");
-                  }
-                });
+          try {
+            database
+                .writer()
+                .writeStatement(
+                    LoggerFactory.getLogger(SqliteProjectionRepositoryJoinTest.class),
+                    "one-statement write",
+                    c -> {
+                      try (var st = c.createStatement()) {
+                        return st.executeUpdate(
+                            "DELETE FROM readmodel_checkpoint WHERE projection_name = 'none'");
+                      }
+                    });
           } catch (SQLException e) {
             failures.add(SqliteEventStore.lockFailure(e, "one-statement write"));
           }
@@ -541,10 +549,11 @@ class SqliteProjectionRepositoryJoinTest {
     for (RuntimeException failure : failures) {
       assertThat(failure)
           .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessageContaining("stored nothing. This thread's own projection batch")
+          .hasMessageContaining(
+              "was refused and stored nothing: this thread's own projection batch")
           .hasMessageNotContaining("application transaction");
     }
-    assertThat(failures.get(0)).hasMessageContaining("so the offset reset of projection customers");
+    assertThat(failures.get(0)).hasMessageStartingWith("The offset reset of projection customers");
     assertThat(failures.get(1)).hasMessageContaining("projection batch of projection customers");
     assertThat(failures.get(2))
         .hasMessage(SqliteEventStore.ownBatchMessage("one-statement write"))

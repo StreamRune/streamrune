@@ -344,6 +344,18 @@ class BackendTypesTest {
     assertThat(reached[0]).isTrue();
   }
 
+  @Test
+  void backendStoresReleaseConnectionsDoesNothingByDefault() {
+    BackendStores stores = defaultMethodsOnly();
+
+    stores.releaseConnections();
+    stores.releaseConnections();
+    stores.close();
+    stores.releaseConnections();
+
+    assertThat(stores).isNotNull();
+  }
+
   private static BackendStores defaultMethodsOnly() {
     return (BackendStores)
         Proxy.newProxyInstance(

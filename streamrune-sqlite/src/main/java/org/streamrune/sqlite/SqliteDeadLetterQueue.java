@@ -150,6 +150,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
   private volatile int retentionBatchSize = DELETE_BATCH_SIZE;
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
   private final Clock clock;
 
   /**
@@ -179,13 +180,14 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
       throw new IllegalArgumentException("clock is required");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
     this.clock = clock;
   }
 
   /**
    * {@inheritDoc}
    *
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -265,7 +267,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -288,7 +290,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -359,7 +361,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}
    * @throws EventStoreException if a batch fails, including when the write lock is not granted
    *     within {@code busy_timeout}; the batches before it stay deleted
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -384,10 +386,9 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
                 }));
   }
 
-  /** Runs {@code work} as one write transaction, through {@link SqliteTransactions#write}. */
+  /** Runs {@code work} as one write transaction, through {@link SqliteWriter#write}. */
   private <T> T write(String transaction, String failureMessage, SqliteTransactions.Work<T> work) {
-    return SqliteTransactions.write(
-        dataSource, log, transaction, transaction, failureMessage, work);
+    return writer.write(log, transaction, transaction, failureMessage, work);
   }
 
   private static void setInstant(PreparedStatement ps, int index, Instant instant)

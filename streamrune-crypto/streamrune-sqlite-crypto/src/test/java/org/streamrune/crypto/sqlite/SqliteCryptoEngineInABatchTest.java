@@ -147,23 +147,28 @@ class SqliteCryptoEngineInABatchTest {
   }
 
   /**
-   * On a pool of one connection the batch holds the only connection: the engine borrows none inside
-   * it, for the mint, for an existing key, or for the decryption of what the batch wrote.
+   * On the smallest pool the batch holds the handle's write connection and this test holds the
+   * other one while the updater runs: the engine borrows none inside the batch, for the mint, for
+   * an existing key, or for the decryption of what the batch wrote.
    */
   @Test
-  void onAPoolOfOneTheEngineBorrowsNoConnectionInsideABatch() {
-    pool = SqliteFiles.pool(dir.resolve("pool.db"), 1);
+  void onTheSmallestPoolTheEngineBorrowsNoConnectionInsideABatch() {
+    pool = SqliteFiles.pool(dir.resolve("pool.db"), 2);
     open(pool);
     engine.encrypt(SubjectId.of("existing"), "warm".getBytes(UTF_8));
 
     batch(
         1,
         tx -> {
-          tx.save(P, "fresh", new CustomerView("fresh", "erin@example.com"));
-          tx.save(P, "existing", new CustomerView("existing", "frank@example.com"));
-          assertThat(tx.findById(P, "fresh", CustomerView.class).orElseThrow().email())
-              .isEqualTo("erin@example.com");
-          assertThat(engine.isKeyAvailable(SubjectId.of("fresh"))).isTrue();
+          try (java.sql.Connection other = pool.getConnection()) {
+            tx.save(P, "fresh", new CustomerView("fresh", "erin@example.com"));
+            tx.save(P, "existing", new CustomerView("existing", "frank@example.com"));
+            assertThat(tx.findById(P, "fresh", CustomerView.class).orElseThrow().email())
+                .isEqualTo("erin@example.com");
+            assertThat(engine.isKeyAvailable(SubjectId.of("fresh"))).isTrue();
+          } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+          }
         });
 
     assertThat(repo.findById(P, "existing", CustomerView.class).orElseThrow().email())

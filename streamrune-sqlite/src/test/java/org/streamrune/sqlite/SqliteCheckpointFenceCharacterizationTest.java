@@ -37,8 +37,8 @@ import org.streamrune.core.types.ProjectionName;
 /**
  * Characterization of the SQLite checkpoint fence: the exact exception type, guard, message, cause
  * and suppressed exceptions of every refusal and failure, where each one surfaces relative to the
- * standalone write ({@link SqliteTransactions#write}), and the statements one fencing stamp runs.
- * The values are what the fence does on a real database file, written down as they come out; these
+ * standalone write ({@link SqliteWriter#write}), and the statements one fencing stamp runs. The
+ * values are what the fence does on a real database file, written down as they come out; these
  * tests stay unchanged while the fence's mechanics move into shared helpers.
  *
  * <p>The connection methods run inside a {@code BEGIN IMMEDIATE} transaction, as the batch path
@@ -109,11 +109,16 @@ class SqliteCheckpointFenceCharacterizationTest {
         + " (epoch fencing).";
   }
 
+  /** The fence's writes through {@code dataSource}, each on a connection of its own. */
+  private SqliteWriter writer(DataSource dataSource) {
+    return TestDatabases.borrowingWriter(dataSource, database.file());
+  }
+
   @ParameterizedTest
   @EnumSource(CheckpointTable.class)
   void staleEpoch_exactMessageAndGuard(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
-    fence.stampEpoch(recorder, P, 5L);
+    fence.stampEpoch(writer(recorder), P, 5L);
 
     try (Connection c = beginImmediate()) {
       var e = fenced(() -> fence.lockForBatch(c, P, 4L, null));
@@ -127,7 +132,7 @@ class SqliteCheckpointFenceCharacterizationTest {
   @EnumSource(CheckpointTable.class)
   void overlappingBatch_exactMessageAndGuard(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
-    fence.saveUnlocked(recorder, P, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(recorder), P, GlobalOffset.of(10));
 
     try (Connection c = beginImmediate()) {
       var e = fenced(() -> fence.lockForBatch(c, P, 0L, GlobalOffset.of(10)));
@@ -146,7 +151,7 @@ class SqliteCheckpointFenceCharacterizationTest {
   @EnumSource(CheckpointTable.class)
   void monotonicRejection_exactMessageAndGuard(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
-    fence.saveUnlocked(recorder, P, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(recorder), P, GlobalOffset.of(10));
 
     for (long atOrBelow : new long[] {10L, 5L}) {
       try (Connection c = beginImmediate()) {
@@ -168,8 +173,8 @@ class SqliteCheckpointFenceCharacterizationTest {
   @EnumSource(CheckpointTable.class)
   void staleEpochIsCheckedBeforeOverlap(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
-    fence.stampEpoch(recorder, P, 5L);
-    fence.saveUnlocked(recorder, P, GlobalOffset.of(10));
+    fence.stampEpoch(writer(recorder), P, 5L);
+    fence.saveUnlocked(writer(recorder), P, GlobalOffset.of(10));
 
     try (Connection c = beginImmediate()) {
       var e = fenced(() -> fence.lockForBatch(c, P, 4L, GlobalOffset.of(10)));
@@ -183,8 +188,8 @@ class SqliteCheckpointFenceCharacterizationTest {
   @EnumSource(CheckpointTable.class)
   void zeroCallerEpochNeverFences(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
-    fence.stampEpoch(recorder, P, 5L);
-    fence.saveUnlocked(recorder, P, GlobalOffset.of(10));
+    fence.stampEpoch(writer(recorder), P, 5L);
+    fence.saveUnlocked(writer(recorder), P, GlobalOffset.of(10));
 
     try (Connection c = beginImmediate()) {
       assertThat(fence.lockForBatch(c, P, 0L, GlobalOffset.of(11))).isEqualTo(10L);
@@ -199,11 +204,12 @@ class SqliteCheckpointFenceCharacterizationTest {
   @EnumSource(CheckpointTable.class)
   void epochRegression_isTheRegressionTypeUnwrapped(CheckpointTable table) {
     var fence = fenceOver(table);
-    fence.stampEpoch(recorder, P, 7L);
+    fence.stampEpoch(writer(recorder), P, 7L);
 
     var e =
         assertThrows(
-            ProjectionEpochRegressionException.class, () -> fence.stampEpoch(recorder, P, 3L));
+            ProjectionEpochRegressionException.class,
+            () -> fence.stampEpoch(writer(recorder), P, 3L));
     assertThat(e.getClass()).isSameAs(ProjectionEpochRegressionException.class);
     assertThat(e.getMessage())
         .isEqualTo(
@@ -221,7 +227,7 @@ class SqliteCheckpointFenceCharacterizationTest {
   }
 
   /**
-   * {@link SqliteTransactions#write} wraps every exception its work throws in an {@link
+   * {@link SqliteWriter#write} wraps every exception its work throws in an {@link
    * EventStoreException}. The regression is decided after the write committed and returned, so it
    * reaches the caller as itself: no wrapper, no cause, nothing suppressed, and the stamp's
    * transaction committed and its connection closed before the throw.
@@ -230,10 +236,10 @@ class SqliteCheckpointFenceCharacterizationTest {
   @EnumSource(CheckpointTable.class)
   void epochRegression_isThrownOutsideTheWrite(CheckpointTable table) {
     var fence = fenceOver(table);
-    fence.stampEpoch(recorder, P, 7L);
+    fence.stampEpoch(writer(recorder), P, 7L);
     recorder.clear();
 
-    Throwable thrown = catchThrowable(() -> fence.stampEpoch(recorder, P, 3L));
+    Throwable thrown = catchThrowable(() -> fence.stampEpoch(writer(recorder), P, 3L));
 
     assertThat(thrown.getClass()).isSameAs(ProjectionEpochRegressionException.class);
     assertThat(thrown.getCause()).isNull();
@@ -262,7 +268,7 @@ class SqliteCheckpointFenceCharacterizationTest {
     String readEpoch = "SELECT epoch FROM " + name + " WHERE projection_name = ?";
 
     // A stamp that is written: no epoch read.
-    fence.stampEpoch(recorder, P, 7L);
+    fence.stampEpoch(writer(recorder), P, 7L);
     assertThat(recorder.transcript())
         .containsExactly(
             "open #1",
@@ -274,7 +280,7 @@ class SqliteCheckpointFenceCharacterizationTest {
     // A stamp that loses to a higher stored epoch: the epoch read on the same connection, in the
     // same transaction, then the commit.
     recorder.clear();
-    catchThrowable(() -> fence.stampEpoch(recorder, P, 3L));
+    catchThrowable(() -> fence.stampEpoch(writer(recorder), P, 3L));
     assertThat(recorder.transcript())
         .containsExactly(
             "open #1",
@@ -400,10 +406,11 @@ class SqliteCheckpointFenceCharacterizationTest {
         Map.of(
             "Failed to read fencing epoch for projection: p", () -> fence.readEpoch(ds, P),
             "Failed to read offset for projection: p", () -> fence.lastOffset(ds, P),
-            "Failed to reset offset for projection: p", () -> fence.reset(ds, P),
+            "Failed to reset offset for projection: p", () -> fence.reset(writer(ds), P),
             "Failed to save offset for projection: p",
-                () -> fence.saveUnlocked(ds, P, GlobalOffset.of(1)),
-            "Failed to stamp fencing epoch 3 for projection: p", () -> fence.stampEpoch(ds, P, 3L));
+                () -> fence.saveUnlocked(writer(ds), P, GlobalOffset.of(1)),
+            "Failed to stamp fencing epoch 3 for projection: p",
+                () -> fence.stampEpoch(writer(ds), P, 3L));
     calls.forEach(
         (message, call) -> {
           Throwable thrown = catchThrowable(call::execute);
@@ -416,8 +423,8 @@ class SqliteCheckpointFenceCharacterizationTest {
 
   /**
    * An unchecked failure of the connection request: the writes run it inside {@link
-   * SqliteTransactions#write}, which wraps it with the operation's message; the reads catch only
-   * {@link SQLException}, so it reaches their caller as itself.
+   * SqliteWriter#write}, which wraps it with the operation's message; the reads catch only {@link
+   * SQLException}, so it reaches their caller as itself.
    */
   @Test
   void anUncheckedConnectionFailure_isWrappedByTheWritesOnly() {
@@ -427,10 +434,11 @@ class SqliteCheckpointFenceCharacterizationTest {
 
     Map<String, Executable> writes =
         Map.of(
-            "Failed to reset offset for projection: p", () -> fence.reset(ds, P),
+            "Failed to reset offset for projection: p", () -> fence.reset(writer(ds), P),
             "Failed to save offset for projection: p",
-                () -> fence.saveUnlocked(ds, P, GlobalOffset.of(1)),
-            "Failed to stamp fencing epoch 3 for projection: p", () -> fence.stampEpoch(ds, P, 3L));
+                () -> fence.saveUnlocked(writer(ds), P, GlobalOffset.of(1)),
+            "Failed to stamp fencing epoch 3 for projection: p",
+                () -> fence.stampEpoch(writer(ds), P, 3L));
     writes.forEach(
         (message, call) -> {
           Throwable thrown = catchThrowable(call::execute);
@@ -462,10 +470,10 @@ class SqliteCheckpointFenceCharacterizationTest {
 
       Map<String, Executable> writes =
           Map.of(
-              "fencing stamp of projection p", () -> fence.stampEpoch(impatient, P, 2L),
+              "fencing stamp of projection p", () -> fence.stampEpoch(writer(impatient), P, 2L),
               "offset save of projection p",
-                  () -> fence.saveUnlocked(impatient, P, GlobalOffset.of(3)),
-              "offset reset of projection p", () -> fence.reset(impatient, P));
+                  () -> fence.saveUnlocked(writer(impatient), P, GlobalOffset.of(3)),
+              "offset reset of projection p", () -> fence.reset(writer(impatient), P));
       writes.forEach(
           (what, call) -> {
             Throwable thrown = catchThrowable(call::execute);
@@ -494,9 +502,9 @@ class SqliteCheckpointFenceCharacterizationTest {
 
     for (Executable write :
         List.<Executable>of(
-            () -> fence.stampEpoch(source, P, 2L),
-            () -> fence.saveUnlocked(source, P, GlobalOffset.of(5)),
-            () -> fence.reset(source, P))) {
+            () -> fence.stampEpoch(writer(source), P, 2L),
+            () -> fence.saveUnlocked(writer(source), P, GlobalOffset.of(5)),
+            () -> fence.reset(writer(source), P))) {
       Throwable thrown = catchThrowable(write::execute);
       assertThat(thrown.getClass()).isSameAs(IllegalStateException.class);
       assertThat(thrown.getMessage()).isEqualTo(SqliteTransactions.MANUAL_COMMIT_CONNECTION);
@@ -541,7 +549,7 @@ class SqliteCheckpointFenceCharacterizationTest {
   void nullNameIsRefusedWithItsMessage() {
     var fence = fenceOver(CheckpointTable.READ_MODEL);
 
-    Throwable thrown = catchThrowable(() -> fence.stampEpoch(recorder, null, 1L));
+    Throwable thrown = catchThrowable(() -> fence.stampEpoch(writer(recorder), null, 1L));
 
     assertThat(thrown.getClass()).isSameAs(NullPointerException.class);
     assertThat(thrown.getMessage()).isEqualTo("projectionName is required");
@@ -555,13 +563,13 @@ class SqliteCheckpointFenceCharacterizationTest {
     DataSource down = failingWith(new SQLException("connection refused"));
     try (LogCapture fenceLog = LogCapture.attach(SqliteCheckpointFence.class);
         LogCapture transactionsLog = LogCapture.attach(SqliteTransactions.class)) {
-      fence.stampEpoch(recorder, P, 7L);
-      catchThrowable(() -> fence.stampEpoch(recorder, P, 3L));
+      fence.stampEpoch(writer(recorder), P, 7L);
+      catchThrowable(() -> fence.stampEpoch(writer(recorder), P, 3L));
       try (Connection c = beginImmediate()) {
         catchThrowable(() -> fence.lockForBatch(c, P, 4L, null));
         rollback(c);
       }
-      catchThrowable(() -> fence.stampEpoch(down, P, 3L));
+      catchThrowable(() -> fence.stampEpoch(writer(down), P, 3L));
       catchThrowable(() -> fence.readEpoch(down, P));
 
       for (LogCapture capture : List.of(fenceLog, transactionsLog)) {
@@ -581,15 +589,15 @@ class SqliteCheckpointFenceCharacterizationTest {
     var fence = fenceOver(table);
     try (LogCapture fenceLog = LogCapture.attach(SqliteCheckpointFence.class)) {
       recorder.failNextCloseAfterCommit();
-      fence.stampEpoch(recorder, P, 5L);
+      fence.stampEpoch(writer(recorder), P, 5L);
       assertThat(fence.readEpoch(recorder, P)).isEqualTo(5L);
 
       recorder.failNextCloseAfterCommit();
-      fence.saveUnlocked(recorder, P, GlobalOffset.of(10));
+      fence.saveUnlocked(writer(recorder), P, GlobalOffset.of(10));
       assertThat(fence.lastOffset(recorder, P)).isEqualTo(GlobalOffset.of(10));
 
       recorder.failNextCloseAfterCommit();
-      fence.reset(recorder, P);
+      fence.reset(writer(recorder), P);
       assertThat(fence.lastOffset(recorder, P)).isEqualTo(GlobalOffset.initial());
 
       assertThat(fenceLog.events(Level.WARN))

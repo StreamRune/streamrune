@@ -35,6 +35,7 @@ import org.streamrune.core.types.ProjectionName;
 public final class SqliteReadModelCheckpoints implements OffsetStore {
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
 
   /** The database file the checkpoints live in. */
   private final Path file;
@@ -69,6 +70,7 @@ public final class SqliteReadModelCheckpoints implements OffsetStore {
       throw new IllegalArgumentException("clock is required");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
     this.file = database.file();
     this.fence = new SqliteCheckpointFence(CheckpointTable.READ_MODEL, clock);
   }
@@ -94,12 +96,12 @@ public final class SqliteReadModelCheckpoints implements OffsetStore {
    * @throws NullPointerException if an argument is {@code null}, before any I/O
    * @throws EventStoreException if the save fails, including when SQLite's write lock is not
    *     granted within {@code busy_timeout} or the connection has a transaction open
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
   public void saveOffset(ProjectionName projectionName, GlobalOffset offset) {
-    fence.saveUnlocked(dataSource, projectionName, offset);
+    fence.saveUnlocked(writer, projectionName, offset);
   }
 
   /**
@@ -110,12 +112,12 @@ public final class SqliteReadModelCheckpoints implements OffsetStore {
    * @param projectionName the projection whose checkpoint is rewound
    * @throws NullPointerException if {@code projectionName} is {@code null}, before any I/O
    * @throws EventStoreException if the reset fails, as for {@link #saveOffset}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
   public void reset(ProjectionName projectionName) {
-    fence.reset(dataSource, projectionName);
+    fence.reset(writer, projectionName);
   }
 
   /**

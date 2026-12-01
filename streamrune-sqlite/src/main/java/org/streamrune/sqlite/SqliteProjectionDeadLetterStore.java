@@ -79,6 +79,7 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
   private static final String COUNT_PENDING = "SELECT count(*) FROM projection_dead_letters";
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
 
   /**
    * Creates the store over {@code database}.
@@ -91,6 +92,7 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
       throw new IllegalArgumentException("database is required");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
   }
 
   /**
@@ -98,7 +100,7 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -160,7 +162,7 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -196,10 +198,9 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
         SqliteQueries.NO_PARAMETERS);
   }
 
-  /** Runs {@code work} as one write transaction, through {@link SqliteTransactions#write}. */
+  /** Runs {@code work} as one write transaction, through {@link SqliteWriter#write}. */
   private <T> T write(String transaction, String failureMessage, SqliteTransactions.Work<T> work) {
-    return SqliteTransactions.write(
-        dataSource, log, transaction, transaction, failureMessage, work);
+    return writer.write(log, transaction, transaction, failureMessage, work);
   }
 
   private static ProjectionDeadLetterEntry fromRow(ResultSet rs) throws SQLException {

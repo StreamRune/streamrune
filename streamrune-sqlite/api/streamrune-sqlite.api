@@ -38,6 +38,7 @@ public final class org.streamrune.sqlite.SqliteDatabase implements java.lang.Aut
   public static org.streamrune.sqlite.SqliteDatabase open(javax.sql.DataSource)
   public void close()
   public void migrate(org.streamrune.sqlite.SqliteSchemaSeries)
+  public void releaseWriteConnection()
   public void validate(org.streamrune.sqlite.SqliteSchemaSeries)
 
 public final class org.streamrune.sqlite.SqliteDeadLetterQueue implements org.streamrune.core.DeadLetterQueue

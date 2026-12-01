@@ -24,8 +24,9 @@ import org.streamrune.test.EventStoreContract;
 /**
  * The shared audit contracts against the SQLite stores and queries, each case on a fresh database
  * file migrated by {@link SqliteEventStoreFactory}: the command and event audit stores, the three
- * queries over them, and the two stores once more on a HikariCP pool of one connection, where the
- * two writers of a concurrent case queue for the one connection.
+ * queries over them, and the two stores once more on a HikariCP pool of two connections, the
+ * smallest StreamRune supports, where the two writers of a concurrent case queue for the handle's
+ * write connection and the reads share the other one.
  */
 class SqliteAuditContractsTest {
 
@@ -50,10 +51,10 @@ class SqliteAuditContractsTest {
     return migrated(TestDatabases.dataSource(dir.resolve("audit-" + FILES.incrementAndGet())));
   }
 
-  /** A new, empty, migrated database file behind a HikariCP pool of one connection. */
-  private SqliteDatabase freshOnAPoolOfOne() {
+  /** A new, empty, migrated database file behind a HikariCP pool of two connections. */
+  private SqliteDatabase freshOnTheSmallestPool() {
     HikariDataSource pool =
-        TestDatabases.poolOfOne(
+        TestDatabases.smallestPool(
             dir.resolve("pooled-audit-" + FILES.incrementAndGet()), "audit-contract-pool");
     resources.add(pool);
     return migrated(pool);
@@ -75,10 +76,10 @@ class SqliteAuditContractsTest {
   }
 
   @Nested
-  class AuditStoreContractOnAPoolOfOneTest extends AuditStoreContract {
+  class AuditStoreContractOnTheSmallestPoolTest extends AuditStoreContract {
     @Override
     protected AuditStore newStore() {
-      return new SqliteAuditStore(freshOnAPoolOfOne());
+      return new SqliteAuditStore(freshOnTheSmallestPool());
     }
   }
 
@@ -91,10 +92,10 @@ class SqliteAuditContractsTest {
   }
 
   @Nested
-  class EventAuditStoreContractOnAPoolOfOneTest extends EventAuditStoreContract {
+  class EventAuditStoreContractOnTheSmallestPoolTest extends EventAuditStoreContract {
     @Override
     protected EventAuditStore newStore() {
-      return new SqliteEventAuditStore(freshOnAPoolOfOne());
+      return new SqliteEventAuditStore(freshOnTheSmallestPool());
     }
   }
 
@@ -125,10 +126,10 @@ class SqliteAuditContractsTest {
   }
 
   @Nested
-  class EventAuditQueryContractOnAPoolOfOneTest extends EventAuditQueryContract {
+  class EventAuditQueryContractOnTheSmallestPoolTest extends EventAuditQueryContract {
     @Override
     protected EventAuditStore writer() {
-      return new SqliteEventAuditStore(freshOnAPoolOfOne());
+      return new SqliteEventAuditStore(freshOnTheSmallestPool());
     }
 
     @Override

@@ -3,10 +3,10 @@ package org.streamrune.crypto.sqlite;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
-import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
+import org.streamrune.sqlite.SqliteDatabase;
 import org.streamrune.sqlite.SqliteTransactions;
 import org.streamrune.sqlite.SqliteWriteTransaction;
 
@@ -15,9 +15,9 @@ import org.streamrune.sqlite.SqliteWriteTransaction;
  * batch holds on this thread for the same file, or on a connection of their own.
  *
  * <p>A projection batch or replay holds the file's write lock while the application's updater runs
- * and serializes read models with their {@code @Encrypted} fields. A write on another connection of
- * the file would wait {@code busy_timeout} for the lock its own thread holds, and on a pool of one
- * connection even a read would wait for the batch's connection. So when {@link
+ * and serializes read models with their {@code @Encrypted} fields. A store write of the file from
+ * that thread on any other connection is refused at once (its thread holds the file's write lock),
+ * and a read on a connection of its own would not see the batch's uncommitted rows. So when {@link
  * SqliteWriteTransaction#heldOn(Path)} finds the batch's transaction on this thread for the store's
  * file, reads ({@link #read}) and a key's mint ({@link #write}) run on its connection, inside it,
  * with no begin or commit of their own: a minted key commits and rolls back with the batch,
@@ -25,7 +25,8 @@ import org.streamrune.sqlite.SqliteWriteTransaction;
  * batch, which aborts, as a failed statement of its own does; a write first checks that the
  * transaction is still open, so it never commits on its own. Otherwise reads run on a borrowed
  * connection in autocommit (in WAL mode they never wait for a writer) and writes in one {@code
- * BEGIN IMMEDIATE} ... {@code COMMIT} on a borrowed connection ({@link SqliteTransactions}).
+ * BEGIN IMMEDIATE} ... {@code COMMIT} on the write connection of the {@link SqliteDatabase} handle,
+ * as every SQLite store writes ({@link SqliteTransactions#inWriteTransaction}).
  *
  * <p><b>An erasure never joins.</b> {@code deleteKey}, {@code reinstate} and the tombstone writes
  * of the forgotten-subject store run through {@link #writeAlone}, which refuses at once inside a
@@ -43,7 +44,7 @@ final class SqliteCryptoStatements {
     T run(Connection conn) throws SQLException;
   }
 
-  private final DataSource dataSource;
+  private final SqliteDatabase database;
   private final Path file;
   private final String transaction;
   private final Logger log;
@@ -51,11 +52,12 @@ final class SqliteCryptoStatements {
   /**
    * @param transaction what the writes are, for the log records of a failed rollback or of a close
    *     that fails after the commit (a constant)
-   * @param log the store's logger, for the WARN of a close that fails after the commit
+   * @param log the store's logger, for the WARN of a close that fails after the commit on a closed
+   *     handle
    */
-  SqliteCryptoStatements(DataSource dataSource, Path file, String transaction, Logger log) {
-    this.dataSource = dataSource;
-    this.file = file;
+  SqliteCryptoStatements(SqliteDatabase database, String transaction, Logger log) {
+    this.database = database;
+    this.file = database.file();
     this.transaction = transaction;
     this.log = log;
   }
@@ -66,7 +68,7 @@ final class SqliteCryptoStatements {
     if (joined != null) {
       return joined(joined, reads, false);
     }
-    try (Connection conn = dataSource.getConnection()) {
+    try (Connection conn = database.dataSource().getConnection()) {
       return reads.run(conn);
     }
   }
@@ -80,16 +82,15 @@ final class SqliteCryptoStatements {
           + " Run the erasure after the batch, from a command handler or a saga step.";
 
   /**
-   * Runs an erasure's writes in a write transaction of their own, committed before this returns.
-   * Once the {@code COMMIT} returned the erasure succeeded: a failure to close the connection after
-   * it is logged at WARN and the result returned ({@link
-   * SqliteTransactions#inTransactionOnBorrowed}).
+   * Runs an erasure's writes in a write transaction of their own, committed before this returns
+   * ({@link SqliteTransactions#inWriteTransaction}). Once the {@code COMMIT} returned the erasure
+   * succeeded.
    *
    * @throws IllegalStateException inside a projection batch on the same file, before anything runs
    */
   <T> T writeAlone(Work<T> writes) throws SQLException {
     refuseInsideABatch();
-    return SqliteTransactions.inTransactionOnBorrowed(dataSource, log, transaction, writes::run);
+    return SqliteTransactions.inWriteTransaction(database, log, transaction, writes::run);
   }
 
   /**
@@ -112,7 +113,7 @@ final class SqliteCryptoStatements {
     if (joined != null) {
       return joined(joined, writes, true);
     }
-    return SqliteTransactions.inTransactionOnBorrowed(dataSource, log, transaction, writes::run);
+    return SqliteTransactions.inWriteTransaction(database, log, transaction, writes::run);
   }
 
   private static <T> T joined(SqliteWriteTransaction joined, Work<T> work, boolean writes)

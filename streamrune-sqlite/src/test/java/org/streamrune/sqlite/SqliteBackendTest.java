@@ -639,6 +639,42 @@ class SqliteBackendTest {
    * factory obtained before: a store handed out after the guard is released would write without it.
    * close() is idempotent; the name still answers.
    */
+  /**
+   * releaseConnections() returns the bundle's write connection: the pool is full again, a later
+   * write borrows a connection for itself and returns it, the stores stay available, and close()
+   * afterwards is clean.
+   */
+  @Test
+  void releaseConnectionsReturnsTheWriteConnectionAndTheStoresKeepWriting() {
+    var config = new com.zaxxer.hikari.HikariConfig();
+    config.setJdbcUrl(
+        "jdbc:sqlite:file:" + dir.resolve("release.db") + "?" + TestDatabases.REQUIRED_SETTINGS);
+    config.setMaximumPoolSize(3);
+    config.setPoolName("release-connections");
+    var pool = new com.zaxxer.hikari.HikariDataSource(config);
+    opened.add(pool);
+    BackendStores stores = new SqliteBackend().open(context(pool, null));
+    stores.eventStoreFactory(options()).create();
+    var offsets = stores.offsetStore();
+    var name = org.streamrune.core.types.ProjectionName.of("released");
+    offsets.saveOffset(name, GlobalOffset.of(1));
+    var mx = pool.getHikariPoolMXBean();
+    assertThat(mx.getActiveConnections()).as("the held write connection").isEqualTo(1);
+
+    stores.releaseConnections();
+    assertThat(mx.getActiveConnections()).as("returned").isZero();
+    stores.releaseConnections();
+
+    offsets.saveOffset(name, GlobalOffset.of(2));
+    assertThat(offsets.getLastOffset(name)).isEqualTo(GlobalOffset.of(2));
+    assertThat(mx.getActiveConnections()).as("a later write returned its own").isZero();
+    assertThat(stores.offsetStore()).as("the stores stay available").isSameAs(offsets);
+
+    stores.close();
+    assertThat(mx.getActiveConnections()).isZero();
+    assertThatThrownBy(stores::offsetStore).isExactlyInstanceOf(IllegalStateException.class);
+  }
+
   @Test
   void afterCloseEveryStoreAccessorRefuses() {
     BackendStores stores = new SqliteBackend().open(context(dataSource("closed.db"), null));

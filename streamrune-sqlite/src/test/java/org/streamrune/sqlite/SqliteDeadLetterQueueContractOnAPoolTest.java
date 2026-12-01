@@ -11,10 +11,10 @@ import org.streamrune.test.DeadLetterQueueContract;
 import org.streamrune.test.EventStoreContract;
 
 /**
- * The shared command dead-letter contract once more, on a HikariCP pool of one connection: the
- * keyed publish that stores nothing, the refused duplicate {@code commandId} and the end of the
- * retention loop run on a reused physical connection, and the two concurrent keyed publishes queue
- * for it.
+ * The shared command dead-letter contract once more, on a HikariCP pool of two connections, the
+ * smallest StreamRune supports: the keyed publish that stores nothing, the refused duplicate {@code
+ * commandId} and the end of the retention loop run on reused physical connections, and the two
+ * concurrent keyed publishes queue for the handle's write connection.
  */
 class SqliteDeadLetterQueueContractOnAPoolTest extends DeadLetterQueueContract {
 
@@ -36,7 +36,8 @@ class SqliteDeadLetterQueueContractOnAPoolTest extends DeadLetterQueueContract {
   @Override
   protected DeadLetterQueue newQueue() {
     HikariDataSource pool =
-        TestDatabases.poolOfOne(dir.resolve("pooled-dlq-" + files++ + ".db"), "dlq-contract-pool");
+        TestDatabases.smallestPool(
+            dir.resolve("pooled-dlq-" + files++ + ".db"), "dlq-contract-pool");
     resources.add(pool);
     SqliteDatabase database = SqliteDatabase.open(pool);
     resources.add(database);

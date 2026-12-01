@@ -953,6 +953,17 @@ class SqliteProjectionRepositoryTest {
     }
   }
 
+  /**
+   * Migrates the read-model series on {@code dataSource}'s file and creates {@code name}'s table.
+   */
+  private void prepared(DataSource dataSource, ProjectionName name) {
+    try (SqliteDatabase setup = SqliteDatabase.open(dataSource)) {
+      setup.migrate(SqliteSchemaSeries.READ_MODEL);
+      new SqliteProjectionRepository(setup, mapper(), new SqliteReadModelCheckpoints(setup))
+          .prepareReadModel(name);
+    }
+  }
+
   @Test
   void aConnectionThatCannotBeBorrowedIsTheConnectionFailure() {
     var failing = new AtomicBoolean();
@@ -972,12 +983,13 @@ class SqliteProjectionRepositoryTest {
                     throw e.getCause();
                   }
                 });
+    var name = ProjectionName.of("borrow");
+    prepared(delegate, name);
+    // A handle that has not written yet: its first write borrows its write connection.
     try (SqliteDatabase handle = SqliteDatabase.open(source)) {
-      handle.migrate(SqliteSchemaSeries.READ_MODEL);
       var borrowing =
           new SqliteProjectionRepository(handle, mapper(), new SqliteReadModelCheckpoints(handle));
-      var name = ProjectionName.of("borrow");
-      borrowing.prepareReadModel(name);
+      borrowing.prepareReadModel(name); // finds the table: a read, no write
       failing.set(true);
 
       assertThatThrownBy(
@@ -1055,13 +1067,14 @@ class SqliteProjectionRepositoryTest {
 
   @Test
   void aConnectionInManualCommitModeIsRefusedBeforeAnythingRuns() {
-    var switchable = new SwitchableDataSource(TestDatabases.dataSource(dir.resolve("manual.db")));
+    DataSource plain = TestDatabases.dataSource(dir.resolve("manual.db"));
+    var name = ProjectionName.of("manual");
+    prepared(plain, name);
+    var switchable = new SwitchableDataSource(plain);
+    // A handle that has not written yet: its first write borrows its write connection.
     try (SqliteDatabase handle = SqliteDatabase.open(switchable)) {
-      handle.migrate(SqliteSchemaSeries.READ_MODEL);
       var manual =
           new SqliteProjectionRepository(handle, mapper(), new SqliteReadModelCheckpoints(handle));
-      var name = ProjectionName.of("manual");
-      manual.prepareReadModel(name);
       switchable.manualCommit();
       var ran = new AtomicBoolean();
 

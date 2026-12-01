@@ -238,6 +238,7 @@ public final class SqliteOutboxStore implements OutboxStore {
           + " (SELECT count(*) FROM outbox_events WHERE status = 'FAILED' AND aggregate_id IS NULL)";
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
   private final Path file;
   private final Duration claimLease;
   private final OutboxOrderingMode orderingMode;
@@ -305,6 +306,7 @@ public final class SqliteOutboxStore implements OutboxStore {
       throw new IllegalArgumentException("clock is required");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
     this.file = database.file();
     this.claimLease = claimLease;
     this.orderingMode = orderingMode;
@@ -803,7 +805,7 @@ public final class SqliteOutboxStore implements OutboxStore {
 
   private <T> T write(
       String transaction, String what, String failureMessage, SqliteTransactions.Work<T> work) {
-    return SqliteTransactions.write(dataSource, log, transaction, what, failureMessage, work);
+    return writer.write(log, transaction, what, failureMessage, work);
   }
 
   /** An entry id rendered for a message: caller text, so sanitized. */

@@ -54,6 +54,11 @@ import org.streamrune.core.types.SubjectId;
  * instance itself, since every later call of the accessor would hand back the closed one. It does
  * not close the {@code DataSource}, which belongs to the application. A leadership requested after
  * {@code close()} is returned already closed.
+ *
+ * <p>A backend may hold a connection of the application's pool for its lifetime (the SQLite backend
+ * holds one for its store writes). {@link #releaseConnections()} returns it as a shutdown step, so
+ * that a container that closes the {@code DataSource} before the bundle finds every connection back
+ * in the pool.
  */
 public interface BackendStores extends AutoCloseable {
 
@@ -200,6 +205,20 @@ public interface BackendStores extends AutoCloseable {
    *     never by its consumers
    */
   SubscriptionLeadership leadership(Duration leaseTtl);
+
+  /**
+   * Returns to the application's pool every connection the backend holds for its lifetime, as an
+   * explicit shutdown step before the {@code DataSource} closes. The stores stay usable afterwards:
+   * a write borrows a connection for itself and returns it. The backend keeps what else it holds,
+   * its guard on a database file included, until {@link #close()}. Idempotent, safe to call before
+   * {@link #close()}, and {@link #close()} works after it. Does nothing by default: a backend that
+   * holds no connection between operations has nothing to return.
+   *
+   * <p>It can block: a backend waits for a write in flight on the connection it returns, for a
+   * bounded time (SQLite: at most {@code busy_timeout}). A write that runs longer returns the
+   * connection when it ends, after this method returned.
+   */
+  default void releaseConnections() {}
 
   /**
    * Closes every {@link AutoCloseable} the bundle built and memoized, the leadership included, and

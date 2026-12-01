@@ -64,6 +64,13 @@ import org.streamrune.test.MutableClock;
  * connection, writes in one connection's {@code BEGIN IMMEDIATE} transaction committed with a
  * {@code COMMIT} statement. The delete refusal is thrown after that transaction committed, so it
  * keeps its own type.
+ *
+ * <p>The handle's writer is closed before the stores are built ({@code database.writer().close()}),
+ * so every write borrows a connection of its own and returns it, as a store built on a closed
+ * handle does (the products of {@code SqliteCryptoBackend}): each write's statements show on a
+ * connection of their own, and a close after the commit can fail. The write connection an open
+ * handle holds runs the same statements; {@link SqliteWriteMutexTest} and {@link
+ * SqliteWriteConnectionTest} pin how it is borrowed, kept and returned.
  */
 class SqliteOutboxStoreCharacterizationTest {
 
@@ -206,6 +213,8 @@ class SqliteOutboxStoreCharacterizationTest {
                 ? TestDatabases.dataSource(file)
                 : TestDatabases.dataSource(file, override));
     database = SqliteDatabase.open(decorate.apply(recorder));
+    // Every write borrows and returns a connection of its own (see the class Javadoc).
+    database.writer().close();
     resources.add(database);
     database.migrate(SqliteSchemaSeries.EVENT_STORE);
     strict = store(OutboxOrderingMode.STRICT_PER_AGGREGATE);

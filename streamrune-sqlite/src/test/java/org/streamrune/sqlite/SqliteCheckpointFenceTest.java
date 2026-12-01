@@ -162,12 +162,17 @@ class SqliteCheckpointFenceTest {
     }
   }
 
+  /** The fence's writes through {@code dataSource}, each on a connection of its own. */
+  private SqliteWriter writer(DataSource dataSource) {
+    return TestDatabases.borrowingWriter(dataSource, database.file());
+  }
+
   @ParameterizedTest
   @EnumSource(CheckpointTable.class)
   void staleEpochIsRejectedUnderTheWriteLock(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
     var name = freshName();
-    fence.stampEpoch(dataSource, name, 5L);
+    fence.stampEpoch(writer(dataSource), name, 5L);
 
     try (Connection conn = beginDeferred()) {
       assertThat(writeLockHeld()).as("a deferred BEGIN takes no lock").isFalse();
@@ -203,8 +208,8 @@ class SqliteCheckpointFenceTest {
   void epochFenceWinsOverOverlap(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
     var name = freshName();
-    fence.stampEpoch(dataSource, name, 5L);
-    fence.saveUnlocked(dataSource, name, GlobalOffset.of(10));
+    fence.stampEpoch(writer(dataSource), name, 5L);
+    fence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(10));
 
     try (Connection conn = begin()) {
       assertGuard(
@@ -229,7 +234,7 @@ class SqliteCheckpointFenceTest {
   void overlapIsRejected(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
     var name = freshName();
-    fence.saveUnlocked(dataSource, name, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(10));
 
     for (long first : new long[] {10L, 4L}) {
       try (Connection conn = begin()) {
@@ -279,7 +284,7 @@ class SqliteCheckpointFenceTest {
     }
 
     // An unlocked save below the stored offset is a silent no-op.
-    fence.saveUnlocked(dataSource, name, GlobalOffset.of(3));
+    fence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(3));
     assertThat(fence.lastOffset(dataSource, name)).isEqualTo(GlobalOffset.of(10));
 
     // An advance stamps the greater of the stored and the caller epoch: a lower caller epoch never
@@ -293,12 +298,12 @@ class SqliteCheckpointFenceTest {
     assertThat(fence.readEpoch(dataSource, name)).isEqualTo(7L);
 
     // An unlocked save advances, and seeds a row for a projection never seen.
-    fence.saveUnlocked(dataSource, name, GlobalOffset.of(20));
+    fence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(20));
     assertThat(fence.lastOffset(dataSource, name)).isEqualTo(GlobalOffset.of(20));
     var unseen = freshName();
     assertThat(rowExists(table, unseen)).isFalse();
     assertThat(fence.lastOffset(dataSource, unseen)).isEqualTo(GlobalOffset.initial());
-    fence.saveUnlocked(dataSource, unseen, GlobalOffset.of(4));
+    fence.saveUnlocked(writer(dataSource), unseen, GlobalOffset.of(4));
     assertThat(rowExists(table, unseen)).isTrue();
     assertThat(fence.lastOffset(dataSource, unseen)).isEqualTo(GlobalOffset.of(4));
   }
@@ -309,7 +314,7 @@ class SqliteCheckpointFenceTest {
   void anAdvanceStampsAGreaterCallerEpoch(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
     var name = freshName();
-    fence.stampEpoch(dataSource, name, 3L);
+    fence.stampEpoch(writer(dataSource), name, 3L);
 
     try (Connection conn = begin()) {
       fence.lockForBatch(conn, name, 4L, GlobalOffset.of(1));
@@ -328,22 +333,22 @@ class SqliteCheckpointFenceTest {
     var name = freshName();
 
     // Epoch 0 is a no-op: no row appears.
-    fence.stampEpoch(dataSource, name, 0L);
+    fence.stampEpoch(writer(dataSource), name, 0L);
     assertThat(rowExists(table, name)).as("an epoch-0 stamp writes no row").isFalse();
 
     // The first stamp seeds the row at offset 0 and never moves the offset afterwards.
-    fence.stampEpoch(dataSource, name, 5L);
+    fence.stampEpoch(writer(dataSource), name, 5L);
     assertThat(rowExists(table, name)).as("the first stamp seeds the row").isTrue();
     assertThat(fence.lastOffset(dataSource, name)).isEqualTo(GlobalOffset.initial());
     assertThat(fence.readEpoch(dataSource, name)).isEqualTo(5L);
-    fence.saveUnlocked(dataSource, name, GlobalOffset.of(9));
-    fence.stampEpoch(dataSource, name, 6L);
+    fence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(9));
+    fence.stampEpoch(writer(dataSource), name, 6L);
     assertThat(fence.readEpoch(dataSource, name)).isEqualTo(6L);
     assertThat(fence.lastOffset(dataSource, name)).isEqualTo(GlobalOffset.of(9));
 
     // A re-stamp of the stored epoch returns quietly; a lower one leaves it and says so.
-    fence.stampEpoch(dataSource, name, 6L);
-    assertThatThrownBy(() -> fence.stampEpoch(dataSource, name, 4L))
+    fence.stampEpoch(writer(dataSource), name, 6L);
+    assertThatThrownBy(() -> fence.stampEpoch(writer(dataSource), name, 4L))
         .isExactlyInstanceOf(ProjectionEpochRegressionException.class)
         .hasMessageContaining(
             "was handed leadership epoch 4 but its checkpoint row already stores epoch 6");
@@ -356,10 +361,10 @@ class SqliteCheckpointFenceTest {
   void resetRewindsUnguarded(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
     var name = freshName();
-    fence.stampEpoch(dataSource, name, 3L);
-    fence.saveUnlocked(dataSource, name, GlobalOffset.of(10));
+    fence.stampEpoch(writer(dataSource), name, 3L);
+    fence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(10));
 
-    fence.reset(dataSource, name);
+    fence.reset(writer(dataSource), name);
 
     assertThat(fence.lastOffset(dataSource, name)).isEqualTo(GlobalOffset.initial());
     assertThat(fence.readEpoch(dataSource, name))
@@ -369,7 +374,7 @@ class SqliteCheckpointFenceTest {
     // A reset of a projection never seen seeds it at 0.
     var unseen = freshName();
     assertThat(rowExists(table, unseen)).isFalse();
-    fence.reset(dataSource, unseen);
+    fence.reset(writer(dataSource), unseen);
     assertThat(rowExists(table, unseen)).as("the reset seeds the row").isTrue();
     try (Connection conn = begin()) {
       assertThat(fence.lockForBatch(conn, unseen, 0L, GlobalOffset.of(1))).isZero();
@@ -382,8 +387,8 @@ class SqliteCheckpointFenceTest {
   void replayHoldsTheWriteLockAndWritesNothing(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
     var name = freshName();
-    fence.stampEpoch(dataSource, name, 4L);
-    fence.saveUnlocked(dataSource, name, GlobalOffset.of(8));
+    fence.stampEpoch(writer(dataSource), name, 4L);
+    fence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(8));
 
     try (Connection conn = beginDeferred()) {
       fence.lockForReplay(conn, name);
@@ -472,7 +477,7 @@ class SqliteCheckpointFenceTest {
   void theMonotonicGuardCountsOnlyTheAdvancesOwnChange(CheckpointTable table) throws Exception {
     var fence = fenceOver(table);
     var name = freshName();
-    fence.saveUnlocked(dataSource, name, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(10));
     createView();
     try (Connection conn = begin()) {
       assertThat(fence.lockForBatch(conn, name, 0L, null)).isEqualTo(10L);
@@ -520,8 +525,8 @@ class SqliteCheckpointFenceTest {
     var readModel = fenceOver(CheckpointTable.READ_MODEL);
     var name = freshName();
 
-    subscription.stampEpoch(dataSource, name, 9L);
-    subscription.saveUnlocked(dataSource, name, GlobalOffset.of(30));
+    subscription.stampEpoch(writer(dataSource), name, 9L);
+    subscription.saveUnlocked(writer(dataSource), name, GlobalOffset.of(30));
 
     assertThat(rowExists(CheckpointTable.SUBSCRIPTION, name)).isTrue();
     assertThat(rowExists(CheckpointTable.READ_MODEL, name))
@@ -537,7 +542,7 @@ class SqliteCheckpointFenceTest {
     }
     assertThat(readModel.lastOffset(dataSource, name)).isEqualTo(GlobalOffset.of(2));
     assertThat(readModel.readEpoch(dataSource, name)).isEqualTo(1L);
-    readModel.reset(dataSource, name);
+    readModel.reset(writer(dataSource), name);
 
     assertThat(subscription.lastOffset(dataSource, name)).isEqualTo(GlobalOffset.of(30));
     assertThat(subscription.readEpoch(dataSource, name)).isEqualTo(9L);
@@ -645,12 +650,12 @@ class SqliteCheckpointFenceTest {
         "Failed to read offset for projection: fence_down", () -> fence.lastOffset(down, name));
     assertFailure(
         "Failed to save offset for projection: fence_down",
-        () -> fence.saveUnlocked(down, name, GlobalOffset.of(1)));
+        () -> fence.saveUnlocked(writer(down), name, GlobalOffset.of(1)));
     assertFailure(
-        "Failed to reset offset for projection: fence_down", () -> fence.reset(down, name));
+        "Failed to reset offset for projection: fence_down", () -> fence.reset(writer(down), name));
     assertFailure(
         "Failed to stamp fencing epoch 2 for projection: fence_down",
-        () -> fence.stampEpoch(down, name, 2L));
+        () -> fence.stampEpoch(writer(down), name, 2L));
     assertFailure(
         "Failed to read fencing epoch for projection: fence_down",
         () -> fence.readEpoch(down, name));
@@ -672,13 +677,13 @@ class SqliteCheckpointFenceTest {
       st.execute("BEGIN");
       st.execute("CREATE TABLE app_marker (x INTEGER) STRICT");
 
-      assertThatThrownBy(() -> fence.saveUnlocked(single, name, GlobalOffset.of(5)))
+      assertThatThrownBy(() -> fence.saveUnlocked(writer(single), name, GlobalOffset.of(5)))
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessage("Failed to save offset for projection: " + name.value());
-      assertThatThrownBy(() -> fence.reset(single, name))
+      assertThatThrownBy(() -> fence.reset(writer(single), name))
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessage("Failed to reset offset for projection: " + name.value());
-      assertThatThrownBy(() -> fence.stampEpoch(single, name, 2L))
+      assertThatThrownBy(() -> fence.stampEpoch(writer(single), name, 2L))
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessage("Failed to stamp fencing epoch 2 for projection: " + name.value());
 
@@ -702,9 +707,9 @@ class SqliteCheckpointFenceTest {
 
     for (Executable write :
         List.<Executable>of(
-            () -> fence.saveUnlocked(source, name, GlobalOffset.of(5)),
-            () -> fence.reset(source, name),
-            () -> fence.stampEpoch(source, name, 2L))) {
+            () -> fence.saveUnlocked(writer(source), name, GlobalOffset.of(5)),
+            () -> fence.reset(writer(source), name),
+            () -> fence.stampEpoch(writer(source), name, 2L))) {
       assertThatThrownBy(write::execute)
           .isExactlyInstanceOf(IllegalStateException.class)
           .hasMessage(SqliteTransactions.MANUAL_COMMIT_CONNECTION);
@@ -721,15 +726,15 @@ class SqliteCheckpointFenceTest {
         Statement st = holder.createStatement()) {
       st.execute("BEGIN IMMEDIATE");
 
-      assertThatThrownBy(() -> fence.stampEpoch(impatient, name, 2L))
+      assertThatThrownBy(() -> fence.stampEpoch(writer(impatient), name, 2L))
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessageContaining("fencing stamp of projection " + name.value())
           .hasMessageContaining("busy_timeout");
-      assertThatThrownBy(() -> fence.saveUnlocked(impatient, name, GlobalOffset.of(3)))
+      assertThatThrownBy(() -> fence.saveUnlocked(writer(impatient), name, GlobalOffset.of(3)))
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessageContaining("offset save of projection " + name.value())
           .hasMessageContaining("busy_timeout");
-      assertThatThrownBy(() -> fence.reset(impatient, name))
+      assertThatThrownBy(() -> fence.reset(writer(impatient), name))
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessageContaining("offset reset of projection " + name.value())
           .hasMessageContaining("busy_timeout");
@@ -751,14 +756,14 @@ class SqliteCheckpointFenceTest {
         List.<Executable>of(
             () -> fence.lastOffset(source, null),
             () -> fence.readEpoch(source, null),
-            () -> fence.reset(source, null),
-            () -> fence.saveUnlocked(source, null, GlobalOffset.of(1)),
-            () -> fence.stampEpoch(source, null, 1L))) {
+            () -> fence.reset(writer(source), null),
+            () -> fence.saveUnlocked(writer(source), null, GlobalOffset.of(1)),
+            () -> fence.stampEpoch(writer(source), null, 1L))) {
       assertThatThrownBy(call::execute)
           .isExactlyInstanceOf(NullPointerException.class)
           .hasMessage("projectionName is required");
     }
-    assertThatThrownBy(() -> fence.saveUnlocked(source, name, null))
+    assertThatThrownBy(() -> fence.saveUnlocked(writer(source), name, null))
         .isExactlyInstanceOf(NullPointerException.class)
         .hasMessage("offset is required");
   }
@@ -774,13 +779,13 @@ class SqliteCheckpointFenceTest {
     var laterFence =
         new SqliteCheckpointFence(CheckpointTable.READ_MODEL, Clock.fixed(later, ZoneOffset.UTC));
 
-    fence.stampEpoch(dataSource, name, 2L);
+    fence.stampEpoch(writer(dataSource), name, 2L);
     assertThat(updatedAt(name)).isEqualTo(NOW);
-    laterFence.stampEpoch(dataSource, name, 2L);
+    laterFence.stampEpoch(writer(dataSource), name, 2L);
     assertThat(updatedAt(name)).as("a same-epoch re-stamp stamps nothing").isEqualTo(NOW);
 
-    fence.saveUnlocked(dataSource, name, GlobalOffset.of(5));
-    laterFence.saveUnlocked(dataSource, name, GlobalOffset.of(5));
+    fence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(5));
+    laterFence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(5));
     assertThat(updatedAt(name)).as("a refused save stamps nothing").isEqualTo(NOW);
 
     try (Connection conn = begin()) {
@@ -792,7 +797,7 @@ class SqliteCheckpointFenceTest {
 
     Instant latest = later.plusSeconds(60);
     new SqliteCheckpointFence(CheckpointTable.READ_MODEL, Clock.fixed(latest, ZoneOffset.UTC))
-        .reset(dataSource, name);
+        .reset(writer(dataSource), name);
     assertThat(updatedAt(name)).as("a reset stamps").isEqualTo(latest);
   }
 
@@ -804,7 +809,7 @@ class SqliteCheckpointFenceTest {
   @Test
   void concurrentBatchesOfOneRangeApplyItOnce() throws Exception {
     var name = freshName();
-    fence.saveUnlocked(dataSource, name, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(dataSource), name, GlobalOffset.of(10));
     try (Connection conn = dataSource.getConnection();
         Statement st = conn.createStatement()) {
       st.execute("CREATE TABLE app_view (offset_applied INTEGER NOT NULL) STRICT");

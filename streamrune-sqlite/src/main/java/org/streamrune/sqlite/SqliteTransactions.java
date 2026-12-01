@@ -1,14 +1,8 @@
 package org.streamrune.sqlite;
 
-import java.io.IOException;
-import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -16,7 +10,6 @@ import org.slf4j.LoggerFactory;
 import org.sqlite.SQLiteConnection;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
-import org.streamrune.core.EventStoreException;
 import org.streamrune.core.Internal;
 import org.streamrune.runtime.jdbc.Causes;
 import org.streamrune.runtime.jdbc.CommittedWrites;
@@ -51,76 +44,24 @@ import org.streamrune.runtime.jdbc.CommittedWrites;
  * SQLITE_FULL}, for one), the statement reports that no transaction is active, and the transaction
  * is taken as rolled back. When the statement fails for any other reason, the physical connection
  * is closed: SQLite rolls back the open transaction and releases the lock as it does for a
- * connection that closes, or a process that dies, inside one. A connection pool does not learn of
- * the close when the caller returns its wrapper. HikariCP, for one, validates a connection on
- * borrow only when it was last used longer ago than its alive-bypass window (500 ms), and evicts it
- * then; a connection borrowed more often than that is handed out again until HikariCP's keepalive
- * check validates it while it idles in the pool, or {@code maxLifetime} retires it (retirement
- * closes it without validating). Until then every call on that connection fails cleanly with an
- * exception, and the connection holds no lock.
+ * connection that closes, or a process that dies, inside one. Every call on that connection then
+ * fails cleanly, and it holds no lock. The write connection of a {@link SqliteDatabase} handle is
+ * returned to the pool and replaced on the next write ({@link SqliteWriter}).
  *
- * <p><b>The in-process write mutex.</b> SQLite's write lock is waited for inside the driver's
- * native call, where its busy handler sleeps: a virtual thread waiting there never unmounts, it
- * keeps its carrier for up to {@code busy_timeout}. With as many waiting writers as carriers (one
- * or two on a small machine), a lock holder that parked inside its transaction, a projection batch
- * whose updater makes a blocking call, could not be resumed until every waiter had timed out. So
- * each database file has one mutex in this process ({@link #awaitWriteLock}), taken before the
- * {@code BEGIN IMMEDIATE} of every write transaction of the stores ({@link #open}) and before a
- * write that is one statement in autocommit ({@link #writeStatement}), and released after its
- * {@code COMMIT} or {@code ROLLBACK}. Writers of this process therefore queue for the mutex in
- * Java, first come first served, where a virtual thread parks and frees its carrier, and the one
- * that holds it finds SQLite's lock free. The wait is bounded by the waiting connection's own
- * {@code busy_timeout}, is not interruptible (as the native wait is not; the thread's interrupt
- * status is kept), and ends in the failure SQLite itself reports for a lock not granted, {@code
- * SQLITE_BUSY}, so every store reports it as before. The mutex is re-entrant: the thread that holds
- * it (a batch's thread, inside its updater) passes straight through to SQLite, which decides. A
- * write that joins a batch's transaction through {@link SqliteWriteTransaction} runs on the batch's
- * connection and takes nothing. The mutex is found by the connection's database file, so every pool
- * and every URL spelling of one file shares it; a connection whose file cannot be told (an
- * in-memory database, a connection that is not the driver's) takes none. It is memory only: it
- * changes no statement and no crash point.
- *
- * <p><b>What the mutex does not cover.</b> A writer outside the stores holds SQLite's write lock
- * without the mutex: an application transaction on the same file, and the schema migration
- * (Flyway), which runs at startup. A store write then gets the mutex at once and waits for SQLite's
- * lock inside the driver, at most {@code busy_timeout}, as before; the store writers behind it wait
- * for the mutex in Java. A writer can so wait {@code busy_timeout} for the mutex and, in that case
- * only, {@code busy_timeout} again for SQLite's lock.
- *
- * <p><b>Lock order.</b> A store write takes, in this order: a connection of the pool; this mutex
- * (bounded by {@code busy_timeout}); SQLite's write lock ({@code BEGIN IMMEDIATE}, bounded by
- * {@code busy_timeout}); then, inside the transaction, what its statements need (the checkpoint and
- * saga fences read rows under the write lock and take no lock of their own). The mutex is taken
- * immediately before SQLite's write lock and released immediately after it, on the same thread, so
- * it sits at exactly the place of that lock in every order: a wait cycle through the mutex is a
- * cycle that existed through SQLite's lock, with the same bound.
- *
- * <ul>
- *   <li>The pool: a batch holds its connection and the mutex while its updater borrows a second
- *       connection (bounded by the pool's own timeout); a waiter holds a connection while it waits
- *       for the mutex (bounded by {@code busy_timeout}). Both waits end, as they did when the
- *       waiter waited inside the driver.
- *   <li>The crypto cache's subject stripe ({@code CachedCryptoEngine}): a batch decrypting on a
- *       cache miss waits at most 250 ms for the stripe an erasure holds, then decrypts without it;
- *       the erasure waits for the mutex at most {@code busy_timeout}. Neither waits without bound.
- *   <li>The instance-guard registry lock: taken to open and close a {@link SqliteDatabase} only,
- *       and nothing under it runs a statement, so it never waits for the mutex.
- *   <li>Two files: a batch on one file that writes to a store of another takes the second file's
- *       mutex inside the first. Two such batches in opposite directions wait for each other, and
- *       one fails after {@code busy_timeout}, as with SQLite's locks alone.
- *   <li>The same thread, the same file: a write on a second connection from inside a batch's
- *       updater passes the mutex (re-entrant) and waits for the lock its own thread holds; it fails
- *       after {@code busy_timeout}, as before, and the failure says whose lock it was ({@link
- *       WriteLockHeldByOwnBatch}).
- * </ul>
+ * <p><b>Where the stores write.</b> Every store write runs on the write connection of its {@link
+ * SqliteDatabase} handle, while its thread holds the database file's write mutex ({@link
+ * SqliteWriter}, which also holds the lock order and the waits). This class holds only the rules of
+ * one transaction on one connection.
  *
  * <p><b>Autocommit connections only.</b> A connection that arrives in manual-commit mode is refused
  * with {@link IllegalStateException}: such a connection holds the write lock while it is not in
  * use, and a transaction on it is not this helper's to commit. {@link SqliteDatabase#open} refuses
- * a data source that hands one out; the check here also catches a connection that changed later.
+ * a data source that hands one out; the check before every write also catches a connection that
+ * changed later.
  *
- * <p>Public for {@code streamrune-sqlite-crypto}, whose key store runs its writes the same way: one
- * implementation of the begin, commit and rollback rules for every SQLite store.
+ * <p>Public for {@code streamrune-sqlite-crypto}, whose key store runs its writes the same way
+ * ({@link #inWriteTransaction}): one implementation of the begin, commit and rollback rules, and
+ * one write connection per handle, for every SQLite store.
  *
  * @hidden
  */
@@ -175,138 +116,48 @@ public final class SqliteTransactions {
   }
 
   /**
-   * The one way a SQLite store runs a write: borrows a connection from {@code dataSource}, runs
-   * {@code work} in one write transaction on it ({@link #inTransaction}) and returns it ({@link
-   * #inTransactionOnBorrowed}). The work reports its outcome (a row count, a stale view) as its
-   * result, never as an exception.
+   * Runs {@code work} in one write transaction on the write connection of {@code database}, or,
+   * when {@code database} is closed, of the open handle on the same file and data source ({@link
+   * SqliteDatabase#sharedWriter}): the entry point of {@code streamrune-sqlite-crypto}'s key store,
+   * the same as every SQLite store's ({@link SqliteWriter#inTransaction}). The file's write mutex
+   * is held from before the begin until after the commit or rollback; the work reports its outcome
+   * as its result.
    *
-   * <p>Failures, the same for every store that calls it:
-   *
-   * <ul>
-   *   <li>a connection handed out in manual-commit mode: {@link IllegalStateException} ({@link
-   *       #MANUAL_COMMIT_CONNECTION}), unwrapped and before anything is written. It is a
-   *       configuration error, not a storage failure (the pool or an application transaction must
-   *       change, a retry cannot succeed), and every SQLite store refuses it the same way, the
-   *       event store, the snapshot purger and the offset store included;
-   *   <li>the file's write mutex or SQLite's write lock not granted within {@code busy_timeout}, or
-   *       a same-connection lock ({@code SQLITE_LOCKED}): an {@link EventStoreException} whose
-   *       message names {@code what} and the cause ({@link SqliteEventStore#lockFailure});
-   *   <li>any other {@link SQLException} or {@link RuntimeException}, from borrowing the
-   *       connection, the work or the {@code COMMIT}: an {@link EventStoreException} with {@code
-   *       failureMessage}.
-   * </ul>
-   *
-   * Every failure before the commit rolls the transaction back (see {@link #inTransaction}). Once
-   * the {@code COMMIT} returned, the write succeeded: a failure to close the connection is logged
-   * on {@code storeLog} and the work's result returned.
-   *
-   * @param dataSource the pool to borrow from
-   * @param storeLog the store's logger, for the WARN of a close that fails after the commit
-   * @param transaction what the work is, for the log records of a failed rollback or close (a
-   *     constant, never an id)
-   * @param what what the write is, for the message of a lock failure (may name an id, sanitized)
-   * @param failureMessage the message of any other failure (may name an id, sanitized)
-   * @param work the work to run in the transaction
-   * @param <T> the work's result
-   * @return the work's result
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode
-   * @throws EventStoreException if the write fails
-   */
-  static <T> T write(
-      DataSource dataSource,
-      Logger storeLog,
-      String transaction,
-      String what,
-      String failureMessage,
-      Work<T> work) {
-    try {
-      return inTransactionOnBorrowed(dataSource, storeLog, transaction, work);
-    } catch (SQLException e) {
-      EventStoreException lockFailure = SqliteEventStore.lockFailure(e, what);
-      throw lockFailure != null ? lockFailure : new EventStoreException(failureMessage, e);
-    } catch (RuntimeException e) {
-      if (e instanceof IllegalStateException && MANUAL_COMMIT_CONNECTION.equals(e.getMessage())) {
-        throw e;
-      }
-      throw new EventStoreException(failureMessage, e);
-    }
-  }
-
-  /**
-   * Borrows a connection from {@code dataSource}, runs {@code work} in one write transaction on it
-   * ({@link #inTransaction}) and closes it, under the rule of {@link #onBorrowed}.
-   *
-   * @param dataSource the pool to borrow from
-   * @param storeLog the store's logger, for the WARN of a close that fails after the commit
+   * @param database the handle whose write connection runs the work
+   * @param storeLog the store's logger, for the WARN of a close that fails after the commit on a
+   *     closed handle
    * @param transaction what the work is, for the log records of a failed rollback or close (a
    *     constant, never an id)
    * @param work the work to run in the transaction
    * @param <T> the work's result
    * @return the work's result
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode, before
-   *     anything is written
-   * @throws SQLException if borrowing the connection fails, or as {@link #inTransaction} throws
+   * @throws IllegalStateException if the write connection is in manual-commit mode, before anything
+   *     is written
+   * @throws SQLException with {@code SQLITE_BUSY} if the mutex or SQLite's write lock is not
+   *     granted within {@code busy_timeout}, or if this thread's own batch holds the file's write
+   *     lock ({@link WriteLockHeldByOwnBatch}); if borrowing the write connection fails; or if the
+   *     begin, a statement of the work or the commit fails (rolled back)
    */
-  public static <T> T inTransactionOnBorrowed(
-      DataSource dataSource, Logger storeLog, String transaction, Work<T> work)
+  public static <T> T inWriteTransaction(
+      SqliteDatabase database, Logger storeLog, String transaction, Work<T> work)
       throws SQLException {
-    return onBorrowed(
-        dataSource, storeLog, transaction, conn -> inTransaction(conn, transaction, work));
-  }
-
-  /**
-   * Borrows a connection from {@code dataSource}, runs {@code statement}, one write in autocommit,
-   * on it ({@link #writeStatement}) and closes it, under the rule of {@link #onBorrowed}: once the
-   * statement returned it committed, and a failure to close the connection does not fail it.
-   *
-   * @param dataSource the pool to borrow from
-   * @param storeLog the store's logger, for the WARN of a close that fails after the statement
-   * @param transaction what the write is, for the log record of a failed close (a constant, never
-   *     an id)
-   * @param statement the statement
-   * @param <T> the statement's result
-   * @return the statement's result
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode, before
-   *     anything is written
-   * @throws SQLException if borrowing the connection fails, or as {@link #writeStatement} throws
-   */
-  static <T> T writeStatementOnBorrowed(
-      DataSource dataSource, Logger storeLog, String transaction, Work<T> statement)
-      throws SQLException {
-    return onBorrowed(dataSource, storeLog, transaction, conn -> writeStatement(conn, statement));
+    return database.sharedWriter().inTransaction(storeLog, transaction, work);
   }
 
   /**
    * Borrows a connection from {@code dataSource}, runs {@code work} on it and closes it, for a work
-   * that commits its writes itself and returns only once they are committed (or once it found it
-   * has nothing to write). Once the work returned, its result is returned: a {@link SQLException}
-   * or {@link RuntimeException} from closing the connection afterwards is logged at WARN on {@code
-   * storeLog} and suppressed, because the caller would otherwise act on a write that is in the
-   * database ({@link CommittedWrites}). An {@link Error} from that close propagates.
+   * that commits its writes itself, or rolls back, before it returns: the write of a closed {@link
+   * SqliteDatabase} handle ({@link SqliteWriter}). Once the work returned, its result is returned:
+   * a {@link SQLException} or {@link RuntimeException} from closing the connection afterwards is
+   * logged at WARN on {@code storeLog} and suppressed, because the caller would otherwise act on a
+   * write that is in the database ({@link CommittedWrites}); {@code committed} tells from the
+   * work's result whether it committed, so that the WARN says what happened ({@link
+   * CommittedWrites#closeFailedAfterRollback} when it is {@code false}). An {@link Error} from that
+   * close propagates.
    *
    * <p>When the work failed, its failure propagates and a failure of the close is handled by {@link
    * CommittedWrites#cleanupFailedOnFailure}: added to it as suppressed, unless it is the same
    * throwable, or an {@link Error} under a failure that is not one, which is thrown in its place.
-   *
-   * @param dataSource the pool to borrow from
-   * @param storeLog the store's logger, for the WARN of a close that fails after the commit
-   * @param transaction what the work is, for the log record of a failed close (a constant, never an
-   *     id)
-   * @param work the work, which commits its writes before it returns
-   * @param <T> the work's result
-   * @return the work's result
-   * @throws SQLException if borrowing the connection or the work fails
-   */
-  static <T> T onBorrowed(DataSource dataSource, Logger storeLog, String transaction, Work<T> work)
-      throws SQLException {
-    return onBorrowed(dataSource, storeLog, transaction, work, result -> true);
-  }
-
-  /**
-   * As {@link #onBorrowed(DataSource, Logger, String, Work)}, for a work that can also return
-   * without writing anything, after rolling back: {@code committed} tells from the work's result
-   * which way it returned, so that the WARN of a failing close says what happened ({@link
-   * CommittedWrites#closeFailedAfterRollback} when it is {@code false}).
    *
    * @param dataSource the pool to borrow from
    * @param storeLog the store's logger, for the WARN of a close that fails after the work
@@ -352,8 +203,8 @@ public final class SqliteTransactions {
 
   /**
    * Runs {@code work} in one write transaction on {@code conn} and commits it; any exit without the
-   * commit rolls the transaction back through {@link #rollback}. The transaction holds the file's
-   * write mutex from before its begin until after its commit or rollback ({@link #open}).
+   * commit rolls the transaction back through {@link #rollback}. The caller holds the file's write
+   * mutex ({@link SqliteWriter}).
    *
    * @param conn the connection, in autocommit mode
    * @param transaction what the work is, for the log record of a failed rollback (a constant, never
@@ -362,10 +213,10 @@ public final class SqliteTransactions {
    * @param <T> the work's result
    * @return the work's result
    * @throws IllegalStateException if {@code conn} is in manual-commit mode
-   * @throws SQLException if the write mutex or SQLite's write lock is not granted within {@code
-   *     busy_timeout}, or the begin, a statement of the work or the commit fails (rolled back)
+   * @throws SQLException if SQLite's write lock is not granted within {@code busy_timeout}, or the
+   *     begin, a statement of the work or the commit fails (rolled back)
    */
-  public static <T> T inTransaction(Connection conn, String transaction, Work<T> work)
+  static <T> T inTransaction(Connection conn, String transaction, Work<T> work)
       throws SQLException {
     try (OpenTransaction open = open(conn, transaction)) {
       T result = work.run(conn);
@@ -375,58 +226,49 @@ public final class SqliteTransactions {
   }
 
   /**
-   * Opens a write transaction on {@code conn}: waits for the file's write mutex ({@link
-   * #awaitWriteLock}), then begins ({@link #begin}). The caller runs its statements, calls {@link
+   * Opens a write transaction on {@code conn} ({@link #begin}); the caller holds the file's write
+   * mutex ({@link SqliteWriter}). The caller runs its statements, calls {@link
    * OpenTransaction#commit()} and closes the returned transaction, in a try-with-resources: closing
-   * it without a commit rolls back ({@link #rollback}), and closing it releases the mutex in every
-   * case. A failed wait opened nothing and holds nothing; a failed begin is rolled back unless it
-   * proves the open transaction is not this call's ({@link #undoBegin}), the mutex is released, and
-   * the failure propagates unchanged.
+   * it without a commit rolls back ({@link #rollback}). A failed begin is rolled back unless it
+   * proves the open transaction is not this call's ({@link #undoBegin}), and the failure propagates
+   * unchanged.
    *
    * @param conn the connection, in autocommit mode
    * @param transaction what the transaction is, for the log record of a failed rollback (a
    *     constant, never an id)
    * @return the open transaction
    * @throws IllegalStateException if {@code conn} is in manual-commit mode
-   * @throws SQLException if the mutex or SQLite's write lock is not granted within {@code
-   *     busy_timeout} ({@code SQLITE_BUSY}), or the begin fails otherwise
+   * @throws SQLException if SQLite's write lock is not granted within {@code busy_timeout} ({@code
+   *     SQLITE_BUSY}), or the begin fails otherwise
    */
   static OpenTransaction open(Connection conn, String transaction) throws SQLException {
-    WriteLock writeLock = awaitWriteLock(conn);
-    OpenTransaction open;
+    // Built before the begin: nothing is allocated between a begin that succeeded and the return,
+    // so nothing thrown there can leave a transaction open with no one to end it.
+    OpenTransaction open = new OpenTransaction(conn, transaction);
     try {
-      // Built before the begin: nothing is allocated between a begin that succeeded and the
-      // return, so nothing thrown there can leave a transaction open with no one to end it, and a
-      // failure here releases the mutex like a failed begin.
-      open = new OpenTransaction(conn, transaction, writeLock);
       begin(conn);
-    } catch (SQLException beginFailure) {
-      undoBegin(conn, transaction, beginFailure, writeLock);
-      throw heldByOwnBatch(beginFailure, writeLock.file());
     } catch (Throwable beginFailure) {
-      undoBegin(conn, transaction, beginFailure, writeLock);
+      undoBegin(conn, transaction, beginFailure);
       throw beginFailure;
     }
     return open;
   }
 
   /**
-   * Ends what a failed {@link #open} may have begun, then releases the write mutex. The driver can
-   * throw after {@code BEGIN IMMEDIATE} took effect (from its own code after the native step, or
-   * from closing the statement), so the transaction is rolled back first, as {@link
-   * OpenTransaction#close()} rolls back: a pool returns an autocommit connection as it is, and one
-   * left with the transaction open would hold SQLite's write lock, refuse its next begin, and keep
-   * the writes of its next one-statement write from committing. A rollback that finds nothing open
-   * counts as done ({@link #rollback}). Three failures prove that the begin opened nothing and skip
-   * the rollback: SQLite's refusal of the write lock ({@code SQLITE_BUSY} and its extended codes),
-   * after which no transaction is open, so a write that waited out {@code busy_timeout} issues no
-   * statement more; and, where a rollback would end a transaction that is not this call's, the
-   * refusal of a connection in manual-commit mode and SQLite's refusal of a begin inside an open
-   * transaction. An Error of the rollback rides on {@code failure} as suppressed; the mutex is
-   * released in every case.
+   * Ends what a failed {@link #open} may have begun. The driver can throw after {@code BEGIN
+   * IMMEDIATE} took effect (from its own code after the native step, or from closing the
+   * statement), so the transaction is rolled back first, as {@link OpenTransaction#close()} rolls
+   * back: a pool returns an autocommit connection as it is, and one left with the transaction open
+   * would hold SQLite's write lock, refuse its next begin, and keep the writes of its next
+   * one-statement write from committing. A rollback that finds nothing open counts as done ({@link
+   * #rollback}). Three failures prove that the begin opened nothing and skip the rollback: SQLite's
+   * refusal of the write lock ({@code SQLITE_BUSY} and its extended codes), after which no
+   * transaction is open, so a write that waited out {@code busy_timeout} issues no statement more;
+   * and, where a rollback would end a transaction that is not this call's, the refusal of a
+   * connection in manual-commit mode and SQLite's refusal of a begin inside an open transaction. An
+   * Error of the rollback rides on {@code failure} as suppressed.
    */
-  private static void undoBegin(
-      Connection conn, String transaction, Throwable failure, WriteLock writeLock) {
+  private static void undoBegin(Connection conn, String transaction, Throwable failure) {
     try {
       if (!beganNothing(failure)) {
         rollback(conn, transaction);
@@ -435,8 +277,6 @@ public final class SqliteTransactions {
       if (rollbackFailure != failure) {
         failure.addSuppressed(rollbackFailure);
       }
-    } finally {
-      writeLock.close();
     }
   }
 
@@ -456,56 +296,20 @@ public final class SqliteTransactions {
   }
 
   /**
-   * Runs a write that is one statement in autocommit, with no {@code BEGIN}: waits for the file's
-   * write mutex ({@link #awaitWriteLock}), runs {@code statement}, which SQLite executes as one
-   * transaction of its own, and releases the mutex.
-   *
-   * @param conn the connection, in autocommit mode
-   * @param statement the one write statement
-   * @param <T> the statement's result
-   * @return the statement's result
-   * @throws IllegalStateException if {@code conn} is in manual-commit mode
-   * @throws SQLException if the mutex or SQLite's write lock is not granted within {@code
-   *     busy_timeout} ({@code SQLITE_BUSY}), or the statement fails otherwise
-   */
-  static <T> T writeStatement(Connection conn, Work<T> statement) throws SQLException {
-    try (WriteLock writeLock = awaitWriteLock(conn)) {
-      try {
-        return statement.run(conn);
-      } catch (SQLException statementFailure) {
-        throw heldByOwnBatch(statementFailure, writeLock.file());
-      }
-    }
-  }
-
-  /**
-   * SQLite's refusal of the write lock ({@code SQLITE_BUSY}) whose holder is known: the projection
-   * batch or replay the refused thread itself runs on the same database file. The write was made
-   * from inside the batch's updater on a connection of its own, so it waited for a transaction that
-   * cannot end before the updater returns. {@link SqliteEventStore#lockFailure} says so in its
-   * message instead of guessing at an application transaction.
+   * The refusal of a store write whose own thread holds the database file's write lock: the
+   * projection batch or replay the thread runs on the same file, from inside whose updater the
+   * write was made without joining the batch. It could not run before the updater returns, so it is
+   * refused at once ({@link SqliteWriter}), with SQLite's code for a lock not granted, {@code
+   * SQLITE_BUSY}. {@link SqliteEventStore#lockFailure} says whose lock it is in its message instead
+   * of guessing at an application transaction.
    */
   static final class WriteLockHeldByOwnBatch extends SQLiteException {
 
     private static final long serialVersionUID = 1L;
 
-    private WriteLockHeldByOwnBatch(SQLException refusal) {
-      super(refusal.getMessage(), SQLiteErrorCode.SQLITE_BUSY);
-      initCause(refusal);
+    WriteLockHeldByOwnBatch(String message) {
+      super(message, SQLiteErrorCode.SQLITE_BUSY);
     }
-  }
-
-  /**
-   * {@code failure} itself, unless it is SQLite refusing the write lock of {@code file} while this
-   * thread's own projection batch holds it ({@link SqliteWriteTransaction#heldOn}): then the same
-   * refusal as a {@link WriteLockHeldByOwnBatch}.
-   */
-  private static SQLException heldByOwnBatch(SQLException failure, Path file) {
-    return file != null
-            && SqliteEventStore.isBusy(failure)
-            && SqliteWriteTransaction.heldOn(file) != null
-        ? new WriteLockHeldByOwnBatch(failure)
-        : failure;
   }
 
   /**
@@ -519,20 +323,18 @@ public final class SqliteTransactions {
   }
 
   /**
-   * A write transaction {@link #open} began: holds the file's write mutex and SQLite's write lock
-   * until it is closed. Used by one thread, the one that opened it.
+   * A write transaction {@link #open} began: holds SQLite's write lock until it is closed. Used by
+   * one thread, the one that opened it, while it holds the file's write mutex.
    */
   static final class OpenTransaction implements AutoCloseable {
 
     private final Connection conn;
     private final String transaction;
-    private final WriteLock writeLock;
     private boolean committed;
 
-    private OpenTransaction(Connection conn, String transaction, WriteLock writeLock) {
+    private OpenTransaction(Connection conn, String transaction) {
       this.conn = conn;
       this.transaction = transaction;
-      this.writeLock = writeLock;
     }
 
     /**
@@ -547,182 +349,21 @@ public final class SqliteTransactions {
     }
 
     /**
-     * Rolls the transaction back unless it committed, then releases the write mutex. Never throws a
-     * {@code SQLException} or {@code RuntimeException} (see {@link SqliteTransactions#rollback}).
+     * Rolls the transaction back unless it committed. Never throws a {@code SQLException} or {@code
+     * RuntimeException} (see {@link SqliteTransactions#rollback}).
      */
     @Override
     public void close() {
-      try {
-        if (!committed) {
-          rollback(conn, transaction);
-        }
-      } finally {
-        writeLock.close();
-      }
-    }
-  }
-
-  // ---- the in-process write mutex ----
-
-  /** The message of the mutex's timeout, which carries SQLite's code for a lock not granted. */
-  private static final String WRITE_LOCK_TIMEOUT =
-      "[SQLITE_BUSY] The database file is locked (another write transaction of this process held"
-          + " the write lock for longer than this connection's busy_timeout of %d ms)";
-
-  /** The write mutex of one database file: fair, so writers are served first come first served. */
-  private static final class FileMutex {
-    private final Path file;
-    private final ReentrantLock lock = new ReentrantLock(true);
-
-    private FileMutex(Path file) {
-      this.file = file;
-    }
-  }
-
-  /**
-   * The mutexes by canonical database file, and by the connection URL that led to the file, so the
-   * file is asked of the database once per URL. One entry per database file this process writes
-   * through the stores, and per URL spelling of it; never removed.
-   */
-  private static final ConcurrentHashMap<Path, FileMutex> MUTEX_BY_FILE = new ConcurrentHashMap<>();
-
-  private static final ConcurrentHashMap<String, FileMutex> MUTEX_BY_URL =
-      new ConcurrentHashMap<>();
-
-  /** A hold of a file's write mutex, or of none; {@link #close()} releases it, once. */
-  static final class WriteLock implements AutoCloseable {
-
-    private static final WriteLock NONE = new WriteLock(null);
-
-    private final FileMutex mutex;
-    private boolean released;
-
-    private WriteLock(FileMutex mutex) {
-      this.mutex = mutex;
-    }
-
-    /**
-     * The canonical database file whose mutex this holds, or {@code null} when the connection's
-     * file could not be told and nothing is held.
-     */
-    Path file() {
-      return mutex == null ? null : mutex.file;
-    }
-
-    /** Releases the mutex, on the thread that took it; a second call does nothing. */
-    @Override
-    public void close() {
-      if (mutex != null && !released) {
-        released = true;
-        mutex.lock.unlock();
-      }
-    }
-  }
-
-  /**
-   * Waits for the write mutex of {@code conn}'s database file, at most the connection's {@code
-   * busy_timeout}: the step before every {@code BEGIN IMMEDIATE} of a store, and before a write
-   * that is one statement in autocommit. The caller releases it by closing the returned hold after
-   * its {@code COMMIT} or {@code ROLLBACK}, in a try-with-resources; the stores reach it through
-   * {@link #open} and {@link #writeStatement}. See the class Javadoc for what the mutex is for and
-   * where it stands among the other locks.
-   *
-   * <p>The thread that already holds the mutex gets it again at once. The wait is not
-   * interruptible: an interrupt leaves the thread's interrupt status set and the wait goes on, as
-   * the wait for SQLite's own lock does. A connection whose database file cannot be told takes no
-   * mutex, and the returned hold releases nothing.
-   *
-   * @param conn the connection the write will run on, in autocommit mode
-   * @return the hold; close it to release the mutex
-   * @throws IllegalStateException if {@code conn} is in manual-commit mode, before any wait
-   * @throws SQLException with {@code SQLITE_BUSY} if the mutex is not granted within the
-   *     connection's {@code busy_timeout}; or if the connection cannot be read
-   */
-  static WriteLock awaitWriteLock(Connection conn) throws SQLException {
-    requireAutoCommit(conn);
-    FileMutex mutex = mutexOf(conn);
-    if (mutex == null) {
-      return WriteLock.NONE;
-    }
-    // Built before the mutex is asked for: nothing is allocated between the grant and the return,
-    // so nothing thrown there can leave the mutex held with no hold to release it. A hold whose
-    // wait failed is dropped unclosed: it holds nothing.
-    WriteLock hold = new WriteLock(mutex);
-    if (!tryLockUninterruptibly(mutex.lock, 0)) {
-      long busyTimeoutMillis = busyTimeoutMillis(conn);
-      if (!tryLockUninterruptibly(mutex.lock, busyTimeoutMillis)) {
-        throw new SQLiteException(
-            String.format(WRITE_LOCK_TIMEOUT, busyTimeoutMillis), SQLiteErrorCode.SQLITE_BUSY);
-      }
-    }
-    return hold;
-  }
-
-  /**
-   * The mutex of {@code conn}'s database file, or {@code null} when the file cannot be told: the
-   * connection is not the driver's, the database is in-memory or temporary, or its path cannot be
-   * resolved. Such a write is serialized by SQLite's own lock and {@code busy_timeout} alone.
-   */
-  private static FileMutex mutexOf(Connection conn) {
-    try {
-      if (!conn.isWrapperFor(SQLiteConnection.class)) {
-        return null;
-      }
-      SQLiteConnection sqlite = conn.unwrap(SQLiteConnection.class);
-      String url = sqlite.getUrl();
-      FileMutex known = url == null ? null : MUTEX_BY_URL.get(url);
-      if (known != null) {
-        return known;
-      }
-      // The canonical path SqliteDatabase.file() reports: SQLite's own name of the main database,
-      // with symbolic links resolved.
-      Path file = SqliteSetup.databaseFile(sqlite).toRealPath();
-      FileMutex mutex = MUTEX_BY_FILE.computeIfAbsent(file, FileMutex::new);
-      if (url != null) {
-        MUTEX_BY_URL.putIfAbsent(url, mutex);
-      }
-      return mutex;
-    } catch (SQLException | IOException | RuntimeException _) {
-      return null;
-    }
-  }
-
-  /** The connection's {@code busy_timeout} in milliseconds, as SQLite reports it. */
-  private static long busyTimeoutMillis(Connection conn) throws SQLException {
-    try (Statement statement = conn.createStatement();
-        ResultSet result = statement.executeQuery("PRAGMA busy_timeout")) {
-      result.next();
-      return Math.max(0, result.getLong(1));
-    }
-  }
-
-  /**
-   * {@link ReentrantLock#tryLock(long, TimeUnit)} that an interrupt does not end: the wait goes on
-   * for what is left of {@code millis}, and the thread's interrupt status is set when it returns. A
-   * thread whose status is already set waits too.
-   */
-  private static boolean tryLockUninterruptibly(ReentrantLock lock, long millis) {
-    boolean interrupted = Thread.interrupted();
-    try {
-      long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
-      while (true) {
-        try {
-          return lock.tryLock(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-        } catch (InterruptedException _) {
-          interrupted = true;
-        }
-      }
-    } finally {
-      if (interrupted) {
-        Thread.currentThread().interrupt();
+      if (!committed) {
+        rollback(conn, transaction);
       }
     }
   }
 
   /**
    * Begins a write transaction with {@code BEGIN IMMEDIATE}. A failure, for example the write lock
-   * not granted within {@code busy_timeout}, opened nothing and propagates. The statement alone: it
-   * takes no write mutex, so the stores begin through {@link #open} or {@link #inTransaction}.
+   * not granted within {@code busy_timeout}, opened nothing and propagates. The statement alone:
+   * the stores begin through {@link #open} or {@link #inTransaction}.
    *
    * @throws IllegalStateException if {@code conn} is in manual-commit mode
    */
@@ -760,18 +401,31 @@ public final class SqliteTransactions {
    * @throws SQLException if the probe fails for another reason
    */
   static void requireOpenTransaction(Connection conn) throws SQLException {
+    if (!hasOpenTransaction(conn)) {
+      throw new IllegalStateException(NO_OPEN_TRANSACTION);
+    }
+  }
+
+  /**
+   * Whether {@code conn} has a transaction open, probed as {@link #requireOpenTransaction} probes
+   * it: a deferred {@code BEGIN}, which takes no lock, refused inside an open transaction; when it
+   * succeeds, its own empty transaction is rolled back and nothing changes.
+   *
+   * @throws SQLException if the probe fails for another reason
+   */
+  static boolean hasOpenTransaction(Connection conn) throws SQLException {
     try (Statement statement = conn.createStatement()) {
       try {
         statement.execute("BEGIN");
       } catch (SQLiteException e) {
         if (isTransactionWithinTransaction(e)) {
-          return;
+          return true;
         }
         throw e;
       }
       statement.execute("ROLLBACK");
     }
-    throw new IllegalStateException(NO_OPEN_TRANSACTION);
+    return false;
   }
 
   /** Whether {@code e} is SQLite's SQLITE_ERROR refusing a BEGIN inside an open transaction. */

@@ -223,8 +223,11 @@ class SqliteCryptoCrashPointsTest {
     var recording =
         new RecordingDataSource(SqliteFiles.dataSource(dir.resolve("crash-after-tombstone.db")));
     try (SqliteDatabase recorded = SqliteFiles.migrated(recording)) {
-      var erasing = SqliteCryptoEngine.builder().database(recorded).build();
-      var store = new SqliteForgottenSubjectStore(recorded);
+      // On a closed handle no open handle shares a data source with: each write on a connection of
+      // its own.
+      SqliteDatabase products = SqliteFiles.closedHandle(recording);
+      var erasing = SqliteCryptoEngine.builder().database(products).build();
+      var store = new SqliteForgottenSubjectStore(products);
       var subject = SubjectId.of("erase-after-tombstone");
       byte[] ciphertext = erasing.encrypt(subject, PLAINTEXT);
       byte[] keyBefore = keyBytes(recording);
