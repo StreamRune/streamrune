@@ -376,6 +376,94 @@ class SqliteWriteConnectionTest {
     assertThat(repo.findById(BATCH, "a", Row.class)).contains(new Row("a", "batch"));
   }
 
+  // ---- a repository kept past its batch ----
+
+  /**
+   * The repository handed to an updater is valid only while the updater runs: an after-commit
+   * action that writes through it is refused and writes nothing, since the batch's connection is
+   * the handle's write connection and serves other writes once the batch ended. The batch stays
+   * committed.
+   */
+  @Test
+  void aRepositoryKeptPastItsBatchIsRefusedInAnAfterCommitAction() throws Exception {
+    SqliteDatabase database = database(TestDatabases.dataSource(dir.resolve("kept.db")));
+    SqliteProjectionRepository repo = repository(database);
+    repo.prepareReadModel(BATCH);
+    var refusal = new AtomicReference<Throwable>();
+
+    repo.executeAtomically(
+        BATCH,
+        List.of(),
+        GlobalOffset.of(1),
+        0L,
+        tx -> {
+          tx.save(BATCH, "in-batch", new Row("in-batch", "batch"));
+          tx.afterCommit(
+              () -> {
+                try {
+                  tx.save(BATCH, "after-commit", new Row("after-commit", "late"));
+                } catch (RuntimeException e) {
+                  refusal.set(e);
+                }
+              });
+        },
+        null);
+
+    assertThat(refusal.get())
+        .isExactlyInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("has ended");
+    assertThat(repo.findById(BATCH, "after-commit", Row.class)).isEmpty();
+    assertThat(repo.findById(BATCH, "in-batch", Row.class)).isPresent();
+  }
+
+  /**
+   * A repository kept past its batch and used while another store write holds the write connection
+   * is refused: it would otherwise run inside that other transaction, on the same connection, and
+   * commit or roll back with it.
+   */
+  @Test
+  void aRepositoryKeptPastItsBatchIsRefusedWhileAnotherWriteRuns() throws Exception {
+    SqliteDatabase database = database(TestDatabases.dataSource(dir.resolve("kept-late.db")));
+    SqliteProjectionRepository repo = repository(database);
+    repo.prepareReadModel(BATCH);
+    var kept = new AtomicReference<org.streamrune.core.projection.ProjectionRepository>();
+    repo.executeAtomically(
+        BATCH,
+        List.of(),
+        GlobalOffset.of(1),
+        0L,
+        tx -> {
+          tx.save(BATCH, "in-batch", new Row("in-batch", "batch"));
+          kept.set(tx);
+        },
+        null);
+    var began = new CountDownLatch(1);
+    Future<?> other =
+        threads.submit(
+            () ->
+                database
+                    .writer()
+                    .inTransaction(
+                        org.slf4j.LoggerFactory.getLogger(SqliteWriteConnectionTest.class),
+                        "unrelated write",
+                        c -> {
+                          began.countDown();
+                          awaitRelease();
+                          throw new SQLException("the unrelated write fails and rolls back");
+                        }));
+    assertThat(began.await(30, TimeUnit.SECONDS)).isTrue();
+
+    assertThatThrownBy(() -> kept.get().save(BATCH, "late", new Row("late", "late")))
+        .isExactlyInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("has ended");
+
+    release.countDown();
+    assertThatThrownBy(() -> other.get(30, TimeUnit.SECONDS))
+        .hasRootCauseMessage("the unrelated write fails and rolls back");
+    assertThat(repo.findById(BATCH, "late", Row.class)).isEmpty();
+    assertThat(repo.findById(BATCH, "in-batch", Row.class)).isPresent();
+  }
+
   // ---- a broken write connection ----
 
   /**

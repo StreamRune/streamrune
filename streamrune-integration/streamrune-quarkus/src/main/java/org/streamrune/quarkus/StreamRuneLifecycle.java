@@ -49,7 +49,7 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * {@code SseEventPublisher}. At {@link #STOP_AFTER_APPLICATION_PRIORITY}, after them, this
  * lifecycle stops its runners and then closes the shared leadership and the command bus, and last
  * asks the {@link BackendStores} bundle, if the container created it, to return the connections it
- * holds for its lifetime ({@link BackendStores#releaseConnections()}): Arc destroys the
+ * holds for its lifetime ({@link BackendStores#releaseConnections()}): Arc may destroy the
  * application's {@code DataSource} before the singleton context where the bundle closes, so the
  * pool closes with every connection back. A subscription the application stops at a lower priority
  * therefore still holds its lease and can still dispatch through the command bus until its last
@@ -352,29 +352,14 @@ public class StreamRuneLifecycle {
 
     closeQuietly(existingCommandBus(), "VirtualThreadCommandBus");
 
-    // Last: the SQLite backend holds a write connection for the bundle's lifetime, and the
-    // DataSource closes before the singleton context where the bundle closes. Its stores stay
+    // Last: the SQLite backend holds a write connection for the bundle's lifetime, and Arc may
+    // destroy the DataSource before the singleton context where the bundle closes. Its stores stay
     // usable (a later write borrows a connection for itself), and it keeps the instance guard.
     releaseBackendConnections();
   }
 
-  /**
-   * Asks the {@link BackendStores} bundle to return the connections it holds, if the container has
-   * created it. Looked up in its context, so a bundle nothing used is not opened during shutdown; a
-   * failure is logged, never thrown, so the rest of the shutdown still runs.
-   */
   private void releaseBackendConnections() {
-    try {
-      Bean<?> bean = beanManager.resolve(beanManager.getBeans(BackendStores.class));
-      if (bean == null) {
-        return;
-      }
-      if (beanManager.getContext(bean.getScope()).get(bean) instanceof BackendStores stores) {
-        stores.releaseConnections();
-      }
-    } catch (RuntimeException e) {
-      logger.warn("StreamRune: failed to return the connections the backend stores hold", e);
-    }
+    BackendConnections.releaseIfCreated(beanManager, logger);
   }
 
   /**

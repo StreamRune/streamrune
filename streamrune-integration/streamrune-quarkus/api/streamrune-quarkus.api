@@ -214,6 +214,7 @@ public class org.streamrune.quarkus.StreamRuneProducers
   public void closeBackendStores(org.streamrune.core.backend.BackendStores)
   public void closeSsePublisher(org.streamrune.runtime.SseEventPublisher)
   public void openBackendStoresAtStartup(io.quarkus.runtime.StartupEvent, jakarta.enterprise.inject.Instance<org.streamrune.core.backend.BackendStores>)
+  public void releaseBackendConnections(java.lang.Object, jakarta.enterprise.inject.spi.BeanManager)
 
 public interface org.streamrune.quarkus.StreamRuneQuarkusCryptoProperties
   public abstract org.streamrune.quarkus.StreamRuneQuarkusCryptoProperties$AwsConfig aws()

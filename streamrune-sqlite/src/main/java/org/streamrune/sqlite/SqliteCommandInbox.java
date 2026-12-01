@@ -214,7 +214,7 @@ public final class SqliteCommandInbox implements CommandInbox {
    *
    * @throws NullPointerException if {@code cutoff} is {@code null}, as on Postgres
    * @throws IllegalArgumentException if {@code stop} is {@code null}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode
+   * @throws IllegalStateException if the write connection is in manual-commit mode
    * @throws EventStoreException if a chunk fails; the chunks before it stay deleted
    */
   @Override

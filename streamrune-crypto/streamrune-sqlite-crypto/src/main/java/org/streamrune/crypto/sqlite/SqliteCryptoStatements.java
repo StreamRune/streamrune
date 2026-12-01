@@ -15,9 +15,9 @@ import org.streamrune.sqlite.SqliteWriteTransaction;
  * batch holds on this thread for the same file, or on a connection of their own.
  *
  * <p>A projection batch or replay holds the file's write lock while the application's updater runs
- * and serializes read models with their {@code @Encrypted} fields. A write on another connection of
- * the file would wait {@code busy_timeout} for the lock its own thread holds, and on a pool of one
- * connection even a read would wait for the batch's connection. So when {@link
+ * and serializes read models with their {@code @Encrypted} fields. A store write of the file from
+ * that thread on any other connection is refused at once (its thread holds the file's write lock),
+ * and a read on a connection of its own would not see the batch's uncommitted rows. So when {@link
  * SqliteWriteTransaction#heldOn(Path)} finds the batch's transaction on this thread for the store's
  * file, reads ({@link #read}) and a key's mint ({@link #write}) run on its connection, inside it,
  * with no begin or commit of their own: a minted key commits and rolls back with the batch,

@@ -5,7 +5,11 @@ import io.quarkus.arc.All;
 import io.quarkus.arc.DefaultBean;
 import io.quarkus.arc.properties.IfBuildProperty;
 import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.BeforeDestroyed;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.event.Reception;
 import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Instance;
@@ -238,6 +242,26 @@ public class StreamRuneProducers {
     if (stores.isResolvable()) {
       stores.get().backendName();
     }
+  }
+
+  /**
+   * Asks the {@link #streamRuneBackendStores stores} to return the connections they hold for their
+   * lifetime when the container starts to shut down, after {@link StreamRuneLifecycle} stopped the
+   * runners: Arc may destroy the application's {@code DataSource} before the singleton context
+   * where the stores close. Notified only if this bean exists, which it does once the stores were
+   * produced; it also runs after a refused start, where the lifecycle bean may never have been
+   * created. The stores stay usable and keep their instance guard until they close.
+   *
+   * @param event the container's before-destroyed event
+   * @param beanManager the container's bean manager
+   */
+  public void releaseBackendConnections(
+      @Observes(notifyObserver = Reception.IF_EXISTS)
+          @Priority(StreamRuneLifecycle.STOP_AFTER_APPLICATION_PRIORITY + 1)
+          @BeforeDestroyed(ApplicationScoped.class)
+          Object event,
+      BeanManager beanManager) {
+    BackendConnections.releaseIfCreated(beanManager, LOG);
   }
 
   /**

@@ -37,8 +37,8 @@ import org.streamrune.core.types.ProjectionName;
 /**
  * Characterization of the SQLite checkpoint fence: the exact exception type, guard, message, cause
  * and suppressed exceptions of every refusal and failure, where each one surfaces relative to the
- * standalone write ({@link SqliteTransactions#write}), and the statements one fencing stamp runs.
- * The values are what the fence does on a real database file, written down as they come out; these
+ * standalone write ({@link SqliteWriter#write}), and the statements one fencing stamp runs. The
+ * values are what the fence does on a real database file, written down as they come out; these
  * tests stay unchanged while the fence's mechanics move into shared helpers.
  *
  * <p>The connection methods run inside a {@code BEGIN IMMEDIATE} transaction, as the batch path
@@ -227,7 +227,7 @@ class SqliteCheckpointFenceCharacterizationTest {
   }
 
   /**
-   * {@link SqliteTransactions#write} wraps every exception its work throws in an {@link
+   * {@link SqliteWriter#write} wraps every exception its work throws in an {@link
    * EventStoreException}. The regression is decided after the write committed and returned, so it
    * reaches the caller as itself: no wrapper, no cause, nothing suppressed, and the stamp's
    * transaction committed and its connection closed before the throw.
@@ -423,8 +423,8 @@ class SqliteCheckpointFenceCharacterizationTest {
 
   /**
    * An unchecked failure of the connection request: the writes run it inside {@link
-   * SqliteTransactions#write}, which wraps it with the operation's message; the reads catch only
-   * {@link SQLException}, so it reaches their caller as itself.
+   * SqliteWriter#write}, which wraps it with the operation's message; the reads catch only {@link
+   * SQLException}, so it reaches their caller as itself.
    */
   @Test
   void anUncheckedConnectionFailure_isWrappedByTheWritesOnly() {

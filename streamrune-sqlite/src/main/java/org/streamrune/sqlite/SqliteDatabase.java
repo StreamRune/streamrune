@@ -66,9 +66,10 @@ import org.streamrune.core.types.LogSanitizer;
  * handle borrows from the data source on its first store write and keeps until {@link #close()};
  * reads borrow from the data source as they go. So store writes never wait for a connection a read
  * holds, and a store writer that waits for another write holds none. The data source must therefore
- * allow at least two connections: one held for the writes, at least one for the reads. A pool that
- * reports connections held longer than a threshold (HikariCP's {@code leakDetectionThreshold})
- * reports this one once. See {@link SqliteWriter}.
+ * allow one connection per open handle, held for its writes, plus at least one for the reads. A
+ * pool that reports connections held longer than a threshold (HikariCP's {@code
+ * leakDetectionThreshold}) reports this one. A container that may close the data source before the
+ * handle calls {@link #releaseWriteConnection()} first. See {@link SqliteWriter}.
  *
  * <p>{@link #close()} returns the write connection and releases this handle's reference to the
  * guard. It does not close the data source, which belongs to the application: close the handle
@@ -279,11 +280,15 @@ public final class SqliteDatabase implements AutoCloseable {
   }
 
   /**
-   * Returns the write connection to the data source, waiting at most {@code busy_timeout} for a
-   * write in flight, as {@link #close()} does; the guard stays held. Later writes borrow a
-   * connection each. Idempotent.
+   * Returns the write connection to the data source, as an explicit shutdown step for a container
+   * that may close the data source before this handle; the instance guard stays held until {@link
+   * #close()}. Waits at most {@code busy_timeout} for a store write in flight; when one runs
+   * longer, the thread that releases the file's write lock next returns the connection. The stores
+   * built on this handle stay usable: each later write borrows a connection for itself and returns
+   * it. Idempotent, and {@link #close()} works after it. {@code SqliteBackend}'s stores do this in
+   * {@code releaseConnections()}; call it for a handle the application opened itself.
    */
-  void releaseWriteConnection() {
+  public void releaseWriteConnection() {
     writer.close();
   }
 

@@ -213,6 +213,10 @@ public interface BackendStores extends AutoCloseable {
    * its guard on a database file included, until {@link #close()}. Idempotent, safe to call before
    * {@link #close()}, and {@link #close()} works after it. Does nothing by default: a backend that
    * holds no connection between operations has nothing to return.
+   *
+   * <p>It can block: a backend waits for a write in flight on the connection it returns, for a
+   * bounded time (SQLite: at most {@code busy_timeout}). A write that runs longer returns the
+   * connection when it ends, after this method returned.
    */
   default void releaseConnections() {}
 

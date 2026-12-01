@@ -327,8 +327,11 @@ class MicronautSqliteSelectionTest {
           BackendStores stores = spy(real.open(context));
           org.mockito.Mockito.doAnswer(
                   invocation -> {
-                    // Recorded once the bundle closed: its close returns the handle's own write
-                    // connection, so any connection still out belongs to another user.
+                    // Before the close at most the bundle's own write connection is out; its close
+                    // returns that one, so none is out afterwards.
+                    SHUTDOWN.add(
+                        "bundle closing with at most its own connection out: "
+                            + (OPEN_CONNECTIONS.get() <= 1));
                     Object closed = invocation.callRealMethod();
                     SHUTDOWN.add(
                         "bundle closed with " + OPEN_CONNECTIONS.get() + " connections out");
@@ -354,6 +357,10 @@ class MicronautSqliteSelectionTest {
     try (var ctx = ApplicationContext.run(properties("sqlite-selection-shutdown"))) {
       assertThat(ctx.getBean(SagaStoreReader.class).store).isNotNull();
     }
-    assertThat(SHUTDOWN).containsExactly("reader", "bundle closed with 0 connections out");
+    assertThat(SHUTDOWN)
+        .containsExactly(
+            "reader",
+            "bundle closing with at most its own connection out: true",
+            "bundle closed with 0 connections out");
   }
 }

@@ -1487,6 +1487,9 @@ public final class SqliteProjectionRepository
           kind.label,
           conn -> {
             BatchTransaction committed;
+            // Ended before the write mutex is released, on every exit: a view kept past the
+            // transaction must not run statements on the write connection without the mutex.
+            BatchTransaction[] opened = new BatchTransaction[1];
             try {
               committed =
                   SqliteTransactions.inTransaction(
@@ -1494,6 +1497,7 @@ public final class SqliteProjectionRepository
                       kind.label,
                       c -> {
                         var batchTransaction = new BatchTransaction(c, afterCommitActions, now());
+                        opened[0] = batchTransaction;
                         body.run(c, batchTransaction);
                         // From here on the outcome may be "committed" even if the COMMIT fails, so
                         // the after-commit actions run whatever it reports.
@@ -1507,6 +1511,10 @@ public final class SqliteProjectionRepository
               throw lockFailure != null
                   ? lockFailure
                   : new EventStoreException(kind.bodyFailure, e);
+            } finally {
+              if (opened[0] != null) {
+                opened[0].ended = true;
+              }
             }
             // Tables created inside the transaction exist only now that it committed.
             tablesChecked.addAll(committed.tablesCreatedInTransaction);
@@ -1529,7 +1537,9 @@ public final class SqliteProjectionRepository
    * {@code SqliteProjectionRepository} of the file called on the updater's thread ({@link
    * #joined()}); all of them run on this connection, stamp this {@code updated_at}, queue their
    * after-commit actions here, and are aborted together by the first failed statement of any of
-   * them. Touched by the updater's thread only.
+   * them. Touched by the updater's thread only, until it ends: a view kept past the transaction (an
+   * after-commit action, a field the updater filled) is refused once the transaction ended, since
+   * its connection is the handle's write connection and serves other writes by then.
    */
   static final class BatchTransaction {
 
@@ -1545,6 +1555,11 @@ public final class SqliteProjectionRepository
      * read model refused because PostgreSQL's {@code jsonb} could not store it.
      */
     private EventStoreException abortedBy;
+
+    /**
+     * Set once the transaction committed or rolled back, before the file's write mutex is released.
+     */
+    private volatile boolean ended;
 
     private BatchTransaction(Connection conn, AfterCommitActions afterCommitActions, long now) {
       this.conn = conn;
@@ -1575,9 +1590,16 @@ public final class SqliteProjectionRepository
      * neither run another statement (after SQLite's own rollback it would commit on its own) nor
      * commit the transaction without the failed write.
      *
+     * @throws IllegalStateException once the transaction has ended
      * @throws EventStoreException naming the first failure, which is its cause
      */
     private void requireNotAborted() {
+      if (ended) {
+        throw new IllegalStateException(
+            "This projection transaction has ended: the batch or replay committed or rolled back,"
+                + " and its connection serves other writes. A repository handed to an updater is"
+                + " valid only while the updater runs; never keep it.");
+      }
       if (abortedBy != null) {
         throw new EventStoreException(
             "The projection transaction was aborted by an earlier failure, so it runs no further"

@@ -187,7 +187,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
   /**
    * {@inheritDoc}
    *
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -267,7 +267,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -290,7 +290,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -361,7 +361,7 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}
    * @throws EventStoreException if a batch fails, including when the write lock is not granted
    *     within {@code busy_timeout}; the batches before it stay deleted
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override

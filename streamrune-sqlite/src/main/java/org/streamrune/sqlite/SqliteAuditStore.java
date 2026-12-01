@@ -64,7 +64,7 @@ public final class SqliteAuditStore implements AuditStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override

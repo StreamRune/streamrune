@@ -3,6 +3,7 @@ package org.streamrune.sqlite;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -63,13 +64,15 @@ import org.streamrune.core.EventStoreException;
  * SQLITE_BUSY} that {@link SqliteEventStore#lockFailure} reports as the thread's own batch. A write
  * that joins the batch runs on the batch's connection and comes nowhere near this class.
  *
- * <p><b>Close.</b> {@link #close()} waits for the mutex (at most {@code busy_timeout}), returns the
- * connection to the pool and releases the mutex. When a write holds the mutex longer, close logs it
- * and returns; that write returns the connection when it ends. A store built on a closed handle
+ * <p><b>Close.</b> {@link #close()} (also the release of {@code
+ * BackendStores.releaseConnections()}) waits for the mutex (at most {@code busy_timeout}), returns
+ * the connection to the pool and releases the mutex; a writer that never borrowed returns at once.
+ * When a write of any handle on the file holds the mutex longer, close logs it and returns, and the
+ * thread that releases the mutex next returns the connection. A store built on a closed handle
  * still writes, as before the close: each write borrows a connection of its own, waits for the
- * mutex holding it, writes and returns it ({@link SqliteTransactions#onBorrowed}); this is how the
- * products of the SQLite crypto backend, built on a handle that is closed once they are built,
- * write.
+ * mutex holding it, writes and returns it ({@link SqliteTransactions#onBorrowed}). The products of
+ * the SQLite crypto backend, built on a handle that is closed once they are built, write through
+ * the open handle on the same data source when there is one ({@link SqliteDatabase#sharedWriter}).
  *
  * <p><b>Lock order.</b> A store write takes, in this order: the file's mutex (bounded by {@code
  * busy_timeout}, holding nothing of this write); on the first write or after a replacement only, a
@@ -107,11 +110,11 @@ import org.streamrune.core.EventStoreException;
  *       the erasure waits for the mutex, holding no connection, at most {@code busy_timeout}.
  *   <li>The table-creation monitor of {@link SqliteProjectionRepository}: the thread that creates a
  *       table holds it while it waits for the mutex, at most {@code busy_timeout}.
- *   <li>The instance-guard registry lock: taken to open and to release a handle's guard, never
- *       while the mutex is held or waited for ({@link SqliteDatabase#close()} closes this writer
- *       first, then releases the guard).
+ *   <li>The instance-guard registry lock: taken to open and to release a handle's guard. Its holder
+ *       never takes the mutex, so no cycle runs through it; a handle closed from inside a write
+ *       takes it while that write's thread holds the mutex, which is harmless for that reason.
  *   <li>Close: waits for the mutex holding nothing, at most {@code busy_timeout}; from inside the
- *       batch's own updater it does not wait.
+ *       batch's own updater, or for a writer that never borrowed, it does not wait.
  * </ul>
  *
  * <p>It is memory only: it changes no statement and no crash point.
@@ -131,25 +134,45 @@ final class SqliteWriter {
           + " in a write transaction that cannot end before this write returns)";
 
   /**
-   * The write mutexes by canonical database file, shared by every handle on the file. One entry per
-   * database file this process writes through the stores; never removed.
+   * The write mutex of one database file, shared by every handle on the file, and the writers of
+   * the file whose {@link #close()} gave up waiting for it while still holding a connection: the
+   * next thread that releases the mutex returns their connections.
    */
-  private static final ConcurrentHashMap<Path, ReentrantLock> MUTEX_BY_FILE =
+  private static final class FileWriteLock {
+    private final ReentrantLock mutex = new ReentrantLock(true);
+    private final Set<SqliteWriter> returnPending = ConcurrentHashMap.newKeySet();
+  }
+
+  /**
+   * The write locks by canonical database file. One entry per database file this process writes
+   * through the stores; never removed.
+   */
+  private static final ConcurrentHashMap<Path, FileWriteLock> LOCK_BY_FILE =
       new ConcurrentHashMap<>();
 
   private final DataSource dataSource;
   private final Path file;
+  private final FileWriteLock fileLock;
   private final ReentrantLock mutex;
   private final long busyTimeoutMillis;
 
   /** Set by {@link #close()}: the write connection goes back, and later writes borrow their own. */
   private volatile boolean closed;
 
+  /**
+   * Set before the first borrow of a write connection, never cleared: a writer that never borrowed
+   * has nothing to return, and its {@link #close()} does not wait.
+   */
+  private volatile boolean mayHold;
+
   /** The write connection, or {@code null}; guarded by {@link #mutex}. */
   private Connection held;
 
   /** Whether a write of this handle runs on {@link #held} right now; guarded by {@link #mutex}. */
   private boolean inUse;
+
+  /** Whether the write running now borrowed {@link #held} itself; guarded by {@link #mutex}. */
+  private boolean borrowedNow;
 
   /**
    * @param dataSource the application's pool, which lends the write connection
@@ -160,7 +183,8 @@ final class SqliteWriter {
   SqliteWriter(DataSource dataSource, Path file, long busyTimeoutMillis) {
     this.dataSource = dataSource;
     this.file = file;
-    this.mutex = MUTEX_BY_FILE.computeIfAbsent(file, f -> new ReentrantLock(true));
+    this.fileLock = LOCK_BY_FILE.computeIfAbsent(file, f -> new FileWriteLock());
+    this.mutex = fileLock.mutex;
     this.busyTimeoutMillis = Math.max(0, busyTimeoutMillis);
   }
 
@@ -352,8 +376,11 @@ final class SqliteWriter {
     if (held != null && !usable(held)) {
       returnHeld();
     }
+    borrowedNow = false;
     if (held == null) {
+      mayHold = true;
       held = borrowUsable();
+      borrowedNow = true;
     }
     try {
       SqliteTransactions.requireAutoCommit(held);
@@ -384,10 +411,23 @@ final class SqliteWriter {
 
   /**
    * After a failed write: returns the connection unless it is usable and has no transaction open,
-   * so the next write never inherits a broken connection or a transaction left open.
+   * so the next write never inherits a broken connection or a transaction left open. A transaction
+   * open on a connection an earlier write of this handle borrowed can only be this handle's own,
+   * since nothing else runs statements on it: its physical connection is closed first, so SQLite
+   * rolls it back and releases the write lock (a pool's return does not end a transaction on a
+   * connection in autocommit). On a connection borrowed by this very write the transaction may be
+   * someone else's (a data source that hands out one physical connection), and it is left alone.
    */
   private void keepOnlyIfClean() {
-    if (held != null && (!usable(held) || hasTransactionOpen(held))) {
+    if (held == null) {
+      return;
+    }
+    if (!usable(held)) {
+      returnHeld();
+    } else if (hasTransactionOpen(held)) {
+      if (!borrowedNow) {
+        SqliteTransactions.closePhysicalQuietly(held);
+      }
       returnHeld();
     }
   }
@@ -455,36 +495,52 @@ final class SqliteWriter {
   }
 
   /**
-   * Releases the mutex this thread holds. On a closed handle the held connection goes back first;
-   * and once the mutex is released, a closed handle that still holds its connection (its {@link
-   * #close()} gave up waiting while this write held the mutex) takes the mutex again only if it is
-   * free at once, to return it.
+   * Releases the mutex this thread holds. Before that, on a closed handle the held connection goes
+   * back, and so do the connections of every writer of the file whose {@link #close()} gave up
+   * waiting ({@link #returnPending()}).
    */
   private void releaseMutex() {
     try {
       if (closed) {
         returnHeld();
       }
+      returnPending();
     } finally {
       mutex.unlock();
     }
-    if (closed && mutex.tryLock()) {
-      try {
-        returnHeld();
-      } finally {
-        mutex.unlock();
+  }
+
+  /**
+   * Returns the connections of the writers of the file whose {@link #close()} gave up waiting for
+   * the mutex, each once. Called while this thread holds the mutex and its own write has ended: the
+   * holder is the only thread inside a write of the file, so none of those connections is in use.
+   */
+  private void returnPending() {
+    for (SqliteWriter pending : fileLock.returnPending) {
+      if (fileLock.returnPending.remove(pending)) {
+        pending.returnHeld();
       }
     }
   }
 
   /**
    * Returns the write connection to the pool, waiting at most {@code busy_timeout} for a write in
-   * flight; later writes borrow a connection of their own. When the wait times out, or when this
-   * thread's own write runs on the connection (a batch's updater closing the handle), the write
-   * returns the connection when it ends. Calling it again returns nothing more.
+   * flight; later writes borrow a connection of their own. A writer that never borrowed returns at
+   * once. When this thread's own write runs on the connection (a batch's updater closing the
+   * handle), that write returns it when it ends. When the wait times out, the writer joins the
+   * file's pending returns: whichever thread releases the file's mutex next, a write of any handle
+   * on the file, returns the connection, once ({@link #returnPending()}). After joining, the mutex
+   * is tried once more at once, for a write that ended in between: a thread that holds the mutex at
+   * that moment releases it after the joining, so the return happens no later than the end of the
+   * write that holds the mutex now. Calling it again returns nothing more.
    */
   void close() {
     closed = true;
+    if (!mayHold) {
+      // Nothing was borrowed. A first write racing this close set mayHold before it borrowed and
+      // reads closed when it releases the mutex, so it returns what it borrowed.
+      return;
+    }
     if (mutex.isHeldByCurrentThread()) {
       if (!inUse) {
         returnHeld();
@@ -494,16 +550,25 @@ final class SqliteWriter {
     if (tryLockUninterruptibly(mutex, busyTimeoutMillis)) {
       try {
         returnHeld();
+        returnPending();
       } finally {
         mutex.unlock();
       }
-    } else {
-      log.warn(
-          "The SQLite database {} was closed while a write held its write lock for longer than"
-              + " busy_timeout ({} ms); the write connection goes back to the pool when that write"
-              + " ends",
-          file,
-          busyTimeoutMillis);
+      return;
+    }
+    log.warn(
+        "Returning the write connection of the SQLite database {} waited longer than busy_timeout"
+            + " ({} ms) for a write in flight; the connection goes back to the pool when the write"
+            + " that holds the file's write lock ends",
+        file,
+        busyTimeoutMillis);
+    fileLock.returnPending.add(this);
+    if (mutex.tryLock()) {
+      try {
+        returnPending();
+      } finally {
+        mutex.unlock();
+      }
     }
   }
 

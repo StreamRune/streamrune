@@ -522,9 +522,12 @@ class SqliteWriteMutexTest {
   }
 
   /**
-   * A work that leaves a transaction open behind a failure (no store does; the guard is for one
-   * that would) does not leave it on the write connection: the connection goes back, SQLite rolls
-   * the transaction back as the connection closes, and the next write runs on a new one.
+   * A work that leaves a transaction open behind a failure on a connection it borrowed itself (no
+   * store does; the guard is for one that would) does not leave it on the write connection: the
+   * connection goes back, and on this data source, which opens a physical connection per borrow,
+   * returning it closes it, so SQLite rolls the transaction back; the next write runs on a new one.
+   * A transaction open on a connection borrowed by an earlier write is ended by the writer itself
+   * ({@link #aTransactionLeftOpenOnTheHeldConnectionDoesNotReachThePool}).
    */
   @Test
   void aTransactionLeftOpenByAFailedWorkIsNotKept() throws Exception {
@@ -775,11 +778,12 @@ class SqliteWriteMutexTest {
       assertThat(capture.events(Level.WARN))
           .extracting(e -> e.getFormattedMessage())
           .containsExactly(
-              "The SQLite database "
+              "Returning the write connection of the SQLite database "
                   + file.toRealPath()
-                  + " was closed while a write held its write lock for longer than busy_timeout ("
+                  + " waited longer than busy_timeout ("
                   + IMPATIENT_MILLIS
-                  + " ms); the write connection goes back to the pool when that write ends");
+                  + " ms) for a write in flight; the connection goes back to the pool when the"
+                  + " write that holds the file's write lock ends");
       assertThat(recorder.openConnections()).as("still in use").isOne();
 
       holder.release();
@@ -788,6 +792,127 @@ class SqliteWriteMutexTest {
     write(database, "after");
     assertThat(recorder.openConnections()).isZero();
     assertThat(rows()).containsExactly("after", "held");
+  }
+
+  /**
+   * Two handles on one file: A's close waits for the mutex while B's write holds it longer than A's
+   * busy_timeout, logs it and returns. The thread that releases the mutex next, B's write, returns
+   * A's connection, once.
+   */
+  @Test
+  void aCloseThatTimesOutBehindAnotherHandlesWriteHasItsConnectionReturnedByThatWrite()
+      throws Exception {
+    var recorderA =
+        new RecordingDataSource(TestDatabases.dataSource(file, "busy_timeout=" + IMPATIENT_MILLIS));
+    SqliteDatabase a = handle(recorderA);
+    write(a, "a");
+    assertThat(recorderA.openConnections()).isOne();
+    try (LogCapture capture = LogCapture.attach(SqliteWriter.class);
+        Holder holder = new Holder(patient, "held")) {
+      threads.submit(a::close).get(30, TimeUnit.SECONDS);
+      assertThat(capture.events(Level.WARN))
+          .extracting(e -> e.getFormattedMessage())
+          .containsExactly(
+              "Returning the write connection of the SQLite database "
+                  + file.toRealPath()
+                  + " waited longer than busy_timeout ("
+                  + IMPATIENT_MILLIS
+                  + " ms) for a write in flight; the connection goes back to the pool when the"
+                  + " write that holds the file's write lock ends");
+      assertThat(recorderA.openConnections()).as("B's write still holds the mutex").isOne();
+
+      holder.release();
+    }
+    assertThat(recorderA.openConnections()).as("returned by B's write").isZero();
+    write(patient, "after");
+    assertThat(recorderA.openConnections()).as("returned once").isZero();
+    assertThat(rows()).containsExactly("a", "after", "held");
+  }
+
+  /**
+   * A close that waits for another handle's write and gets the mutex within busy_timeout returns
+   * the connection itself, and logs nothing.
+   */
+  @Test
+  void aCloseThatGetsTheMutexInTimeReturnsTheConnection() throws Exception {
+    var recorder = new RecordingDataSource(TestDatabases.dataSource(file));
+    SqliteDatabase a = handle(recorder);
+    write(a, "a");
+    try (LogCapture capture = LogCapture.attach(SqliteWriter.class);
+        Holder holder = new Holder(impatient, "held")) {
+      Future<?> closing = threads.submit(a::close);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (mutexQueueLength() == 0) {
+        assertThat(System.nanoTime()).as("the close queued on the mutex").isLessThan(deadline);
+        Thread.sleep(5);
+      }
+      assertThat(closing.isDone()).as("the close waits for the holder").isFalse();
+      holder.release();
+      closing.get(30, TimeUnit.SECONDS);
+      assertThat(capture.events(Level.WARN)).isEmpty();
+    }
+    assertThat(recorder.openConnections()).isZero();
+  }
+
+  /** The number of threads queued on the test file's write mutex. */
+  private int mutexQueueLength() throws Exception {
+    var field = SqliteWriter.class.getDeclaredField("mutex");
+    field.setAccessible(true);
+    return ((java.util.concurrent.locks.ReentrantLock) field.get(patient.writer()))
+        .getQueueLength();
+  }
+
+  /**
+   * The close of a handle that never wrote holds nothing to return: it does not wait for a write in
+   * flight on the file, and logs nothing.
+   */
+  @Test
+  void theCloseOfAHandleThatNeverWroteDoesNotWait() throws Exception {
+    try (LogCapture capture = LogCapture.attach(SqliteWriter.class);
+        Holder holder = new Holder(patient, "held")) {
+      long start = System.nanoTime();
+      threads.submit(impatient::close).get(30, TimeUnit.SECONDS);
+      assertThat((System.nanoTime() - start) / 1_000_000).isLessThan(IMPATIENT_MILLIS);
+      assertThat(capture.events(Level.WARN)).isEmpty();
+      holder.release();
+    }
+  }
+
+  /**
+   * On a HikariCP pool, a transaction left open on the held write connection by a failed write (no
+   * store does it; the guard is for one that would) does not go back to the pool open: the physical
+   * connection is closed first, so SQLite rolls the transaction back and releases the write lock,
+   * and the next write runs on another connection.
+   */
+  @Test
+  void aTransactionLeftOpenOnTheHeldConnectionDoesNotReachThePool() throws Exception {
+    var config = new com.zaxxer.hikari.HikariConfig();
+    config.setJdbcUrl("jdbc:sqlite:file:" + file + "?" + TestDatabases.REQUIRED_SETTINGS);
+    config.setMaximumPoolSize(3);
+    config.setConnectionTimeout(10_000);
+    var pool = new com.zaxxer.hikari.HikariDataSource(config);
+    closeables.add(pool);
+    SqliteDatabase database = handle(pool);
+    write(database, "first");
+    assertThatThrownBy(
+            () ->
+                database
+                    .writer()
+                    .onWriteConnection(
+                        log,
+                        "left open",
+                        c -> {
+                          try (Statement st = c.createStatement()) {
+                            st.execute("BEGIN IMMEDIATE");
+                          }
+                          insert(c, "never committed");
+                          throw new SQLException("fails inside its own transaction");
+                        }))
+        .hasMessage("fails inside its own transaction");
+
+    write(database, "next");
+    assertFreeForAnotherThread("after");
+    assertThat(rows()).containsExactly("after", "first", "next");
   }
 
   /** A failure to return the write connection on close is logged; close goes on. */

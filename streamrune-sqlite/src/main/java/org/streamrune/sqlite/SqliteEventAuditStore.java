@@ -77,7 +77,7 @@ public final class SqliteEventAuditStore implements EventAuditStore {
   /**
    * {@inheritDoc}
    *
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -89,7 +89,7 @@ public final class SqliteEventAuditStore implements EventAuditStore {
   /**
    * {@inheritDoc}
    *
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override

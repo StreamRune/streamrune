@@ -92,7 +92,7 @@ public final class SqliteOffsetStore implements OffsetStore {
    * @throws NullPointerException if an argument is {@code null}, before any I/O, as on Postgres
    * @throws EventStoreException if the save fails, including when SQLite's write lock is not
    *     granted within {@code busy_timeout} or the connection has a transaction open
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override
@@ -108,7 +108,7 @@ public final class SqliteOffsetStore implements OffsetStore {
    * @throws NullPointerException if {@code projectionName} is {@code null}, before any I/O, as on
    *     Postgres
    * @throws EventStoreException if the reset fails, as for {@link #saveOffset}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
   @Override

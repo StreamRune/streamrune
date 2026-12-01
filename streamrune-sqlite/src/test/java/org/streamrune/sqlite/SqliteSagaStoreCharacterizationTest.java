@@ -556,8 +556,8 @@ class SqliteSagaStoreCharacterizationTest {
 
   /**
    * Stale views, type collisions and the "already exists" refusal of every write are thrown after
-   * the write transaction committed (outside {@code SqliteTransactions.write}), with their own
-   * exact type, never wrapped in an {@link EventStoreException}.
+   * the write transaction committed (outside {@code SqliteWriter.write}), with their own exact
+   * type, never wrapped in an {@link EventStoreException}.
    */
   @Test
   void domainExceptionsSurfaceOutsideTheWrite() {
