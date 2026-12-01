@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import javax.sql.DataSource;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.ComplianceReport;
 import org.streamrune.core.audit.ComplianceReportQuery;
 import org.streamrune.core.types.UserId;
@@ -89,7 +90,7 @@ public final class PostgresComplianceReportQuery implements ComplianceReportQuer
       return new ComplianceReport(
           from, to, counts[0], counts[1], counts[2], commandCounts, queryCounts, activity);
     } catch (SQLException ex) {
-      throw new RuntimeException("Failed to generate compliance report", ex);
+      throw new EventStoreException("Failed to generate compliance report", ex);
     }
   }
 

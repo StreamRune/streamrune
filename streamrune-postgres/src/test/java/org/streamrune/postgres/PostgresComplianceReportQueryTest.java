@@ -2,6 +2,8 @@ package org.streamrune.postgres;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
@@ -9,6 +11,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.audit.AuditEntry;
@@ -249,5 +252,31 @@ class PostgresComplianceReportQueryTest {
     assertEquals(0, report.totalQueries());
     assertEquals(0, report.totalFailures());
     assertTrue(report.commandCountsByType().isEmpty());
+  }
+
+  /** A report the store cannot read is a storage failure, as on every backend. */
+  @Test
+  void aStoreThatCannotBeReadFailsTheReportAsAnEventStoreException() {
+    java.sql.SQLException down = new java.sql.SQLException("connection refused (injected)");
+    javax.sql.DataSource unreachable =
+        (javax.sql.DataSource)
+            java.lang.reflect.Proxy.newProxyInstance(
+                javax.sql.DataSource.class.getClassLoader(),
+                new Class<?>[] {javax.sql.DataSource.class},
+                (proxy, method, args) -> {
+                  throw down;
+                });
+    var failing = new PostgresComplianceReportQuery(unreachable);
+    Instant from = Instant.parse("2026-01-01T00:00:00Z");
+    Instant to = Instant.parse("2026-01-01T03:00:00Z");
+
+    var all = assertThrows(EventStoreException.class, () -> failing.generate(from, to));
+    var one =
+        assertThrows(
+            EventStoreException.class,
+            () -> failing.generateForUser(UserId.of("user-1"), from, to));
+
+    assertSame(down, all.getCause());
+    assertSame(down, one.getCause());
   }
 }

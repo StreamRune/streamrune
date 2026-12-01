@@ -126,7 +126,7 @@ public final class SqliteEventAuditStore implements EventAuditStore {
     }
     try {
       insert(conn, entries);
-    } catch (SQLException e) {
+    } catch (SQLException | RuntimeException e) {
       throw new EventStoreException(FAILED, e);
     }
   }

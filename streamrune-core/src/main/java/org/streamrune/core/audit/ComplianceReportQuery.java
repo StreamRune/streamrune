@@ -1,6 +1,7 @@
 package org.streamrune.core.audit;
 
 import java.time.Instant;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.types.UserId;
 
 /** Generates compliance reports by aggregating the audit trail. */
@@ -14,6 +15,7 @@ public interface ComplianceReportQuery {
    * @return aggregated compliance report; an empty range, or one whose {@code from} is after its
    *     {@code to}, yields zero totals and empty maps
    * @throws NullPointerException if any argument is {@code null}
+   * @throws EventStoreException if the report cannot be read from the store
    */
   ComplianceReport generate(Instant from, Instant to);
 
@@ -25,6 +27,7 @@ public interface ComplianceReportQuery {
    * @param to end of range (inclusive); must not be {@code null}
    * @return aggregated compliance report for the user; every figure covers that user's entries only
    * @throws NullPointerException if any argument is {@code null}
+   * @throws EventStoreException if the report cannot be read from the store
    */
   ComplianceReport generateForUser(UserId userId, Instant from, Instant to);
 }
