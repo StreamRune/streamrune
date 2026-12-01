@@ -29,6 +29,7 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -239,7 +240,9 @@ public final class SqliteProjectionRepository
    * written (a {@code BigDecimal}, trailing zeros included), and no limit on the length of a
    * string, a number or a key: PostgreSQL's {@code jsonb} has none this short. The nesting depth is
    * bounded by {@link #MAX_NESTING_DEPTH}, SQLite's own limit, which also bounds the recursion of
-   * the checks that walk the tree. Its limits on numbers are applied by {@link #jsonbText}.
+   * the checks that walk the tree. Its limits on numbers are applied by {@link #jsonbText}, which
+   * scans the document once for exponents and parses it once for the tree: the tree keeps no
+   * exponent, and a token buffer between the two would not keep a number's written scale.
    */
   private static final ObjectMapper JSONB =
       JsonMapper.builder(
@@ -969,7 +972,7 @@ public final class SqliteProjectionRepository
         tree = JSONB.readTree(json);
       }
     } catch (StreamConstraintsException e) {
-      throw new EventStoreException(what + ": " + DEPTH_REFUSAL, e);
+      throw new EventStoreException(what + ": " + constraintRefusal(e), e);
     } catch (IOException | RuntimeException e) {
       throw new EventStoreException(what + ": " + NOT_JSON_REFUSAL, e);
     }
@@ -982,6 +985,20 @@ public final class SqliteProjectionRepository
     } catch (JsonProcessingException | RuntimeException e) {
       throw new EventStoreException(what, e);
     }
+  }
+
+  /**
+   * Why the parser's {@link StreamConstraintsException} refused the document: the nesting depth
+   * when that is the limit Jackson names, otherwise the limit it names, quoted. Only the nesting
+   * depth is bounded on {@link #JSONB}, so another limit is a configuration change that has not
+   * reached this message.
+   */
+  static String constraintRefusal(StreamConstraintsException e) {
+    String message = e.getMessage();
+    if (message.toLowerCase(Locale.ROOT).contains("nesting depth")) {
+      return DEPTH_REFUSAL;
+    }
+    return "the document exceeds a limit of the JSON parser (" + message + ")";
   }
 
   /**

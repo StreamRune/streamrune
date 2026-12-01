@@ -1135,4 +1135,20 @@ class SqliteProjectionRepositoryTest {
         .isEqualTo(2);
     assertThat(checkpoints.getLastOffset(name)).isEqualTo(GlobalOffset.of(310));
   }
+
+  @Test
+  void aParserLimitIsReportedAsTheLimitThatWasHit() {
+    assertThat(
+            SqliteProjectionRepository.constraintRefusal(
+                new com.fasterxml.jackson.core.exc.StreamConstraintsException(
+                    "Number value length (1001) exceeds the maximum allowed (1000)")))
+        .isEqualTo(
+            "the document exceeds a limit of the JSON parser (Number value length (1001) exceeds"
+                + " the maximum allowed (1000))");
+    assertThat(
+            SqliteProjectionRepository.constraintRefusal(
+                new com.fasterxml.jackson.core.exc.StreamConstraintsException(
+                    "Document nesting depth (1001) exceeds the maximum allowed (1000)")))
+        .contains("nests deeper than 1000 levels");
+  }
 }
