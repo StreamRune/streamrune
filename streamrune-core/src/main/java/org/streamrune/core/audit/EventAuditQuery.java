@@ -63,6 +63,8 @@ public interface EventAuditQuery {
   /**
    * Returns all event audit entries produced by the given command.
    *
+   * <p>Entries with an equal {@code occurredAt} come back in the order they were saved.
+   *
    * @param commandId the command ID to filter by; must not be {@code null}
    * @return matching entries ordered by {@code occurredAt} ascending; never {@code null}
    * @throws NullPointerException if {@code commandId} is {@code null}

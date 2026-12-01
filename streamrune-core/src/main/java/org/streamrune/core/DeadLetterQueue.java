@@ -149,7 +149,9 @@ public interface DeadLetterQueue {
    *     not be null or blank, and at most {@value CommandInbox#MAX_COMMAND_TYPE_LENGTH} characters
    *     ({@link CommandInbox#requireCommandType}), the width of {@code
    *     dead_letter_queue.command_type}
-   * @param commandPayload serialized command payload (JSON string); must not be null
+   * @param commandPayload serialized command payload (JSON string); must not be null. A store may
+   *     normalise the text (whitespace, key order) it was given on publish: it reads back as the
+   *     same JSON document, not necessarily the same characters.
    * @param streamId the stream the command targeted — its aggregate type and id — or {@code null}
    *     if not applicable
    * @param errorType the exception class that caused the failure; must not be null or blank

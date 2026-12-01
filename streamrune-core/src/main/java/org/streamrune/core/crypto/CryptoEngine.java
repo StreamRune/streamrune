@@ -183,9 +183,13 @@ public interface CryptoEngine {
    * Returns true if an encryption key exists for the given subject.
    *
    * <p>Advisory only: the result is stale the moment it returns. It cannot distinguish "never had a
-   * key" from "crypto-shredded", and checking it before {@link #encrypt(SubjectId, byte[])} does
-   * not prevent key re-creation (TOCTOU race with concurrent encrypt calls) nor substitute for
-   * terminal-erasure enforcement inside {@code encrypt}.
+   * key" from "crypto-shredded". It is also {@code false} for a subject that was forgotten before
+   * any key was minted for it, and, for an engine that mints keys on first {@link
+   * #encrypt(SubjectId, byte[]) encrypt}, after a {@link #reinstate(SubjectId) reinstate} until the
+   * next encrypt mints a key: reinstating removes the tombstone but mints no key. Checking it
+   * before {@link #encrypt(SubjectId, byte[])} does not prevent key re-creation (TOCTOU race with
+   * concurrent encrypt calls) nor substitute for terminal-erasure enforcement inside {@code
+   * encrypt}.
    *
    * @param subjectId the data subject to check; must not be null
    * @throws IllegalArgumentException if {@code subjectId} is null

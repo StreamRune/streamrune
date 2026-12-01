@@ -38,8 +38,10 @@ import org.streamrune.core.types.UserId;
  * PostgresDeadLetterQueueContractTest} and {@code SqliteDeadLetterQueueContractTest}.
  *
  * <p>Also pinned: a second publish of an already-stored {@code commandId} fails with {@link
- * EventStoreException}, null arguments and non-positive limits fail with {@link
- * IllegalArgumentException}, and caller-supplied instants and the time bounds keep microseconds.
+ * EventStoreException} — except a keyed republish of the same command (same idempotency key, same
+ * {@code commandId}, type and stream), which returns normally and changes nothing — null arguments
+ * and non-positive limits fail with {@link IllegalArgumentException}, and caller-supplied instants
+ * and the time bounds keep microseconds.
  *
  * <p>{@code publishedAt} is stamped by the queue, so tests that depend on the order of publishing
  * pause briefly between publishes ({@link #tick()}).

@@ -55,10 +55,17 @@ public abstract class EventAuditQueryContract {
   private static final CausationId CAUSATION = CausationId.of("cause-1");
   private static final UserId USER = UserId.of("user-1");
 
-  /** The sink the entries are written through; it shares its storage with {@link #query()}. */
+  /**
+   * The sink the entries are written through; it shares its storage with {@link #query()}. Called
+   * once at the start of every test, before {@link #query()}, and must return a sink over a fresh,
+   * empty trail: no entry of an earlier test is visible.
+   */
   protected abstract EventAuditStore writer();
 
-  /** The query under test, over the storage {@link #writer()} writes. */
+  /**
+   * The query under test, over the storage {@link #writer()} writes. Called once at the start of
+   * every test, right after {@link #writer()}, and must read the same fresh, empty trail.
+   */
   protected abstract EventAuditQuery query();
 
   private EventAuditStore writer;

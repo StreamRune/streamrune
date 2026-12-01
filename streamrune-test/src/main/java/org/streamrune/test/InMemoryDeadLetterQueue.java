@@ -16,7 +16,9 @@ import org.streamrune.runtime.jdbc.RetentionBatches;
 /**
  * In-memory {@link DeadLetterQueue} for unit tests.
  *
- * <p>Thread-safe via {@link CopyOnWriteArrayList}. Not suitable for production use.
+ * <p>Thread-safe: the entries live in a {@link CopyOnWriteArrayList}, so reads see a consistent
+ * snapshot, and {@link #publish} is {@code synchronized}, so its check of the stored entries and
+ * its add are one step. Not suitable for production use.
  *
  * <p>{@code publishedAt} (the sort key of {@link #read} and {@link #readRetryable}) is stamped from
  * the injected {@link Clock} — pass a {@link MutableClock} for deterministic ordering. The no-arg
