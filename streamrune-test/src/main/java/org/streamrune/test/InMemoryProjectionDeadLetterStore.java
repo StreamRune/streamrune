@@ -1,5 +1,8 @@
 package org.streamrune.test;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requireArgument;
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -46,18 +49,6 @@ public final class InMemoryProjectionDeadLetterStore implements ProjectionDeadLe
       }
     }
     entries.add(entry);
-  }
-
-  private static void requireArgument(Object value, String name) {
-    if (value == null) {
-      throw new IllegalArgumentException(name + " is required");
-    }
-  }
-
-  private static void requirePositiveLimit(int limit) {
-    if (limit <= 0) {
-      throw new IllegalArgumentException("limit must be > 0");
-    }
   }
 
   private static final Comparator<ProjectionDeadLetterEntry> OLDEST_FIRST =

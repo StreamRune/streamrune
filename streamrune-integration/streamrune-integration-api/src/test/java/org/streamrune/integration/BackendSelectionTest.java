@@ -222,7 +222,10 @@ class BackendSelectionTest {
     assertThatThrownBy(
             () -> BackendSelection.resolve("sqlite", () -> new StubBackend("postgres"), name))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessage("The constructor of " + name + " failed: constructor failed")
+        .hasMessage(
+            "The sqlite backend could not start: the constructor of "
+                + name
+                + " threw java.lang.IllegalStateException: constructor failed")
         .cause()
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("constructor failed");

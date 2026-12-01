@@ -44,8 +44,7 @@ class CryptoBackendConfiguration {
   @Bean(CRYPTO_BACKEND)
   CryptoBackend streamRuneCryptoBackend(Environment environment) {
     Binder binder = Binder.get(environment);
-    String backend =
-        BackendSelection.parse(binder.bind(BackendSelection.PROPERTY, String.class).orElse(null));
+    String backend = BackendName.read(environment);
     BackendStartup.requireKeyStoreEngineOfBackend(
         backend,
         binder.bind(BackendStartup.POSTGRES_KEY_STORE_PROPERTY, Boolean.class).orElse(false),

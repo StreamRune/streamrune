@@ -1785,11 +1785,7 @@ public class StreamRuneAutoConfiguration {
       var binder =
           org.springframework.boot.context.properties.bind.Binder.get(context.getEnvironment());
       String value = binder.bind(SingleActiveConsumerSetting.PROPERTY, String.class).orElse(null);
-      String backend =
-          org.streamrune.integration.BackendSelection.parse(
-              binder
-                  .bind(org.streamrune.integration.BackendSelection.PROPERTY, String.class)
-                  .orElse(null));
+      String backend = BackendName.read(context.getEnvironment());
       return SingleActiveConsumerSetting.enabled(value, backend);
     }
   }

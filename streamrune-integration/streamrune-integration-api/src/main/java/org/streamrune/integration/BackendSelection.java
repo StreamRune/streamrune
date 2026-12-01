@@ -135,6 +135,7 @@ public final class BackendSelection {
               load(
                   sqliteClassName,
                   type,
+                  "sqlite crypto backend",
                   PROPERTY
                       + "=sqlite with a crypto engine enabled needs the module"
                       + " org.streamrune:streamrune-sqlite-crypto on the classpath");
@@ -158,6 +159,7 @@ public final class BackendSelection {
               load(
                   sqliteClassName,
                   StreamRuneBackend.class,
+                  "sqlite backend",
                   PROPERTY
                       + "=sqlite needs the module org.streamrune:streamrune-sqlite on the"
                       + " classpath");
@@ -192,10 +194,11 @@ public final class BackendSelection {
   }
 
   /**
-   * Creates a backend class from its name, every failure an IllegalStateException; {@code missing}
-   * is the message when the class is not on the classpath.
+   * Creates a backend class from its name, every failure an IllegalStateException; {@code what}
+   * names the backend in the message when its constructor fails, and {@code missing} is the message
+   * when the class is not on the classpath.
    */
-  private static <T> T load(String className, Class<T> expected, String missing) {
+  private static <T> T load(String className, Class<T> expected, String what, String missing) {
     Class<?> type;
     try {
       type = Class.forName(className, true, BackendSelection.class.getClassLoader());
@@ -212,7 +215,15 @@ public final class BackendSelection {
     } catch (InvocationTargetException e) {
       Throwable cause = e.getCause();
       throw new IllegalStateException(
-          "The constructor of " + className + " failed: " + cause.getMessage(), cause);
+          "The "
+              + what
+              + " could not start: the constructor of "
+              + className
+              + " threw "
+              + cause.getClass().getName()
+              + ": "
+              + cause.getMessage(),
+          cause);
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException(
           "Cannot create " + className + " through its public no-argument constructor", e);

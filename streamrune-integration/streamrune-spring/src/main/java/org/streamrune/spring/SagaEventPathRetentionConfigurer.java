@@ -100,7 +100,7 @@ public class SagaEventPathRetentionConfigurer implements SmartInitializingSingle
     boolean singleActiveConsumer =
         SingleActiveConsumerSetting.enabled(
             properties.subscription().singleActiveConsumer().enabled(),
-            org.streamrune.integration.BackendSelection.parse(properties.backend()));
+            BackendName.read(environment));
     boolean fenceOn = fence.enabled(singleActiveConsumer);
     int fenced = SagaForwardFenceDefault.applyDefault(sagaRunners, fenceOn);
     if (fenced > 0) {

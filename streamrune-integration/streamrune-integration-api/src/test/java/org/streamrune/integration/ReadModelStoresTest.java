@@ -153,7 +153,10 @@ class ReadModelStoresTest {
 
     assertThatThrownBy(stores::stores)
         .isInstanceOf(IllegalStateException.class)
-        .hasMessage("'default' is reserved: it names the backend's default read-model store");
+        .hasMessageStartingWith(
+            "'default' is reserved: it names the backend's default read-model store;"
+                + " rename the store 'default' (")
+        .hasMessageContaining(named.getClass().getName());
   }
 
   @Test

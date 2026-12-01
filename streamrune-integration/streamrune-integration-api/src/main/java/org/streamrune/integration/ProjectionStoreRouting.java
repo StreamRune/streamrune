@@ -152,7 +152,7 @@ public final class ProjectionStoreRouting {
     for (ReadModelStore store : stores) {
       Objects.requireNonNull(store, STORES_MUST_NOT_HOLD_NULL);
       if (ReadModelStore.DEFAULT.equals(store.name())) {
-        throw new IllegalStateException(RESERVED_NAME);
+        throw new IllegalStateException(RESERVED_NAME + "; rename the store " + describe(store));
       }
     }
     for (int i = 0; i < stores.size(); i++) {

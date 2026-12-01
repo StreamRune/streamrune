@@ -1058,7 +1058,8 @@ class ProjectionStoreRoutingTest {
 
     assertThatThrownBy(() -> ProjectionStoreRouting.validateStores(List.of(fullStore("a"), named)))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessage(RESERVED);
+        .hasMessageStartingWith(RESERVED + "; rename the store 'default' (")
+        .hasMessageContaining(named.getClass().getName());
     assertThatThrownBy(
             () ->
                 ProjectionStoreRouting.route(
@@ -1068,7 +1069,8 @@ class ProjectionStoreRoutingTest {
                     SUBSCRIPTION,
                     NOOP))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessage(RESERVED);
+        .hasMessageStartingWith(RESERVED + "; rename the store 'default' (")
+        .hasMessageContaining(named.getClass().getName());
   }
 
   @Test
@@ -1080,7 +1082,7 @@ class ProjectionStoreRoutingTest {
                 ProjectionStoreRouting.selectStores(
                     "postgres", defaultStore, List.of(fullStore("search"), direct("default"))))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessage(RESERVED);
+        .hasMessageStartingWith(RESERVED + "; rename the store 'default' (");
     assertThat(defaultStore.calls).isZero();
   }
 

@@ -1,5 +1,8 @@
 package org.streamrune.postgres;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requireArgument;
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import java.sql.*;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -412,18 +415,6 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
           });
     } catch (SQLException e) {
       throw new EventStoreException("Failed to delete old dead letter queue entries", e);
-    }
-  }
-
-  private static void requireArgument(Object value, String name) {
-    if (value == null) {
-      throw new IllegalArgumentException(name + " is required");
-    }
-  }
-
-  private static void requirePositiveLimit(int limit) {
-    if (limit <= 0) {
-      throw new IllegalArgumentException("limit must be > 0");
     }
   }
 
