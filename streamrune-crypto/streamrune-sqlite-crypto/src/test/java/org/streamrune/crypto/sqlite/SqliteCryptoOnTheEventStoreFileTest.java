@@ -46,9 +46,10 @@ import org.streamrune.sqlite.SqliteSchemaSeries;
 /**
  * The crypto series beside the event store's and the read model's in one file, applied by the
  * event-store factory for the engine; and the stores that encrypt outside a projection batch do so
- * before they take the write lock or borrow a connection, so a key minted for them on the same file
- * never waits for their own lock: shown on a pool of one connection, where a borrow after the
- * store's own would wait for its connection.
+ * before they take the write lock, so a key minted for them on the same file never waits for their
+ * own lock: shown on the smallest pool, two connections, where a mint inside the store's own write
+ * would be refused (its thread holds the file's write lock) and a read would wait for the one
+ * connection the handle does not hold.
  */
 class SqliteCryptoOnTheEventStoreFileTest {
 
@@ -96,8 +97,8 @@ class SqliteCryptoOnTheEventStoreFileTest {
     }
   }
 
-  private void openPoolOfOne() {
-    pool = SqliteFiles.pool(dir.resolve("app.db"), 1);
+  private void openSmallestPool() {
+    pool = SqliteFiles.pool(dir.resolve("app.db"), 2);
     database = SqliteDatabase.open(pool);
   }
 
@@ -124,7 +125,7 @@ class SqliteCryptoOnTheEventStoreFileTest {
   @Test
   void theThreeSeriesShareOneFileWithSeparateHistories_andEveryCryptoTableIsStrict()
       throws Exception {
-    openPoolOfOne();
+    openSmallestPool();
     database.migrate(SqliteSchemaSeries.EVENT_STORE);
     database.migrate(SqliteSchemaSeries.READ_MODEL);
     database.migrate(SqliteSchemaSeries.CRYPTO);
@@ -155,7 +156,7 @@ class SqliteCryptoOnTheEventStoreFileTest {
    */
   @Test
   void theCryptoSeriesKeepsTablesTheApplicationProvisioned() throws Exception {
-    openPoolOfOne();
+    openSmallestPool();
     SqliteFiles.execute(
         pool,
         "CREATE TABLE forgotten_subjects (subject_id TEXT PRIMARY KEY, forgotten_at INTEGER NOT"
@@ -170,7 +171,7 @@ class SqliteCryptoOnTheEventStoreFileTest {
 
   @Test
   void theEventStoreFactoryAppliesTheCryptoSeriesForTheEngine_andRequiresACustomKeyTable() {
-    openPoolOfOne();
+    openSmallestPool();
     var engine = SqliteCryptoEngine.builder().database(database).build();
 
     EventStore store =
@@ -187,11 +188,12 @@ class SqliteCryptoOnTheEventStoreFileTest {
 
   /**
    * The event store serializes an event, and so encrypts its {@code @Encrypted} fields, before its
-   * append begins: the first event of a subject mints its key on the same file, on a pool of one.
+   * append begins: the first event of a subject mints its key on the same file, on the smallest
+   * pool.
    */
   @Test
   void anAppendEncryptsBeforeItBegins_soItsFirstKeyIsMintedOnTheSameFile() {
-    openPoolOfOne();
+    openSmallestPool();
     var engine = SqliteCryptoEngine.builder().database(database).build();
     EventStore store =
         new SqliteEventStoreFactory(database, registry()).cryptoEngine(engine).create();
@@ -211,11 +213,11 @@ class SqliteCryptoOnTheEventStoreFileTest {
   /**
    * The saga store serializes a state, and so encrypts its {@code @Encrypted} fields, before it
    * borrows the connection of its write: the first state of a subject mints its key on the same
-   * file, on a pool of one connection, without waiting for the saga store's own lock or connection.
+   * file, on the smallest pool, without waiting for the saga store's own lock.
    */
   @Test
   void aSagaStoreEncryptsBeforeItBorrows_soItsFirstKeyIsMintedOnTheSameFile() {
-    openPoolOfOne();
+    openSmallestPool();
     var engine = SqliteCryptoEngine.builder().database(database).build();
     new SqliteEventStoreFactory(database, registry()).cryptoEngine(engine).create();
     var mapper = new ObjectMapper();

@@ -35,6 +35,7 @@ import org.streamrune.core.types.ProjectionName;
 public final class SqliteReadModelCheckpoints implements OffsetStore {
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
 
   /** The database file the checkpoints live in. */
   private final Path file;
@@ -69,6 +70,7 @@ public final class SqliteReadModelCheckpoints implements OffsetStore {
       throw new IllegalArgumentException("clock is required");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
     this.file = database.file();
     this.fence = new SqliteCheckpointFence(CheckpointTable.READ_MODEL, clock);
   }
@@ -99,7 +101,7 @@ public final class SqliteReadModelCheckpoints implements OffsetStore {
    */
   @Override
   public void saveOffset(ProjectionName projectionName, GlobalOffset offset) {
-    fence.saveUnlocked(dataSource, projectionName, offset);
+    fence.saveUnlocked(writer, projectionName, offset);
   }
 
   /**
@@ -115,7 +117,7 @@ public final class SqliteReadModelCheckpoints implements OffsetStore {
    */
   @Override
   public void reset(ProjectionName projectionName) {
-    fence.reset(dataSource, projectionName);
+    fence.reset(writer, projectionName);
   }
 
   /**

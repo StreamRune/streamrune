@@ -82,6 +82,13 @@ import org.streamrune.test.RecordingStreamRuneMetrics;
  * <p>Every store borrows from a {@link RecordingDataSource}: reads run in autocommit on one
  * connection with no fetch size and no timeout, writes in one connection's {@code BEGIN IMMEDIATE}
  * transaction committed with a {@code COMMIT} statement.
+ *
+ * <p>The handle's writer is closed before the stores are built ({@code database.writer().close()}),
+ * so every write borrows a connection of its own and returns it, as a store built on a closed
+ * handle does (the products of {@code SqliteCryptoBackend}): each write's statements show on a
+ * connection of their own, and a close after the commit can fail. The write connection an open
+ * handle holds runs the same statements; {@link SqliteWriteMutexTest} and {@link
+ * SqliteWriteConnectionTest} pin how it is borrowed, kept and returned.
  */
 class SqliteEventStoreCharacterizationTest {
 
@@ -163,13 +170,13 @@ class SqliteEventStoreCharacterizationTest {
           + " it. Otherwise another connection of this process held the lock that long: a schema"
           + " migration or a stalled write. Retry later, or raise busy_timeout.";
   private static final String OWN_BATCH_ADVICE =
-      " stored nothing. This thread's own projection batch (or dead-letter replay) holds the"
-          + " write lock of the database file: the write was made from inside the batch's updater,"
-          + " on a connection of its own, so it waited for a transaction that cannot commit before"
-          + " the updater returns. Inside an updater, write read models through the repository it is"
-          + " handed or through the store's own ProjectionRepository, which join the batch; make any"
-          + " other write to the same file (an append, a saga, outbox or checkpoint write) after the"
-          + " batch, from a command handler or a saga step.";
+      " was refused and stored nothing: this thread's own projection batch (or dead-letter"
+          + " replay) holds the write lock of the database file. The write was made from inside the"
+          + " batch's updater without joining the batch, so it could not run before the updater"
+          + " returns. Inside an updater, write read models through the repository it is handed or"
+          + " through the store's own ProjectionRepository, which join the batch; make any other"
+          + " write to the same file (an append, a saga, outbox or checkpoint write) after the batch,"
+          + " from a command handler or a saga step.";
   private static final String DESYNC_ADVICE =
       ": global_offset_counter.next_value has fallen at or below max(global_offset), so this"
           + " append reserved offsets that are already stored. This is NOT a version conflict and"
@@ -276,6 +283,8 @@ class SqliteEventStoreCharacterizationTest {
                 ? TestDatabases.dataSource(file)
                 : TestDatabases.dataSource(file, override));
     database = SqliteDatabase.open(recorder);
+    // Every write borrows and returns a connection of its own (see the class Javadoc).
+    database.writer().close();
     resources.add(database);
     database.migrate(SqliteSchemaSeries.EVENT_STORE);
     recorder.clear();
@@ -1270,8 +1279,8 @@ class SqliteEventStoreCharacterizationTest {
 
   /**
    * An append, a keyed append and a snapshot save made from inside the updater of a projection
-   * batch on the same file wait busy_timeout for the lock their own thread's batch holds, and say
-   * so; the batch itself commits.
+   * batch on the same file are refused at once, since the lock their own thread's batch holds
+   * cannot be released before they return, and say so; the batch itself commits.
    */
   @Test
   @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -1305,21 +1314,9 @@ class SqliteEventStoreCharacterizationTest {
         },
         checkpoints);
 
-    assertOwnBatch(
-        failures.get(0),
-        "SQLite's write lock was not granted within the connection's busy_timeout, so the append"
-            + " to stream 'order:A'"
-            + OWN_BATCH_ADVICE);
-    assertOwnBatch(
-        failures.get(1),
-        "SQLite's write lock was not granted within the connection's busy_timeout, so the"
-            + " idempotent append to stream 'order:A'"
-            + OWN_BATCH_ADVICE);
-    assertOwnBatch(
-        failures.get(2),
-        "SQLite's write lock was not granted within the connection's busy_timeout, so the snapshot"
-            + " save of stream order:A"
-            + OWN_BATCH_ADVICE);
+    assertOwnBatch(failures.get(0), "The append to stream 'order:A'" + OWN_BATCH_ADVICE);
+    assertOwnBatch(failures.get(1), "The idempotent append to stream 'order:A'" + OWN_BATCH_ADVICE);
+    assertOwnBatch(failures.get(2), "The snapshot save of stream order:A" + OWN_BATCH_ADVICE);
     assertThat(checkpoints.getLastOffset(orders)).isEqualTo(GlobalOffset.of(1));
     assertThat(store.lastGlobalOffset()).isEqualTo(GlobalOffset.initial());
   }
@@ -1328,8 +1325,9 @@ class SqliteEventStoreCharacterizationTest {
     assertThat(thrown).isExactlyInstanceOf(EventStoreException.class).hasMessage(message);
     assertThat(thrown.getSuppressed()).isEmpty();
     assertThat(thrown.getCause())
-        .isExactlyInstanceOf(SqliteTransactions.WriteLockHeldByOwnBatch.class);
-    assertThat(thrown.getCause().getCause()).isExactlyInstanceOf(SQLiteException.class);
+        .isExactlyInstanceOf(SqliteTransactions.WriteLockHeldByOwnBatch.class)
+        .hasMessage(SqliteWriter.OWN_WRITE_LOCK)
+        .hasNoCause();
     assertThat(((SQLiteException) thrown.getCause()).getResultCode())
         .isEqualTo(SQLiteErrorCode.SQLITE_BUSY);
   }

@@ -185,7 +185,8 @@ class SqliteDeadLetterQueueTest {
   void aConnectionInManualCommitModeIsRefusedBeforeAnythingIsWritten() {
     SqliteDatabase database = migrated("manual.db", "");
     var source = new SwitchableDataSource(TestDatabases.dataSource(database.file()));
-    var queue = new SqliteDeadLetterQueue(open(source));
+    SqliteDatabase handle = open(source);
+    var queue = new SqliteDeadLetterQueue(handle);
     new SqliteDeadLetterQueue(database).publish(request("stored", null));
     source.manualCommit();
 
@@ -361,7 +362,8 @@ class SqliteDeadLetterQueueTest {
   void aStorageFailureIsAnEventStoreExceptionForEveryReadAndWrite() throws SQLException {
     SqliteDatabase database = migrated("missing.db", "");
     var source = new SwitchableDataSource(TestDatabases.dataSource(database.file()));
-    var queue = new SqliteDeadLetterQueue(open(source));
+    SqliteDatabase handle = open(source);
+    var queue = new SqliteDeadLetterQueue(handle);
     try (Connection conn = database.dataSource().getConnection();
         Statement st = conn.createStatement()) {
       st.execute("DROP TABLE dead_letter_queue");
@@ -384,6 +386,9 @@ class SqliteDeadLetterQueueTest {
           .hasCauseInstanceOf(SQLException.class);
     }
 
+    // The handle holds its write connection; a closed handle borrows one for every write, so the
+    // pool's failure reaches the writes too.
+    handle.close();
     source.failWith(() -> new IllegalStateException("pool closed"));
     for (Runnable call : calls) {
       assertThatThrownBy(call::run)

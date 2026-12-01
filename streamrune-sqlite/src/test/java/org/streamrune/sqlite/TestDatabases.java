@@ -33,17 +33,31 @@ final class TestDatabases {
   }
 
   /**
-   * A HikariCP pool of one connection on {@code file}, with every required setting, whose borrow
-   * waits at most ten seconds: a call that waits for its own connection fails instead of hanging.
-   * The caller closes it.
+   * A HikariCP pool of two connections on {@code file}, the smallest StreamRune supports, with
+   * every required setting, whose borrow waits at most ten seconds. A {@link SqliteDatabase} on it
+   * holds one connection for its writes once it wrote, so a call that holds the other one while it
+   * borrows again waits for itself and fails instead of hanging. The caller closes it.
    */
-  static HikariDataSource poolOfOne(Path file, String name) {
+  static HikariDataSource smallestPool(Path file, String name) {
     HikariConfig config = new HikariConfig();
     config.setJdbcUrl("jdbc:sqlite:file:" + file + "?" + REQUIRED_SETTINGS);
-    config.setMaximumPoolSize(1);
+    config.setMaximumPoolSize(2);
     config.setConnectionTimeout(10_000);
     config.setPoolName(name);
     return new HikariDataSource(config);
+  }
+
+  /**
+   * A writer on {@code dataSource} for the database file {@code file} (canonical), as a closed
+   * handle's: each write borrows a connection of its own, waits for the file's write mutex (at most
+   * five seconds), runs and returns it. A test that calls a store helper with a data source of its
+   * own (a recording, failing or switchable one) writes through it, and sees each write on a
+   * connection of its own.
+   */
+  static SqliteWriter borrowingWriter(DataSource dataSource, Path file) {
+    SqliteWriter writer = new SqliteWriter(dataSource, file, 5_000);
+    writer.close();
+    return writer;
   }
 
   /**

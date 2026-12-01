@@ -60,8 +60,17 @@ import org.streamrune.core.types.LogSanitizer;
  * {@link #validate(SqliteSchemaSeries)} checks it; both run on this handle's data source, under the
  * instance guard.
  *
- * <p>{@link #close()} releases this handle's reference to the guard. It does not close the data
- * source, which belongs to the application.
+ * <p><b>The write connection.</b> Every store write of the handle runs on one connection, which the
+ * handle borrows from the data source on its first store write and keeps until {@link #close()};
+ * reads borrow from the data source as they go. So store writes never wait for a connection a read
+ * holds, and a store writer that waits for another write holds none. The data source must therefore
+ * allow at least two connections: one held for the writes, at least one for the reads. A pool that
+ * reports connections held longer than a threshold (HikariCP's {@code leakDetectionThreshold})
+ * reports this one once. See {@link SqliteWriter}.
+ *
+ * <p>{@link #close()} returns the write connection and releases this handle's reference to the
+ * guard. It does not close the data source, which belongs to the application: close the handle
+ * first.
  */
 public final class SqliteDatabase implements AutoCloseable {
 
@@ -78,18 +87,23 @@ public final class SqliteDatabase implements AutoCloseable {
 
   private final DataSource dataSource;
   private final InstanceGuardRegistry.Lease guard;
+  private final SqliteWriter writer;
 
-  private SqliteDatabase(DataSource dataSource, InstanceGuardRegistry.Lease guard) {
+  private SqliteDatabase(
+      DataSource dataSource, InstanceGuardRegistry.Lease guard, long busyTimeoutMillis) {
     this.dataSource = dataSource;
     this.guard = guard;
+    this.writer = new SqliteWriter(dataSource, guard.databaseFile(), busyTimeoutMillis);
   }
 
   /**
    * Opens the SQLite database behind {@code dataSource}: checks the connection, then takes a
    * reference to the instance guard of its file.
    *
-   * <p>All checks read one borrowed connection and write nothing. The guard is taken last, after
-   * the connection is returned, so a refused database leaves no reference behind.
+   * <p>All checks read one borrowed connection and write nothing; it also tells the {@code
+   * busy_timeout} that bounds a store write's wait for the file's write mutex. The guard is taken
+   * last, after the connection is returned, so a refused database leaves no reference behind. The
+   * write connection is borrowed later, by the first store write.
    *
    * @param dataSource the application's pool of SQLite connections
    * @return the open handle; close it when the application stops
@@ -107,13 +121,15 @@ public final class SqliteDatabase implements AutoCloseable {
       throw new IllegalArgumentException("dataSource must not be null");
     }
     Path file;
+    long busyTimeoutMillis;
     try (Connection connection = dataSource.getConnection()) {
       file = checkSetup(connection);
+      busyTimeoutMillis = SqliteSetup.busyTimeoutMillis(SqliteSetup.sqliteConnection(connection));
     } catch (SQLException e) {
       throw new EventStoreException(
           "Cannot open the SQLite database: " + LogSanitizer.sanitizeFreeText(e.getMessage()), e);
     }
-    return new SqliteDatabase(dataSource, InstanceGuardRegistry.acquire(file));
+    return new SqliteDatabase(dataSource, InstanceGuardRegistry.acquire(file), busyTimeoutMillis);
   }
 
   /**
@@ -213,6 +229,14 @@ public final class SqliteDatabase implements AutoCloseable {
   }
 
   /**
+   * Where the stores of this handle run their writes: on its write connection, one at a time per
+   * database file.
+   */
+  SqliteWriter writer() {
+    return writer;
+  }
+
+  /**
    * Refuses a closed handle: a store built on it would write without the instance guard, even when
    * no schema step would notice that the handle is closed.
    *
@@ -226,14 +250,22 @@ public final class SqliteDatabase implements AutoCloseable {
   }
 
   /**
-   * Releases this handle's reference to the instance guard; the last handle on a file releases its
-   * lock. Calling it again does nothing. The data source stays open.
+   * Returns the write connection to the data source, then releases this handle's reference to the
+   * instance guard; the last handle on a file releases its lock. A store write in flight is waited
+   * for at most {@code busy_timeout}; when it runs longer, close goes on and that write returns the
+   * connection when it ends. A store built on the handle still writes after the close, each write
+   * on a connection it borrows and returns. Calling it again does nothing more. The data source
+   * stays open.
    *
    * @throws SqliteGuardException if the lock file's descriptor cannot be closed
    */
   @Override
   public void close() {
-    guard.release();
+    try {
+      writer.close();
+    } finally {
+      guard.release();
+    }
   }
 
   @Override

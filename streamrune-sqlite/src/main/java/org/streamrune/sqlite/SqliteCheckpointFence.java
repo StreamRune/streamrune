@@ -71,11 +71,11 @@ import org.streamrune.runtime.jdbc.CheckpointFenceRules;
  * deferred {@code BEGIN} is enough: the seed takes the write lock before the read. The methods
  * leave committing and rolling back to the caller, and their {@link SQLException}s propagate
  * unwrapped for the caller to report. The {@link DataSource} methods borrow one connection for one
- * operation; a write runs in its own {@code BEGIN IMMEDIATE} ... {@code COMMIT} through {@link
- * SqliteTransactions#write}, so it is durable when the method returns, refuses a connection with an
- * open transaction of the application's, and reports a failure as an {@link EventStoreException}
- * naming the operation and the (sanitized) projection; a connection in manual-commit mode is
- * refused with {@link IllegalStateException}.
+ * read; a write runs in its own {@code BEGIN IMMEDIATE} ... {@code COMMIT} on the handle's write
+ * connection, through {@link SqliteWriter#write}, so it is durable when the method returns, refuses
+ * a connection with an open transaction of the application's, and reports a failure as an {@link
+ * EventStoreException} naming the operation and the (sanitized) projection; a connection in
+ * manual-commit mode is refused with {@link IllegalStateException}.
  *
  * <p><b>Timestamps.</b> {@code updated_at} is the application {@link Clock}'s instant in epoch
  * microseconds ({@link SqliteTimestamps}), bound where Postgres calls {@code NOW()}; a write the
@@ -294,7 +294,7 @@ final class SqliteCheckpointFence {
    * would have every commit fenced out. An equal stored epoch (the ordinary re-stamp) returns
    * quietly.
    *
-   * @param ds the data source to borrow the connection from
+   * @param writer the handle's writer, which runs the write on its write connection
    * @param name the projection
    * @param fencingEpoch the newly acquired leadership epoch; {@code 0} is a no-op
    * @throws NullPointerException if {@code name} is {@code null}, before any I/O
@@ -302,18 +302,17 @@ final class SqliteCheckpointFence {
    * @throws EventStoreException if the connection or a statement fails, including when SQLite's
    *     write lock is not granted within {@code busy_timeout} or the connection has a transaction
    *     open
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
-  void stampEpoch(DataSource ds, ProjectionName name, long fencingEpoch) {
+  void stampEpoch(SqliteWriter writer, ProjectionName name, long fencingEpoch) {
     requireName(name);
     if (fencingEpoch == 0L) {
       return;
     }
     // Empty when the stamp was written; otherwise the epoch the row already stores.
     OptionalLong unstamped =
-        SqliteTransactions.write(
-            ds,
+        writer.write(
             log,
             "projection fencing stamp",
             "fencing stamp of projection " + CheckpointFenceRules.shown(name),
@@ -388,18 +387,18 @@ final class SqliteCheckpointFence {
    * reset/rebuild path, which a save cannot express. Seeds the row at {@code 0} if absent; the
    * epoch is left as it is.
    *
-   * @param ds the data source to borrow the connection from
+   * @param writer the handle's writer, which runs the write on its write connection
    * @param name the projection
    * @throws NullPointerException if {@code name} is {@code null}, before any I/O
    * @throws EventStoreException if the connection or the statement fails, as for {@link
    *     #stampEpoch}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
-  void reset(DataSource ds, ProjectionName name) {
+  void reset(SqliteWriter writer, ProjectionName name) {
     requireName(name);
     write(
-        ds,
+        writer,
         name,
         "reset",
         c -> {
@@ -416,20 +415,20 @@ final class SqliteCheckpointFence {
    * under the monotonic guard: a save at or below the stored offset is a silent no-op. Leaves the
    * epoch as it is.
    *
-   * @param ds the data source to borrow the connection from
+   * @param writer the handle's writer, which runs the write on its write connection
    * @param name the projection
    * @param offset the offset to save
    * @throws NullPointerException if an argument is {@code null}, before any I/O
    * @throws EventStoreException if the connection or the statement fails, as for {@link
    *     #stampEpoch}
-   * @throws IllegalStateException if the borrowed connection is in manual-commit mode (nothing is
+   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
-  void saveUnlocked(DataSource ds, ProjectionName name, GlobalOffset offset) {
+  void saveUnlocked(SqliteWriter writer, ProjectionName name, GlobalOffset offset) {
     requireName(name);
     Objects.requireNonNull(offset, "offset is required");
     write(
-        ds,
+        writer,
         name,
         "save",
         c -> {
@@ -444,9 +443,11 @@ final class SqliteCheckpointFence {
 
   /** One standalone write of an offset: {@code what} is "save" or "reset". */
   private static void write(
-      DataSource ds, ProjectionName name, String what, SqliteTransactions.Work<Integer> work) {
-    SqliteTransactions.write(
-        ds,
+      SqliteWriter writer,
+      ProjectionName name,
+      String what,
+      SqliteTransactions.Work<Integer> work) {
+    writer.write(
         log,
         "projection offset " + what,
         "offset " + what + " of projection " + CheckpointFenceRules.shown(name),

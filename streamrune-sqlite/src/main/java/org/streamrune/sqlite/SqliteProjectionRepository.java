@@ -115,14 +115,14 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * replay holds it from its {@code BEGIN IMMEDIATE} to its {@code COMMIT}, so every other write to
  * the file, of any projection, through any connection, waits for it, at most the connection's
  * {@code busy_timeout}, and fails after it with an {@link EventStoreException} saying the write
- * lock was not granted. A writer that also waits for a connection, on a pool with fewer connections
- * than writers, can instead fail when the pool's own timeout (HikariCP's {@code connectionTimeout})
- * runs out, with the operation's connection-failure message and the pool's exception as its cause.
- * So the lock is not per projection as on PostgreSQL: a dead-letter replay of one projection waits
- * for an open batch of any other, and the other way round; {@code busy_timeout} must exceed the
- * longest batch or replay the file runs. A read does not wait: in WAL mode it sees the last
- * committed state. The one read that does is the first read of a projection whose table does not
- * exist yet, which creates the table.
+ * lock was not granted. A store writer waits holding no connection of the pool: every store write
+ * of a {@link SqliteDatabase} handle runs on the handle's write connection ({@link SqliteWriter}),
+ * so reads find the pool's other connections free while writers queue. So the lock is not per
+ * projection as on PostgreSQL: a dead-letter replay of one projection waits for an open batch of
+ * any other, and the other way round; {@code busy_timeout} must exceed the longest batch or replay
+ * the file runs. A read does not wait: in WAL mode it sees the last committed state. The one read
+ * that does is the first read of a projection whose table does not exist yet, which creates the
+ * table.
  *
  * <p><b>Inside an updater.</b> The updater writes through the repository it is handed. A call
  * through this repository itself, or through another {@code SqliteProjectionRepository} of the same
@@ -133,14 +133,17 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * AT_LEAST_ONCE_IDEMPOTENT} registration routed to this store) and writes through the repository it
  * captured is applied in one transaction with its checkpoint, and a lookup of another projection's
  * read model from an updater needs no second connection. {@link #declareIndex} is refused there,
- * and {@link #afterCommit} queues its action with the batch's. Only these calls join: a thread the
- * updater started, and every other writer of the file (the event store, another store, a nested
- * {@link #executeAtomically}), works on a connection of its own, and a write there waits for the
- * updater's own transaction and fails after {@code busy_timeout}. There is one exception, and it is
- * why such a write is never safe: once SQLite has rolled the updater's transaction back on its own
- * ({@code SQLITE_FULL}, an I/O error), the write lock is released, so such a write does not wait
- * and commits at once, on its own, outside the batch (which still throws and rolls back). The abort
- * of a batch on a failed statement covers the handed repository and the joined calls only.
+ * and {@link #afterCommit} queues its action with the batch's. Only these calls join. Every other
+ * store write of the file (the event store, another store, a nested {@link #executeAtomically})
+ * waits for the batch: made on the updater's own thread, it is refused at once with an {@link
+ * EventStoreException} naming the thread's own batch, since it could not run before the batch ends;
+ * made on a thread the updater started, it waits for the file's write mutex the batch holds, at
+ * most {@code busy_timeout}, and fails after it. A write outside the stores, on a connection the
+ * application borrowed itself, is never safe there: once SQLite has rolled the updater's
+ * transaction back on its own ({@code SQLITE_FULL}, an I/O error), the write lock is released, so
+ * such a write does not wait and commits at once, on its own, outside the batch (which still throws
+ * and rolls back). The abort of a batch on a failed statement covers the handed repository and the
+ * joined calls only.
  *
  * <p>{@link #transactional()} and {@link #fencesCheckpoint()} are both {@code true}. No mode makes
  * an effect outside this database exactly-once.
@@ -271,6 +274,7 @@ public final class SqliteProjectionRepository
   private static final int NUMERIC_FRACTION_DIGITS = 16_383;
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
   private final Path file;
   private final ObjectMapper objectMapper;
 
@@ -325,6 +329,7 @@ public final class SqliteProjectionRepository
               + " database");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
     this.file = database.file();
     this.objectMapper = objectMapper;
     this.rules = new ReadModelRules(objectMapper);
@@ -380,8 +385,7 @@ public final class SqliteProjectionRepository
     ensureTableExists(projectionName);
     String json = toJson(readModel, SAVE_FAILED_PREFIX, projectionName, id);
     long now = now();
-    SqliteTransactions.write(
-        dataSource,
+    writer.write(
         log,
         "projection save",
         "save of projection " + ReadModelRules.shown(projectionName, id),
@@ -478,8 +482,7 @@ public final class SqliteProjectionRepository
     }
     ReadModelRules.validateInputs(projectionName, id);
     ensureTableExists(projectionName);
-    SqliteTransactions.write(
-        dataSource,
+    writer.write(
         log,
         "projection delete",
         "delete of projection " + ReadModelRules.shown(projectionName, id),
@@ -709,8 +712,7 @@ public final class SqliteProjectionRepository
     String table = tableName(index.projection());
     ensureTableExists(index.projection());
     IndexOutcome outcome =
-        SqliteTransactions.write(
-            dataSource,
+        writer.write(
             log,
             "projection index creation",
             "creation of projection index " + name,
@@ -869,8 +871,7 @@ public final class SqliteProjectionRepository
     String json = toJson(readModel, SAVE_CHECKED_FAILED_PREFIX, projectionName, id);
     long now = now();
     int updated =
-        SqliteTransactions.write(
-            dataSource,
+        writer.write(
             log,
             "projection versioned save",
             "versioned save of projection " + ReadModelRules.shown(projectionName, id),
@@ -1145,8 +1146,7 @@ public final class SqliteProjectionRepository
       if (tablesChecked.contains(projectionName)) {
         return;
       }
-      SqliteTransactions.write(
-          dataSource,
+      writer.write(
           log,
           "projection table creation",
           "creation of projection table " + table,
@@ -1249,13 +1249,13 @@ public final class SqliteProjectionRepository
    *   <li>the checkpoint fence ({@link SqliteReadModelCheckpoints}' fence) seeds and reads the
    *       projection's checkpoint row and applies the epoch fence and the first-offset overlap
    *       guard, before the updater writes anything;
-   *   <li>the updater runs with a repository bound to the transaction's connection; it never
-   *       borrows a second connection, so a pool of one connection cannot deadlock. While it runs,
-   *       the transaction is published on this thread for this file ({@link
-   *       SqliteWriteTransaction}): a call the updater makes through this repository itself, or
-   *       another {@code SqliteProjectionRepository} of the file, runs inside it (see the class
-   *       Javadoc), and a SQLite crypto key store on the same file reads and mints keys inside it,
-   *       so its keys commit and roll back with the batch;
+   *   <li>the updater runs with a repository bound to the transaction's connection, the handle's
+   *       write connection; the repository borrows no other connection. While it runs, the
+   *       transaction is published on this thread for this file ({@link SqliteWriteTransaction}): a
+   *       call the updater makes through this repository itself, or another {@code
+   *       SqliteProjectionRepository} of the file, runs inside it (see the class Javadoc), and a
+   *       SQLite crypto key store on the same file reads and mints keys inside it, so its keys
+   *       commit and roll back with the batch;
    *   <li>the advance moves the checkpoint to {@code newOffset} under the monotonic guard and
    *       stamps {@code max(stored, fencingEpoch)} as the epoch.
    * </ol>
@@ -1275,19 +1275,21 @@ public final class SqliteProjectionRepository
    * batch never commits without a write that failed, and after SQLite rolled a transaction back on
    * its own ({@code SQLITE_FULL}, an I/O error) no later write of the updater through the handed
    * repository or a joined call runs, and autocommits, outside the batch. The abort covers those
-   * calls only: a write the updater makes through any other writer of the file (the event store, a
-   * thread it started) after such a rollback finds the write lock released and commits at once, on
-   * its own. An {@link OptimisticLockException} (no row of the expected version) does not abort, as
-   * on PostgreSQL.
+   * calls only: a write the updater makes on a connection the application borrowed itself after
+   * such a rollback finds the write lock released and commits at once, on its own; a store write is
+   * refused, or waits for the batch (see the class Javadoc). An {@link OptimisticLockException} (no
+   * row of the expected version) does not abort, as on PostgreSQL.
    *
    * <p><b>Failures.</b> Every exit before the {@code COMMIT} rolls the transaction back. A fence
    * rejection, and an exception or {@link Error} of the updater, propagates unchanged. A {@link
    * SQLException} of a statement or of the {@code COMMIT} becomes an {@link EventStoreException}
-   * "Transaction failed during projection update" (one that is SQLite refusing the write lock
-   * within {@code busy_timeout}, or {@code SQLITE_LOCKED}, says so instead), one of borrowing the
-   * connection "Failed to process projection batch atomically". A failure to close the connection
-   * after the {@code COMMIT} returned is logged at WARN and the batch succeeds. A connection handed
-   * out in manual-commit mode is refused with {@link IllegalStateException} before anything runs.
+   * "Transaction failed during projection update" (one that is the file's write mutex or SQLite's
+   * write lock not granted within {@code busy_timeout}, a batch started inside this thread's own
+   * batch, or {@code SQLITE_LOCKED}, says so instead), one of borrowing the write connection
+   * "Failed to process projection batch atomically". On a closed handle, a failure to close the
+   * connection after the {@code COMMIT} returned is logged at WARN and the batch succeeds. A
+   * connection handed out in manual-commit mode is refused with {@link IllegalStateException}
+   * before anything runs.
    *
    * <p><b>Crash points.</b> Killed before the {@code COMMIT}: SQLite rolls the transaction back
    * when the connection or the process dies, so neither the writes nor the advance (nor a table the
@@ -1468,11 +1470,11 @@ public final class SqliteProjectionRepository
   }
 
   /**
-   * One {@link SqliteTransactions#inTransaction} on one borrowed connection: {@code body} (the
-   * fence first), then the {@code COMMIT}; every exit without the commit rolls back there. Then the
-   * tables the transaction created are remembered, before the connection is closed. Once the {@code
-   * COMMIT} returned the transaction succeeded: a {@link SQLException} or {@link RuntimeException}
-   * from closing the connection is logged at WARN ({@link SqliteTransactions#onBorrowed}).
+   * One {@link SqliteTransactions#inTransaction} on the handle's write connection, under the file's
+   * write mutex ({@link SqliteWriter#onWriteConnection}): {@code body} (the fence first), then the
+   * {@code COMMIT}; every exit without the commit rolls back there. Then the tables the transaction
+   * created are remembered, before the mutex is released. Once the {@code COMMIT} returned the
+   * transaction succeeded.
    */
   private void commitUnderWriteLock(
       ProjectionName projectionName,
@@ -1480,8 +1482,7 @@ public final class SqliteProjectionRepository
       CheckpointTransactionBody body,
       AfterCommitActions afterCommitActions) {
     try {
-      SqliteTransactions.onBorrowed(
-          dataSource,
+      writer.onWriteConnection(
           log,
           kind.label,
           conn -> {
@@ -1512,8 +1513,13 @@ public final class SqliteProjectionRepository
             return null;
           });
     } catch (SQLException e) {
-      // Only borrowing the connection throws a SQLException here: the body's are mapped above.
-      throw new EventStoreException(kind.connectionFailure, e);
+      // Only the writer throws a SQLException here, before the body runs (the body's are mapped
+      // above): the file's write mutex not granted within busy_timeout, a write from inside this
+      // thread's own batch, or borrowing the write connection.
+      EventStoreException lockFailure =
+          SqliteEventStore.lockFailure(
+              e, kind.label + " of projection " + ReadModelRules.shown(projectionName));
+      throw lockFailure != null ? lockFailure : new EventStoreException(kind.connectionFailure, e);
     }
   }
 
@@ -1913,7 +1919,7 @@ public final class SqliteProjectionRepository
   @Override
   public void stampFencingEpoch(ProjectionName projectionName, long fencingEpoch) {
     ReadModelRules.validateProjectionName(projectionName);
-    checkpointFence.stampEpoch(dataSource, projectionName, fencingEpoch);
+    checkpointFence.stampEpoch(writer, projectionName, fencingEpoch);
   }
 
   /**
@@ -1926,7 +1932,7 @@ public final class SqliteProjectionRepository
    */
   public void resetOffset(ProjectionName projectionName) {
     ReadModelRules.validateProjectionName(projectionName);
-    checkpointFence.reset(dataSource, projectionName);
+    checkpointFence.reset(writer, projectionName);
   }
 
   private long now() {

@@ -113,7 +113,7 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * connection, the write lock not granted in time, a constraint — is an {@link EventStoreException}.
  * A connection handed out in manual-commit mode is refused with an {@link IllegalStateException},
  * before anything is written, as every SQLite store refuses it: a configuration error of the pool
- * or of an application transaction, which no retry can fix (see {@code SqliteTransactions#write}).
+ * or of an application transaction, which no retry can fix (see {@code SqliteWriter#write}).
  *
  * <p><b>No untyped mode, no {@code null} argument.</b> Every operation rejects a {@code null} saga
  * type, saga id, state, status, applied event, state class or query bound with {@link
@@ -270,6 +270,7 @@ public final class SqliteSagaStore implements SagaStore {
           + "ORDER BY updated_at ASC LIMIT ?";
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
   private final Path file;
   private final ObjectMapper objectMapper;
   private final Clock clock;
@@ -311,6 +312,7 @@ public final class SqliteSagaStore implements SagaStore {
       throw new IllegalArgumentException("clock is required");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
     this.file = database.file();
     this.objectMapper = objectMapper;
     this.clock = clock;
@@ -861,11 +863,10 @@ public final class SqliteSagaStore implements SagaStore {
     }
   }
 
-  /** Runs {@code work} as one write transaction, through {@link SqliteTransactions#write}. */
+  /** Runs {@code work} as one write transaction, through {@link SqliteWriter#write}. */
   private <T> T write(
       SagaId sagaId, String transaction, String failureMessage, SqliteTransactions.Work<T> work) {
-    return SqliteTransactions.write(
-        dataSource,
+    return writer.write(
         log,
         transaction,
         transaction + " of saga " + SagaRows.forLog(sagaId),

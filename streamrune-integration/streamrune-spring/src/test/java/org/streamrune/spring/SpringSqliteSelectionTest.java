@@ -214,8 +214,8 @@ class SpringSqliteSelectionTest {
             });
 
     // The retention sweepers sweep right after start: their close() waits for that sweep, so no
-    // connection is out when the bundle releases the instance guard.
-    assertThat(shutdown.events).containsExactly("reader", "bundle with 0 connections out");
+    // connection is out once the bundle returned its write connection and released the guard.
+    assertThat(shutdown.events).containsExactly("reader", "bundle closed with 0 connections out");
   }
 
   /** What was shut down, in order. */
@@ -272,9 +272,14 @@ class SpringSqliteSelectionTest {
           BackendStores stores = spy(real.open(context));
           doAnswer(
                   invocation -> {
+                    // Recorded once the bundle closed: its close returns the handle's own write
+                    // connection, so any connection still out belongs to another user.
+                    Object closed = invocation.callRealMethod();
                     shutdown.events.add(
-                        "bundle with " + shutdown.openConnections.get() + " connections out");
-                    return invocation.callRealMethod();
+                        "bundle closed with "
+                            + shutdown.openConnections.get()
+                            + " connections out");
+                    return closed;
                   })
               .when(stores)
               .close();

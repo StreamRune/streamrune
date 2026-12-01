@@ -375,7 +375,7 @@ class SqliteEventStoreTest {
   @Test
   void noWritePathKeepsTheWriteLock() throws Exception {
     Path file = dir.resolve("lock.db");
-    HikariDataSource pool = pool(file, 1);
+    HikariDataSource pool = pool(file, 2);
     SqliteDatabase database = open(pool);
     EventStore store = factory(database).create();
 
@@ -390,8 +390,11 @@ class SqliteEventStoreTest {
     assertWriteLockFree(file);
     new SqliteSnapshotStorePurger(database, s -> List.of(A)).purge(SubjectId.of("s"));
     assertWriteLockFree(file);
-    try (Connection conn = pool.getConnection()) {
-      assertThat(conn.getAutoCommit()).as("the pooled connection is back in autocommit").isTrue();
+    database.close();
+    try (Connection first = pool.getConnection();
+        Connection second = pool.getConnection()) {
+      assertThat(first.getAutoCommit()).as("the pooled connections are in autocommit").isTrue();
+      assertThat(second.getAutoCommit()).as("the write connection, returned").isTrue();
     }
   }
 

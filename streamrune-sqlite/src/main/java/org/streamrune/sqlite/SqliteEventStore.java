@@ -80,9 +80,10 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * <p><b>One writer at a time, readers alongside.</b> Appends, snapshot saves and purges wait for
  * the write lock for at most the connection's {@code busy_timeout}; an append that does not get it
  * in time fails with an {@link EventStoreException} naming {@code busy_timeout} and stores nothing.
- * Reads run in autocommit and, under WAL, never wait for a writer. Every operation borrows one
- * connection from the {@link SqliteDatabase}'s {@link DataSource} and returns it when it ends;
- * connections must be handed out in autocommit, the pool's default (see {@code
+ * Reads run in autocommit and, under WAL, never wait for a writer. A read borrows one connection
+ * from the {@link SqliteDatabase}'s {@link DataSource} and returns it when it ends; a write runs on
+ * the handle's write connection, one write of the file at a time ({@code SqliteWriter}).
+ * Connections must be handed out in autocommit, the pool's default (see {@code
  * SqliteTransactions}). There is no statement timeout: SQLite has none.
  *
  * <p><b>Failures.</b> A version conflict, behind or beyond the head, is an {@link
@@ -206,6 +207,7 @@ public final class SqliteEventStore implements EventStore {
           + " WHERE snapshot_store.purge_generation = excluded.purge_generation";
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
   private final Path file;
   private final UpcasterChain upcasterChain;
   private final StreamRuneTracing tracing;
@@ -240,6 +242,7 @@ public final class SqliteEventStore implements EventStore {
     EventTypeRegistry typeRegistry = builder.typeRegistry;
     StreamRuneMetrics metrics = builder.metrics;
     this.dataSource = Objects.requireNonNull(database, "database is required").dataSource();
+    this.writer = database.writer();
     this.file = database.file();
     Objects.requireNonNull(objectMapper, "objectMapper is required");
     Objects.requireNonNull(typeRegistry, "typeRegistry is required");
@@ -495,15 +498,14 @@ public final class SqliteEventStore implements EventStore {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
 
-    // Once the COMMIT returned the events are durable, and a failure to close the connection after
-    // it must not report the append as failed: a retry of an unkeyed command would store its events
-    // twice (SqliteTransactions.onBorrowed). Closing the open transaction is the single rollback
-    // point of every exit without a commit: a SQLException, the head check's
-    // OptimisticLockException, a failed outbox write, any other Throwable. It also releases the
-    // file's write mutex, before the connection is returned.
+    // On the handle's write connection, under the file's write mutex (SqliteWriter). Once the
+    // COMMIT
+    // returned the events are durable, and nothing after it reports the append as failed: a retry
+    // of an unkeyed command would store its events twice. Closing the open transaction is the
+    // single rollback point of every exit without a commit: a SQLException, the head check's
+    // OptimisticLockException, a failed outbox write, any other Throwable.
     try {
-      return SqliteTransactions.onBorrowed(
-          dataSource,
+      return writer.onWriteConnection(
           log,
           "append",
           conn -> {
@@ -670,16 +672,14 @@ public final class SqliteEventStore implements EventStore {
     }
 
     Version finalVersion = new Version(expectedVersion.value() + events.size());
-    // null when the claim finds the key recorded: the transaction is rolled back and the connection
-    // returned before the recorded row is read. Closing the open transaction is the single rollback
-    // point of every exit without a commit, the lost claim included; it also releases the file's
-    // write mutex. A close failure after the COMMIT does not fail the append, as for the unkeyed
-    // one.
+    // null when the claim finds the key recorded: the transaction is rolled back and the file's
+    // write mutex released before the recorded row is read. Closing the open transaction is the
+    // single rollback point of every exit without a commit, the lost claim included. Nothing after
+    // the COMMIT fails the append, as for the unkeyed one.
     IdempotentAppendResult result;
     try {
       result =
-          SqliteTransactions.onBorrowed(
-              dataSource,
+          writer.onWriteConnection(
               log,
               "keyed append",
               conn -> {
@@ -874,20 +874,20 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * The message of a write that waited busy_timeout for a write lock its own thread holds: it was
-   * made from inside the updater of a projection batch or dead-letter replay on the same database
-   * file, on a connection of its own.
+   * The message of a store write refused at once because its own thread holds the file's write
+   * lock: it was made from inside the updater of a projection batch or dead-letter replay on the
+   * same database file, without joining the batch ({@code SqliteWriter}).
    */
   static String ownBatchMessage(String what) {
-    return "SQLite's write lock was not granted within the connection's busy_timeout, so the "
+    return "The "
         + what
-        + " stored nothing. This thread's own projection batch (or dead-letter replay) holds the"
-        + " write lock of the database file: the write was made from inside the batch's updater,"
-        + " on a connection of its own, so it waited for a transaction that cannot commit before"
-        + " the updater returns. Inside an updater, write read models through the repository it is"
-        + " handed or through the store's own ProjectionRepository, which join the batch; make any"
-        + " other write to the same file (an append, a saga, outbox or checkpoint write) after the"
-        + " batch, from a command handler or a saga step.";
+        + " was refused and stored nothing: this thread's own projection batch (or dead-letter"
+        + " replay) holds the write lock of the database file. The write was made from inside the"
+        + " batch's updater without joining the batch, so it could not run before the updater"
+        + " returns. Inside an updater, write read models through the repository it is handed or"
+        + " through the store's own ProjectionRepository, which join the batch; make any other"
+        + " write to the same file (an append, a saga, outbox or checkpoint write) after the batch,"
+        + " from a command handler or a saga step.";
   }
 
   /** The message of a write refused with SQLITE_LOCKED, which busy_timeout does not govern. */
@@ -979,12 +979,11 @@ public final class SqliteEventStore implements EventStore {
 
     // One statement in autocommit: SQLite runs it as one transaction of its own, which takes the
     // write lock when the statement starts (waiting at most busy_timeout) and commits all of it or
-    // nothing. It queues with the other writers of the process first, on the file's write mutex.
+    // nothing. It runs on the handle's write connection, under the file's write mutex.
     int written;
     try {
       written =
-          SqliteTransactions.writeStatementOnBorrowed(
-              dataSource,
+          writer.writeStatement(
               log,
               "snapshot save",
               c -> {

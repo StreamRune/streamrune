@@ -289,8 +289,9 @@ class SqliteSagaStoreTest {
   void aConnectionInManualCommitModeIsRefusedBeforeAnythingIsWritten() {
     SqliteDatabase database = migrated("manual.db", "");
     var source = new SwitchableDataSource(TestDatabases.dataSource(database.file()));
+    new SqliteSagaStore(database, mapper()).create(ID, TYPE, RUNNING, SagaStatus.RUNNING);
+    // A handle that has not written yet: its first write borrows its write connection.
     SqliteSagaStore store = new SqliteSagaStore(open(source), mapper());
-    store.create(ID, TYPE, RUNNING, SagaStatus.RUNNING);
     source.manualCommit();
 
     assertThatThrownBy(() -> store.update(ID, TYPE, RUNNING, SagaStatus.RUNNING, 1L))

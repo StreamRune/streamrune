@@ -16,11 +16,13 @@ import org.streamrune.test.EventStoreContract;
 
 /**
  * The shared event-store contract once more, with the command inbox and the outbox, each store on a
- * HikariCP pool of one connection: every call reuses the same physical connection, as a production
- * pool does, and a call that held one connection while it borrowed another would wait for itself
- * until the pool's connection timeout and fail. That pins the keyed append's promise that a claim
- * loser returns its connection before it reads the recorded row. Crash injection is left to {@link
- * SqliteEventStoreContractTest}: a pooled connection is not closed when its write dies.
+ * HikariCP pool of two connections, the smallest StreamRune supports: the handle holds one for its
+ * writes and the reads share the other, so every call reuses a physical connection, as a production
+ * pool does, and a read that held the one connection while it borrowed another would wait for
+ * itself until the pool's connection timeout and fail. That pins the keyed append's promise that a
+ * claim loser releases the write connection before it reads the recorded row. Crash injection is
+ * left to {@link SqliteEventStoreContractTest}: a pooled connection is not closed when its write
+ * dies.
  */
 class SqliteEventStoreContractOnAPoolTest extends EventStoreContract {
 
@@ -40,7 +42,7 @@ class SqliteEventStoreContractOnAPoolTest extends EventStoreContract {
 
   private SqliteDatabase open(Path file) {
     HikariDataSource pool =
-        TestDatabases.poolOfOne(file, "event-contract-pool-" + resources.size());
+        TestDatabases.smallestPool(file, "event-contract-pool-" + resources.size());
     resources.add(pool);
     SqliteDatabase handle = SqliteDatabase.open(pool);
     resources.add(handle);
@@ -53,7 +55,7 @@ class SqliteEventStoreContractOnAPoolTest extends EventStoreContract {
     return build(database, setup);
   }
 
-  /** A second pool of one and a handle of its own on the same file: another instance. */
+  /** A second smallest pool and a handle of its own on the same file: another instance. */
   @Override
   protected EventStore reopen(EventStore store, Setup setup) {
     return build(open(database.file()), setup);

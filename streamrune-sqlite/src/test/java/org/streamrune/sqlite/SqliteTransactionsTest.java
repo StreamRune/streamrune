@@ -42,10 +42,10 @@ import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.EventStoreContract.ContractEvent;
 
 /**
- * {@link SqliteTransactions} against the real driver on a HikariCP pool of one connection, without
- * any proxy between the store and the driver (but the one that injects a failed ROLLBACK): a failed
- * write never leaves the pool's connection in manual commit, holding the write lock, or waiting for
- * the lock a second time.
+ * {@link SqliteTransactions} against the real driver on a HikariCP pool of two connections, the
+ * smallest StreamRune supports, without any proxy between the store and the driver (but the one
+ * that injects a failed ROLLBACK): a failed write never leaves the connection in manual commit,
+ * holding the write lock, or waiting for the lock a second time.
  */
 class SqliteTransactionsTest {
 
@@ -72,7 +72,7 @@ class SqliteTransactionsTest {
     HikariConfig config = new HikariConfig();
     config.setJdbcUrl(
         "jdbc:sqlite:file:" + file + "?" + TestDatabases.REQUIRED_SETTINGS + settings);
-    config.setMaximumPoolSize(1);
+    config.setMaximumPoolSize(2);
     config.setPoolName("sqlite-transactions-test");
     HikariDataSource pool = new HikariDataSource(config);
     resources.add(pool);
@@ -87,8 +87,8 @@ class SqliteTransactionsTest {
 
   /**
    * Disk full inside an append (SQLite undoes the failed statement; the ROLLBACK undoes the rest):
-   * the pool's one connection stays in autocommit, holds no lock, and stores the next append once
-   * there is room again.
+   * the handle's write connection is kept, stays in autocommit, holds no lock, and stores the next
+   * append once there is room again.
    */
   @Test
   void anAppendThatFillsTheDiskLeavesThePoolsConnectionUsable() throws Exception {
@@ -99,13 +99,16 @@ class SqliteTransactionsTest {
         new SqliteEventStoreFactory(database, EventStoreContract.Setup.defaults().registry())
             .create();
     store.append(A, List.of(event("first")), Version.initial());
-    SQLiteConnection physical;
-    try (Connection conn = pool.getConnection();
-        Statement st = conn.createStatement()) {
-      physical = conn.unwrap(SQLiteConnection.class);
-      long pages = single(st, "PRAGMA page_count");
-      st.execute("PRAGMA max_page_count = " + (pages + 1));
-    }
+    SQLiteConnection physical =
+        onWriteConnection(
+            database,
+            conn -> {
+              try (Statement st = conn.createStatement()) {
+                long pages = single(st, "PRAGMA page_count");
+                st.execute("PRAGMA max_page_count = " + (pages + 1));
+              }
+              return conn.unwrap(SQLiteConnection.class);
+            });
 
     assertThatThrownBy(() -> store.append(A, List.of(event("x".repeat(200_000))), new Version(1)))
         .isExactlyInstanceOf(EventStoreException.class)
@@ -115,20 +118,26 @@ class SqliteTransactionsTest {
                 assertThat(((SQLiteException) rootCause(e)).getResultCode())
                     .isEqualTo(SQLiteErrorCode.SQLITE_FULL));
 
-    try (Connection conn = pool.getConnection();
-        Statement st = conn.createStatement()) {
-      assertThat(conn.unwrap(SQLiteConnection.class))
-          .as("SQLite rolled back by itself; the same connection is kept, not closed")
-          .isSameAs(physical);
-      assertThat(physical.isClosed()).isFalse();
-      assertThat(conn.getAutoCommit()).isTrue();
-      assertThat(physical.getAutoCommit()).isTrue();
-      st.execute("PRAGMA max_page_count = 1073741823");
-    }
+    onWriteConnection(
+        database,
+        conn -> {
+          assertThat(conn.unwrap(SQLiteConnection.class))
+              .as("SQLite rolled back by itself; the same connection is kept, not closed")
+              .isSameAs(physical);
+          assertThat(physical.isClosed()).isFalse();
+          assertThat(conn.getAutoCommit()).isTrue();
+          assertThat(physical.getAutoCommit()).isTrue();
+          try (Statement st = conn.createStatement()) {
+            st.execute("PRAGMA max_page_count = 1073741823");
+          }
+          return null;
+        });
     assertWriteLockFree(file);
     assertThat(store.append(A, List.of(event("second")), new Version(1)).globalOffsets())
         .containsExactly(GlobalOffset.of(2));
-    assertThat(pool.getHikariPoolMXBean().getTotalConnections()).isEqualTo(1);
+    assertThat(pool.getHikariPoolMXBean().getActiveConnections())
+        .as("the write connection, the one connection in use")
+        .isEqualTo(1);
   }
 
   /**
@@ -821,6 +830,15 @@ class SqliteTransactionsTest {
       root = root.getCause();
     }
     return root;
+  }
+
+  /** Runs {@code work} on the handle's write connection, as a store write does. */
+  private static <T> T onWriteConnection(SqliteDatabase database, SqliteTransactions.Work<T> work)
+      throws SQLException {
+    return database
+        .writer()
+        .onWriteConnection(
+            org.slf4j.LoggerFactory.getLogger(SqliteTransactionsTest.class), "test", work);
   }
 
   private static long single(Statement st, String sql) throws SQLException {

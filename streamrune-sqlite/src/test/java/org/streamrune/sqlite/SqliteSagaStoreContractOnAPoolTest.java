@@ -13,10 +13,10 @@ import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.SagaStoreContract;
 
 /**
- * The shared saga-store contract once more, on a HikariCP pool of one connection: every call reuses
- * the same physical connection, as a production pool does, so the row counts the store decides on
- * (a create that found its row, a stale compare-and-swap) are read on a connection that has run
- * earlier statements and transactions.
+ * The shared saga-store contract once more, on a HikariCP pool of two connections, the smallest
+ * StreamRune supports: every call reuses a physical connection, as a production pool does, so the
+ * row counts the store decides on (a create that found its row, a stale compare-and-swap) are read
+ * on a connection that has run earlier statements and transactions.
  */
 class SqliteSagaStoreContractOnAPoolTest extends SagaStoreContract {
 
@@ -35,7 +35,7 @@ class SqliteSagaStoreContractOnAPoolTest extends SagaStoreContract {
   @Override
   protected SagaStore newStore() {
     HikariDataSource pool =
-        TestDatabases.poolOfOne(
+        TestDatabases.smallestPool(
             dir.resolve("pooled-sagas-" + files++ + ".db"), "saga-contract-pool");
     resources.add(pool);
     SqliteDatabase database = SqliteDatabase.open(pool);

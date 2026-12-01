@@ -10,11 +10,12 @@ import org.streamrune.sqlite.SqliteDatabase;
 import org.streamrune.test.CryptoKeyStoreContract;
 
 /**
- * {@link SqliteCryptoEngine} against the shared key-store contract on a HikariCP pool of one
- * connection: no operation borrows a second connection while it holds one, so the concurrent cases
- * queue for the one connection instead of deadlocking.
+ * {@link SqliteCryptoEngine} against the shared key-store contract on a HikariCP pool of two
+ * connections, the smallest StreamRune supports: the handle holds one for its writes, and no read
+ * borrows a second connection while it holds one, so the concurrent cases queue for the write
+ * connection and the one other connection instead of deadlocking.
  */
-class SqliteCryptoEngineContractOnAPoolOfOneTest extends CryptoKeyStoreContract {
+class SqliteCryptoEngineContractOnTheSmallestPoolTest extends CryptoKeyStoreContract {
 
   @TempDir static Path dir;
 
@@ -23,7 +24,7 @@ class SqliteCryptoEngineContractOnAPoolOfOneTest extends CryptoKeyStoreContract 
 
   @BeforeAll
   static void open() {
-    pool = SqliteFiles.pool(dir.resolve("keys.db"), 1);
+    pool = SqliteFiles.pool(dir.resolve("keys.db"), 2);
     database = SqliteFiles.migrated(pool);
   }
 

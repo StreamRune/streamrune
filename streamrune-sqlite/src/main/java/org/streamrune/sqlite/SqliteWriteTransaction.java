@@ -15,10 +15,11 @@ import org.streamrune.core.ScopedValueReads;
  * subject's key when an {@code @Encrypted} read-model field is first written.
  *
  * <p><b>Why.</b> SQLite has one write lock per database file. The batch holds it from its {@code
- * BEGIN IMMEDIATE} to its {@code COMMIT}, and the updater runs in between. A write on any other
- * connection of the same file, from the same thread, waits {@code busy_timeout} for a lock its own
- * thread holds and then fails. So a component that must write while the updater runs writes on the
- * batch's connection, inside the batch's transaction, instead of on a connection of its own.
+ * BEGIN IMMEDIATE} to its {@code COMMIT}, and the updater runs in between. A store write on any
+ * other connection of the same file, from the same thread, could not run before the batch ends, so
+ * it is refused at once ({@link SqliteWriter}). So a component that must write while the updater
+ * runs writes on the batch's connection, inside the batch's transaction, instead of on a connection
+ * of its own.
  *
  * <p><b>How it is explicit.</b> {@link SqliteProjectionRepository} binds the transaction, as a
  * {@link ScopedValue}, around the updater of {@code executeAtomically} and {@code executeReplay}
@@ -31,20 +32,20 @@ import org.streamrune.core.ScopedValueReads;
  * {@code StructuredTaskScope} opened inside the updater forks; {@link #heldOn(Path)} checks the
  * thread that published the transaction and answers {@code null} on any other, so a forked thread
  * never runs statements on the batch's connection concurrently with the updater. Such a thread
- * works on connections of its own, borrowed from the pool while the batch holds its connection: a
- * read proceeds once it has a connection (on a pool of one connection it waits for the pool's
- * connection timeout, because the batch holds the only one), and a write also waits {@code
- * busy_timeout} for the lock the batch holds.
+ * reads on connections of its own, borrowed from the pool while the batch holds the handle's write
+ * connection, and its store writes wait for the file's write mutex the batch holds, at most {@code
+ * busy_timeout}.
  *
  * <p><b>One binding per thread.</b> A batch on another file started inside the updater publishes
  * its own transaction for the time its updater runs, and that binding shadows the outer one: a
- * component on the outer file then finds no transaction and uses connections of its own (a write
- * waits {@code busy_timeout}). No StreamRune path nests batches.
+ * component on the outer file then finds no transaction, reads on connections of its own, and its
+ * store writes are refused at once (the thread holds the outer file's write mutex). No StreamRune
+ * path nests batches.
  *
  * <p><b>Only while it runs.</b> Once the updater has returned or thrown, the transaction is ended:
  * {@link #connection()}, {@link #abort(SQLException)} and {@link #requireOpen()} of a reference
- * kept past it throw {@link IllegalStateException} instead of touching a connection the pool has
- * taken back.
+ * kept past it throw {@link IllegalStateException} instead of touching a connection that runs other
+ * writes by then.
  *
  * <p><b>The joining component's duties.</b> It runs its statements on {@link #connection()} and
  * never begins, commits or rolls back: what it writes commits and rolls back with the batch. It
@@ -192,8 +193,8 @@ public final class SqliteWriteTransaction {
     if (ended) {
       throw new IllegalStateException(
           this
-              + " has ended: the batch's updater returned, and its connection went back to the"
-              + " pool. Look the transaction up with heldOn(file) while the updater runs; never keep"
+              + " has ended: the batch's updater returned, and its connection serves other writes."
+              + " Look the transaction up with heldOn(file) while the updater runs; never keep"
               + " it.");
     }
   }

@@ -61,6 +61,13 @@ import org.streamrune.test.InMemoryProjectionDeadLetterStore;
  * {@code COMMIT} statement. A refusal decided by a write (the optimistic lock, a foreign schema
  * object under an index name) is thrown after that transaction committed, so it keeps its own type
  * and is never wrapped.
+ *
+ * <p>The handle's writer is closed before the stores are built ({@code database.writer().close()}),
+ * so every write borrows a connection of its own and returns it, as a store built on a closed
+ * handle does (the products of {@code SqliteCryptoBackend}): each write's statements show on a
+ * connection of their own, and a close after the commit can fail. The write connection an open
+ * handle holds runs the same statements; {@link SqliteWriteMutexTest} and {@link
+ * SqliteWriteConnectionTest} pin how it is borrowed, kept and returned.
  */
 class SqliteProjectionRepositoryCharacterizationTest {
 
@@ -218,6 +225,8 @@ class SqliteProjectionRepositoryCharacterizationTest {
     file = dir.resolve("projections.db");
     recorder = new RecordingDataSource(TestDatabases.dataSource(file));
     database = SqliteDatabase.open(recorder);
+    // Every write borrows and returns a connection of its own (see the class Javadoc).
+    database.writer().close();
     resources.add(database);
     database.migrate(SqliteSchemaSeries.READ_MODEL);
     checkpoints = new SqliteReadModelCheckpoints(database);

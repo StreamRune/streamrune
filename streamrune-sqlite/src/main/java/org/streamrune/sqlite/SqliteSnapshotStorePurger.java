@@ -127,21 +127,22 @@ public final class SqliteSnapshotStorePurger implements SnapshotPurger {
     long createdAt = SqliteTimestamps.toMicros(clock.instant());
     // One statement in autocommit: SQLite runs it as one transaction of its own, which takes the
     // write lock when the statement starts (waiting at most busy_timeout) and purges every stream
-    // or none. It queues with the other writers of the process first, on the file's write mutex.
+    // or none. It runs on the handle's write connection, under the file's write mutex.
     int purged;
     try {
       purged =
-          SqliteTransactions.writeStatementOnBorrowed(
-              database.dataSource(),
-              log,
-              "snapshot purge",
-              c -> {
-                try (var ps = c.prepareStatement(PURGE_SNAPSHOTS)) {
-                  ps.setLong(1, createdAt);
-                  ps.setString(2, streamsJson);
-                  return ps.executeUpdate();
-                }
-              });
+          database
+              .writer()
+              .writeStatement(
+                  log,
+                  "snapshot purge",
+                  c -> {
+                    try (var ps = c.prepareStatement(PURGE_SNAPSHOTS)) {
+                      ps.setLong(1, createdAt);
+                      ps.setString(2, streamsJson);
+                      return ps.executeUpdate();
+                    }
+                  });
     } catch (SQLException e) {
       EventStoreException lockFailure =
           SqliteEventStore.lockFailure(e, "purge of snapshot_store rows for subject");

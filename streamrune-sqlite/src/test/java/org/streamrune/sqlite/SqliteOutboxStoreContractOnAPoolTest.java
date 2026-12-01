@@ -13,9 +13,9 @@ import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.OutboxStoreContract;
 
 /**
- * The shared ordering-mode contract once more, each relay on a HikariCP pool of one connection: the
- * claims, marks and reads run on a connection that has run earlier statements and transactions, and
- * none of them holds one connection while it borrows another.
+ * The shared ordering-mode contract once more, each relay on a HikariCP pool of two connections,
+ * the smallest StreamRune supports: the claims, marks and reads run on connections that have run
+ * earlier statements and transactions, and no read holds one connection while it borrows another.
  */
 class SqliteOutboxStoreContractOnAPoolTest extends OutboxStoreContract {
 
@@ -36,7 +36,8 @@ class SqliteOutboxStoreContractOnAPoolTest extends OutboxStoreContract {
   }
 
   private SqliteDatabase open(Path on) {
-    HikariDataSource pool = TestDatabases.poolOfOne(on, "outbox-contract-pool-" + resources.size());
+    HikariDataSource pool =
+        TestDatabases.smallestPool(on, "outbox-contract-pool-" + resources.size());
     resources.add(pool);
     SqliteDatabase handle = SqliteDatabase.open(pool);
     resources.add(handle);

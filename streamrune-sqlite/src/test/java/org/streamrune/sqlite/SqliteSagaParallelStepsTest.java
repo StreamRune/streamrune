@@ -40,11 +40,12 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
 
 /**
  * A page of sagas stepped in parallel over the SQLite stores runs to its end whatever the pool
- * size. Every write of a step is one store call that borrows one connection, waits for the file's
- * write lock and returns the connection, so a step never holds a connection while it needs a second
- * one: on a pool of one connection the steps take turns at the pool, and on a larger pool they wait
- * for the write lock. A step that needed two connections at once would wait for its own connection
- * on the pool of one and fail the page.
+ * size, from the smallest StreamRune supports, two connections, up. Every write of a step runs on
+ * the handle's write connection and waits for the file's write lock holding no connection of the
+ * pool, and every read borrows one connection and returns it, so a step never holds a connection
+ * while it needs a second one: on a pool of two the reads take turns at the one connection the
+ * handle does not hold. A step that needed two pool connections at once would wait for its own
+ * connection on the pool of two and fail the page.
  */
 @Timeout(120)
 class SqliteSagaParallelStepsTest {
@@ -176,7 +177,7 @@ class SqliteSagaParallelStepsTest {
   @TempDir Path dir;
 
   @ParameterizedTest(name = "a pool of {0} connection(s)")
-  @ValueSource(ints = {1, 2, 10})
+  @ValueSource(ints = {2, 3, 10})
   void aPageOfSagasSteppedInParallelRunsToItsEnd(int poolSize) {
     HikariConfig config = new HikariConfig();
     config.setJdbcUrl(

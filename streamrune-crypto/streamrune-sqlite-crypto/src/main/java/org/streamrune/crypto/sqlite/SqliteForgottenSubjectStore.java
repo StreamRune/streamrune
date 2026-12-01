@@ -79,9 +79,7 @@ public final class SqliteForgottenSubjectStore implements ForgottenSubjectStore 
     if (clock == null) {
       throw new IllegalArgumentException("clock must not be null");
     }
-    this.statements =
-        new SqliteCryptoStatements(
-            database.dataSource(), database.file(), "forgotten-subject write", log);
+    this.statements = new SqliteCryptoStatements(database, "forgotten-subject write", log);
     this.forgotten = new JdbcForgottenSubjects(new SqliteCryptoDialect(clock));
   }
 

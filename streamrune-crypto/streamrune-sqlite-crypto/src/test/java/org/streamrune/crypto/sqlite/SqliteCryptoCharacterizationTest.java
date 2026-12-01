@@ -150,6 +150,7 @@ class SqliteCryptoCharacterizationTest {
 
   private RecordingDataSource dataSource;
   private SqliteDatabase database;
+  private SqliteDatabase products;
   private SqliteCryptoEngine plainEngine;
   private final CountingMetrics metrics = new CountingMetrics();
 
@@ -157,7 +158,12 @@ class SqliteCryptoCharacterizationTest {
   void setUp() {
     dataSource = new RecordingDataSource(SqliteFiles.dataSource(dir.resolve("character.db")));
     database = SqliteFiles.migrated(dataSource);
-    plainEngine = SqliteCryptoEngine.builder().database(database).build();
+    // The products are built on a handle closed at once, as SqliteCryptoBackend builds them: each
+    // write borrows a connection of its own and returns it, so each write shows on a connection of
+    // its own and a close after the commit can fail. The write connection an open handle holds runs
+    // the same statements (streamrune-sqlite's SqliteWriteMutexTest pins how it is kept).
+    products = SqliteFiles.closedHandle(dataSource);
+    plainEngine = SqliteCryptoEngine.builder().database(products).build();
     dataSource.resetRecording();
   }
 
@@ -172,7 +178,7 @@ class SqliteCryptoCharacterizationTest {
    */
   private SqliteCryptoEngine engineWith(FaultyCiphers ciphers) {
     return SqliteCryptoEngine.builder()
-        .database(database)
+        .database(products)
         .metrics(metrics)
         .cipherFactory(ciphers)
         .build();
@@ -522,7 +528,7 @@ class SqliteCryptoCharacterizationTest {
 
   @Test
   void goldenSql_storeForget() throws Exception {
-    new SqliteForgottenSubjectStore(database).forget(S);
+    new SqliteForgottenSubjectStore(products).forget(S);
 
     assertEquals(List.of(FORGET_SQL), dataSource.sqlSeen());
     assertEquals(writeTransactionOn(1, "COMMIT", FORGET_SQL), dataSource.transcript());
@@ -536,7 +542,7 @@ class SqliteCryptoCharacterizationTest {
   void goldenSql_storeForgetWithKeyEvidence() throws Exception {
     Instant now = Instant.parse("2026-11-26T09:00:00.000001Z");
     Instant evidence = Instant.parse("2026-11-26T10:00:00.000002Z");
-    new SqliteForgottenSubjectStore(database, Clock.fixed(now, ZoneOffset.UTC)).forget(S, evidence);
+    new SqliteForgottenSubjectStore(products, Clock.fixed(now, ZoneOffset.UTC)).forget(S, evidence);
 
     assertEquals(List.of(FORGET_SQL), dataSource.sqlSeen());
     assertEquals(writeTransactionOn(1, "COMMIT", FORGET_SQL), dataSource.transcript());
@@ -548,7 +554,7 @@ class SqliteCryptoCharacterizationTest {
 
   @Test
   void goldenSql_storeIsForgotten() {
-    new SqliteForgottenSubjectStore(database).isForgotten(S);
+    new SqliteForgottenSubjectStore(products).isForgotten(S);
 
     assertEquals(List.of(IS_FORGOTTEN_SQL), dataSource.sqlSeen());
     assertEquals(readOn(1, IS_FORGOTTEN_SQL), dataSource.transcript());
@@ -556,7 +562,7 @@ class SqliteCryptoCharacterizationTest {
 
   @Test
   void goldenSql_storeReinstate() {
-    new SqliteForgottenSubjectStore(database).reinstate(S);
+    new SqliteForgottenSubjectStore(products).reinstate(S);
 
     assertEquals(List.of(REINSTATE_SQL), dataSource.sqlSeen());
     assertEquals(writeTransactionOn(1, "COMMIT", REINSTATE_SQL), dataSource.transcript());
@@ -564,7 +570,7 @@ class SqliteCryptoCharacterizationTest {
 
   @Test
   void goldenSql_storeForgottenAt() {
-    new SqliteForgottenSubjectStore(database).forgottenAt(S);
+    new SqliteForgottenSubjectStore(products).forgottenAt(S);
 
     assertEquals(List.of(FORGOTTEN_AT_SQL), dataSource.sqlSeen());
     assertEquals(readOn(1, FORGOTTEN_AT_SQL), dataSource.transcript());
@@ -572,7 +578,7 @@ class SqliteCryptoCharacterizationTest {
 
   @Test
   void goldenSql_storeKeyCreatedAt() {
-    new SqliteForgottenSubjectStore(database).keyCreatedAt(S);
+    new SqliteForgottenSubjectStore(products).keyCreatedAt(S);
 
     assertEquals(List.of(KEY_CREATED_AT_SQL), dataSource.sqlSeen());
     assertEquals(readOn(1, KEY_CREATED_AT_SQL), dataSource.transcript());
@@ -751,7 +757,7 @@ class SqliteCryptoCharacterizationTest {
   @Test
   void storeForgetAndReinstateInsideABatch_throwIllegalState() {
     Batch batch = new Batch();
-    var store = new SqliteForgottenSubjectStore(database);
+    var store = new SqliteForgottenSubjectStore(products);
     store.forget(SubjectId.of("forgotten"));
     dataSource.resetRecording();
     List<Throwable> refusals = new ArrayList<>();
@@ -931,7 +937,7 @@ class SqliteCryptoCharacterizationTest {
     assertFailure(
         outage,
         "Failed to record forgotten-subject tombstone for subject-hash=" + S.redacted(),
-        () -> new SqliteForgottenSubjectStore(database).forget(S));
+        () -> new SqliteForgottenSubjectStore(products).forget(S));
   }
 
   @Test
@@ -941,7 +947,7 @@ class SqliteCryptoCharacterizationTest {
     assertFailure(
         outage,
         "Failed to record forgotten-subject tombstone for subject-hash=" + S.redacted(),
-        () -> new SqliteForgottenSubjectStore(database).forget(S, Instant.EPOCH));
+        () -> new SqliteForgottenSubjectStore(products).forget(S, Instant.EPOCH));
   }
 
   @Test
@@ -951,7 +957,7 @@ class SqliteCryptoCharacterizationTest {
     assertFailure(
         outage,
         "Failed to check forgotten-subject tombstone for subject-hash=" + S.redacted(),
-        () -> new SqliteForgottenSubjectStore(database).isForgotten(S));
+        () -> new SqliteForgottenSubjectStore(products).isForgotten(S));
   }
 
   @Test
@@ -961,7 +967,7 @@ class SqliteCryptoCharacterizationTest {
     assertFailure(
         outage,
         "Failed to remove forgotten-subject tombstone for subject-hash=" + S.redacted(),
-        () -> new SqliteForgottenSubjectStore(database).reinstate(S));
+        () -> new SqliteForgottenSubjectStore(products).reinstate(S));
   }
 
   @Test
@@ -971,7 +977,7 @@ class SqliteCryptoCharacterizationTest {
     assertFailure(
         outage,
         "Failed to read forgotten-at timestamp for subject-hash=" + S.redacted(),
-        () -> new SqliteForgottenSubjectStore(database).forgottenAt(S));
+        () -> new SqliteForgottenSubjectStore(products).forgottenAt(S));
   }
 
   @Test
@@ -981,13 +987,13 @@ class SqliteCryptoCharacterizationTest {
     assertFailure(
         outage,
         "Failed to read erased-key creation evidence for subject-hash=" + S.redacted(),
-        () -> new SqliteForgottenSubjectStore(database).keyCreatedAt(S));
+        () -> new SqliteForgottenSubjectStore(products).keyCreatedAt(S));
   }
 
   /** Every store method's message carries the lock advice when the failure is SQLITE_BUSY. */
   @Test
   void storeFailures_whenTheWriteLockIsNotGranted_carryTheLockAdvice() {
-    var store = new SqliteForgottenSubjectStore(database);
+    var store = new SqliteForgottenSubjectStore(products);
     SQLException busy = new SQLiteException("injected busy", SQLiteErrorCode.SQLITE_BUSY);
     dataSource.failConnections(busy);
     String hash = " subject-hash=" + S.redacted() + LOCK_ADVICE;
@@ -1129,7 +1135,7 @@ class SqliteCryptoCharacterizationTest {
 
   @Test
   void aCloseFailureAfterTheCommit_isAWarnAndTheWriteSucceeds() {
-    SqliteForgottenSubjectStore store = new SqliteForgottenSubjectStore(database);
+    SqliteForgottenSubjectStore store = new SqliteForgottenSubjectStore(products);
     try (LogCapture engineLog = LogCapture.attach(SqliteCryptoEngine.class);
         LogCapture storeLog = LogCapture.attach(SqliteForgottenSubjectStore.class)) {
       dataSource.failNextCloseAfterCommit(new SQLException("injected close failure"));

@@ -43,6 +43,7 @@ public final class SqliteAuditStore implements AuditStore {
           + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
 
   /**
    * Creates the store over {@code database}.
@@ -55,6 +56,7 @@ public final class SqliteAuditStore implements AuditStore {
       throw new IllegalArgumentException("database is required");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
   }
 
   /**
@@ -70,8 +72,7 @@ public final class SqliteAuditStore implements AuditStore {
     Objects.requireNonNull(entry, "entry is required");
     String shown =
         LogSanitizer.sanitizeForLog(entry.commandId() != null ? entry.commandId().value() : null);
-    SqliteTransactions.write(
-        dataSource,
+    writer.write(
         log,
         "audit log save",
         "audit log save of " + shown,

@@ -327,8 +327,12 @@ class MicronautSqliteSelectionTest {
           BackendStores stores = spy(real.open(context));
           org.mockito.Mockito.doAnswer(
                   invocation -> {
-                    SHUTDOWN.add("bundle with " + OPEN_CONNECTIONS.get() + " connections out");
-                    return invocation.callRealMethod();
+                    // Recorded once the bundle closed: its close returns the handle's own write
+                    // connection, so any connection still out belongs to another user.
+                    Object closed = invocation.callRealMethod();
+                    SHUTDOWN.add(
+                        "bundle closed with " + OPEN_CONNECTIONS.get() + " connections out");
+                    return closed;
                   })
               .when(stores)
               .close();
@@ -350,6 +354,6 @@ class MicronautSqliteSelectionTest {
     try (var ctx = ApplicationContext.run(properties("sqlite-selection-shutdown"))) {
       assertThat(ctx.getBean(SagaStoreReader.class).store).isNotNull();
     }
-    assertThat(SHUTDOWN).containsExactly("reader", "bundle with 0 connections out");
+    assertThat(SHUTDOWN).containsExactly("reader", "bundle closed with 0 connections out");
   }
 }

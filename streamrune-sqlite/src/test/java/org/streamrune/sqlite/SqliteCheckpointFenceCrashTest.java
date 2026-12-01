@@ -118,10 +118,15 @@ class SqliteCheckpointFenceCrashTest {
     }
   }
 
+  /** The fence's writes through {@code dataSource}, each on a connection of its own. */
+  private SqliteWriter writer(DataSource dataSource) {
+    return TestDatabases.borrowingWriter(dataSource, database.file());
+  }
+
   @Test
   void aBatchKilledInsideItsCheckpointAdvanceLeavesNeitherItsWritesNorTheAdvance()
       throws Exception {
-    fence.saveUnlocked(clean, P, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(clean), P, GlobalOffset.of(10));
     crashPoints.arm(CHECKPOINT_ROW_1);
 
     assertThatThrownBy(() -> batch(crashing, 11, 12)).isInstanceOf(SQLException.class);
@@ -151,7 +156,7 @@ class SqliteCheckpointFenceCrashTest {
 
   @Test
   void aBatchKilledRightAfterItsCommitIsDurableWholeAndItsRerunIsFencedOut() throws Exception {
-    fence.saveUnlocked(clean, P, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(clean), P, GlobalOffset.of(10));
     crashPoints.arm(Point.AFTER_COMMIT);
 
     assertThatThrownBy(() -> batch(crashing, 11, 12)).isInstanceOf(SQLException.class);
@@ -176,82 +181,82 @@ class SqliteCheckpointFenceCrashTest {
 
   @Test
   void aResetKilledInsideItsStatementKeepsTheOffsetAndItsRerunRewinds() throws Exception {
-    fence.saveUnlocked(clean, P, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(clean), P, GlobalOffset.of(10));
     crashPoints.arm(CHECKPOINT_ROW_1);
 
-    assertThatThrownBy(() -> fence.reset(crashing, P))
+    assertThatThrownBy(() -> fence.reset(writer(crashing), P))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed to reset offset for projection: crash-projection");
     assertThat(fence.lastOffset(clean, P)).isEqualTo(GlobalOffset.of(10));
 
-    fence.reset(crashing, P);
+    fence.reset(writer(crashing), P);
     assertThat(fence.lastOffset(clean, P)).isEqualTo(GlobalOffset.initial());
   }
 
   @Test
   void aResetKilledRightAfterItsCommitIsDurableAndItsRerunChangesNothing() throws Exception {
-    fence.saveUnlocked(clean, P, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(clean), P, GlobalOffset.of(10));
     crashPoints.arm(Point.AFTER_COMMIT);
 
-    assertThatThrownBy(() -> fence.reset(crashing, P))
+    assertThatThrownBy(() -> fence.reset(writer(crashing), P))
         .isExactlyInstanceOf(EventStoreException.class);
     assertThat(fence.lastOffset(clean, P)).isEqualTo(GlobalOffset.initial());
 
-    fence.reset(crashing, P);
+    fence.reset(writer(crashing), P);
     assertThat(fence.lastOffset(clean, P)).isEqualTo(GlobalOffset.initial());
   }
 
   @Test
   void aStampKilledInsideItsStatementKeepsTheEpochAndItsRerunStamps() throws Exception {
-    fence.stampEpoch(clean, P, 2L);
+    fence.stampEpoch(writer(clean), P, 2L);
     crashPoints.arm(CHECKPOINT_ROW_1);
 
-    assertThatThrownBy(() -> fence.stampEpoch(crashing, P, 3L))
+    assertThatThrownBy(() -> fence.stampEpoch(writer(crashing), P, 3L))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed to stamp fencing epoch 3 for projection: crash-projection");
     assertThat(fence.readEpoch(clean, P)).isEqualTo(2L);
 
-    fence.stampEpoch(crashing, P, 3L);
+    fence.stampEpoch(writer(crashing), P, 3L);
     assertThat(fence.readEpoch(clean, P)).isEqualTo(3L);
   }
 
   @Test
   void aStampKilledRightAfterItsCommitIsDurableAndItsRerunChangesNothing() throws Exception {
-    fence.stampEpoch(clean, P, 2L);
+    fence.stampEpoch(writer(clean), P, 2L);
     crashPoints.arm(Point.AFTER_COMMIT);
 
-    assertThatThrownBy(() -> fence.stampEpoch(crashing, P, 3L))
+    assertThatThrownBy(() -> fence.stampEpoch(writer(crashing), P, 3L))
         .isExactlyInstanceOf(EventStoreException.class);
     assertThat(fence.readEpoch(clean, P)).isEqualTo(3L);
 
-    fence.stampEpoch(crashing, P, 3L);
+    fence.stampEpoch(writer(crashing), P, 3L);
     assertThat(fence.readEpoch(clean, P)).isEqualTo(3L);
   }
 
   @Test
   void anOffsetSaveKilledInsideItsStatementKeepsTheOffsetAndItsRerunSaves() throws Exception {
-    fence.saveUnlocked(clean, P, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(clean), P, GlobalOffset.of(10));
     crashPoints.arm(CHECKPOINT_ROW_1);
 
-    assertThatThrownBy(() -> fence.saveUnlocked(crashing, P, GlobalOffset.of(12)))
+    assertThatThrownBy(() -> fence.saveUnlocked(writer(crashing), P, GlobalOffset.of(12)))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed to save offset for projection: crash-projection");
     assertThat(fence.lastOffset(clean, P)).isEqualTo(GlobalOffset.of(10));
 
-    fence.saveUnlocked(crashing, P, GlobalOffset.of(12));
+    fence.saveUnlocked(writer(crashing), P, GlobalOffset.of(12));
     assertThat(fence.lastOffset(clean, P)).isEqualTo(GlobalOffset.of(12));
   }
 
   @Test
   void anOffsetSaveKilledRightAfterItsCommitIsDurableAndItsRerunChangesNothing() throws Exception {
-    fence.saveUnlocked(clean, P, GlobalOffset.of(10));
+    fence.saveUnlocked(writer(clean), P, GlobalOffset.of(10));
     crashPoints.arm(Point.AFTER_COMMIT);
 
-    assertThatThrownBy(() -> fence.saveUnlocked(crashing, P, GlobalOffset.of(12)))
+    assertThatThrownBy(() -> fence.saveUnlocked(writer(crashing), P, GlobalOffset.of(12)))
         .isExactlyInstanceOf(EventStoreException.class);
     assertThat(fence.lastOffset(clean, P)).isEqualTo(GlobalOffset.of(12));
 
-    fence.saveUnlocked(crashing, P, GlobalOffset.of(12));
+    fence.saveUnlocked(writer(crashing), P, GlobalOffset.of(12));
     assertThat(fence.lastOffset(clean, P)).isEqualTo(GlobalOffset.of(12));
   }
 }

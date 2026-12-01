@@ -349,6 +349,9 @@ class SqliteAuditStoresTest {
           .hasCauseInstanceOf(SQLException.class);
     }
 
+    // The handle holds its write connection; a closed handle borrows one for every write, so the
+    // pool's failure reaches the writes too.
+    failing.close();
     source.failWith(() -> new IllegalStateException("pool closed"));
     for (var call : calls.entrySet()) {
       assertThatThrownBy(call.getValue()::run)

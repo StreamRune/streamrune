@@ -51,6 +51,7 @@ public final class SqliteEventAuditStore implements EventAuditStore {
   private static final String FAILED = "Failed to save event audit entries";
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
   private final Path file;
 
   /**
@@ -64,6 +65,7 @@ public final class SqliteEventAuditStore implements EventAuditStore {
       throw new IllegalArgumentException("database is required");
     }
     this.dataSource = database.dataSource();
+    this.writer = database.writer();
     this.file = database.file();
   }
 
@@ -99,8 +101,7 @@ public final class SqliteEventAuditStore implements EventAuditStore {
     if (entries.isEmpty()) {
       return;
     }
-    SqliteTransactions.write(
-        dataSource,
+    writer.write(
         log,
         "event audit save",
         "event audit save",

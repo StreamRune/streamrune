@@ -40,6 +40,7 @@ import org.streamrune.core.types.ProjectionName;
 public final class SqliteOffsetStore implements OffsetStore {
 
   private final DataSource dataSource;
+  private final SqliteWriter writer;
 
   /** The fence over {@code subscription_checkpoint}, whose unfenced statements this store runs. */
   private final SqliteCheckpointFence fence;
@@ -64,6 +65,7 @@ public final class SqliteOffsetStore implements OffsetStore {
    */
   public SqliteOffsetStore(SqliteDatabase database, Clock clock) {
     this.dataSource = Objects.requireNonNull(database, "database is required").dataSource();
+    this.writer = database.writer();
     this.fence =
         new SqliteCheckpointFence(
             CheckpointTable.SUBSCRIPTION, Objects.requireNonNull(clock, "clock is required"));
@@ -95,7 +97,7 @@ public final class SqliteOffsetStore implements OffsetStore {
    */
   @Override
   public void saveOffset(ProjectionName projectionName, GlobalOffset offset) {
-    fence.saveUnlocked(dataSource, projectionName, offset);
+    fence.saveUnlocked(writer, projectionName, offset);
   }
 
   /**
@@ -111,6 +113,6 @@ public final class SqliteOffsetStore implements OffsetStore {
    */
   @Override
   public void reset(ProjectionName projectionName) {
-    fence.reset(dataSource, projectionName);
+    fence.reset(writer, projectionName);
   }
 }

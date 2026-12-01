@@ -28,7 +28,9 @@ import org.streamrune.test.EventStoreContract.CrashPoint;
  * writes the row. A point after the write is durable is the statement that makes the write durable:
  * a {@code COMMIT}, or a write statement run in autocommit, which SQLite commits on its own; the
  * statement runs, then the connection dies. The triggers and the function are installed on a
- * connection handed out while a point is armed; a point fires once and disarms itself.
+ * connection when it creates or prepares a statement while a point is armed, so a connection
+ * borrowed before the point was armed (a handle's write connection) is armed too; a point fires
+ * once and disarms itself.
  *
  * <p>How the write dies depends on the {@link Kill}: {@link Kill#HALT_PROCESS} stops the JVM at
  * once with {@link Runtime#halt(int)}, a real process death that a forked JVM runs; {@link
@@ -223,6 +225,9 @@ final class SqliteCrashPoints {
     /** Whether a BEGIN ran on the connection and no COMMIT or ROLLBACK after it. */
     private boolean inTransaction;
 
+    /** Whether {@code sr_crash_point} is registered on the connection. */
+    private boolean functionInstalled;
+
     Session(Connection physical) {
       this.physical = physical;
     }
@@ -308,12 +313,8 @@ final class SqliteCrashPoints {
       return wrap(source.getConnection(username, password));
     }
 
-    private Connection wrap(Connection conn) throws SQLException {
+    private Connection wrap(Connection conn) {
       Session session = new Session(conn);
-      Point point = armed;
-      if (point != null && point != Point.AFTER_COMMIT) {
-        install(conn, session, point.table());
-      }
       return (Connection)
           Proxy.newProxyInstance(
               Connection.class.getClassLoader(),
@@ -326,6 +327,12 @@ final class SqliteCrashPoints {
                     return name.equals("isClosed") ? Boolean.TRUE : null;
                   }
                   throw new SQLException("the connection died with its write");
+                }
+                boolean statement =
+                    name.equals("createStatement") || name.equals("prepareStatement");
+                Point point = armed;
+                if (statement && point != null && point != Point.AFTER_COMMIT) {
+                  install(conn, session, point.table());
                 }
                 Object result = invoke(conn, method, args);
                 if (name.equals("createStatement")) {
@@ -371,16 +378,19 @@ final class SqliteCrashPoints {
     }
 
     private void install(Connection conn, Session session, String table) throws SQLException {
-      Function.create(
-          conn.unwrap(SQLiteConnection.class),
-          "sr_crash_point",
-          new Function() {
-            @Override
-            protected void xFunc() throws SQLException {
-              session.rowWritten(value_text(0));
-              result();
-            }
-          });
+      if (!session.functionInstalled) {
+        Function.create(
+            conn.unwrap(SQLiteConnection.class),
+            "sr_crash_point",
+            new Function() {
+              @Override
+              protected void xFunc() throws SQLException {
+                session.rowWritten(value_text(0));
+                result();
+              }
+            });
+        session.functionInstalled = true;
+      }
       try (Statement statement = conn.createStatement()) {
         for (String trigger : TRIGGERS.get(table)) {
           statement.execute(trigger);

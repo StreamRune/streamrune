@@ -172,6 +172,14 @@ final class SqliteSetup {
             + " as a JDBC URL parameter or a sqlite-jdbc SQLiteConfig property).");
   }
 
+  /**
+   * The connection's {@code busy_timeout} in milliseconds, as SQLite reports it: the bound of the
+   * wait for the file's write mutex ({@link SqliteWriter}).
+   */
+  static int busyTimeoutMillis(SQLiteConnection connection) throws SQLException {
+    return queryInt(connection, "PRAGMA busy_timeout");
+  }
+
   private static String queryString(SQLiteConnection connection, String sql) throws SQLException {
     try (Statement statement = connection.createStatement();
         ResultSet result = statement.executeQuery(sql)) {

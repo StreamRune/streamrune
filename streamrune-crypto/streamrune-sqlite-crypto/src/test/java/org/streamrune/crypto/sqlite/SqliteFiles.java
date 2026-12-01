@@ -48,6 +48,16 @@ final class SqliteFiles {
     return new HikariDataSource(config);
   }
 
+  /**
+   * A handle on {@code dataSource}, closed at once, as {@code SqliteCryptoBackend} builds its
+   * products: each write of a product built on it borrows a connection of its own and returns it.
+   */
+  static SqliteDatabase closedHandle(DataSource dataSource) {
+    SqliteDatabase handle = SqliteDatabase.open(dataSource);
+    handle.close();
+    return handle;
+  }
+
   /** Opens {@code dataSource} and applies the crypto series. */
   static SqliteDatabase migrated(DataSource dataSource) {
     SqliteDatabase database = SqliteDatabase.open(dataSource);
