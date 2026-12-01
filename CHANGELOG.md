@@ -278,9 +278,10 @@ Added
   the application starts.
 - **Pool-size check on SQLite.** Spring, Quarkus and Micronaut refuse to start on
   `streamrune.backend=sqlite` when the connection pool's maximum size is below two (one connection
-  held for the store writes, at least one for the reads), naming the setting to raise and the
-  [Pool size](docs/guide/sqlite.md#pool-size) section of the guide. The maximum is read from HikariCP
-  and, on Quarkus, from Agroal; a `DataSource` whose size cannot be read starts with one INFO line.
+  held for the store writes, at least one for the reads), before the store bundle opens, naming
+  where to raise the maximum and the [Pool size](docs/guide/sqlite.md#pool-size) section of the
+  guide. The maximum is read from HikariCP and, on Quarkus, from Agroal; a `DataSource` whose size
+  cannot be read starts with one INFO line.
 - **Instance guard.** An operating-system lock on `<database-file>.lock`, held from opening the
   stores until they are closed, makes a second process on the same file fail its start with
   `SqliteGuardException`. A database file with more than one hard link is refused. Start the JVM with

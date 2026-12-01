@@ -159,8 +159,9 @@ public class StreamRuneMicronautModule {
         BackendSelection.parse(properties.backend()), PostgresBackend::new);
   }
 
-  /** The Micronaut property that sizes the HikariCP pool, named by the SQLite pool check. */
-  static final String SQLITE_POOL_SIZE_PROPERTY = "datasources.default.maximum-pool-size";
+  /** Where the SQLite pool check tells the application to raise the pool's maximum. */
+  static final String SQLITE_POOL_SIZE_SETTING =
+      "datasources.default.maximum-pool-size for the default datasource";
 
   /**
    * The stores of the selected backend on the application's {@code DataSource}: one bundle per
@@ -168,8 +169,8 @@ public class StreamRuneMicronautModule {
    * preDestroy}). Opening it builds no store; each store is built when first asked for. On Postgres
    * opening touches no database; on SQLite it verifies the DataSource, checks the connection setup
    * and takes the file's instance guard, through {@link
-   * org.streamrune.integration.BackendStartup#open}. Before that, on SQLite, a pool whose maximum
-   * size is below two is refused, naming {@value #SQLITE_POOL_SIZE_PROPERTY} ({@link
+   * org.streamrune.integration.BackendStartup#open}. Before the stores open, on SQLite, a pool
+   * whose maximum size is below two is refused, naming {@value #SQLITE_POOL_SIZE_SETTING} ({@link
    * org.streamrune.integration.BackendStartup#requireSqlitePoolSize}); the maximum is read from a
    * HikariCP pool, and any other {@code DataSource} starts with one INFO line.
    *
@@ -213,12 +214,12 @@ public class StreamRuneMicronautModule {
               + " store, the saga store and the default read-model store. Found: "
               + cryptoEngines);
     }
-    // On SQLite a pool below two connections is refused before the backend borrows one.
+    // On SQLite a pool below two connections is refused before the store bundle opens.
     org.streamrune.integration.BackendStartup.requireSqlitePoolSize(
         backend.name(),
         dataSource,
         org.streamrune.postgres.ConnectionPools::maximumSize,
-        SQLITE_POOL_SIZE_PROPERTY);
+        SQLITE_POOL_SIZE_SETTING);
     // Verified first unless it is the Postgres backend, which opens nothing (BackendStartup); on
     // SQLite, open() takes the instance guard, so another process holding the file fails here. The
     // bundle must report the backend's name: the default read-model store is named after

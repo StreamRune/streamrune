@@ -198,8 +198,8 @@ class BackendStartupTest {
             "StreamRune: streamrune.backend=sqlite needs a connection pool of at least 2"
                 + " connections, but the pool's maximum is 1: each SqliteDatabase handle holds"
                 + " one connection for its store writes until it closes, and the reads need at"
-                + " least one more. Raise spring.datasource.hikari.maximum-pool-size to at least"
-                + " 2; "
+                + " least one more. Raise the pool's maximum size to at least 2"
+                + " (spring.datasource.hikari.maximum-pool-size); "
                 + GUIDE);
   }
 
@@ -212,7 +212,7 @@ class BackendStartupTest {
   }
 
   @Test
-  void aSqlitePoolWhoseSizeCannotBeReadStartsWithOneInfoLine() {
+  void aSqlitePoolWhoseSizeCannotBeReadStartsAndReturnsItsInfoLine() {
     assertThat(
             BackendStartup.requireSqlitePoolSize(
                 "sqlite", DATA_SOURCE, dataSource -> OptionalInt.empty(), "p"))

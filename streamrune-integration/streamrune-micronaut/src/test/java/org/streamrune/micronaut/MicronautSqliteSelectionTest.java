@@ -44,6 +44,7 @@ import org.streamrune.integration.ReadModelStores;
 import org.streamrune.integration.tck.SqliteDataSources;
 import org.streamrune.integration.tck.SqliteTestDatabases;
 import org.streamrune.postgres.PostgresBackend;
+import org.streamrune.sqlite.SqliteDatabase;
 
 /**
  * {@code streamrune.backend=sqlite} in the Micronaut integration: the SQLite backend is selected
@@ -195,9 +196,13 @@ class MicronautSqliteSelectionTest {
                       .hasMessageContaining("needs a connection pool of at least 2 connections")
                       .hasMessageContaining("the pool's maximum is 1")
                       .hasMessageContaining(
-                          "Raise datasources.default.maximum-pool-size to at least 2")
+                          "Raise the pool's maximum size to at least 2"
+                              + " (datasources.default.maximum-pool-size for the default"
+                              + " datasource)")
                       .hasMessageContaining("docs/guide/sqlite.md#pool-size"));
-      assertThat(pool.isRunning()).as("the pool connected").isFalse();
+      // The pool is created by its first getConnection() and stays set after a close, so this
+      // holds whoever closes the pool after the refusal.
+      assertThat(pool.getHikariPoolMXBean()).as("the pool connected").isNull();
     }
   }
 
@@ -214,6 +219,48 @@ class MicronautSqliteSelectionTest {
     }
     assertThat(appender.list)
         .noneMatch(e -> e.getFormattedMessage().contains("cannot be read, so it is not checked"));
+  }
+
+  @Test
+  void aPoolOfOneConnectionIsRefusedWithTheSqliteKeyStoreEngineToo() {
+    try (HikariDataSource pool = pool(1)) {
+      Infrastructure.dataSource = pool;
+
+      assertThatThrownBy(
+              () ->
+                  ApplicationContext.run(commandsOnly("streamrune.crypto.sqlite.enabled", "true"))
+                      .close())
+          .satisfies(
+              failure ->
+                  assertThat(rootCause(failure))
+                      .isInstanceOf(IllegalStateException.class)
+                      .hasMessageContaining("needs a connection pool of at least 2 connections")
+                      .hasMessageContaining("the pool's maximum is 1"));
+      // The engine checked the database on a connection it returned.
+      assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isZero();
+    }
+    // The refused start left the instance guard free, so the file opens again.
+    try (SqliteDatabase database =
+        SqliteDatabase.open(SqliteDataSources.file(dir.resolve("app.db")))) {
+      assertThat(database).isNotNull();
+    }
+  }
+
+  @Test
+  void aPoolOfOneConnectionIsNotCheckedOnPostgres() {
+    try (HikariDataSource pool = pool(1);
+        BackendStores stores =
+            new StreamRuneMicronautModule()
+                .streamRuneBackendStores(
+                    new PostgresBackend(),
+                    pool,
+                    mock(StreamRuneMicronautProperties.class),
+                    List.of(),
+                    null,
+                    org.streamrune.core.tracing.StreamRuneTracing.NOOP)) {
+      assertThat(stores.backendName()).isEqualTo("postgres");
+      assertThat(pool.getHikariPoolMXBean()).as("the pool connected").isNull();
+    }
   }
 
   @Test

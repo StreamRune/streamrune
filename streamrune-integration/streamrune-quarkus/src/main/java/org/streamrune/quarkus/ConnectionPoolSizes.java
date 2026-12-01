@@ -15,12 +15,13 @@ import org.streamrune.postgres.ConnectionPools;
  */
 final class ConnectionPoolSizes {
 
-  /** The Quarkus property that sizes an Agroal pool, {@value}. */
-  static final String AGROAL_MAX_SIZE_PROPERTY = "quarkus.datasource.jdbc.max-size";
+  /** Where the SQLite pool check tells an application on Agroal to raise the pool's maximum. */
+  static final String AGROAL_MAX_SIZE_SETTING =
+      "quarkus.datasource.jdbc.max-size for the default datasource";
 
   /** What sizes a HikariCP pool, which a Quarkus application produces itself. */
   static final String HIKARI_MAX_SIZE_SETTING =
-      "the maximumPoolSize of the HikariCP pool the application produces";
+      "maximumPoolSize of the HikariCP pool the application produces";
 
   private ConnectionPoolSizes() {}
 
@@ -28,7 +29,7 @@ final class ConnectionPoolSizes {
    * The pool's maximum size.
    *
    * @param pool the application's {@code DataSource}; may be {@code null}
-   * @return the maximum; empty when the pool is neither Agroal nor HikariCP, or its size is unset
+   * @return the maximum; empty when the pool is neither Agroal nor HikariCP
    */
   static OptionalInt maximum(DataSource pool) {
     if (pool == null) {
@@ -42,7 +43,7 @@ final class ConnectionPoolSizes {
 
   /**
    * Refuses a pool too small for the SQLite backend, through {@link
-   * BackendStartup#requireSqlitePoolSize}; the refusal names {@value #AGROAL_MAX_SIZE_PROPERTY} for
+   * BackendStartup#requireSqlitePoolSize}; the refusal names {@value #AGROAL_MAX_SIZE_SETTING} for
    * an Agroal pool and the HikariCP pool's {@code maximumPoolSize} otherwise.
    *
    * @param backend the parsed backend name
@@ -51,8 +52,9 @@ final class ConnectionPoolSizes {
    * @throws IllegalStateException on {@code sqlite} when the pool's maximum is below 2
    */
   static Optional<String> requireForBackend(String backend, DataSource pool) {
+    java.util.Objects.requireNonNull(pool, "pool is required");
     String sizeSetting =
-        AgroalTypes.isAgroal(pool.getClass()) ? AGROAL_MAX_SIZE_PROPERTY : HIKARI_MAX_SIZE_SETTING;
+        AgroalTypes.isAgroal(pool.getClass()) ? AGROAL_MAX_SIZE_SETTING : HIKARI_MAX_SIZE_SETTING;
     return BackendStartup.requireSqlitePoolSize(
         backend, pool, ConnectionPoolSizes::maximum, sizeSetting);
   }

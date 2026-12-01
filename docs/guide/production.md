@@ -117,8 +117,9 @@ are the points that matter in production:
   a framework transaction on the same file holds the write lock from its start, so a store write
   inside it waits `busy_timeout` and fails.
 - **A pool of at least two connections.** Each open `SqliteDatabase` handle holds one connection of
-  the pool for its store writes, and the reads need at least one more; see
-  [Connection settings](sqlite.md#connection-settings).
+  the pool for its store writes, and the reads need at least one more; the integrations refuse a
+  smaller pool at startup when they can read its size. See
+  [Connection settings](sqlite.md#connection-settings) and [Pool size](sqlite.md#pool-size).
 - **No statement timeout, no leadership, polling only.** `streamrune.event-store.statement-timeout`
   is ignored (one WARN at startup when set), single-active-consumer leadership is off and refused
   when set to `true`, and subscriptions poll.

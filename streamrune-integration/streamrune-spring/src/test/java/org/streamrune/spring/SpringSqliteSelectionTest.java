@@ -16,8 +16,10 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Answers;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -29,11 +31,14 @@ import org.streamrune.core.backend.StreamRuneBackend;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
+import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.crypto.CryptoBackend;
 import org.streamrune.integration.ReadModelStores;
 import org.streamrune.integration.tck.SqliteDataSources;
 import org.streamrune.integration.tck.SqliteTestDatabases;
+import org.streamrune.postgres.PostgresBackend;
+import org.streamrune.sqlite.SqliteDatabase;
 
 /**
  * {@code streamrune.backend=sqlite} in the Spring integration: the SQLite backend is selected and
@@ -139,9 +144,14 @@ class SpringSqliteSelectionTest {
                     .hasMessageContaining("needs a connection pool of at least 2 connections")
                     .hasMessageContaining("the pool's maximum is 1")
                     .hasMessageContaining(
-                        "Raise spring.datasource.hikari.maximum-pool-size to at least 2")
+                        "Raise the pool's maximum size to at least 2"
+                            + " (spring.datasource.hikari.maximum-pool-size for the default"
+                            + " datasource)")
                     .hasMessageContaining("docs/guide/sqlite.md#pool-size");
-                assertThat(pool.isRunning()).as("the pool connected").isFalse();
+                // The pool is created by its first getConnection() and stays set after a close, so
+                // this
+                // holds whoever closes the pool after the refusal.
+                assertThat(pool.getHikariPoolMXBean()).as("the pool connected").isNull();
               });
     }
   }
@@ -157,6 +167,44 @@ class SpringSqliteSelectionTest {
               });
     }
     assertThat(output.getAll()).doesNotContain("cannot be read, so it is not checked");
+  }
+
+  @Test
+  void aPoolOfOneConnectionIsRefusedWithTheSqliteKeyStoreEngineToo() {
+    try (HikariDataSource pool = pool(1)) {
+      runner(pool)
+          .withPropertyValues("streamrune.crypto.sqlite.enabled=true")
+          .run(
+              ctx ->
+                  assertThat(rootCause(ctx.getStartupFailure()))
+                      .isInstanceOf(IllegalStateException.class)
+                      .hasMessageContaining("needs a connection pool of at least 2 connections")
+                      .hasMessageContaining("the pool's maximum is 1"));
+    }
+    // The engine checked the database on a connection it returned; the refused start left the
+    // instance guard free, so the file opens again.
+    try (SqliteDatabase database =
+        SqliteDatabase.open(SqliteDataSources.file(dir.resolve("app.db")))) {
+      assertThat(database).isNotNull();
+    }
+  }
+
+  @Test
+  void aPoolOfOneConnectionIsNotCheckedOnPostgres() {
+    var beans = new DefaultListableBeanFactory();
+    try (HikariDataSource pool = pool(1);
+        BackendStores stores =
+            new StreamRuneAutoConfiguration()
+                .streamRuneBackendStores(
+                    new PostgresBackend(),
+                    pool,
+                    mock(StreamRuneProperties.class, Answers.RETURNS_DEEP_STUBS),
+                    beans.getBeanProvider(CryptoEngine.class),
+                    beans.getBeanProvider(org.streamrune.core.StreamRuneMetrics.class),
+                    beans.getBeanProvider(StreamRuneTracing.class))) {
+      assertThat(stores.backendName()).isEqualTo("postgres");
+      assertThat(pool.getHikariPoolMXBean()).as("the pool connected").isNull();
+    }
   }
 
   @Test

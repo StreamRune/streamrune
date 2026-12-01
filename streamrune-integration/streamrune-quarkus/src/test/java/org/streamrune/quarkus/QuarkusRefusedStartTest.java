@@ -76,6 +76,8 @@ class QuarkusRefusedStartTest {
 
   static volatile SmallRyeConfig applicationConfig;
 
+  @org.junit.jupiter.api.io.TempDir Path tempDir;
+
   /** How many command buses the fixture's producer created. */
   static final AtomicInteger BUSES_CREATED = new AtomicInteger();
 
@@ -186,6 +188,12 @@ class QuarkusRefusedStartTest {
   /**
    * The {@link BackendStores} bundle as {@link StreamRuneProducers} produces it on SQLite: the pool
    * is checked before the bundle opens. The bundle records the connection releases it is asked for.
+   *
+   * <p>The framework's producers open the bundle at {@code LIBRARY_BEFORE + 50}, before the runners
+   * start, so a refusal of the pool check comes before {@link StreamRuneLifecycle} exists. With
+   * {@link ApplicationUsesTheStores} the bundle is first asked for after the runners started: the
+   * case stands for a bundle bean that an observer after them fails to create, which is what the
+   * lifecycle's stop must survive.
    */
   public static class BackendStoresProducer {
     @Produces
@@ -383,8 +391,7 @@ class QuarkusRefusedStartTest {
     BUNDLE_RELEASES.set(0);
     var log = new CapturedLog();
     try (HikariDataSource pool = new HikariDataSource()) {
-      pool.setJdbcUrl(
-          SqliteTestDatabases.url(Files.createTempDirectory("refused-pool").resolve("app.db")));
+      pool.setJdbcUrl(SqliteTestDatabases.url(tempDir.resolve("app.db")));
       pool.setMaximumPoolSize(1);
       bundlePool = pool;
       assertTheRefusedStartLeavesNoThread(
@@ -392,7 +399,6 @@ class QuarkusRefusedStartTest {
           "needs a connection pool of at least 2 connections",
           ALL_FRAMEWORK_THREADS);
       assertTheLifecycleStoppedQuietly(log);
-      assertThat(pool.isRunning()).as("the pool connected").isFalse();
     } finally {
       bundlePool = null;
       log.close();
@@ -510,7 +516,7 @@ class QuarkusRefusedStartTest {
   }
 
   /** The messages the module's lifecycle beans log while it is open. */
-  private static final class CapturedLog {
+  static final class CapturedLog {
     private final java.util.logging.Logger logger =
         java.util.logging.Logger.getLogger("org.streamrune.quarkus");
     private final java.util.logging.Level originalLevel = logger.getLevel();

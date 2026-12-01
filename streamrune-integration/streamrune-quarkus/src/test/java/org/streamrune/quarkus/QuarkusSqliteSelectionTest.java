@@ -44,6 +44,7 @@ import org.streamrune.integration.ReadModelStores;
 import org.streamrune.integration.tck.SqliteDataSources;
 import org.streamrune.integration.tck.SqliteTestDatabases;
 import org.streamrune.postgres.PostgresBackend;
+import org.streamrune.sqlite.SqliteDatabase;
 
 /**
  * {@code streamrune.backend=sqlite} in the Quarkus integration: the SQLite backend is selected and
@@ -291,20 +292,59 @@ class QuarkusSqliteSelectionTest {
 
   @Test
   void aHikariPoolOfOneConnectionIsRefusedBeforeTheBundleBorrowsOne() throws Exception {
-    try (HikariDataSource pool = hikari(1);
-        var arc = withDataSource(pool)) {
-      assertThatThrownBy(() -> start(arc))
-          .satisfies(
-              failure ->
-                  assertThat(rootCause(failure))
-                      .isInstanceOf(IllegalStateException.class)
-                      .hasMessageContaining("needs a connection pool of at least 2 connections")
-                      .hasMessageContaining("the pool's maximum is 1")
-                      .hasMessageContaining(
-                          "Raise the maximumPoolSize of the HikariCP pool the application"
-                              + " produces to at least 2")
-                      .hasMessageContaining("docs/guide/sqlite.md#pool-size"));
-      assertThat(pool.isRunning()).as("the pool connected").isFalse();
+    var log = new QuarkusRefusedStartTest.CapturedLog();
+    try (HikariDataSource pool = hikari(1)) {
+      try (var arc = withDataSource(pool)) {
+        assertThatThrownBy(() -> start(arc))
+            .satisfies(
+                failure ->
+                    assertThat(rootCause(failure))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("needs a connection pool of at least 2 connections")
+                        .hasMessageContaining("the pool's maximum is 1")
+                        .hasMessageContaining(
+                            "Raise the pool's maximum size to at least 2 (maximumPoolSize of the"
+                                + " HikariCP pool the application produces)")
+                        .hasMessageContaining("docs/guide/sqlite.md#pool-size"));
+      }
+      // The shutdown, the producers' before-destroyed observer among it, created no bundle: the
+      // pool is created by its first getConnection() and stays set after a close.
+      assertThat(pool.getHikariPoolMXBean()).as("the pool connected").isNull();
+      assertThat(log.messages()).noneMatch(m -> m.startsWith("StreamRune: failed"));
+    } finally {
+      log.close();
+    }
+  }
+
+  @Test
+  void aHikariPoolOfOneConnectionIsRefusedWithTheSqliteKeyStoreEngineToo() throws Exception {
+    try (HikariDataSource pool = hikari(1)) {
+      Infrastructure.dataSource = pool;
+      try (var arc =
+          RealArcTestContainer.boot(
+              List.of(
+                  StreamRuneProducers.class,
+                  Infrastructure.class,
+                  CryptoProperties.class,
+                  StreamRuneCryptoProducers.CryptoBackendProducer.class,
+                  StreamRuneCryptoProducers.SqliteCryptoProducer.class,
+                  StreamRuneCryptoProducers.PostgresCryptoProducer.class),
+              Map.of("streamrune.crypto.sqlite.enabled", "true"))) {
+        assertThatThrownBy(() -> start(arc))
+            .satisfies(
+                failure ->
+                    assertThat(rootCause(failure))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("needs a connection pool of at least 2 connections")
+                        .hasMessageContaining("the pool's maximum is 1"));
+        // The engine checked the database on a connection it returned.
+        assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isZero();
+      }
+    }
+    // The refused start left the instance guard free, so the file opens again.
+    try (SqliteDatabase database =
+        SqliteDatabase.open(SqliteDataSources.file(dir.resolve("app.db")))) {
+      assertThat(database).isNotNull();
     }
   }
 
@@ -330,13 +370,14 @@ class QuarkusSqliteSelectionTest {
                       .isInstanceOf(IllegalStateException.class)
                       .hasMessageContaining("the pool's maximum is 1")
                       .hasMessageContaining(
-                          "Raise quarkus.datasource.jdbc.max-size to at least 2"));
+                          "Raise the pool's maximum size to at least 2"
+                              + " (quarkus.datasource.jdbc.max-size for the default datasource)"));
     }
   }
 
   @Test
   void aHikariPoolOfTwoConnectionsStarts() throws Exception {
-    List<String> logged = captureBackendStartupWarnings();
+    List<String> logged = captureBackendStartupLog();
     try (HikariDataSource pool = hikari(2);
         var arc = withDataSource(pool)) {
       start(arc);
@@ -361,7 +402,7 @@ class QuarkusSqliteSelectionTest {
 
   @Test
   void aDataSourceWhosePoolSizeCannotBeReadStartsAndLogsOnce() throws Exception {
-    List<String> logged = captureBackendStartupWarnings();
+    List<String> logged = captureBackendStartupLog();
     try (var arc = boot()) {
       start(arc);
       assertThat(arc.container().instance(BackendStores.class).get().backendName())
@@ -385,7 +426,7 @@ class QuarkusSqliteSelectionTest {
   void aConfiguredStatementTimeoutStartsAndWarnsOnce() throws Exception {
     Infrastructure.values =
         Map.of("streamrune.backend", "sqlite", "streamrune.event-store.statement-timeout", "5s");
-    List<String> warnings = captureBackendStartupWarnings();
+    List<String> warnings = captureBackendStartupLog();
     try (var arc = boot()) {
       assertThat(arc.container().instance(EventStore.class).get()).isNotNull();
     } finally {
@@ -398,7 +439,7 @@ class QuarkusSqliteSelectionTest {
 
   @Test
   void anUnsetStatementTimeoutWarnsNothing() throws Exception {
-    List<String> warnings = captureBackendStartupWarnings();
+    List<String> warnings = captureBackendStartupLog();
     try (var arc = boot()) {
       assertThat(arc.container().instance(EventStore.class).get()).isNotNull();
     } finally {
@@ -409,7 +450,7 @@ class QuarkusSqliteSelectionTest {
 
   private java.util.logging.Handler handler;
 
-  private List<String> captureBackendStartupWarnings() {
+  private List<String> captureBackendStartupLog() {
     List<String> captured = new CopyOnWriteArrayList<>();
     var logger =
         java.util.logging.Logger.getLogger(
@@ -515,5 +556,55 @@ class QuarkusSqliteSelectionTest {
       assertThat(arc.container().instance(SagaStoreReader.class).get().store()).isNotNull();
     }
     assertThat(SHUTDOWN).containsExactly("reader", "bundle with 0 connections out");
+  }
+
+  /**
+   * Writes through a store at the first startup priority, as a validator or the projection index
+   * declarer can: the bundle borrows its write connection and holds it.
+   */
+  public static class WritesAtStartup {
+    public void onStart(
+        @jakarta.enterprise.event.Observes
+            @Priority(jakarta.interceptor.Interceptor.Priority.LIBRARY_BEFORE)
+            io.quarkus.runtime.StartupEvent event,
+        BackendStores stores,
+        EventStore eventStore) {
+      // The event store initializes the schema; then a checkpoint write borrows the connection.
+      assertThat(eventStore).isNotNull();
+      stores
+          .offsetStore()
+          .saveOffset(
+              org.streamrune.core.types.ProjectionName.of("early"),
+              org.streamrune.core.types.GlobalOffset.of(1));
+    }
+  }
+
+  /** Refuses the start after the bundle opened and before the framework's runners start. */
+  public static class RefusesBeforeTheRunners {
+    public void onStart(
+        @jakarta.enterprise.event.Observes
+            @Priority(jakarta.interceptor.Interceptor.Priority.LIBRARY_BEFORE + 60)
+            io.quarkus.runtime.StartupEvent event) {
+      throw new IllegalStateException("refused before the runners");
+    }
+  }
+
+  /**
+   * A start refused before {@link StreamRuneLifecycle} exists, after a store write: the producers'
+   * own before-destroyed observer returns the write connection, so the pool has every connection
+   * back before Arc destroys the {@code DataSource} and before the bundle closes.
+   */
+  @Test
+  void aStartRefusedAfterAStoreWriteReturnsTheWriteConnectionBeforeTheBundleCloses()
+      throws Exception {
+    SHUTDOWN.clear();
+    OPEN_CONNECTIONS.set(0);
+    Infrastructure.dataSource = SqliteDataSources.counting(dir.resolve("app.db"), OPEN_CONNECTIONS);
+    try (var arc =
+        boot(RecordingBackend.class, WritesAtStartup.class, RefusesBeforeTheRunners.class)) {
+      assertThatThrownBy(() -> start(arc)).hasStackTraceContaining("refused before the runners");
+      assertThat(OPEN_CONNECTIONS).as("the write connection the bundle holds").hasValue(1);
+    }
+    assertThat(SHUTDOWN).containsExactly("bundle with 0 connections out");
   }
 }

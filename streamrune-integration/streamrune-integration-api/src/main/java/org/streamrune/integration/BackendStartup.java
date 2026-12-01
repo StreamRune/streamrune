@@ -172,17 +172,17 @@ public final class BackendStartup {
   /**
    * Refuses a connection pool too small for the SQLite backend: each {@code SqliteDatabase} handle
    * holds one connection of the pool for its store writes until it closes, and the reads need at
-   * least one more, so a pool whose maximum is below {@value #SQLITE_MINIMUM_POOL_SIZE} is refused
-   * before the backend borrows a connection. A pool whose maximum cannot be read is not refused:
-   * one INFO line names the {@code DataSource}'s class and the minimum. Nothing is read or logged
-   * for another backend.
+   * least one more, so a pool whose maximum is below {@value #SQLITE_MINIMUM_POOL_SIZE} is refused.
+   * The integrations call it before they open the stores. A pool whose maximum cannot be read is
+   * not refused: one INFO line names the {@code DataSource}'s class and the minimum. Nothing is
+   * read or logged for another backend.
    *
    * @param backend the parsed backend name
    * @param dataSource the application's {@code DataSource}
    * @param poolMaximum reads the pool's maximum size, empty when it cannot be read; called only for
    *     {@code sqlite}
-   * @param sizeProperty the setting the application raises the pool's maximum with, named in the
-   *     refusal
+   * @param sizeSetting where the application raises the pool's maximum, named in the refusal as a
+   *     hint, for example the property of the framework's default datasource
    * @return the INFO text when one was logged
    * @throws NullPointerException if an argument is {@code null}
    * @throws IllegalStateException on {@code sqlite} when the pool's maximum is below {@value
@@ -192,11 +192,11 @@ public final class BackendStartup {
       String backend,
       DataSource dataSource,
       Function<? super DataSource, OptionalInt> poolMaximum,
-      String sizeProperty) {
+      String sizeSetting) {
     Objects.requireNonNull(backend, "backend is required");
     Objects.requireNonNull(dataSource, "dataSource is required");
     Objects.requireNonNull(poolMaximum, "poolMaximum is required");
-    Objects.requireNonNull(sizeProperty, "sizeProperty is required");
+    Objects.requireNonNull(sizeSetting, "sizeSetting is required");
     if (!SQLITE.equals(backend)) {
       return Optional.empty();
     }
@@ -227,11 +227,11 @@ public final class BackendStartup {
               + max
               + ": "
               + WHY_TWO_CONNECTIONS
-              + ". Raise "
-              + sizeProperty
-              + " to at least "
+              + ". Raise the pool's maximum size to at least "
               + SQLITE_MINIMUM_POOL_SIZE
-              + "; "
+              + " ("
+              + sizeSetting
+              + "); "
               + POOL_SIZE_GUIDE);
     }
     return Optional.empty();
