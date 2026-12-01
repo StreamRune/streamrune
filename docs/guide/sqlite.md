@@ -79,15 +79,27 @@ idle connection; `SqliteDatabase` refuses such a pool at startup. StreamRune's o
 write transaction with explicit `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK` statements on an
 autocommit connection, and never change the connection's autocommit flag.
 
-The pool must allow **at least two connections**; StreamRune cannot read a pool's size through
-`DataSource`, so it does not check this at startup. A `SqliteDatabase` handle borrows one connection
-from the pool on its first store write and holds it until the handle is closed: every store write of
-the handle runs on that connection, one write of the file at a time, and reads borrow the pool's
-other connections. The SQLite crypto products (`SqliteCryptoBackend`) write on the same connection
-when they are built on the same `DataSource`. Between writes the connection idles in autocommit and holds no lock. HikariCP's
-`leakDetectionThreshold`, when it is set, reports that connection once as a possible leak after the
-threshold; the report is expected and needs no action. `maxLifetime` does not retire a connection
-that is in use, and a connection to a local SQLite file does not go stale.
+The pool must allow **one connection per open `SqliteDatabase` handle, plus at least one for the
+reads**: two for the usual single handle. The SQLite backend does not check this at startup. A
+handle borrows one connection from the pool on its first store write and holds it until the handle
+is closed: every store write of the handle runs on that connection, one write of the file at a time,
+and reads borrow the pool's other connections. On a pool with no connection left beside the held
+ones, every read fails with the pool's timeout exception. The SQLite crypto products
+(`SqliteCryptoBackend`) write on the same connection when they are built on the same `DataSource`.
+Between writes the connection idles in autocommit and holds no lock.
+
+How pools treat a connection held for the handle's lifetime:
+
+- HikariCP: `leakDetectionThreshold`, when it is set, reports the connection once as a possible leak
+  after the threshold; the report is expected and needs no action. `maxLifetime` does not retire a
+  connection that is in use, and a connection to a local SQLite file does not go stale.
+- Agroal (Quarkus): its leak detection reports the connection on every run of its leak check, and
+  its extended leak report keeps one entry per call on the connection until it is returned, so leave
+  the extended report off.
+- A pool that reclaims "abandoned" connections (Tomcat JDBC `removeAbandoned`, DBCP2
+  `removeAbandonedOnBorrow`/`OnMaintenance`) closes the held connection after its timeout; the
+  handle replaces it on the next write. Set the timeout above the application's lifetime or turn the
+  reclaim off.
 
 Also refused at startup:
 
@@ -261,8 +273,15 @@ Micronaut `@Transactional` method. While it is open:
 - a store write waits `busy_timeout` and then fails, storing nothing; the
   event store's message says that an application transaction on the same file is the likely cause;
 - the SQLite crypto engine cannot mint a key, with the same wait and failure;
-- a `DataSource` proxy that hands the store the transaction's own connection gives it a connection
-  in manual-commit mode, which the store refuses at once, naming that cause.
+- a `DataSource` proxy that hands out the transaction's own connection (Spring's
+  `TransactionAwareDataSourceProxy`, a JTA-enlisting pool) gives a store write that borrows (the
+  handle's first write, the write after a broken connection was replaced, a write on a closed or
+  released handle) a connection in manual-commit mode, which the store refuses at once, naming that
+  cause. A write on the connection the handle already holds, borrowed outside any transaction,
+  does not see the application's transaction: it waits for the write lock that transaction holds
+  and fails after `busy_timeout`, as above, or, on a pool that enlists a connection in a
+  transaction on its next call, fails as the pool refuses or commits on its own outside the
+  transaction. Neither is safe, which is why the stores are called outside such transactions.
 
 So keep StreamRune calls outside such transactions: write the application's own tables in short
 transactions of their own, before or after the command, or keep the application's tables in another
@@ -568,7 +587,7 @@ What the wiring has to get right:
   then the pool. Where the pool may close before the bundle, call `stores.releaseConnections()`
   once the runners have stopped: it returns the write connection and keeps the guard, and a store
   write after it borrows a connection for itself. The Quarkus integration does this on shutdown,
-  since Arc destroys the `DataSource` before the bundle; Spring and Micronaut close the bundle
+  since Arc may destroy the `DataSource` before the bundle; Spring and Micronaut close the bundle
   before the pool. A store still in use after
   `stores.close()` keeps writing the file without the guard. Wrap the start in `try`/`finally` (or
   try-with-resources) so a failure half-way through closes what was already opened: an open bundle

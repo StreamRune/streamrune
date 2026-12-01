@@ -270,8 +270,9 @@ Added
   `DataSource` that is not SQLite (naming the backend and the database), wrong connection settings
   (`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys`, a `busy_timeout`,
   `transaction_mode=IMMEDIATE`; the message names the setting), a pool that hands out
-  `autoCommit=false` connections (a store write on a connection in manual-commit mode is refused
-  too, with a message that names both causes, such a pool and an application transaction), an
+  `autoCommit=false` connections (a store write that borrows a connection in manual-commit mode is
+  refused too, with a message that names both causes, such a pool and an application transaction;
+  see the guide for a write on the connection the handle already holds), an
   in-memory or temporary database, attached databases, a file not encoded in UTF-8 and a SQLite
   library older than 3.45.0. The integrations run these checks when
   the application starts.
@@ -292,6 +293,12 @@ Added
   reflection, the SQLite schema scripts as resources and the instance guard's foreign downcalls; a
   native image of a SQLite application has not been verified end-to-end. Pass
   `--enable-native-access=ALL-UNNAMED` to `native-image` as well.
+- **`BackendStores.releaseConnections()`.** A shutdown step that returns every connection a backend
+  holds for its lifetime to the application's pool; the stores stay usable (a write borrows a
+  connection for itself) and the backend keeps its instance guard until `close()`. A no-op by
+  default; the SQLite bundle returns its write connection, and `SqliteDatabase.releaseWriteConnection()`
+  does the same for a handle the application opened. The Quarkus integration calls it on shutdown,
+  also after a refused start, because Arc may destroy the `DataSource` before the bundle.
 - **`AtomicBatchProcessorContract.locksPerProjection()`.** A store whose write lock spans every
   projection returns `false`, which skips the one case that needs a lock per projection.
 
@@ -442,11 +449,6 @@ Unreleased fixes to the SQLite backend (Fixed):
   for each write and returns it. The products of `SqliteCryptoBackend`, built on a handle it closes
   at once, write their keys and tombstones on the write connection of the open handle on the same
   `DataSource` (the bundle's), and borrow per write when none is open.
-- **`BackendStores.releaseConnections()`.** A shutdown step that returns every connection a backend
-  holds for its lifetime to the application's pool; the stores stay usable (a write borrows a
-  connection for itself) and the backend keeps its instance guard until `close()`. A no-op by
-  default; the SQLite bundle returns its write connection. The Quarkus integration calls it after
-  the runners stop, because Arc destroys the `DataSource` before the bundle.
 
 Unreleased fixes to failure reporting (Fixed):
 
