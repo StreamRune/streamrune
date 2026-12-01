@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ch.qos.logback.classic.Level;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -827,6 +828,92 @@ class SqliteWriteMutexTest {
     write(patient, "after");
     assertThat(recorderA.openConnections()).as("returned once").isZero();
     assertThat(rows()).containsExactly("a", "after", "held");
+  }
+
+  /**
+   * A closer that joins the pending returns while the write holding the mutex is already returning
+   * another handle's connection (its pass started before the joining) is not left behind: the
+   * holder looks at the pending returns again after it unlocked, and returns that connection too,
+   * with no further write on the file. Three handles: P1 and A close behind X's write; returning
+   * P1's connection waits on a latch, and A joins meanwhile.
+   */
+  @Test
+  void aCloserThatJoinsWhileTheHolderReturnsAnotherConnectionIsNotLeftBehind() throws Exception {
+    var armed = new AtomicBoolean();
+    var entered = new CountDownLatch(1);
+    var proceed = new CountDownLatch(1);
+    SqliteDatabase p1 =
+        handle(
+            closingSlowly(
+                TestDatabases.dataSource(file, "busy_timeout=" + IMPATIENT_MILLIS),
+                armed,
+                entered,
+                proceed));
+    var recorderA =
+        new RecordingDataSource(TestDatabases.dataSource(file, "busy_timeout=" + IMPATIENT_MILLIS));
+    SqliteDatabase a = handle(recorderA);
+    write(p1, "p1");
+    write(a, "a");
+    try (Holder holder = new Holder(patient, "held")) {
+      threads.submit(p1::close).get(30, TimeUnit.SECONDS);
+      armed.set(true);
+      Future<?> released =
+          threads.submit(
+              () -> {
+                holder.release();
+                return null;
+              });
+      assertThat(entered.await(30, TimeUnit.SECONDS))
+          .as("the holder returns P1's connection")
+          .isTrue();
+      threads.submit(a::close).get(30, TimeUnit.SECONDS);
+      assertThat(recorderA.openConnections()).as("A joined; the holder still holds").isOne();
+
+      proceed.countDown();
+      released.get(30, TimeUnit.SECONDS);
+    } finally {
+      proceed.countDown();
+    }
+    assertThat(recorderA.openConnections()).as("returned with no further write").isZero();
+    assertThat(rows()).containsExactly("a", "held", "p1");
+  }
+
+  /**
+   * {@code dataSource}, whose connections' close, once {@code armed}, counts {@code entered} down
+   * and waits for {@code proceed} before it closes (once).
+   */
+  private static DataSource closingSlowly(
+      DataSource dataSource, AtomicBoolean armed, CountDownLatch entered, CountDownLatch proceed) {
+    return (DataSource)
+        Proxy.newProxyInstance(
+            DataSource.class.getClassLoader(),
+            new Class<?>[] {DataSource.class},
+            (proxy, method, args) -> {
+              Object result = invoke(dataSource, method, args);
+              if (!method.getName().equals("getConnection")) {
+                return result;
+              }
+              Connection real = (Connection) result;
+              return Proxy.newProxyInstance(
+                  Connection.class.getClassLoader(),
+                  new Class<?>[] {Connection.class},
+                  (connection, call, callArgs) -> {
+                    if (call.getName().equals("close") && armed.getAndSet(false)) {
+                      entered.countDown();
+                      awaitQuietly(proceed);
+                    }
+                    return invoke(real, call, callArgs);
+                  });
+            });
+  }
+
+  private static Object invoke(Object target, java.lang.reflect.Method method, Object[] args)
+      throws Throwable {
+    try {
+      return method.invoke(target, args);
+    } catch (java.lang.reflect.InvocationTargetException e) {
+      throw e.getCause();
+    }
   }
 
   /**

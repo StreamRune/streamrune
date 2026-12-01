@@ -278,10 +278,12 @@ Micronaut `@Transactional` method. While it is open:
   handle's first write, the write after a broken connection was replaced, a write on a closed or
   released handle) a connection in manual-commit mode, which the store refuses at once, naming that
   cause. A write on the connection the handle already holds, borrowed outside any transaction,
-  does not see the application's transaction: it waits for the write lock that transaction holds
-  and fails after `busy_timeout`, as above, or, on a pool that enlists a connection in a
-  transaction on its next call, fails as the pool refuses or commits on its own outside the
-  transaction. Neither is safe, which is why the stores are called outside such transactions.
+  does not see the application's transaction. It waits for the write lock that transaction holds
+  and fails after `busy_timeout`, as above. A pool that refuses a connection not enlisted in the
+  active transaction (Agroal with a transaction manager) fails the write with a storage failure. A
+  transaction that has not taken the file's write lock yet lets the write commit on its own,
+  outside it. None of these is safe, which is why the stores are called outside such
+  transactions.
 
 So keep StreamRune calls outside such transactions: write the application's own tables in short
 transactions of their own, before or after the command, or keep the application's tables in another

@@ -124,26 +124,26 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * that does is the first read of a projection whose table does not exist yet, which creates the
  * table.
  *
- * <p><b>Inside an updater.</b> The updater writes through the repository it is handed. A call
- * through this repository itself, or through another {@code SqliteProjectionRepository} of the same
- * file, joins the updater's transaction when it is made on the updater's thread while the updater
- * runs: it runs on the transaction's connection, sees the updater's uncommitted writes, commits and
- * rolls back with the batch, and its first failed statement aborts the batch as one of the handed
- * repository does. So a projection that is handed no repository (an {@code
- * AT_LEAST_ONCE_IDEMPOTENT} registration routed to this store) and writes through the repository it
- * captured is applied in one transaction with its checkpoint, and a lookup of another projection's
- * read model from an updater needs no second connection. {@link #declareIndex} is refused there,
- * and {@link #afterCommit} queues its action with the batch's. Only these calls join. Every other
- * store write of the file (the event store, another store, a nested {@link #executeAtomically})
- * waits for the batch: made on the updater's own thread, it is refused at once with an {@link
- * EventStoreException} naming the thread's own batch, since it could not run before the batch ends;
- * made on a thread the updater started, it waits for the file's write mutex the batch holds, at
- * most {@code busy_timeout}, and fails after it. A write outside the stores, on a connection the
- * application borrowed itself, is never safe there: once SQLite has rolled the updater's
- * transaction back on its own ({@code SQLITE_FULL}, an I/O error), the write lock is released, so
- * such a write does not wait and commits at once, on its own, outside the batch (which still throws
- * and rolls back). The abort of a batch on a failed statement covers the handed repository and the
- * joined calls only.
+ * <p><b>Inside an updater.</b> The updater writes through the repository it is handed, on its own
+ * thread: that repository refuses a call from any other thread. A call through this repository
+ * itself, or through another {@code SqliteProjectionRepository} of the same file, joins the
+ * updater's transaction when it is made on the updater's thread while the updater runs: it runs on
+ * the transaction's connection, sees the updater's uncommitted writes, commits and rolls back with
+ * the batch, and its first failed statement aborts the batch as one of the handed repository does.
+ * So a projection that is handed no repository (an {@code AT_LEAST_ONCE_IDEMPOTENT} registration
+ * routed to this store) and writes through the repository it captured is applied in one transaction
+ * with its checkpoint, and a lookup of another projection's read model from an updater needs no
+ * second connection. {@link #declareIndex} is refused there, and {@link #afterCommit} queues its
+ * action with the batch's. Only these calls join. Every other store write of the file (the event
+ * store, another store, a nested {@link #executeAtomically}) waits for the batch: made on the
+ * updater's own thread, it is refused at once with an {@link EventStoreException} naming the
+ * thread's own batch, since it could not run before the batch ends; made on a thread the updater
+ * started, it waits for the file's write mutex the batch holds, at most {@code busy_timeout}, and
+ * fails after it. A write outside the stores, on a connection the application borrowed itself, is
+ * never safe there: once SQLite has rolled the updater's transaction back on its own ({@code
+ * SQLITE_FULL}, an I/O error), the write lock is released, so such a write does not wait and
+ * commits at once, on its own, outside the batch (which still throws and rolls back). The abort of
+ * a batch on a failed statement covers the handed repository and the joined calls only.
  *
  * <p>{@link #transactional()} and {@link #fencesCheckpoint()} are both {@code true}. No mode makes
  * an effect outside this database exactly-once.
@@ -1537,9 +1537,10 @@ public final class SqliteProjectionRepository
    * {@code SqliteProjectionRepository} of the file called on the updater's thread ({@link
    * #joined()}); all of them run on this connection, stamp this {@code updated_at}, queue their
    * after-commit actions here, and are aborted together by the first failed statement of any of
-   * them. Touched by the updater's thread only, until it ends: a view kept past the transaction (an
-   * after-commit action, a field the updater filled) is refused once the transaction ended, since
-   * its connection is the handle's write connection and serves other writes by then.
+   * them. Used by the updater's thread only, and only until it ends: a view called from another
+   * thread is refused, and so is a view kept past the transaction (an after-commit action, a field
+   * the updater filled), since its connection is the handle's write connection and serves other
+   * writes by then.
    */
   static final class BatchTransaction {
 
@@ -1560,6 +1561,13 @@ public final class SqliteProjectionRepository
      * Set once the transaction committed or rolled back, before the file's write mutex is released.
      */
     private volatile boolean ended;
+
+    /**
+     * The thread that runs the batch and its updater: the only one whose calls may run statements
+     * on the transaction's connection. A call from any other thread could pass the checks while the
+     * batch runs and reach the connection after the batch ended and released the write mutex.
+     */
+    private final Thread owner = Thread.currentThread();
 
     private BatchTransaction(Connection conn, AfterCommitActions afterCommitActions, long now) {
       this.conn = conn;
@@ -1590,10 +1598,19 @@ public final class SqliteProjectionRepository
      * neither run another statement (after SQLite's own rollback it would commit on its own) nor
      * commit the transaction without the failed write.
      *
-     * @throws IllegalStateException once the transaction has ended
+     * @throws IllegalStateException on a thread other than the batch's, or once the transaction has
+     *     ended
      * @throws EventStoreException naming the first failure, which is its cause
      */
     private void requireNotAborted() {
+      if (Thread.currentThread() != owner) {
+        throw new IllegalStateException(
+            "A repository handed to an updater runs statements on the updater's own thread only:"
+                + " its connection is the database's write connection, which the batch holds while"
+                + " the updater runs and which serves other writes once the batch ends. A thread the"
+                + " updater started uses a repository of its own (its reads see committed rows, and"
+                + " its writes wait for the batch).");
+      }
       if (ended) {
         throw new IllegalStateException(
             "This projection transaction has ended: the batch or replay committed or rolled back,"

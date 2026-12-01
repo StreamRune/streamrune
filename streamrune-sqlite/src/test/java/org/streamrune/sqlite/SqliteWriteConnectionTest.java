@@ -464,6 +464,44 @@ class SqliteWriteConnectionTest {
     assertThat(repo.findById(BATCH, "in-batch", Row.class)).isPresent();
   }
 
+  /**
+   * The repository handed to an updater refuses a call from a thread the updater started: such a
+   * call could pass its checks while the batch runs and reach the write connection after the batch
+   * ended and released the write mutex. Nothing is written through it; the batch commits.
+   */
+  @Test
+  void aRepositoryHandedToAnUpdaterRefusesAnotherThread() throws Exception {
+    SqliteDatabase database = database(TestDatabases.dataSource(dir.resolve("other-thread.db")));
+    SqliteProjectionRepository repo = repository(database);
+    repo.prepareReadModel(BATCH);
+    var refusal = new AtomicReference<Throwable>();
+
+    repo.executeAtomically(
+        BATCH,
+        List.of(),
+        GlobalOffset.of(1),
+        0L,
+        tx -> {
+          tx.save(BATCH, "in-batch", new Row("in-batch", "batch"));
+          try {
+            threads
+                .submit(() -> tx.save(BATCH, "forked", new Row("forked", "other thread")))
+                .get(30, TimeUnit.SECONDS);
+          } catch (java.util.concurrent.ExecutionException e) {
+            refusal.set(e.getCause());
+          } catch (Exception e) {
+            throw new IllegalStateException(e);
+          }
+        },
+        null);
+
+    assertThat(refusal.get())
+        .isExactlyInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("on the updater's own thread only");
+    assertThat(repo.findById(BATCH, "forked", Row.class)).isEmpty();
+    assertThat(repo.findById(BATCH, "in-batch", Row.class)).isPresent();
+  }
+
   // ---- a broken write connection ----
 
   /**
