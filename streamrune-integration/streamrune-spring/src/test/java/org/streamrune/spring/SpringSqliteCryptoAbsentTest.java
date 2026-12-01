@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.streamrune.integration.BackendSelection;
+import org.streamrune.integration.tck.SqliteDataSources;
 
 /**
  * {@code streamrune.backend=sqlite} with a crypto engine enabled, on a class path without {@code

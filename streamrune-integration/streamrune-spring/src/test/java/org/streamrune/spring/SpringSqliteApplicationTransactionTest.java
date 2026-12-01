@@ -26,6 +26,7 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.integration.tck.SqliteDataSources;
 import org.streamrune.test.EventStoreFixture;
 
 /**

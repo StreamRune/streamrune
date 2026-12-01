@@ -31,6 +31,7 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.crypto.CryptoBackend;
 import org.streamrune.integration.ReadModelStores;
+import org.streamrune.integration.tck.SqliteDataSources;
 
 /**
  * {@code streamrune.backend=sqlite} in the Spring integration: the SQLite backend is selected and

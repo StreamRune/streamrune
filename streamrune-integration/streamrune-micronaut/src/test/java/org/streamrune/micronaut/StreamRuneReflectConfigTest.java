@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.streamrune.integration.tck.SqliteForeignDowncalls;
 import org.streamrune.test.NativeReflectionTypes;
 
 /**
