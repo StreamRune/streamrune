@@ -157,21 +157,27 @@ tasks.named<Test>("test") {
 // A test JVM without Agroal: agroal-api is compile-only, so an application without quarkus-agroal
 // has none of its jars, and the saga parallelism startup check must load and run there. A class
 // loader that hides a package cannot hide it from the classes the parent defines, so the jars leave
-// the classpath. The main test task leaves the test out: Agroal is on its classpath.
-val agroalAbsentTestClass = "org.streamrune.quarkus.SagaParallelismAgroalAbsentTest"
+// the classpath. The main test task leaves the tests out: Agroal is on its classpath. The SQLite
+// pool-size check of the bundle producer reads the pool's size through the same class.
+val agroalAbsentTestClasses =
+    listOf(
+        "org.streamrune.quarkus.SagaParallelismAgroalAbsentTest",
+        "org.streamrune.quarkus.SqlitePoolCheckAgroalAbsentTest",
+    )
 
 val agroalAbsentTest =
     tasks.register<Test>("agroalAbsentTest") {
         group = "verification"
-        description = "Runs the saga parallelism startup check on a classpath without the Agroal jars."
+        description =
+            "Runs the saga parallelism and SQLite pool-size checks on a classpath without the Agroal jars."
         val testSourceSet = project.the<SourceSetContainer>()["test"]
         testClassesDirs = testSourceSet.output.classesDirs
         classpath = testSourceSet.runtimeClasspath.filter { !it.name.startsWith("agroal-") }
-        filter { includeTestsMatching(agroalAbsentTestClass) }
+        filter { agroalAbsentTestClasses.forEach { includeTestsMatching(it) } }
     }
 
 tasks.named<Test>("test") {
-    filter { excludeTestsMatching(agroalAbsentTestClass) }
+    filter { agroalAbsentTestClasses.forEach { excludeTestsMatching(it) } }
 }
 
 tasks.named("check") {

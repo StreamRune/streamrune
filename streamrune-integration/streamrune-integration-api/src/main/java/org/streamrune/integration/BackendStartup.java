@@ -2,6 +2,9 @@ package org.streamrune.integration;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.function.Function;
+import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.Internal;
@@ -13,10 +16,10 @@ import org.streamrune.core.types.LogSanitizer;
 /**
  * The startup checks of the selected storage backend that the Spring, Quarkus and Micronaut
  * integrations share, in one place so the three refuse or warn alike: opening the backend's stores
- * ({@link #open}), the statement timeout SQLite ignores ({@link #statementTimeoutIgnored}) and the
- * key-store engine of the other backend ({@link #requireKeyStoreEngineOfBackend}). The leadership
- * default of SQLite lives in {@link SingleActiveConsumerSetting}, which every reader of that
- * property goes through.
+ * ({@link #open}), the pool size SQLite needs ({@link #requireSqlitePoolSize}), the statement
+ * timeout SQLite ignores ({@link #statementTimeoutIgnored}) and the key-store engine of the other
+ * backend ({@link #requireKeyStoreEngineOfBackend}). The leadership default of SQLite lives in
+ * {@link SingleActiveConsumerSetting}, which every reader of that property goes through.
  *
  * @hidden
  */
@@ -33,7 +36,20 @@ public final class BackendStartup {
   /** The switch of the SQLite key-store engine, {@value}. */
   public static final String SQLITE_KEY_STORE_PROPERTY = "streamrune.crypto.sqlite.enabled";
 
+  /**
+   * The fewest connections the application's pool must allow on the SQLite backend, {@value}: one
+   * held by the {@code SqliteDatabase} handle for its store writes, at least one for the reads.
+   */
+  public static final int SQLITE_MINIMUM_POOL_SIZE = 2;
+
   private static final Logger LOG = LoggerFactory.getLogger(BackendStartup.class);
+
+  private static final String WHY_TWO_CONNECTIONS =
+      "each SqliteDatabase handle holds one connection for its store writes until it closes, and"
+          + " the reads need at least one more";
+
+  private static final String POOL_SIZE_GUIDE =
+      "see the SQLite guide, section Pool size (docs/guide/sqlite.md#pool-size).";
 
   private static final String POSTGRES = "postgres";
   private static final String SQLITE = "sqlite";
@@ -151,5 +167,73 @@ public final class BackendStartup {
             + "="
             + engineBackend
             + ".");
+  }
+
+  /**
+   * Refuses a connection pool too small for the SQLite backend: each {@code SqliteDatabase} handle
+   * holds one connection of the pool for its store writes until it closes, and the reads need at
+   * least one more, so a pool whose maximum is below {@value #SQLITE_MINIMUM_POOL_SIZE} is refused.
+   * The integrations call it before they open the stores. A pool whose maximum cannot be read is
+   * not refused: one INFO line names the {@code DataSource}'s class and the minimum. Nothing is
+   * read or logged for another backend.
+   *
+   * @param backend the parsed backend name
+   * @param dataSource the application's {@code DataSource}
+   * @param poolMaximum reads the pool's maximum size, empty when it cannot be read; called only for
+   *     {@code sqlite}
+   * @param sizeSetting where the application raises the pool's maximum, named in the refusal as a
+   *     hint, for example the property of the framework's default datasource
+   * @return the INFO text when one was logged
+   * @throws NullPointerException if an argument is {@code null}
+   * @throws IllegalStateException on {@code sqlite} when the pool's maximum is below {@value
+   *     #SQLITE_MINIMUM_POOL_SIZE}
+   */
+  public static Optional<String> requireSqlitePoolSize(
+      String backend,
+      DataSource dataSource,
+      Function<? super DataSource, OptionalInt> poolMaximum,
+      String sizeSetting) {
+    Objects.requireNonNull(backend, "backend is required");
+    Objects.requireNonNull(dataSource, "dataSource is required");
+    Objects.requireNonNull(poolMaximum, "poolMaximum is required");
+    Objects.requireNonNull(sizeSetting, "sizeSetting is required");
+    if (!SQLITE.equals(backend)) {
+      return Optional.empty();
+    }
+    OptionalInt maximum = poolMaximum.apply(dataSource);
+    if (maximum.isEmpty()) {
+      String message =
+          "StreamRune: the maximum size of the connection pool ("
+              + dataSource.getClass().getName()
+              + ") cannot be read, so it is not checked. "
+              + BackendSelection.PROPERTY
+              + "=sqlite needs a pool of at least "
+              + SQLITE_MINIMUM_POOL_SIZE
+              + " connections: "
+              + WHY_TWO_CONNECTIONS
+              + "; "
+              + POOL_SIZE_GUIDE;
+      LOG.info(message);
+      return Optional.of(message);
+    }
+    int max = maximum.getAsInt();
+    if (max < SQLITE_MINIMUM_POOL_SIZE) {
+      throw new IllegalStateException(
+          "StreamRune: "
+              + BackendSelection.PROPERTY
+              + "=sqlite needs a connection pool of at least "
+              + SQLITE_MINIMUM_POOL_SIZE
+              + " connections, but the pool's maximum is "
+              + max
+              + ": "
+              + WHY_TWO_CONNECTIONS
+              + ". Raise the pool's maximum size to at least "
+              + SQLITE_MINIMUM_POOL_SIZE
+              + " ("
+              + sizeSetting
+              + "); "
+              + POOL_SIZE_GUIDE);
+    }
+    return Optional.empty();
   }
 }

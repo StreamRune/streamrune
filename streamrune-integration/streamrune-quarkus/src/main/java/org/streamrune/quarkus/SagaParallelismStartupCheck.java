@@ -15,7 +15,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.AggregateLocker;
 import org.streamrune.integration.SagaConnectionBudget;
-import org.streamrune.postgres.ConnectionPools;
 import org.streamrune.runtime.SagaParallelismDefault;
 import org.streamrune.runtime.SagaParallelismSettings;
 import org.streamrune.runtime.SagaRunner;
@@ -115,27 +114,6 @@ public class SagaParallelismStartupCheck {
   }
 
   private OptionalInt poolMaximum() {
-    DataSource pool = dataSource.isResolvable() ? dataSource.get() : null;
-    if (pool == null) {
-      return OptionalInt.empty();
-    }
-    if (AgroalTypes.isAgroal(pool.getClass())) {
-      return AgroalPools.maximumSize(pool);
-    }
-    return ConnectionPools.maximumSize(pool);
-  }
-
-  /** Touches Agroal types; loaded only for a {@code DataSource} that is an Agroal one. */
-  private static final class AgroalPools {
-    private AgroalPools() {}
-
-    static OptionalInt maximumSize(DataSource pool) {
-      int max =
-          ((io.agroal.api.AgroalDataSource) pool)
-              .getConfiguration()
-              .connectionPoolConfiguration()
-              .maxSize();
-      return max > 0 ? OptionalInt.of(max) : OptionalInt.empty();
-    }
+    return ConnectionPoolSizes.maximum(dataSource.isResolvable() ? dataSource.get() : null);
   }
 }

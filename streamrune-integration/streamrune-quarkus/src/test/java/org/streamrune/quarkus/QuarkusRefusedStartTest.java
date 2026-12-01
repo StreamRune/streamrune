@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.management.HotSpotDiagnosticMXBean;
+import com.zaxxer.hikari.HikariDataSource;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.smallrye.config.SmallRyeConfig;
@@ -20,6 +21,7 @@ import jakarta.inject.Singleton;
 import jakarta.interceptor.Interceptor;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -34,8 +36,10 @@ import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.integration.tck.SqliteTestDatabases;
 import org.streamrune.quarkus.SagaEventPathRetentionContainerWiringTest.FakeOrchestrator;
 import org.streamrune.quarkus.SagaEventPathRetentionContainerWiringTest.FakeState;
 import org.streamrune.runtime.DeadLetterRetryRunner;
@@ -71,6 +75,8 @@ class QuarkusRefusedStartTest {
   private static final Duration SETTLE = Duration.ofSeconds(10);
 
   static volatile SmallRyeConfig applicationConfig;
+
+  @org.junit.jupiter.api.io.TempDir Path tempDir;
 
   /** How many command buses the fixture's producer created. */
   static final AtomicInteger BUSES_CREATED = new AtomicInteger();
@@ -164,6 +170,76 @@ class QuarkusRefusedStartTest {
   public static class ApplicationRefusal {
     public void onStart(@Observes StartupEvent event) {
       throw new IllegalStateException("the application refuses the start");
+    }
+  }
+
+  /** How many times the container asked {@link BackendStoresProducer} for the bundle. */
+  static final AtomicInteger BUNDLE_ATTEMPTS = new AtomicInteger();
+
+  /** How many times a bundle the producer made was asked to return its connections. */
+  static final AtomicInteger BUNDLE_RELEASES = new AtomicInteger();
+
+  /**
+   * The pool the next bundle is opened on, or {@code null} for a bundle that opens: the producer
+   * applies the SQLite pool-size check of {@link StreamRuneProducers} to it first.
+   */
+  static volatile javax.sql.DataSource bundlePool;
+
+  /**
+   * The {@link BackendStores} bundle as {@link StreamRuneProducers} produces it on SQLite: the pool
+   * is checked before the bundle opens. The bundle records the connection releases it is asked for.
+   *
+   * <p>The framework's producers open the bundle at {@code LIBRARY_BEFORE + 50}, before the runners
+   * start, so a refusal of the pool check comes before {@link StreamRuneLifecycle} exists. With
+   * {@link ApplicationUsesTheStores} the bundle is first asked for after the runners started: the
+   * case stands for a bundle bean that an observer after them fails to create, which is what the
+   * lifecycle's stop must survive.
+   */
+  public static class BackendStoresProducer {
+    @Produces
+    @Singleton
+    public BackendStores backendStores() {
+      BUNDLE_ATTEMPTS.incrementAndGet();
+      if (bundlePool != null) {
+        ConnectionPoolSizes.requireForBackend("sqlite", bundlePool);
+      }
+      return (BackendStores)
+          Proxy.newProxyInstance(
+              QuarkusRefusedStartTest.class.getClassLoader(),
+              new Class<?>[] {BackendStores.class},
+              (proxy, method, args) ->
+                  switch (method.getName()) {
+                    case "backendName" -> "sqlite";
+                    case "releaseConnections" -> {
+                      BUNDLE_RELEASES.incrementAndGet();
+                      yield null;
+                    }
+                    case "close" -> null;
+                    case "toString" -> "recording stores";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == args[0];
+                    default -> throw new AssertionError("unexpected " + method.getName());
+                  });
+    }
+  }
+
+  /** The producers' startup observer that opens the bundle before the runners start. */
+  public static class OpensTheStoresAtStartup {
+    public void onStart(
+        @Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE + 50) StartupEvent event,
+        jakarta.enterprise.inject.Instance<BackendStores> stores) {
+      stores.get().backendName();
+    }
+  }
+
+  /**
+   * An application observer at the default priority, after the runners started, that is the first
+   * to use a store: the bundle is opened, or refused, there.
+   */
+  public static class ApplicationUsesTheStores {
+    public void onStart(
+        @Observes StartupEvent event, jakarta.enterprise.inject.Instance<BackendStores> stores) {
+      stores.get().backendName();
     }
   }
 
@@ -287,6 +363,81 @@ class QuarkusRefusedStartTest {
     }
   }
 
+  @Test
+  void aRefusedStartThatNeverOpenedTheBundleStopsWithoutOpeningIt() throws Exception {
+    applicationConfig = config(Map.of());
+    bundlePool = null;
+    BUNDLE_ATTEMPTS.set(0);
+    BUNDLE_RELEASES.set(0);
+    var log = new CapturedLog();
+    try {
+      assertTheRefusedStartLeavesNoThread(
+          beans(BackendStoresProducer.class, ApplicationRefusal.class),
+          "the application refuses the start",
+          ALL_FRAMEWORK_THREADS);
+      assertTheLifecycleStoppedQuietly(log);
+    } finally {
+      log.close();
+    }
+    // StreamRuneLifecycle.stop() asked for the bundle only in its context: none was created.
+    assertThat(BUNDLE_ATTEMPTS).as("bundles the container tried to create").hasValue(0);
+    assertThat(BUNDLE_RELEASES).hasValue(0);
+  }
+
+  @Test
+  void aStartThePoolCheckRefusesStopsWithoutOpeningTheBundleAgain() throws Exception {
+    applicationConfig = config(Map.of());
+    BUNDLE_ATTEMPTS.set(0);
+    BUNDLE_RELEASES.set(0);
+    var log = new CapturedLog();
+    try (HikariDataSource pool = new HikariDataSource()) {
+      pool.setJdbcUrl(SqliteTestDatabases.url(tempDir.resolve("app.db")));
+      pool.setMaximumPoolSize(1);
+      bundlePool = pool;
+      assertTheRefusedStartLeavesNoThread(
+          beans(BackendStoresProducer.class, ApplicationUsesTheStores.class),
+          "needs a connection pool of at least 2 connections",
+          ALL_FRAMEWORK_THREADS);
+      assertTheLifecycleStoppedQuietly(log);
+    } finally {
+      bundlePool = null;
+      log.close();
+    }
+    // Only the refused attempt: the shutdown did not try to create the bundle a second time.
+    assertThat(BUNDLE_ATTEMPTS).as("bundles the container tried to create").hasValue(1);
+    assertThat(BUNDLE_RELEASES).hasValue(0);
+  }
+
+  @Test
+  void aRefusedStartAfterTheBundleOpenedReturnsItsConnectionsOnce() throws Exception {
+    applicationConfig = config(Map.of());
+    bundlePool = null;
+    BUNDLE_ATTEMPTS.set(0);
+    BUNDLE_RELEASES.set(0);
+    var log = new CapturedLog();
+    try {
+      assertTheRefusedStartLeavesNoThread(
+          beans(
+              BackendStoresProducer.class, OpensTheStoresAtStartup.class, ApplicationRefusal.class),
+          "the application refuses the start",
+          ALL_FRAMEWORK_THREADS);
+      assertTheLifecycleStoppedQuietly(log);
+    } finally {
+      log.close();
+    }
+    assertThat(BUNDLE_ATTEMPTS).hasValue(1);
+    assertThat(BUNDLE_RELEASES).as("connection releases the bundle was asked for").hasValue(1);
+  }
+
+  /**
+   * {@link StreamRuneLifecycle#stopBeforeDestroy} ran its stop once, and nothing on the shutdown
+   * path logged a failure.
+   */
+  private static void assertTheLifecycleStoppedQuietly(CapturedLog log) {
+    assertThat(log.messages()).containsOnlyOnce("StreamRune: stopped InboxRetentionSweeper");
+    assertThat(log.messages()).noneMatch(m -> m.startsWith("StreamRune: failed"));
+  }
+
   /** The framework threads the fixture starts, by name. */
   static final List<String> ALL_FRAMEWORK_THREADS =
       List.of(
@@ -365,7 +516,7 @@ class QuarkusRefusedStartTest {
   }
 
   /** The messages the module's lifecycle beans log while it is open. */
-  private static final class CapturedLog {
+  static final class CapturedLog {
     private final java.util.logging.Logger logger =
         java.util.logging.Logger.getLogger("org.streamrune.quarkus");
     private final java.util.logging.Level originalLevel = logger.getLevel();

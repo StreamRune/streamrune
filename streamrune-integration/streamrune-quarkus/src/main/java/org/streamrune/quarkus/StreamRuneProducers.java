@@ -156,7 +156,10 @@ public class StreamRuneProducers {
    *
    * <p>The bundle is opened through {@link org.streamrune.integration.BackendStartup#open}: a
    * backend other than Postgres is verified against the {@code DataSource} first, and SQLite's
-   * {@code open} takes the instance guard of the database file.
+   * {@code open} takes the instance guard of the database file. Before the stores open, on SQLite,
+   * a pool whose maximum size is below two is refused ({@link
+   * org.streamrune.integration.BackendStartup#requireSqlitePoolSize}); the maximum is read from an
+   * Agroal or a HikariCP pool, and any other {@code DataSource} starts with one INFO line.
    *
    * <p><b>Shutdown order.</b> A SQLite store keeps writing the file after its bundle released the
    * instance guard, so the bundle must close after every user of its stores stopped. The
@@ -202,6 +205,8 @@ public class StreamRuneProducers {
     }
     CryptoEngine cryptoEngine =
         cryptoEngineInstance.isUnsatisfied() ? null : cryptoEngineInstance.get();
+    // On SQLite a pool below two connections is refused before the store bundle opens.
+    ConnectionPoolSizes.requireForBackend(backend.name(), dataSource);
     // Verified first unless it is the Postgres backend, which opens nothing (BackendStartup); on
     // SQLite, open() takes the instance guard, so another process holding the file fails here.
     return org.streamrune.integration.BackendStartup.open(
