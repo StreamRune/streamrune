@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796034641730,
+  "lastUpdate": 1796148309063,
   "repoUrl": "https://github.com/StreamRune/streamrune",
   "entries": {
     "StreamRune JMH": [
@@ -3012,6 +3012,262 @@ window.BENCHMARK_DATA = {
           {
             "name": "org.streamrune.postgres.CryptoShreddingBenchmark.serializeEncrypting ( {\"encryptedFields\":\"5\"} )",
             "value": 68.4222038398133,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Martin Bednář",
+            "username": "xxBedy",
+            "email": "martin.bednar@streamrune.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "a9004a6d1d6fdf4cf1aafaa755f2127cf09048d9",
+          "message": "fix: one limit rule and one failure type across the saga and compliance stores; tighter contracts (#203)\n\n* test: tighten the dead-letter, forgotten-subject, projection and audit contracts\n\nA rejected cross-key republish leaves the stored entry and its key unchanged; the projection dead-letter lists are immutable; the concurrent-erasure case is named for what it asserts; the non-ASCII projection case uses values that differ from the ids; a duplicate eventId batch leaves an earlier batch intact.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix: refuse a non-positive saga query limit on every store, and pin the saga concurrency promises\n\nfindTimedOut, findByStatus, findCompensating and the saga dead-letter findAll refuse a limit that is not positive with IllegalArgumentException before any I/O, on the in-memory, PostgreSQL and SQLite stores. PostgreSQL answered zero with an empty list and a negative limit with a storage failure; SQLite answered zero with an empty list. SagaStoreContract pins the limit rule and the one-winner outcome of concurrent claims and creates of one saga; SagaDeadLetterStoreContract pins that concurrent holds of one event write it once. The SQLite-only copies of two concurrency cases are dropped.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix: report a compliance report failure as an EventStoreException on PostgreSQL\n\nPostgresComplianceReportQuery threw a bare RuntimeException where the SQLite query throws EventStoreException. ComplianceReportQuery documents the failure type, and the PostgreSQL test pins it. SqliteEventAuditStore wraps a RuntimeException of the in-transaction save as its PostgreSQL twin does.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix: refuse a non-positive limit in the default findCompensating too\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n---------\n\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-01T05:10:42Z",
+          "url": "https://github.com/StreamRune/streamrune/commit/a9004a6d1d6fdf4cf1aafaa755f2127cf09048d9"
+        },
+        "date": 1796148308387,
+        "tool": "jmh",
+        "benches": [
+          {
+            "name": "org.streamrune.runtime.EventSerializationBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"0\"} )",
+            "value": 142.29316247962578,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.EventSerializationBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"1\"} )",
+            "value": 212.53629418584728,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.EventSerializationBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"2\"} )",
+            "value": 215.80631635350514,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.OutboxEventMapperBenchmark.mapPublishedEvent",
+            "value": 0.23870087065372453,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.ProjectionRunnerBenchmark.processBatch ( {\"batchSize\":\"10\"} )",
+            "value": 23.62677414608343,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.ProjectionRunnerBenchmark.processBatch ( {\"batchSize\":\"100\"} )",
+            "value": 212.36542867900047,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.commandBusThroughput",
+            "value": 13.397781824895395,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreAppend ( {\"batchSize\":\"1\"} )",
+            "value": 11.863381005464733,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreAppend ( {\"batchSize\":\"10\"} )",
+            "value": 42.95445269952493,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreAppend ( {\"batchSize\":\"100\"} )",
+            "value": 373.12356748813204,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoad ( {\"batchSize\":\"1\"} )",
+            "value": 1.3438591390637902,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoad ( {\"batchSize\":\"10\"} )",
+            "value": 12.086028505029267,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoad ( {\"batchSize\":\"100\"} )",
+            "value": 115.73592307282497,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoadWithSnapshot ( {\"batchSize\":\"1\"} )",
+            "value": 6.57361189086744,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoadWithSnapshot ( {\"batchSize\":\"10\"} )",
+            "value": 6.574603629463056,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoadWithSnapshot ( {\"batchSize\":\"100\"} )",
+            "value": 6.724380060345905,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.TracingBenchmark.commandBusThroughput ( {\"tracing\":\"NOOP\"} )",
+            "value": 13.370850041820697,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.TracingBenchmark.commandBusThroughput ( {\"tracing\":\"SAMPLER_OFF\"} )",
+            "value": 16.01258702454969,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.TracingBenchmark.commandBusThroughput ( {\"tracing\":\"SAMPLER_ON\"} )",
+            "value": 16.34315554809951,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads01 ( {\"appendWrites\":\"plain\",\"batchSize\":\"1\",\"synchronousCommit\":\"on\"} )",
+            "value": 1645.946619394989,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads01 ( {\"appendWrites\":\"plain\",\"batchSize\":\"10\",\"synchronousCommit\":\"on\"} )",
+            "value": 2925.595726662154,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads01 ( {\"appendWrites\":\"all\",\"batchSize\":\"1\",\"synchronousCommit\":\"on\"} )",
+            "value": 4580.982614217051,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads01 ( {\"appendWrites\":\"all\",\"batchSize\":\"10\",\"synchronousCommit\":\"on\"} )",
+            "value": 4653.170791102254,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads04 ( {\"appendWrites\":\"plain\",\"batchSize\":\"1\",\"synchronousCommit\":\"on\"} )",
+            "value": 3565.315684099922,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 4"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads04 ( {\"appendWrites\":\"plain\",\"batchSize\":\"10\",\"synchronousCommit\":\"on\"} )",
+            "value": 5954.770249731988,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 4"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads04 ( {\"appendWrites\":\"all\",\"batchSize\":\"1\",\"synchronousCommit\":\"on\"} )",
+            "value": 6595.068473245015,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 4"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads04 ( {\"appendWrites\":\"all\",\"batchSize\":\"10\",\"synchronousCommit\":\"on\"} )",
+            "value": 17010.00359137104,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 4"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToExistingStream ( {\"batchSize\":\"1\"} )",
+            "value": 1460.1646353141953,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToExistingStream ( {\"batchSize\":\"10\"} )",
+            "value": 2947.0674954647943,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToNewStream ( {\"batchSize\":\"1\"} )",
+            "value": 1495.6733040538293,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToNewStream ( {\"batchSize\":\"10\"} )",
+            "value": 2037.909238209421,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.load ( {\"streamLength\":\"10\"} )",
+            "value": 394.2409117633616,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.load ( {\"streamLength\":\"100\"} )",
+            "value": 785.2184170780882,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"1\"} )",
+            "value": 865.2748024455198,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"2\"} )",
+            "value": 868.8098230055612,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.deserializeDecrypting ( {\"encryptedFields\":\"1\"} )",
+            "value": 12.147759870016172,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.deserializeDecrypting ( {\"encryptedFields\":\"5\"} )",
+            "value": 56.70786558670426,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.serializeEncrypting ( {\"encryptedFields\":\"1\"} )",
+            "value": 17.714732617263923,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.serializeEncrypting ( {\"encryptedFields\":\"5\"} )",
+            "value": 86.95756016607916,
             "unit": "us/op",
             "extra": "iterations: 5\nforks: 2\nthreads: 1"
           }
