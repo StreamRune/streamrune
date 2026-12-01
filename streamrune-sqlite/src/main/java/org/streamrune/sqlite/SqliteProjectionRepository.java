@@ -242,7 +242,7 @@ public final class SqliteProjectionRepository
    * bounded by {@link #MAX_NESTING_DEPTH}, SQLite's own limit, which also bounds the recursion of
    * the checks that walk the tree. Its limits on numbers are applied by {@link #jsonbText}, which
    * scans the document once for exponents and parses it once for the tree: the tree keeps no
-   * exponent, and a token buffer between the two would not keep a number's written scale.
+   * exponent, and the scan is a streaming pass that builds nothing, so the two stay apart.
    */
   private static final ObjectMapper JSONB =
       JsonMapper.builder(
