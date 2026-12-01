@@ -21,7 +21,7 @@ final class ChannelFileLock implements ExclusiveFileLock {
    */
   private final FileLock lock;
 
-  private ChannelFileLock(FileChannel channel, FileLock lock) {
+  ChannelFileLock(FileChannel channel, FileLock lock) {
     this.channel = channel;
     this.lock = lock;
   }
@@ -54,8 +54,17 @@ final class ChannelFileLock implements ExclusiveFileLock {
 
   @Override
   public void release() throws IOException {
-    if (lock.isValid()) {
-      lock.release();
+    try {
+      if (lock.isValid()) {
+        lock.release();
+      }
+    } catch (IOException | RuntimeException e) {
+      try {
+        channel.close();
+      } catch (IOException | RuntimeException closeFailure) {
+        e.addSuppressed(closeFailure);
+      }
+      throw e;
     }
     channel.close();
   }
