@@ -775,7 +775,9 @@ public final class SqliteSagaStore implements SagaStore {
     }
     requireLimit(limit);
     long cutoffMicros = SqliteTimestamps.toMicros(cutoff);
-    return sagaIds(
+    return SqliteQueries.list(
+        dataSource,
+        rs -> SagaId.of(rs.getString("saga_id")),
         SELECT_TIMED_OUT,
         "Failed to find timed-out sagas",
         ps -> {
@@ -799,7 +801,9 @@ public final class SqliteSagaStore implements SagaStore {
     SagaRows.requireType(sagaType);
     SagaRows.requireStatus(status);
     requireLimit(limit);
-    return sagaIds(
+    return SqliteQueries.list(
+        dataSource,
+        rs -> SagaId.of(rs.getString("saga_id")),
         SELECT_BY_STATUS,
         "Failed to find sagas by status",
         ps -> {
@@ -852,27 +856,6 @@ public final class SqliteSagaStore implements SagaStore {
       }
     } catch (SQLException | RuntimeException e) {
       throw new EventStoreException("Failed to find compensating sagas", e);
-    }
-  }
-
-  @FunctionalInterface
-  private interface Binder {
-    void bind(PreparedStatement ps) throws SQLException;
-  }
-
-  private List<SagaId> sagaIds(String sql, String failureMessage, Binder binder) {
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(sql)) {
-      binder.bind(ps);
-      try (ResultSet rs = ps.executeQuery()) {
-        List<SagaId> result = new ArrayList<>();
-        while (rs.next()) {
-          result.add(SagaId.of(rs.getString("saga_id")));
-        }
-        return result;
-      }
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException(failureMessage, e);
     }
   }
 

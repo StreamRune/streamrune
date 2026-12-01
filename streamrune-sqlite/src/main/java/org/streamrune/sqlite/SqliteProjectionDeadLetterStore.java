@@ -2,11 +2,9 @@ package org.streamrune.sqlite;
 
 import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
 
-import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -134,7 +132,9 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
       throw new IllegalArgumentException("projectionName is required");
     }
     requirePositiveLimit(limit);
-    return query(
+    return SqliteQueries.list(
+        dataSource,
+        SqliteProjectionDeadLetterStore::fromRow,
         SELECT_BY_NAME,
         "Failed to read projection dead letters: "
             + LogSanitizer.sanitizeForLog(projectionName.value()),
@@ -147,8 +147,12 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
   @Override
   public List<ProjectionDeadLetterEntry> readAll(int limit) {
     requirePositiveLimit(limit);
-    return query(
-        SELECT_ALL, "Failed to read all projection dead letters", ps -> ps.setInt(1, limit));
+    return SqliteQueries.list(
+        dataSource,
+        SqliteProjectionDeadLetterStore::fromRow,
+        SELECT_ALL,
+        "Failed to read all projection dead letters",
+        ps -> ps.setInt(1, limit));
   }
 
   /**
@@ -185,34 +189,11 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
   /** {@inheritDoc} A {@code count(*)} over {@code projection_dead_letters}. */
   @Override
   public long countPending() {
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(COUNT_PENDING);
-        ResultSet rs = ps.executeQuery()) {
-      return rs.next() ? rs.getLong(1) : 0L;
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException("Failed to count projection dead letter entries", e);
-    }
-  }
-
-  @FunctionalInterface
-  private interface Binder {
-    void bind(PreparedStatement ps) throws SQLException;
-  }
-
-  private List<ProjectionDeadLetterEntry> query(String sql, String failureMessage, Binder binder) {
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(sql)) {
-      binder.bind(ps);
-      List<ProjectionDeadLetterEntry> entries = new ArrayList<>();
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          entries.add(fromRow(rs));
-        }
-      }
-      return List.copyOf(entries);
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException(failureMessage, e);
-    }
+    return SqliteQueries.count(
+        dataSource,
+        COUNT_PENDING,
+        "Failed to count projection dead letter entries",
+        SqliteQueries.NO_PARAMETERS);
   }
 
   /** Runs {@code work} as one write transaction, through {@link SqliteTransactions#write}. */

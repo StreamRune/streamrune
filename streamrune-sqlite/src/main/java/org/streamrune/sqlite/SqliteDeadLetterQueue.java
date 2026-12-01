@@ -3,14 +3,12 @@ package org.streamrune.sqlite;
 import static org.streamrune.runtime.jdbc.StoreArguments.requireArgument;
 import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
 
-import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
@@ -224,14 +222,21 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
   @Override
   public List<DeadLetterEntry> read(int limit) {
     requirePositiveLimit(limit);
-    return query(SELECT, "Failed to read from dead letter queue", ps -> ps.setInt(1, limit));
+    return SqliteQueries.list(
+        dataSource,
+        SqliteDeadLetterQueue::readEntry,
+        SELECT,
+        "Failed to read from dead letter queue",
+        ps -> ps.setInt(1, limit));
   }
 
   /** Indexed point lookup by {@code command_id}, the table's primary key. */
   @Override
   public Optional<DeadLetterEntry> find(CommandId commandId) {
     requireArgument(commandId, COMMAND_ID_ARGUMENT);
-    return query(
+    return SqliteQueries.list(
+            dataSource,
+            SqliteDeadLetterQueue::readEntry,
             SELECT_BY_ID,
             "Failed to find dead letter queue entry: "
                 + LogSanitizer.sanitizeForLog(commandId.value()),
@@ -247,7 +252,9 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
   @Override
   public List<DeadLetterEntry> findByIdempotencyKey(IdempotencyKey key) {
     requireArgument(key, "key");
-    return query(
+    return SqliteQueries.list(
+        dataSource,
+        SqliteDeadLetterQueue::readEntry,
         SELECT_BY_IDEMPOTENCY_KEY,
         "Failed to find dead letter queue entries by key",
         ps -> ps.setString(1, key.value()));
@@ -306,7 +313,9 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
   public List<DeadLetterEntry> readRetryable(
       int maxRetries, int limit, boolean includeUnkeyed, Instant keyedFirstAttemptAtOrAfter) {
     requirePositiveLimit(limit);
-    return query(
+    return SqliteQueries.list(
+        dataSource,
+        SqliteDeadLetterQueue::readEntry,
         SELECT_RETRYABLE,
         "Failed to read retryable DLQ entries",
         ps -> {
@@ -320,13 +329,18 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
 
   @Override
   public long countPending() {
-    return count(COUNT_PENDING, "Failed to count dead letter queue entries", ps -> {});
+    return SqliteQueries.count(
+        dataSource,
+        COUNT_PENDING,
+        "Failed to count dead letter queue entries",
+        SqliteQueries.NO_PARAMETERS);
   }
 
   @Override
   public long countAwaitingOperator(
       int maxRetries, boolean countUnkeyed, Instant keyedFirstAttemptBefore) {
-    return count(
+    return SqliteQueries.count(
+        dataSource,
         COUNT_AWAITING_OPERATOR,
         "Failed to count dead letter entries awaiting an operator",
         ps -> {
@@ -368,39 +382,6 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
                     return ps.executeUpdate();
                   }
                 }));
-  }
-
-  @FunctionalInterface
-  private interface Binder {
-    void bind(PreparedStatement ps) throws SQLException;
-  }
-
-  private List<DeadLetterEntry> query(String sql, String failureMessage, Binder binder) {
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(sql)) {
-      binder.bind(ps);
-      List<DeadLetterEntry> entries = new ArrayList<>();
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          entries.add(readEntry(rs));
-        }
-      }
-      return entries;
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException(failureMessage, e);
-    }
-  }
-
-  private long count(String sql, String failureMessage, Binder binder) {
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(sql)) {
-      binder.bind(ps);
-      try (ResultSet rs = ps.executeQuery()) {
-        return rs.next() ? rs.getLong(1) : 0L;
-      }
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException(failureMessage, e);
-    }
   }
 
   /** Runs {@code work} as one write transaction, through {@link SqliteTransactions#write}. */

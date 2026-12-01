@@ -6,7 +6,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
@@ -500,7 +499,12 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
   @Override
   public List<SagaDeadLetterEntry> findAll(int limit) {
     SqliteSagaStore.requireLimit(limit);
-    return read(SELECT_ALL, "Failed to find all saga dead letters", ps -> ps.setInt(1, limit));
+    return SqliteQueries.list(
+        dataSource,
+        SqliteSagaDeadLetterStore::fromRow,
+        SELECT_ALL,
+        "Failed to find all saga dead letters",
+        ps -> ps.setInt(1, limit));
   }
 
   @Override
@@ -508,7 +512,9 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
     if (sagaId == null) {
       throw new IllegalArgumentException("sagaId is required");
     }
-    return read(
+    return SqliteQueries.list(
+        dataSource,
+        SqliteSagaDeadLetterStore::fromRow,
         SELECT_BY_SAGA,
         "Failed to find saga dead letters for saga: " + forLog(sagaId),
         ps -> ps.setString(1, sagaId.value()));
@@ -520,7 +526,9 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
     requireType(sagaType);
     requireOffset(eventOffset);
     List<SagaDeadLetterEntry> found =
-        read(
+        SqliteQueries.list(
+            dataSource,
+            SqliteSagaDeadLetterStore::fromRow,
             SELECT_NULL_SAGA_AT_OFFSET,
             "Failed to find null-saga dead letter at offset " + eventOffset.value(),
             ps -> {
@@ -537,7 +545,9 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
     if (targetSagaId == null) {
       throw new IllegalArgumentException("targetSagaId is required");
     }
-    return read(
+    return SqliteQueries.list(
+        dataSource,
+        SqliteSagaDeadLetterStore::fromRow,
         SELECT_NULL_SAGA_BY_RESOLVED_TARGET,
         "Failed to find null-saga dead letters resolved to saga: " + forLog(targetSagaId),
         ps -> {
@@ -642,34 +652,11 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
 
   @Override
   public long countFaultedBacklog() {
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(COUNT_FAULTED_BACKLOG);
-        ResultSet rs = ps.executeQuery()) {
-      return rs.next() ? rs.getLong(1) : 0L;
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException("Failed to count the FAULTED saga dead-letter backlog", e);
-    }
-  }
-
-  @FunctionalInterface
-  private interface Binder {
-    void bind(PreparedStatement ps) throws SQLException;
-  }
-
-  private List<SagaDeadLetterEntry> read(String sql, String failureMessage, Binder binder) {
-    try (Connection conn = dataSource.getConnection();
-        PreparedStatement ps = conn.prepareStatement(sql)) {
-      binder.bind(ps);
-      List<SagaDeadLetterEntry> entries = new ArrayList<>();
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          entries.add(fromRow(rs));
-        }
-      }
-      return List.copyOf(entries);
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException(failureMessage, e);
-    }
+    return SqliteQueries.count(
+        dataSource,
+        COUNT_FAULTED_BACKLOG,
+        "Failed to count the FAULTED saga dead-letter backlog",
+        SqliteQueries.NO_PARAMETERS);
   }
 
   /** Runs {@code work} as one write transaction, through {@link SqliteTransactions#write}. */
