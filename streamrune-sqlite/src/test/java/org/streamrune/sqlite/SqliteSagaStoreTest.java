@@ -304,52 +304,6 @@ class SqliteSagaStoreTest {
     assertThat(row.orElseThrow().version()).isEqualTo(1L);
   }
 
-  /** Concurrent claims of one version, on connections of their own: exactly one lands. */
-  @Test
-  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-  void concurrentClaimsOfOneVersion_exactlyOneLands_theOthersSeeAStaleView() throws Exception {
-    SqliteDatabase database = migrated("claims.db", "");
-    SqliteSagaStore store = new SqliteSagaStore(database, mapper());
-    int threads = 8;
-    ExecutorService pool = Executors.newFixedThreadPool(threads);
-    try {
-      for (int round = 0; round < 5; round++) {
-        SagaId sagaId = SagaId.of("claimed-" + round);
-        store.create(sagaId, TYPE, RUNNING, SagaStatus.RUNNING);
-        CyclicBarrier start = new CyclicBarrier(threads);
-        ConcurrentLinkedQueue<Throwable> losers = new ConcurrentLinkedQueue<>();
-        List<Future<?>> futures = new ArrayList<>();
-        for (int t = 0; t < threads; t++) {
-          String cause = "evt-" + t;
-          futures.add(
-              pool.submit(
-                  () -> {
-                    start.await();
-                    try {
-                      store.claimCompensating(sagaId, TYPE, COMPENSATING, 1L, EventId.of(cause));
-                    } catch (RuntimeException e) {
-                      losers.add(e);
-                    }
-                    return null;
-                  }));
-        }
-        for (Future<?> future : futures) {
-          future.get();
-        }
-
-        assertThat(losers).hasSize(threads - 1);
-        assertThat(losers)
-            .allSatisfy(e -> assertThat(e).isExactlyInstanceOf(OptimisticLockException.class));
-        var row = store.load(sagaId, TYPE, StepState.class).orElseThrow();
-        assertThat(row.version()).isEqualTo(2L);
-        assertThat(row.episodeVersion()).isEqualTo(2L);
-        assertThat(row.episodeCauseEventId()).isNotNull();
-      }
-    } finally {
-      pool.shutdownNow();
-    }
-  }
-
   /** Concurrent creates of one saga: exactly one inserts, the others see the benign dedup. */
   @Test
   @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -463,7 +417,7 @@ class SqliteSagaStoreTest {
   }
 
   @Test
-  void aNegativeLimitIsRefused_zeroFindsNothing() {
+  void aNonPositiveLimitIsRefused() {
     SqliteSagaStore store = new SqliteSagaStore(migrated("limits.db", ""), mapper());
     store.create(ID, TYPE, RUNNING, SagaStatus.RUNNING);
     Instant later = Instant.now().plusSeconds(60);
@@ -477,9 +431,12 @@ class SqliteSagaStoreTest {
     assertThatThrownBy(() -> store.findCompensating(TYPE, later, -1))
         .isExactlyInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("limit");
-    assertThat(store.findTimedOut(TYPE, later, 0)).isEmpty();
-    assertThat(store.findByStatus(TYPE, SagaStatus.RUNNING, 0)).isEmpty();
-    assertThat(store.findCompensating(TYPE, later, 0)).isEmpty();
+    assertThatThrownBy(() -> store.findTimedOut(TYPE, later, 0))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> store.findByStatus(TYPE, SagaStatus.RUNNING, 0))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> store.findCompensating(TYPE, later, 0))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
   }
 
   @Test

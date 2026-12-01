@@ -9,9 +9,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaDeadLetterStore.HoldResult;
@@ -739,5 +745,55 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(T0, e.firstFaultedAt());
     assertNull(e.firstReplayStartedAt());
     assertNull(e.targetSagaId());
+  }
+
+  /** Two concurrent holds of one event write it once: exactly one is Written, the rest Kept. */
+  @Test
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  public void concurrentHoldsOfOneEventWriteItOnce() throws Exception {
+    row(A, SagaStatus.RUNNING);
+    int threads = 8;
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    try {
+      for (int round = 0; round < 5; round++) {
+        long offset = 100 + round;
+        CyclicBarrier start = new CyclicBarrier(threads);
+        List<Future<HoldResult>> futures = new ArrayList<>();
+        for (int t = 0; t < threads; t++) {
+          Instant at = T0.plusSeconds(t);
+          futures.add(
+              pool.submit(
+                  () -> {
+                    start.await();
+                    return store.publishShieldedIfAbsent(held(A, TYPE, offset, at));
+                  }));
+        }
+        List<HoldResult> results = new ArrayList<>();
+        for (Future<HoldResult> future : futures) {
+          results.add(future.get());
+        }
+
+        assertEquals(
+            1, results.stream().filter(r -> r instanceof HoldResult.Written).count(), "written");
+        assertEquals(
+            threads - 1,
+            results.stream().filter(r -> r instanceof HoldResult.Kept).count(),
+            "kept");
+        assertEquals(
+            1, store.findBySaga(A).stream().filter(e -> e.eventOffset().value() == offset).count());
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  /** A {@code findAll} whose limit is not positive is refused before any I/O, on every store. */
+  @Test
+  public void findAll_rejectsANonPositiveLimit() {
+    store.publish(entry(A, 10L, T0));
+
+    assertThrows(IllegalArgumentException.class, () -> store.findAll(0));
+    assertThrows(IllegalArgumentException.class, () -> store.findAll(-1));
+    assertEquals(1, store.findAll(1).size());
   }
 }

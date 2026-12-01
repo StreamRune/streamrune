@@ -1251,41 +1251,20 @@ class PostgresSagaStoreCharacterizationTest {
     assertThat(store.findCompensating(TYPE, before, 10)).isEmpty();
   }
 
-  // ── Argument refusals and the negative limit ────────────────────────────────────────────────
+  // ── Argument refusals and the non-positive limit ────────────────────────────────────────────
 
-  /**
-   * A negative limit is not refused by the store: the statement runs and the database refuses it,
-   * which surfaces as the read's storage failure.
-   */
+  /** A limit that is not positive is refused before a connection is borrowed. */
   @Test
-  void negativeLimit_isASqlError() throws SQLException {
+  void nonPositiveLimit_isRefusedBeforeAnyConnection() throws SQLException {
     Instant now = databaseNow();
-
-    assertNegativeLimit(
-        () -> store.findCompensating(TYPE, now, -1),
-        "Failed to find compensating sagas",
-        SELECT_COMPENSATING);
-    assertNegativeLimit(
-        () -> store.findTimedOut(TYPE, now, -1),
-        "Failed to find timed-out sagas",
-        SELECT_TIMED_OUT);
-    assertNegativeLimit(
-        () -> store.findByStatus(TYPE, SagaStatus.RUNNING, -1),
-        "Failed to find sagas by status",
-        SELECT_BY_STATUS);
-  }
-
-  private void assertNegativeLimit(ThrowingCallable call, String message, String sql) {
     recorder.clear();
-    Throwable thrown = catchThrowable(call);
-    assertThat(thrown).isExactlyInstanceOf(EventStoreException.class).hasMessage(message);
-    assertThat(thrown.getCause())
-        .isExactlyInstanceOf(PSQLException.class)
-        .hasMessage("ERROR: LIMIT must not be negative");
-    assertThat(((PSQLException) thrown.getCause()).getSQLState()).isEqualTo("2201W");
-    assertThat(thrown.getSuppressed()).isEmpty();
-    assertThat(recorder.transcript()).containsExactly("open #1", "#1 prepare " + sql, "#1 close");
-    assertThat(recorder.openConnections()).isZero();
+
+    for (int limit : new int[] {0, -1}) {
+      assertRefused(() -> store.findCompensating(TYPE, now, limit), "limit must be > 0");
+      assertRefused(() -> store.findTimedOut(TYPE, now, limit), "limit must be > 0");
+      assertRefused(() -> store.findByStatus(TYPE, SagaStatus.RUNNING, limit), "limit must be > 0");
+    }
+    assertThat(recorder.transcript()).isEmpty();
   }
 
   @Test

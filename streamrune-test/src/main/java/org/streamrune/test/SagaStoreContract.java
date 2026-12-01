@@ -13,10 +13,17 @@ import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.saga.LoadedSaga;
@@ -1179,5 +1186,122 @@ public abstract class SagaStoreContract {
         List.of(claimedSecond, claimedFirst),
         store.findTimedOut(TYPE, everythingTimedOut(), 2),
         "the episode idle longest is re-picked first");
+  }
+
+  /**
+   * A query whose {@code limit} is not positive is a caller bug, refused with {@link
+   * IllegalArgumentException} before any I/O on every store: never answered with an empty list
+   * (zero) and never left to the database, which reads a negative {@code LIMIT} as "no limit" or
+   * refuses it as a storage failure.
+   */
+  @Test
+  public void queries_rejectANonPositiveLimit() {
+    store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
+    Instant later = Instant.now().plusSeconds(3600);
+    for (int limit : new int[] {0, -1}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> store.findTimedOut(TYPE, later, limit),
+          "findTimedOut " + limit);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> store.findByStatus(TYPE, SagaStatus.RUNNING, limit),
+          "findByStatus " + limit);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> store.findCompensating(TYPE, later, limit),
+          "findCompensating " + limit);
+    }
+    assertEquals(List.of(ID), store.findByStatus(TYPE, SagaStatus.RUNNING, 1));
+  }
+
+  /**
+   * Concurrent claims of one version are one compare-and-swap each: exactly one lands, every other
+   * sees a stale view ({@link OptimisticLockException}), and the row holds the one winner's episode
+   * at version 2.
+   */
+  @Test
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  public void concurrentClaimsOfOneVersion_exactlyOneLands_theOthersSeeAStaleView()
+      throws Exception {
+    int threads = 8;
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    try {
+      for (int round = 0; round < 5; round++) {
+        SagaId sagaId = SagaId.of("claimed-" + round);
+        store.create(sagaId, TYPE, EVOLVED, SagaStatus.RUNNING);
+        CyclicBarrier start = new CyclicBarrier(threads);
+        ConcurrentLinkedQueue<Throwable> losers = new ConcurrentLinkedQueue<>();
+        List<Future<?>> futures = new ArrayList<>();
+        for (int t = 0; t < threads; t++) {
+          EventId cause = EventId.of("evt-" + t);
+          futures.add(
+              pool.submit(
+                  () -> {
+                    start.await();
+                    try {
+                      store.claimCompensating(sagaId, TYPE, EVOLVED, 1L, cause);
+                    } catch (RuntimeException e) {
+                      losers.add(e);
+                    }
+                    return null;
+                  }));
+        }
+        for (Future<?> future : futures) {
+          future.get();
+        }
+
+        assertEquals(threads - 1, losers.size(), "all but one claim lose: " + losers);
+        losers.forEach(e -> assertEquals(OptimisticLockException.class, e.getClass()));
+        var claimed = store.load(sagaId, TYPE, ContractState.class).orElseThrow();
+        assertEquals(2L, claimed.version());
+        assertEquals(2L, claimed.episodeVersion());
+        assertNotNull(claimed.episodeCauseEventId());
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  /**
+   * Concurrent creates of one saga insert it once: exactly one lands and every other is refused
+   * with {@link OptimisticLockException}, the stale view of a row that already exists.
+   */
+  @Test
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  public void concurrentCreatesOfOneSaga_exactlyOneInserts_theOthersSeeAStaleView()
+      throws Exception {
+    int threads = 8;
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    try {
+      for (int round = 0; round < 5; round++) {
+        SagaId sagaId = SagaId.of("created-" + round);
+        CyclicBarrier start = new CyclicBarrier(threads);
+        ConcurrentLinkedQueue<Throwable> losers = new ConcurrentLinkedQueue<>();
+        List<Future<?>> futures = new ArrayList<>();
+        for (int t = 0; t < threads; t++) {
+          futures.add(
+              pool.submit(
+                  () -> {
+                    start.await();
+                    try {
+                      store.create(sagaId, TYPE, EVOLVED, SagaStatus.RUNNING);
+                    } catch (RuntimeException e) {
+                      losers.add(e);
+                    }
+                    return null;
+                  }));
+        }
+        for (Future<?> future : futures) {
+          future.get();
+        }
+
+        assertEquals(threads - 1, losers.size(), "all but one create lose: " + losers);
+        losers.forEach(e -> assertEquals(OptimisticLockException.class, e.getClass()));
+        assertEquals(1L, store.load(sagaId, TYPE, ContractState.class).orElseThrow().version());
+      }
+    } finally {
+      pool.shutdownNow();
+    }
   }
 }

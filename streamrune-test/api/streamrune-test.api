@@ -1158,6 +1158,7 @@ public abstract class org.streamrune.test.SagaDeadLetterStoreContract
   public void anEntryWithTheLongestNamesAndALongErrorType_isStoredFoundAndDiscarded()
   public void clearShieldIfDrained_clearsOnlyWhenNoNamedAndNoResolvedEntryExists()
   public void clearShieldIfDrained_rejectsANullSagaIdOrType_andLeavesTheShield()
+  public void concurrentHoldsOfOneEventWriteItOnce() throws java.lang.Exception
   public void countFaultedBacklog_countsShieldedOrFaultedOwners_rowlessNamed_andResolvedNull()
   public void deleteOlderThan_neverPrunesANamedEntryWhoseSagaHasNoRow()
   public void deleteOlderThan_neverPrunesAResolvedNullEntry_whateverItsTargetLooksLike()
@@ -1176,6 +1177,7 @@ public abstract class org.streamrune.test.SagaDeadLetterStoreContract
   public void entry_convenienceConstructors_defaultFirstFaultedAtToFaultedAt()
   public void establishFirstReplayAnchor_rejectsANullSagaType_andWritesNothing()
   public void establishFirstReplayAnchor_storedValueWins()
+  public void findAll_rejectsANonPositiveLimit()
   public void findNullSagaEntriesByResolvedTarget_newestPerOffset_ascendingByOffset()
   public void findNullSagaEntriesByResolvedTarget_rejectsANullSagaType()
   public void findNullSagaEntry_rejectsANullSagaType()
@@ -1300,6 +1302,8 @@ public abstract class org.streamrune.test.SagaStoreContract
   public void claimCompensating_clearsPreFault_stampsEpisode_keepsGenesisFlag()
   public void claimCompensating_withAnEvent_recordsItAsTheEpisodeCause()
   public void claimCompensating_withoutAnEvent_recordsNoCause()
+  public void concurrentClaimsOfOneVersion_exactlyOneLands_theOthersSeeAStaleView() throws java.lang.Exception
+  public void concurrentCreatesOfOneSaga_exactlyOneInserts_theOthersSeeAStaleView() throws java.lang.Exception
   public void connectionFailureClassifier_keepsTheGenericRules_andCountsNoSingleSagaFailure()
   public void createAndUpdate_landingCompensating_recordNoCause()
   public void createFaulted_isFaultedAtVersion1_genesisPending_shielded_noPreFault()
@@ -1332,6 +1336,7 @@ public abstract class org.streamrune.test.SagaStoreContract
   public void markFaulted_onAGenesisPendingRow_recordsNoPreFaultStatus()
   public void markFaulted_recordsThePreFaultStatus_bumpsVersion_returnsTrue()
   public void markFaulted_staleVersionOrTerminalRow_throwsOptimisticLock()
+  public void queries_rejectANonPositiveLimit()
   public void queries_rejectANullSagaType()
   public void queries_rejectANullStatusOrInstant()
   public void queries_rejectANullStatusOrInstant_evenWhenNoRowExists()

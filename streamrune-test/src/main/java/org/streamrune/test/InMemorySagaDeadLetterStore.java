@@ -1,5 +1,7 @@
 package org.streamrune.test;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -321,6 +323,7 @@ public final class InMemorySagaDeadLetterStore implements SagaDeadLetterStore {
 
   @Override
   public List<SagaDeadLetterEntry> findAll(int limit) {
+    requirePositiveLimit(limit);
     return store.values().stream()
         .sorted(Comparator.comparing(SagaDeadLetterEntry::faultedAt).reversed())
         .limit(limit)

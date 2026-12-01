@@ -215,7 +215,7 @@ public interface SagaDeadLetterStore {
   /**
    * Returns the most recently faulted entries across all sagas, up to {@code limit}.
    *
-   * @param limit maximum number of entries to return
+   * @param limit maximum number of entries to return; must be positive
    * @return entries ordered by {@code faultedAt} descending
    */
   List<SagaDeadLetterEntry> findAll(int limit);

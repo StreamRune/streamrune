@@ -1,5 +1,7 @@
 package org.streamrune.postgres;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.sql.Connection;
@@ -1058,6 +1060,7 @@ public final class PostgresSagaStore implements SagaStore {
     if (cutoff == null) {
       throw new IllegalArgumentException("cutoff must not be null");
     }
+    requirePositiveLimit(limit);
     try (Connection conn = dataSource.getConnection();
         PreparedStatement ps = conn.prepareStatement(SELECT_TIMED_OUT)) {
       java.sql.Timestamp cutoffTs = java.sql.Timestamp.from(cutoff);
@@ -1087,6 +1090,7 @@ public final class PostgresSagaStore implements SagaStore {
   public List<SagaId> findByStatus(SagaType sagaType, SagaStatus status, int limit) {
     SagaRows.requireType(sagaType);
     SagaRows.requireStatus(status);
+    requirePositiveLimit(limit);
     try (Connection conn = dataSource.getConnection();
         PreparedStatement ps = conn.prepareStatement(SELECT_BY_STATUS)) {
       ps.setString(1, sagaType.value());
@@ -1127,6 +1131,7 @@ public final class PostgresSagaStore implements SagaStore {
     if (updatedBefore == null) {
       throw new IllegalArgumentException("updatedBefore must not be null");
     }
+    requirePositiveLimit(limit);
     try (Connection conn = dataSource.getConnection();
         PreparedStatement ps = conn.prepareStatement(SELECT_COMPENSATING)) {
       ps.setString(1, sagaType.value());

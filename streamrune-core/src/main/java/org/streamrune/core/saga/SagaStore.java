@@ -44,7 +44,7 @@ import org.streamrune.core.types.SagaType;
  * bound), never a state stored as a JSON {@code null}, and never a query silently answering
  * "nothing" for a {@code null} filter. {@code SagaStoreContract} pins all of it for every
  * implementation. Primitive arguments ({@code expectedVersion}, {@code limit}, the shield flag)
- * cannot be {@code null}.
+ * cannot be {@code null}; a {@code limit} that is not positive is refused the same way.
  */
 public interface SagaStore {
 
@@ -632,7 +632,8 @@ public interface SagaStore {
    * @param limit maximum number of results — the timeout runner's batch size, and two more for each
    *     saga whose claim the runner defers (at most three times the batch size)
    * @return the batch of saga IDs, the two populations interleaved by rank as described above
-   * @throws IllegalArgumentException if {@code sagaType} or {@code cutoff} is {@code null}
+   * @throws IllegalArgumentException if {@code sagaType} or {@code cutoff} is {@code null}, or
+   *     {@code limit} is not positive
    */
   List<SagaId> findTimedOut(SagaType sagaType, Instant cutoff, int limit);
 
@@ -645,7 +646,8 @@ public interface SagaStore {
    * @param limit maximum number of results
    * @return list of saga IDs matching the criteria, ordered by {@code updatedAt} descending (newest
    *     first)
-   * @throws IllegalArgumentException if {@code sagaType} or {@code status} is {@code null}
+   * @throws IllegalArgumentException if {@code sagaType} or {@code status} is {@code null}, or
+   *     {@code limit} is not positive
    */
   List<SagaId> findByStatus(SagaType sagaType, SagaStatus status, int limit);
 
@@ -709,8 +711,9 @@ public interface SagaStore {
    * @param updatedBefore return only sagas last updated before this instant
    * @param limit maximum number of results
    * @return list of (sagaId, updatedAt), ordered by oldest first
-   * @throws IllegalArgumentException if {@code sagaType} or {@code updatedBefore} is {@code null}
-   *     (checked before the default's {@link UnsupportedOperationException})
+   * @throws IllegalArgumentException if {@code sagaType} or {@code updatedBefore} is {@code null},
+   *     or {@code limit} is not positive (checked before the default's {@link
+   *     UnsupportedOperationException})
    */
   default List<CompensatingSaga> findCompensating(
       SagaType sagaType, Instant updatedBefore, int limit) {
