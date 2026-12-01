@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.zaxxer.hikari.HikariDataSource;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Replaces;
@@ -41,6 +42,7 @@ import org.streamrune.integration.BackendSelection;
 import org.streamrune.integration.BackendStartup;
 import org.streamrune.integration.ReadModelStores;
 import org.streamrune.integration.tck.SqliteDataSources;
+import org.streamrune.integration.tck.SqliteTestDatabases;
 import org.streamrune.postgres.PostgresBackend;
 
 /**
@@ -171,6 +173,67 @@ class MicronautSqliteSelectionTest {
                             + " sqlite"));
   }
 
+  /** A HikariCP pool on {@code app.db} that has not started: it connects on its first borrow. */
+  private HikariDataSource pool(int maximum) {
+    HikariDataSource pool = new HikariDataSource();
+    pool.setJdbcUrl(SqliteTestDatabases.url(dir.resolve("app.db")));
+    pool.setMaximumPoolSize(maximum);
+    return pool;
+  }
+
+  @Test
+  void aPoolOfOneConnectionIsRefusedBeforeTheBundleBorrowsOne() {
+    try (HikariDataSource pool = pool(1)) {
+      Infrastructure.dataSource = pool;
+
+      // A commands-only application: the start alone fails, no bean is asked for.
+      assertThatThrownBy(() -> ApplicationContext.run(commandsOnly()).close())
+          .satisfies(
+              failure ->
+                  assertThat(rootCause(failure))
+                      .isInstanceOf(IllegalStateException.class)
+                      .hasMessageContaining("needs a connection pool of at least 2 connections")
+                      .hasMessageContaining("the pool's maximum is 1")
+                      .hasMessageContaining(
+                          "Raise datasources.default.maximum-pool-size to at least 2")
+                      .hasMessageContaining("docs/guide/sqlite.md#pool-size"));
+      assertThat(pool.isRunning()).as("the pool connected").isFalse();
+    }
+  }
+
+  @Test
+  void aPoolOfTwoConnectionsStarts() {
+    ListAppender<ILoggingEvent> appender = capture();
+    try (HikariDataSource pool = pool(2)) {
+      Infrastructure.dataSource = pool;
+      try (var ctx = ApplicationContext.run(properties(SELECTION))) {
+        assertThat(ctx.getBean(BackendStores.class).backendName()).isEqualTo("sqlite");
+      }
+    } finally {
+      release(appender);
+    }
+    assertThat(appender.list)
+        .noneMatch(e -> e.getFormattedMessage().contains("cannot be read, so it is not checked"));
+  }
+
+  @Test
+  void aDataSourceWhosePoolSizeCannotBeReadStartsAndLogsOnce() {
+    ListAppender<ILoggingEvent> appender = capture();
+    try (var ctx = ApplicationContext.run(properties(SELECTION))) {
+      assertThat(ctx.getBean(BackendStores.class).backendName()).isEqualTo("sqlite");
+    } finally {
+      release(appender);
+    }
+    List<ILoggingEvent> notices =
+        appender.list.stream()
+            .filter(e -> e.getFormattedMessage().contains("cannot be read, so it is not checked"))
+            .toList();
+    assertThat(notices).hasSize(1);
+    assertThat(notices.getFirst().getLevel()).isEqualTo(ch.qos.logback.classic.Level.INFO);
+    assertThat(notices.getFirst().getFormattedMessage())
+        .contains("the maximum size of the connection pool (org.sqlite.SQLiteDataSource)");
+  }
+
   @Test
   void anExplicitSingleActiveConsumerIsRefused() {
     assertThatThrownBy(
@@ -273,12 +336,17 @@ class MicronautSqliteSelectionTest {
   private static ListAppender<ILoggingEvent> capture() {
     var appender = new ListAppender<ILoggingEvent>();
     appender.start();
-    ((Logger) LoggerFactory.getLogger(BackendStartup.class)).addAppender(appender);
+    Logger logger = (Logger) LoggerFactory.getLogger(BackendStartup.class);
+    // The test configuration's root logs WARN and above; the pool-size notice is an INFO line.
+    logger.setLevel(ch.qos.logback.classic.Level.INFO);
+    logger.addAppender(appender);
     return appender;
   }
 
   private static void release(ListAppender<ILoggingEvent> appender) {
-    ((Logger) LoggerFactory.getLogger(BackendStartup.class)).detachAppender(appender);
+    Logger logger = (Logger) LoggerFactory.getLogger(BackendStartup.class);
+    logger.detachAppender(appender);
+    logger.setLevel(null);
   }
 
   // ── shutdown order ────────────────────────────────────────────────────────────────────────

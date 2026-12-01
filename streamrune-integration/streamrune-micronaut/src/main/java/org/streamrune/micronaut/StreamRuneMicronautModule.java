@@ -159,13 +159,19 @@ public class StreamRuneMicronautModule {
         BackendSelection.parse(properties.backend()), PostgresBackend::new);
   }
 
+  /** The Micronaut property that sizes the HikariCP pool, named by the SQLite pool check. */
+  static final String SQLITE_POOL_SIZE_PROPERTY = "datasources.default.maximum-pool-size";
+
   /**
    * The stores of the selected backend on the application's {@code DataSource}: one bundle per
    * context, which every store bean below takes its store from, closed with the context ({@code
    * preDestroy}). Opening it builds no store; each store is built when first asked for. On Postgres
    * opening touches no database; on SQLite it verifies the DataSource, checks the connection setup
    * and takes the file's instance guard, through {@link
-   * org.streamrune.integration.BackendStartup#open}.
+   * org.streamrune.integration.BackendStartup#open}. Before that, on SQLite, a pool whose maximum
+   * size is below two is refused, naming {@value #SQLITE_POOL_SIZE_PROPERTY} ({@link
+   * org.streamrune.integration.BackendStartup#requireSqlitePoolSize}); the maximum is read from a
+   * HikariCP pool, and any other {@code DataSource} starts with one INFO line.
    *
    * <p>The {@link CryptoEngine} bean (if exactly one is present) is the engine the event store, the
    * saga store and the default read-model store encrypt {@code @Encrypted} fields with. Micronaut
@@ -207,6 +213,12 @@ public class StreamRuneMicronautModule {
               + " store, the saga store and the default read-model store. Found: "
               + cryptoEngines);
     }
+    // On SQLite a pool below two connections is refused before the backend borrows one.
+    org.streamrune.integration.BackendStartup.requireSqlitePoolSize(
+        backend.name(),
+        dataSource,
+        org.streamrune.postgres.ConnectionPools::maximumSize,
+        SQLITE_POOL_SIZE_PROPERTY);
     // Verified first unless it is the Postgres backend, which opens nothing (BackendStartup); on
     // SQLite, open() takes the instance guard, so another process holding the file fails here. The
     // bundle must report the backend's name: the default read-model store is named after

@@ -6,6 +6,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
+import com.zaxxer.hikari.HikariDataSource;
+import io.agroal.api.AgroalDataSource;
+import io.agroal.api.configuration.supplier.AgroalDataSourceConfigurationSupplier;
 import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -39,6 +42,7 @@ import org.streamrune.crypto.CryptoBackend;
 import org.streamrune.integration.BackendSelection;
 import org.streamrune.integration.ReadModelStores;
 import org.streamrune.integration.tck.SqliteDataSources;
+import org.streamrune.integration.tck.SqliteTestDatabases;
 import org.streamrune.postgres.PostgresBackend;
 
 /**
@@ -275,6 +279,106 @@ class QuarkusSqliteSelectionTest {
     public StreamRuneQuarkusCryptoProperties cryptoProperties() {
       return TestProperties.crypto(Map.of("streamrune.crypto.sqlite.enabled", "true"));
     }
+  }
+
+  /** A HikariCP pool on {@code app.db} that has not started: it connects on its first borrow. */
+  private HikariDataSource hikari(int maximum) {
+    HikariDataSource pool = new HikariDataSource();
+    pool.setJdbcUrl(SqliteTestDatabases.url(dir.resolve("app.db")));
+    pool.setMaximumPoolSize(maximum);
+    return pool;
+  }
+
+  @Test
+  void aHikariPoolOfOneConnectionIsRefusedBeforeTheBundleBorrowsOne() throws Exception {
+    try (HikariDataSource pool = hikari(1);
+        var arc = withDataSource(pool)) {
+      assertThatThrownBy(() -> start(arc))
+          .satisfies(
+              failure ->
+                  assertThat(rootCause(failure))
+                      .isInstanceOf(IllegalStateException.class)
+                      .hasMessageContaining("needs a connection pool of at least 2 connections")
+                      .hasMessageContaining("the pool's maximum is 1")
+                      .hasMessageContaining(
+                          "Raise the maximumPoolSize of the HikariCP pool the application"
+                              + " produces to at least 2")
+                      .hasMessageContaining("docs/guide/sqlite.md#pool-size"));
+      assertThat(pool.isRunning()).as("the pool connected").isFalse();
+    }
+  }
+
+  @Test
+  void anAgroalPoolOfOneConnectionIsRefusedNamingTheQuarkusProperty() throws Exception {
+    try (AgroalDataSource pool =
+            AgroalDataSource.from(
+                new AgroalDataSourceConfigurationSupplier()
+                    .connectionPoolConfiguration(
+                        config ->
+                            config
+                                .maxSize(1)
+                                .connectionFactoryConfiguration(
+                                    factory ->
+                                        factory.jdbcUrl(
+                                            SqliteTestDatabases.url(dir.resolve("app.db")))))
+                    .get());
+        var arc = withDataSource(pool)) {
+      assertThatThrownBy(() -> start(arc))
+          .satisfies(
+              failure ->
+                  assertThat(rootCause(failure))
+                      .isInstanceOf(IllegalStateException.class)
+                      .hasMessageContaining("the pool's maximum is 1")
+                      .hasMessageContaining(
+                          "Raise quarkus.datasource.jdbc.max-size to at least 2"));
+    }
+  }
+
+  @Test
+  void aHikariPoolOfTwoConnectionsStarts() throws Exception {
+    List<String> logged = captureBackendStartupWarnings();
+    try (HikariDataSource pool = hikari(2);
+        var arc = withDataSource(pool)) {
+      start(arc);
+      assertThat(arc.container().instance(BackendStores.class).get().backendName())
+          .isEqualTo("sqlite");
+    } finally {
+      releaseCapture();
+    }
+    assertThat(logged).noneMatch(m -> m.contains("cannot be read, so it is not checked"));
+  }
+
+  @Test
+  void aPoolOfOneConnectionIsNotCheckedOnPostgres() throws Exception {
+    Infrastructure.values = Map.of("streamrune.backend", "postgres");
+    try (HikariDataSource pool = hikari(1);
+        var arc = withDataSource(pool)) {
+      start(arc);
+      assertThat(arc.container().instance(BackendStores.class).get().backendName())
+          .isEqualTo("postgres");
+    }
+  }
+
+  @Test
+  void aDataSourceWhosePoolSizeCannotBeReadStartsAndLogsOnce() throws Exception {
+    List<String> logged = captureBackendStartupWarnings();
+    try (var arc = boot()) {
+      start(arc);
+      assertThat(arc.container().instance(BackendStores.class).get().backendName())
+          .isEqualTo("sqlite");
+    } finally {
+      releaseCapture();
+    }
+    assertThat(logged.stream().filter(m -> m.contains("cannot be read, so it is not checked")))
+        .singleElement()
+        .asString()
+        .contains("the maximum size of the connection pool (org.sqlite.SQLiteDataSource)");
+  }
+
+  /** Boots the producers on {@code pool}, which the test closes. */
+  private static RealArcTestContainer withDataSource(DataSource pool) throws Exception {
+    Infrastructure.dataSource = pool;
+    return boot();
   }
 
   @Test

@@ -7,6 +7,9 @@ import java.lang.reflect.Proxy;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalInt;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.StreamRuneMetrics;
@@ -172,5 +175,83 @@ class BackendStartupTest {
                 + " streamrune.backend=postgres: the key-store engine keeps its keys in the"
                 + " selected backend's database. Set streamrune.crypto.postgres.enabled=true"
                 + " instead, or select streamrune.backend=sqlite.");
+  }
+
+  private static final String GUIDE =
+      "see the SQLite guide, section Pool size (docs/guide/sqlite.md#pool-size).";
+
+  private static Function<DataSource, OptionalInt> poolOf(int max) {
+    return dataSource -> {
+      assertThat(dataSource).isSameAs(DATA_SOURCE);
+      return OptionalInt.of(max);
+    };
+  }
+
+  @Test
+  void aSqlitePoolOfOneConnectionIsRefusedNamingThePropertyAndTheGuide() {
+    assertThatThrownBy(
+            () ->
+                BackendStartup.requireSqlitePoolSize(
+                    "sqlite", DATA_SOURCE, poolOf(1), "spring.datasource.hikari.maximum-pool-size"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            "StreamRune: streamrune.backend=sqlite needs a connection pool of at least 2"
+                + " connections, but the pool's maximum is 1: each SqliteDatabase handle holds"
+                + " one connection for its store writes until it closes, and the reads need at"
+                + " least one more. Raise spring.datasource.hikari.maximum-pool-size to at least"
+                + " 2; "
+                + GUIDE);
+  }
+
+  @Test
+  void aSqlitePoolOfTwoOrMoreConnectionsStartsAndLogsNothing() {
+    assertThat(BackendStartup.requireSqlitePoolSize("sqlite", DATA_SOURCE, poolOf(2), "p"))
+        .isEmpty();
+    assertThat(BackendStartup.requireSqlitePoolSize("sqlite", DATA_SOURCE, poolOf(10), "p"))
+        .isEmpty();
+  }
+
+  @Test
+  void aSqlitePoolWhoseSizeCannotBeReadStartsWithOneInfoLine() {
+    assertThat(
+            BackendStartup.requireSqlitePoolSize(
+                "sqlite", DATA_SOURCE, dataSource -> OptionalInt.empty(), "p"))
+        .hasValue(
+            "StreamRune: the maximum size of the connection pool ("
+                + DATA_SOURCE.getClass().getName()
+                + ") cannot be read, so it is not checked. streamrune.backend=sqlite needs a pool"
+                + " of at least 2 connections: each SqliteDatabase handle holds one connection for"
+                + " its store writes until it closes, and the reads need at least one more; "
+                + GUIDE);
+  }
+
+  @Test
+  void thePoolOfPostgresIsNotRead() {
+    AtomicInteger reads = new AtomicInteger();
+    assertThat(
+            BackendStartup.requireSqlitePoolSize(
+                "postgres",
+                DATA_SOURCE,
+                dataSource -> {
+                  reads.incrementAndGet();
+                  return OptionalInt.of(1);
+                },
+                "p"))
+        .isEmpty();
+    assertThat(reads).hasValue(0);
+  }
+
+  @Test
+  void thePoolCheckRefusesNulls() {
+    assertThatThrownBy(
+            () -> BackendStartup.requireSqlitePoolSize(null, DATA_SOURCE, poolOf(2), "p"))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> BackendStartup.requireSqlitePoolSize("sqlite", null, poolOf(2), "p"))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> BackendStartup.requireSqlitePoolSize("sqlite", DATA_SOURCE, null, "p"))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(
+            () -> BackendStartup.requireSqlitePoolSize("sqlite", DATA_SOURCE, poolOf(2), null))
+        .isInstanceOf(NullPointerException.class);
   }
 }

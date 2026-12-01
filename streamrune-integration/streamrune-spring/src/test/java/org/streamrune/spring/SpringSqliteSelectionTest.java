@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
+import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
@@ -32,6 +33,7 @@ import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.crypto.CryptoBackend;
 import org.streamrune.integration.ReadModelStores;
 import org.streamrune.integration.tck.SqliteDataSources;
+import org.streamrune.integration.tck.SqliteTestDatabases;
 
 /**
  * {@code streamrune.backend=sqlite} in the Spring integration: the SQLite backend is selected and
@@ -116,6 +118,54 @@ class SpringSqliteSelectionTest {
               assertThat(ctx.getBean(EventStore.class).getClass().getName())
                   .isEqualTo("org.streamrune.sqlite.SqliteEventStore");
             });
+  }
+
+  /** A HikariCP pool on {@code app.db} that has not started: it connects on its first borrow. */
+  private HikariDataSource pool(int maximum) {
+    HikariDataSource pool = new HikariDataSource();
+    pool.setJdbcUrl(SqliteTestDatabases.url(dir.resolve("app.db")));
+    pool.setMaximumPoolSize(maximum);
+    return pool;
+  }
+
+  @Test
+  void aPoolOfOneConnectionIsRefusedBeforeTheBundleBorrowsOne() {
+    try (HikariDataSource pool = pool(1)) {
+      runner(pool)
+          .run(
+              ctx -> {
+                assertThat(rootCause(ctx.getStartupFailure()))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("needs a connection pool of at least 2 connections")
+                    .hasMessageContaining("the pool's maximum is 1")
+                    .hasMessageContaining(
+                        "Raise spring.datasource.hikari.maximum-pool-size to at least 2")
+                    .hasMessageContaining("docs/guide/sqlite.md#pool-size");
+                assertThat(pool.isRunning()).as("the pool connected").isFalse();
+              });
+    }
+  }
+
+  @Test
+  void aPoolOfTwoConnectionsStarts(CapturedOutput output) {
+    try (HikariDataSource pool = pool(2)) {
+      runner(pool)
+          .run(
+              ctx -> {
+                assertThat(ctx).hasNotFailed();
+                assertThat(ctx.getBean(BackendStores.class).backendName()).isEqualTo("sqlite");
+              });
+    }
+    assertThat(output.getAll()).doesNotContain("cannot be read, so it is not checked");
+  }
+
+  @Test
+  void aDataSourceWhosePoolSizeCannotBeReadStartsAndLogsOnce(CapturedOutput output) {
+    sqlite().run(ctx -> assertThat(ctx).hasNotFailed());
+
+    assertThat(occurrences(output.getAll(), "cannot be read, so it is not checked")).isEqualTo(1);
+    assertThat(output.getAll())
+        .contains("the maximum size of the connection pool (org.sqlite.SQLiteDataSource)");
   }
 
   @Test

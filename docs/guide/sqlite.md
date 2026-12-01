@@ -80,10 +80,10 @@ write transaction with explicit `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK` state
 autocommit connection, and never change the connection's autocommit flag.
 
 The pool must allow **one connection per open `SqliteDatabase` handle, plus at least one for the
-reads**: two for the usual single handle. The SQLite backend does not check this at startup. A
-handle borrows one connection from the pool on its first store write and holds it until the handle
-is closed: every store write of the handle runs on that connection, one write of the file at a time,
-and reads borrow the pool's other connections. On a pool with no connection left beside the held
+reads**: two for the usual single handle. The integrations check it at startup (see
+[Pool size](#pool-size)). A handle borrows one connection from the pool on its first store write
+and holds it until the handle is closed: every store write of the handle runs on that connection,
+one write of the file at a time, and reads borrow the pool's other connections. On a pool with no connection left beside the held
 ones, every read fails with the pool's timeout exception. The SQLite crypto products
 (`SqliteCryptoBackend`) write on the same connection when they are built on the same `DataSource`.
 Between writes the connection idles in autocommit and holds no lock.
@@ -201,6 +201,21 @@ pool. So a read never waits for a connection because writers queue, and a store 
 for a connection a read holds. A large pool buys nothing for the writes; it serves the reads.
 HikariCP's default of 10 connections is a sound start, and two is the least that works: the stores
 pass their contract suites on a pool of two connections.
+
+The Spring, Quarkus and Micronaut integrations refuse to start on `streamrune.backend=sqlite` when
+the pool's maximum size is below two, before the backend borrows a connection. The message names the
+setting to raise:
+
+| Integration | Pool | Setting |
+|---|---|---|
+| Spring Boot | HikariCP | `spring.datasource.hikari.maximum-pool-size` |
+| Micronaut | HikariCP | `datasources.default.maximum-pool-size` |
+| Quarkus | Agroal | `quarkus.datasource.jdbc.max-size` |
+| Quarkus | HikariCP the application produces | `maximumPoolSize` of that pool |
+
+They read the maximum from a HikariCP pool (or a `DataSource` that unwraps to one) and, on Quarkus,
+from an Agroal pool. Any other `DataSource`, a plain `SQLiteDataSource` among them, is not checked:
+the start goes on and logs one INFO line that names its class and the minimum of two.
 
 The write connection is borrowed by the first store write, and again by the first write after the
 handle returned a broken one (see [Operations](#operations)). That borrow waits for a free connection

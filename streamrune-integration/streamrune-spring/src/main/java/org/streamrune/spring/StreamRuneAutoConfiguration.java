@@ -270,6 +270,9 @@ public class StreamRuneAutoConfiguration {
     return SimpleEventTypeRegistry.builder().build();
   }
 
+  /** The Spring Boot property that sizes the HikariCP pool, named by the SQLite pool check. */
+  static final String SQLITE_POOL_SIZE_PROPERTY = "spring.datasource.hikari.maximum-pool-size";
+
   /**
    * The stores of the backend ({@link BackendConfiguration#BACKEND}), opened once on the {@code
    * DataSource}: every store bean below that the framework builds is taken from it, so they all
@@ -282,7 +285,10 @@ public class StreamRuneAutoConfiguration {
    * backend other than Postgres is verified against the {@code DataSource} first (a SQLite backend
    * on a PostgreSQL database fails naming both, a SQLite connection setup that is wrong names the
    * setting), and SQLite's {@code open} takes the instance guard of the database file, so a second
-   * process on the same file fails the start.
+   * process on the same file fails the start. Before that, on SQLite, a pool whose maximum size is
+   * below two is refused, naming {@value #SQLITE_POOL_SIZE_PROPERTY} ({@link
+   * org.streamrune.integration.BackendStartup#requireSqlitePoolSize}); the maximum is read from a
+   * HikariCP pool, and any other {@code DataSource} starts with one INFO line.
    *
    * <p><b>Shutdown order.</b> Every framework store bean is built from this bean, so Spring records
    * it as their dependency and destroys them, and every bean that injects them, before it; the
@@ -314,6 +320,12 @@ public class StreamRuneAutoConfiguration {
         resolveCryptoEngine(
             cryptoEngineProvider,
             "the event store, the saga store and the default read-model store");
+    // On SQLite a pool below two connections is refused before the backend borrows one.
+    org.streamrune.integration.BackendStartup.requireSqlitePoolSize(
+        backend.name(),
+        dataSource,
+        org.streamrune.postgres.ConnectionPools::maximumSize,
+        SQLITE_POOL_SIZE_PROPERTY);
     // Verified first unless it is the Postgres backend, which opens nothing (BackendStartup); on
     // SQLite, open() takes the instance guard, so another process holding the file fails here.
     return org.streamrune.integration.BackendStartup.open(
