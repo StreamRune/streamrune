@@ -79,6 +79,14 @@ idle connection; `SqliteDatabase` refuses such a pool at startup. StreamRune's o
 write transaction with explicit `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK` statements on an
 autocommit connection, and never change the connection's autocommit flag.
 
+The pool must allow **at least two connections**. A `SqliteDatabase` handle borrows one connection
+from the pool on its first store write and holds it until the handle is closed: every store write of
+the handle runs on that connection, one write of the file at a time, and reads borrow the pool's
+other connections. Between writes the connection idles in autocommit and holds no lock. HikariCP's
+`leakDetectionThreshold`, when it is set, reports that connection once as a possible leak after the
+threshold; the report is expected and needs no action. `maxLifetime` does not retire a connection
+that is in use, and a connection to a local SQLite file does not go stale.
+
 Also refused at startup:
 
 - an in-memory or temporary database (`jdbc:sqlite::memory:`, `mode=memory`, an empty file name):
@@ -173,17 +181,24 @@ The rest of the wiring is under [Plain Java](#plain-java).
 
 ### Pool size
 
-Reads run concurrently in WAL mode, and writes queue for the one write lock whatever the pool size,
-so a large pool buys nothing. HikariCP's default of 10 connections is a sound start. A smaller pool
-works: the stores pass their contract suites on a pool of one connection. But every caller then also
-waits for a free connection, and a caller that waits longer than HikariCP's `connectionTimeout`
-fails with the pool's exception rather than with the write-lock message.
+Reads run concurrently in WAL mode on the pool's connections. Store writes run one at a time on the
+handle's write connection, and a store writer that waits for another holds no connection of the
+pool. So a read never waits for a connection because writers queue, and a store write never waits
+for a connection a read holds. A large pool buys nothing for the writes; it serves the reads.
+HikariCP's default of 10 connections is a sound start, and two is the least that works: the stores
+pass their contract suites on a pool of two connections.
+
+The write connection is borrowed by the first store write, and again by the first write after the
+handle returned a broken one (see [Operations](#operations)). That borrow waits for a free connection
+at most HikariCP's `connectionTimeout`, and the store writers queued behind it spend their own
+`busy_timeout` meanwhile. Any other caller of the pool waits for a free connection as usual, and
+fails with the pool's exception after `connectionTimeout`.
 
 A `SagaRunner` steps the sagas of a page in parallel (`streamrune.saga.parallelism`, 4 by default;
 see [Saga parallelism](advanced/saga.md#saga-parallelism)). On SQLite the steps read and decide at
-the same time and their writes queue for the write lock, first come first served. A step holds one
-connection per store call, also while that call waits for the write lock, and never a second one,
-so a page runs to its end on a pool of any size, one connection included. The startup check of the
+the same time and their writes queue for the write lock, first come first served. A step's read
+holds one connection of the pool while it runs; its writes hold none while they wait for the write
+lock, so a page runs to its end on a pool of any size StreamRune supports. The startup check of the
 integrations counts as on PostgreSQL: one connection per step in flight, and a WARN when the saga
 runners can hold more than half the pool. The default in-process aggregate lock holds no
 connection, so the refusal for locks that can take the whole pool does not arise.
@@ -233,15 +248,15 @@ new instance's start. Stop the old instance first (on Kubernetes, `strategy: Rec
 ## Application transactions are never joined
 
 **Do not call StreamRune inside a transaction your application or framework holds on the same
-SQLite file.** StreamRune's stores never join an application's transaction: each borrows its own
-connection and runs its own `BEGIN IMMEDIATE` ... `COMMIT`.
+SQLite file.** StreamRune's stores never join an application's transaction: each runs its own
+`BEGIN IMMEDIATE` ... `COMMIT` on the handle's write connection.
 
 SQLite has one write lock per file, and with `transaction_mode=IMMEDIATE` a framework transaction
 takes it when it begins, before it writes anything, even one that only reads: a Spring
 `@Transactional` method on the same `DataSource`, a JPA or Hibernate transaction, a Quarkus or
 Micronaut `@Transactional` method. While it is open:
 
-- a store write on its own connection waits `busy_timeout` and then fails, storing nothing; the
+- a store write waits `busy_timeout` and then fails, storing nothing; the
   event store's message says that an application transaction on the same file is the likely cause;
 - the SQLite crypto engine cannot mint a key, with the same wait and failure;
 - a `DataSource` proxy that hands the store the transaction's own connection gives it a connection
@@ -262,7 +277,9 @@ lock at most the connection's `busy_timeout`, then fails with an `EventStoreExce
 write lock was not granted.
 
 The stores' writers of one process queue for the lock in arrival order, and they wait in Java, not
-inside the driver: a waiting writer on a virtual thread parks and frees its carrier. So on a machine
+inside the driver, holding no connection of the pool: a waiting writer on a virtual thread parks
+and frees its carrier, and the writer at the head of the queue writes on the handle's write
+connection. So on a machine
 with one or two processors a transaction that is itself waiting for something (a projection updater
 making a blocking call) is not starved by the writers behind it. A writer outside the stores, an
 application transaction or a schema migration, holds SQLite's lock without joining that queue; the
@@ -291,9 +308,10 @@ The consequences:
   projection's read model from an updater works, and an `AT_LEAST_ONCE_IDEMPOTENT` projection
   routed to a SQLite store, which the runner hands no repository, is applied in one transaction
   with its checkpoint, a stronger promise than the mode makes on PostgreSQL. Everything else does
-  not join: a write through the event store or any other store of the same file, or from a thread
-  the updater started, waits for the batch's own transaction and fails after `busy_timeout`; made on
-  the updater's own thread, the failure says that the thread's own batch holds the write lock.
+  not join: a write through the event store or any other store of the same file, made on the
+  updater's own thread, cannot run before the batch ends, so it is refused at once, and the failure
+  says that the thread's own batch holds the write lock; made on a thread the updater started, it
+  waits for the batch and fails after `busy_timeout`.
 - **A write-lock timeout inside a batch is a failed batch, and the projection's error strategy
   decides what follows.** A batch that does not get the write lock within `busy_timeout`, or whose
   updater makes a write that does not, fails like any other batch. `HALT` retries it from the
@@ -544,7 +562,8 @@ What the wiring has to get right:
   `stores.auditStore()` for the audit trail, and call it from application code, never from inside a
   projection's updater.
 - **Close in order, and on every path.** Stop the runners and subscriptions, then the command bus,
-  then close the bundle (which releases the guard), then the pool. A store still in use after
+  then close the bundle (which returns the write connection to the pool and releases the guard),
+  then the pool. A store still in use after
   `stores.close()` keeps writing the file without the guard. Wrap the start in `try`/`finally` (or
   try-with-resources) so a failure half-way through closes what was already opened: an open bundle
   keeps holding the guard until the process ends. The order for every component is in
@@ -624,7 +643,8 @@ application has been built and run by the project yet.
   `busy_timeout` for the lock. Look first for an application transaction on the same file, then for
   a projection batch or replay that runs longer than `busy_timeout`, then for a schema migration.
 - **After a failed `ROLLBACK`.** When a store's `ROLLBACK` fails, it closes the physical connection,
-  so SQLite rolls back and releases the write lock. HikariCP does not learn of the close when the
+  so SQLite rolls back and releases the write lock. The handle returns that write connection to the
+  pool and borrows another for its next write. HikariCP does not learn of the close when the
   connection is returned: it hands that connection out again until it validates it on borrow (it
   does so only when the connection was idle longer than its 500 ms alive-bypass window), validates
   it in its keepalive check, or retires it at `maxLifetime`. Until then each call on it fails

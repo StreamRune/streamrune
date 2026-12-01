@@ -419,12 +419,27 @@ Unreleased fixes to the SQLite backend (Fixed):
   a store's `BEGIN IMMEDIATE` took effect (an out-of-memory error in its own code, a failed
   statement close), the store rolls the transaction back before it releases the file's write mutex
   and rethrows the failure unchanged; a failed rollback closes the physical connection. So the
-  connection does not go back to the pool with the write transaction open, where, until the pool
-  retired it, it would hold SQLite's write lock (every other writer failing with `SQLITE_BUSY`),
-  refuse its next begin, and keep the writes of a one-statement write on it from ever committing.
+  connection is never left with the write transaction open, where it would hold SQLite's write lock
+  (every other writer failing with `SQLITE_BUSY`), refuse its next begin, and keep the writes of a
+  one-statement write on it from ever committing.
   A begin refused the write lock (`SQLITE_BUSY`) opened nothing and is not followed by a rollback,
   nor is one refused because the connection is in manual-commit mode or already has a transaction
   open: that transaction is not the store's.
+
+- **Store writes and reads do not compete for the pool's connections.** A `SqliteDatabase` handle
+  borrows one connection from the application's pool on its first store write and holds it until
+  `close()`; every store write of the handle runs on it, one write of the file at a time, and
+  reads borrow the pool's other connections. A store writer that queues behind another write holds
+  no connection, so reads go on while a long projection batch holds the write lock and writers
+  queue behind it, and a batch's updater can borrow a connection; reads that hold every other
+  connection of the pool do not stop the store writes. The pool must allow at least two
+  connections, and HikariCP's `leakDetectionThreshold` reports the held connection once. A store
+  write made from inside a projection batch's updater on the batch's own file, without joining the
+  batch, is refused at once with the failure that names the thread's own batch, instead of after
+  `busy_timeout`. A broken write connection is returned and replaced on the next write;
+  `SqliteDatabase.close()` returns the write connection, waiting at most `busy_timeout` for a write
+  in flight, which returns it when it ends. A store built on a closed handle (the products of
+  `SqliteCryptoBackend` are) borrows a connection for each write and returns it.
 
 Unreleased fixes to failure reporting (Fixed):
 
