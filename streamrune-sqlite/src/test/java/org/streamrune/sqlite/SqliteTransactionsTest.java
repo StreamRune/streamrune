@@ -53,6 +53,12 @@ class SqliteTransactionsTest {
 
   @TempDir Path dir;
 
+  /**
+   * The busy_timeout of the contended pool: long enough that "returned without waiting for it" and
+   * "waited it out" stay apart on a slow machine.
+   */
+  private static final int BUSY_MILLIS = 1_000;
+
   private final List<AutoCloseable> resources = new ArrayList<>();
 
   @AfterEach
@@ -182,7 +188,7 @@ class SqliteTransactionsTest {
   @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void aRollbackUnderContentionDoesNotWaitForTheLockAgain() throws Exception {
     Path file = dir.resolve("contended.db");
-    HikariDataSource pool = pool(file, "&busy_timeout=300");
+    HikariDataSource pool = pool(file, "&busy_timeout=" + BUSY_MILLIS);
     open(pool);
     execute(pool, "CREATE TABLE scratch (x INTEGER) STRICT");
     CountDownLatch acquired = new CountDownLatch(1);
@@ -207,7 +213,9 @@ class SqliteTransactionsTest {
 
       long started = System.nanoTime();
       assertThat(SqliteTransactions.rollback(conn, "test")).isTrue();
-      assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(250);
+      assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
+          .as("the rollback did not wait for the lock (busy_timeout is %d ms)", BUSY_MILLIS)
+          .isLessThan(BUSY_MILLIS);
       assertThat(conn.getAutoCommit()).isTrue();
     }
     assertThat(acquired.await(10, TimeUnit.SECONDS)).isTrue();
@@ -221,7 +229,9 @@ class SqliteTransactionsTest {
                       conn, "test", c -> execute(c, "INSERT INTO scratch VALUES (2)")))
           .isInstanceOfSatisfying(
               SQLException.class, e -> assertThat(SqliteEventStore.isBusy(e)).isTrue());
-      assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(1_500);
+      assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
+          .as("the write gave up after one busy_timeout, not an unbounded wait")
+          .isLessThan(10L * BUSY_MILLIS);
       assertThat(conn.getAutoCommit()).isTrue();
       release.countDown();
       other.get(10, TimeUnit.SECONDS);

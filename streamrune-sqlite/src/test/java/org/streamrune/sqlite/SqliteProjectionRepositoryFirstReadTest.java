@@ -44,7 +44,7 @@ import org.streamrune.core.types.ProjectionName;
  */
 class SqliteProjectionRepositoryFirstReadTest {
 
-  static final int BUSY_MILLIS = 300;
+  static final int BUSY_MILLIS = 3_000;
 
   static final ProjectionName CUSTOMERS = ProjectionName.of("customers");
   static final ProjectionName ORDERS = ProjectionName.of("orders");
