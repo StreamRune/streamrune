@@ -73,7 +73,7 @@ import org.streamrune.core.types.UserId;
 import org.streamrune.crypto.CryptoBackend;
 import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.crypto.sqlite.SqliteCryptoBackend;
-import org.streamrune.integration.tck.SingleInstanceMultiReadModelStoreScenario;
+import org.streamrune.integration.tck.SqliteInstanceGuard;
 import org.streamrune.integration.tck.SqliteTestDatabases;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.PollingEventSubscription;
@@ -326,91 +326,107 @@ class SqliteEndToEndIT {
       config.setPoolName("e2e-sqlite");
       pool = new HikariDataSource(config);
 
-      // The key store on the same file. The call checks the file and its guard, and holds neither.
-      cryptoEngine =
-          new SqliteCryptoBackend()
-              .keyStoreEngine(
-                  pool, new CryptoBackend.KeyStoreEngineSettings(null, StreamRuneMetrics.NOOP));
+      BackendStores opened = null;
+      try {
+        // The key store on the same file. The call checks the file and its guard, and holds
+        // neither.
+        cryptoEngine =
+            new SqliteCryptoBackend()
+                .keyStoreEngine(
+                    pool, new CryptoBackend.KeyStoreEngineSettings(null, StreamRuneMetrics.NOOP));
 
-      // The bundle: one handle on the file, the instance guard held until close().
-      stores =
-          new SqliteBackend()
-              .open(
-                  new BackendContext(
-                      pool,
-                      cryptoEngine,
-                      Clock.systemUTC(),
-                      StreamRuneMetrics.NOOP,
-                      StreamRuneTracing.NOOP,
-                      true,
-                      true,
-                      true));
-      readModels = stores.defaultReadModelStore();
-      outbox =
-          stores.outboxStore(
-              new OutboxOptions(Duration.ofMinutes(4), OutboxOrderingMode.STRICT_PER_AGGREGATE));
-      eventStore =
-          stores
-              .eventStoreFactory(
-                  new EventStoreOptions(
-                      TYPES,
-                      List.of(),
-                      List.of(),
-                      outbox,
-                      SqliteEndToEndIT::toOutbox,
-                      stores.commandInbox(),
-                      null,
-                      null))
-              .create();
-      commandBus =
-          VirtualThreadCommandBus.builder()
-              .eventStore(eventStore)
-              .commandInbox(stores.commandInbox())
-              .register(
-                  CUSTOMER,
-                  RegisterCustomer.class,
-                  command -> AggregateId.of(command.customerId()),
-                  new CustomerDecider())
-              .register(
-                  WELCOME,
-                  SendWelcome.class,
-                  command -> AggregateId.of(command.customerId()),
-                  new WelcomeDecider())
-              .build();
+        // The bundle: one handle on the file, the instance guard held until close().
+        stores =
+            new SqliteBackend()
+                .open(
+                    new BackendContext(
+                        pool,
+                        cryptoEngine,
+                        Clock.systemUTC(),
+                        StreamRuneMetrics.NOOP,
+                        StreamRuneTracing.NOOP,
+                        true,
+                        true,
+                        true));
+        opened = stores;
+        readModels = stores.defaultReadModelStore();
+        outbox =
+            stores.outboxStore(
+                new OutboxOptions(Duration.ofMinutes(4), OutboxOrderingMode.STRICT_PER_AGGREGATE));
+        eventStore =
+            stores
+                .eventStoreFactory(
+                    new EventStoreOptions(
+                        TYPES,
+                        List.of(),
+                        List.of(),
+                        outbox,
+                        SqliteEndToEndIT::toOutbox,
+                        stores.commandInbox(),
+                        null,
+                        null))
+                .create();
+        commandBus =
+            VirtualThreadCommandBus.builder()
+                .eventStore(eventStore)
+                .commandInbox(stores.commandInbox())
+                .register(
+                    CUSTOMER,
+                    RegisterCustomer.class,
+                    command -> AggregateId.of(command.customerId()),
+                    new CustomerDecider())
+                .register(
+                    WELCOME,
+                    SendWelcome.class,
+                    command -> AggregateId.of(command.customerId()),
+                    new WelcomeDecider())
+                .build();
 
-      SubscriptionConfig polling = SubscriptionConfig.pollingOnly(Duration.ofMillis(50));
-      projectionRunner =
-          MultiProjectionRunner.builder()
-              .eventStore(eventStore)
-              .subscriptionConfig(polling)
-              .leadership(stores.leadership(Duration.ofSeconds(30)))
-              .register(
-                  SUMMARY,
-                  projection,
-                  ProjectionErrorStrategy.HALT,
-                  ProjectionDeliveryMode.TRANSACTIONAL_LOCAL,
-                  readModels.checkpointTarget())
-              .build();
+        SubscriptionConfig polling = SubscriptionConfig.pollingOnly(Duration.ofMillis(50));
+        projectionRunner =
+            MultiProjectionRunner.builder()
+                .eventStore(eventStore)
+                .subscriptionConfig(polling)
+                .leadership(stores.leadership(Duration.ofSeconds(30)))
+                .register(
+                    SUMMARY,
+                    projection,
+                    ProjectionErrorStrategy.HALT,
+                    ProjectionDeliveryMode.TRANSACTIONAL_LOCAL,
+                    readModels.checkpointTarget())
+                .build();
 
-      SagaRunner<WelcomeSagaState> sagaRunner =
-          SagaRunner.<WelcomeSagaState>builder()
-              .orchestrator(new WelcomeSaga())
-              .sagaStore(stores.sagaStore())
-              .sagaDeadLetterStore(stores.sagaDeadLetterStore())
-              .commandBus(commandBus)
-              .build();
-      sagaSubscription =
-          PollingEventSubscription.builder()
-              .subscriptionName(SubscriptionName.of(WELCOME_SUBSCRIPTION))
-              .eventStore(eventStore)
-              .offsetStore(stores.offsetStore())
-              .sagaRunner(sagaRunner)
-              .config(polling)
-              .fetchSize(50)
-              .build();
+        SagaRunner<WelcomeSagaState> sagaRunner =
+            SagaRunner.<WelcomeSagaState>builder()
+                .orchestrator(new WelcomeSaga())
+                .sagaStore(stores.sagaStore())
+                .sagaDeadLetterStore(stores.sagaDeadLetterStore())
+                .commandBus(commandBus)
+                .build();
+        sagaSubscription =
+            PollingEventSubscription.builder()
+                .subscriptionName(SubscriptionName.of(WELCOME_SUBSCRIPTION))
+                .eventStore(eventStore)
+                .offsetStore(stores.offsetStore())
+                .sagaRunner(sagaRunner)
+                .config(polling)
+                .fetchSize(50)
+                .build();
 
-      projectionRunner.start();
-      sagaSubscription.start();
+        projectionRunner.start();
+        sagaSubscription.start();
+      } catch (RuntimeException | Error failure) {
+        // A failed start releases what it opened: the guard first, then the pool.
+        try {
+          if (opened != null) {
+            opened.close();
+          }
+        } catch (RuntimeException | Error closing) {
+          failure.addSuppressed(closing);
+        }
+        pool.close();
+        throw failure;
+      }
     }
 
     /** Runners first, then the bus, then the bundle (releasing the guard), then the pool. */
@@ -483,7 +499,7 @@ class SqliteEndToEndIT {
 
     try (SqliteApplication app = new SqliteApplication(file)) {
       // Guard: another process cannot open the file while the bundle holds it.
-      SingleInstanceMultiReadModelStoreScenario.assertGuardHeld(file, "the application's file");
+      SqliteInstanceGuard.assertHeld(file, "the application's file");
 
       // Decider, keyed: the second send of the same key appends nothing.
       IdempotencyKey key = IdempotencyKey.of("register-c-ada");
@@ -588,7 +604,7 @@ class SqliteEndToEndIT {
     // Reopen: a new pool and a new bundle on the same file.
     try (SqliteApplication app = new SqliteApplication(file)) {
       // The reopened bundle holds the guard again.
-      SingleInstanceMultiReadModelStoreScenario.assertGuardHeld(file, "the reopened file");
+      SqliteInstanceGuard.assertHeld(file, "the reopened file");
       assertThat(app.checkpoint().value()).isEqualTo(checkpointAtClose);
       assertThat(app.sagaCheckpoint().value()).isGreaterThanOrEqualTo(sagaCheckpointAtClose);
       assertThat(app.saga("c-ada"))

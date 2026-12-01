@@ -36,8 +36,12 @@ class SingleInstanceMultiReadModelStoreScenarioTest
       DataSource unopened = databases.create();
       Path file = databases.fileOf(unopened);
       var failure =
-          assertThrows(AssertionFailedError.class, () -> assertGuardHeld(file, "an unopened file"));
-      assertTrue(failure.getMessage().contains(GuardProbe.OPENED), failure.getMessage());
+          assertThrows(
+              AssertionFailedError.class,
+              () -> SqliteInstanceGuard.assertHeld(file, "an unopened file"));
+      assertTrue(
+          failure.getMessage().contains(SqliteInstanceGuard.GuardProbe.OPENED),
+          failure.getMessage());
     }
   }
 
@@ -58,7 +62,9 @@ class SingleInstanceMultiReadModelStoreScenarioTest
       Path file = databases.fileOf(pool);
       Files.createLink(directory.resolve("second-name.sqlite"), file);
       var failure =
-          assertThrows(AssertionFailedError.class, () -> assertGuardHeld(file, "a linked file"));
+          assertThrows(
+              AssertionFailedError.class,
+              () -> SqliteInstanceGuard.assertHeld(file, "a linked file"));
       assertTrue(failure.getMessage().contains("GUARD REFUSED OTHERWISE"), failure.getMessage());
       assertTrue(failure.getMessage().contains("hard links"), failure.getMessage());
     }
