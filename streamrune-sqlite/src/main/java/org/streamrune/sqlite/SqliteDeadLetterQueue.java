@@ -1,5 +1,8 @@
 package org.streamrune.sqlite;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requireArgument;
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -412,18 +415,6 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
       ps.setNull(index, Types.INTEGER);
     } else {
       ps.setLong(index, SqliteTimestamps.toMicros(instant));
-    }
-  }
-
-  private static void requireArgument(Object value, String name) {
-    if (value == null) {
-      throw new IllegalArgumentException(name + " is required");
-    }
-  }
-
-  private static void requirePositiveLimit(int limit) {
-    if (limit <= 0) {
-      throw new IllegalArgumentException("limit must be > 0");
     }
   }
 

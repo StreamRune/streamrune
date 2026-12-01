@@ -1,5 +1,8 @@
 package org.streamrune.test;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requireArgument;
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Comparator;
@@ -226,18 +229,6 @@ public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
           return false;
         });
     return deleted[0];
-  }
-
-  private static void requireArgument(Object value, String name) {
-    if (value == null) {
-      throw new IllegalArgumentException(name + " is required");
-    }
-  }
-
-  private static void requirePositiveLimit(int limit) {
-    if (limit <= 0) {
-      throw new IllegalArgumentException("limit must be > 0");
-    }
   }
 
   /** Returns all entries regardless of order. Use in test assertions. */

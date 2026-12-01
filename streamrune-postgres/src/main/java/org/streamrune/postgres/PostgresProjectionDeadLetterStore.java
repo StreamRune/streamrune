@@ -1,5 +1,7 @@
 package org.streamrune.postgres;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -172,12 +174,6 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
       return rs.next() ? rs.getLong(1) : 0L;
     } catch (SQLException e) {
       throw new EventStoreException("Failed to count projection dead letter entries", e);
-    }
-  }
-
-  private static void requirePositiveLimit(int limit) {
-    if (limit <= 0) {
-      throw new IllegalArgumentException("limit must be > 0");
     }
   }
 

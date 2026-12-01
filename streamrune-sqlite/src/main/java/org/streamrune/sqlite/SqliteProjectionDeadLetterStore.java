@@ -1,5 +1,7 @@
 package org.streamrune.sqlite;
 
+import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -217,12 +219,6 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
   private <T> T write(String transaction, String failureMessage, SqliteTransactions.Work<T> work) {
     return SqliteTransactions.write(
         dataSource, log, transaction, transaction, failureMessage, work);
-  }
-
-  private static void requirePositiveLimit(int limit) {
-    if (limit <= 0) {
-      throw new IllegalArgumentException("limit must be > 0");
-    }
   }
 
   private static ProjectionDeadLetterEntry fromRow(ResultSet rs) throws SQLException {
