@@ -2,6 +2,7 @@ package org.streamrune.spring;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.streamrune.core.backend.StreamRuneBackend;
 import org.streamrune.integration.BackendSelection;
 import org.streamrune.postgres.PostgresBackend;
@@ -27,12 +28,11 @@ class BackendConfiguration {
   /**
    * The backend {@code streamrune.backend} names: {@code postgres} unless it is set.
    *
-   * @param properties the bound {@code streamrune.*} properties
+   * @param environment the environment {@code streamrune.backend} is read from
    * @return the backend
    */
   @Bean(BACKEND)
-  StreamRuneBackend streamRuneBackend(StreamRuneProperties properties) {
-    return BackendSelection.resolve(
-        BackendSelection.parse(properties.backend()), PostgresBackend::new);
+  StreamRuneBackend streamRuneBackend(Environment environment) {
+    return BackendSelection.resolve(BackendName.read(environment), PostgresBackend::new);
   }
 }
