@@ -158,10 +158,11 @@ class SqliteCryptoCharacterizationTest {
   void setUp() {
     dataSource = new RecordingDataSource(SqliteFiles.dataSource(dir.resolve("character.db")));
     database = SqliteFiles.migrated(dataSource);
-    // The products are built on a handle closed at once, as SqliteCryptoBackend builds them: each
-    // write borrows a connection of its own and returns it, so each write shows on a connection of
-    // its own and a close after the commit can fail. The write connection an open handle holds runs
-    // the same statements (streamrune-sqlite's SqliteWriteMutexTest pins how it is kept).
+    // The products are built on a closed handle that no open handle shares a data source with:
+    // each write borrows a connection of its own and returns it, so each write shows on a
+    // connection of its own and a close after the commit can fail. The write connection an open
+    // handle holds runs the same statements (SqliteCryptoBackendTest and streamrune-sqlite's
+    // SqliteWriteMutexTest pin how it is used and kept).
     products = SqliteFiles.closedHandle(dataSource);
     plainEngine = SqliteCryptoEngine.builder().database(products).build();
     dataSource.resetRecording();

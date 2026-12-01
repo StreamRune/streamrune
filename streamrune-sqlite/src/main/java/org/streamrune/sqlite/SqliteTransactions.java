@@ -116,10 +116,12 @@ public final class SqliteTransactions {
   }
 
   /**
-   * Runs {@code work} in one write transaction on the write connection of {@code database}: the
-   * entry point of {@code streamrune-sqlite-crypto}'s key store, the same as every SQLite store's
-   * ({@link SqliteWriter#inTransaction}). The file's write mutex is held from before the begin
-   * until after the commit or rollback; the work reports its outcome as its result.
+   * Runs {@code work} in one write transaction on the write connection of {@code database}, or,
+   * when {@code database} is closed, of the open handle on the same file and data source ({@link
+   * SqliteDatabase#sharedWriter}): the entry point of {@code streamrune-sqlite-crypto}'s key store,
+   * the same as every SQLite store's ({@link SqliteWriter#inTransaction}). The file's write mutex
+   * is held from before the begin until after the commit or rollback; the work reports its outcome
+   * as its result.
    *
    * @param database the handle whose write connection runs the work
    * @param storeLog the store's logger, for the WARN of a close that fails after the commit on a
@@ -139,7 +141,7 @@ public final class SqliteTransactions {
   public static <T> T inWriteTransaction(
       SqliteDatabase database, Logger storeLog, String transaction, Work<T> work)
       throws SQLException {
-    return database.writer().inTransaction(storeLog, transaction, work);
+    return database.sharedWriter().inTransaction(storeLog, transaction, work);
   }
 
   /**

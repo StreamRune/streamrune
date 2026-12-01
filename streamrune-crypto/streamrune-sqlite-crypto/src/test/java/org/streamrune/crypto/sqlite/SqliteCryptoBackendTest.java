@@ -54,6 +54,39 @@ class SqliteCryptoBackendTest {
     assertThat(backend.name()).isEqualTo("sqlite");
   }
 
+  /**
+   * The products write on the write connection of the handle the application holds on the same data
+   * source: no write borrows a connection while that handle is open. Once it is closed, each write
+   * borrows a connection of its own and returns it.
+   */
+  @Test
+  void theProductsWriteOnTheOpenHandlesWriteConnection_andBorrowOnceItIsClosed() {
+    var recording = new RecordingDataSource(SqliteFiles.dataSource(dir.resolve("shared.db")));
+    SqliteDatabase longLived = SqliteFiles.migrated(recording);
+    ForgottenSubjectStore store = backend.forgottenSubjects(recording);
+    CryptoEngine engine =
+        backend.keyStoreEngine(recording, new KeyStoreEngineSettings(null, StreamRuneMetrics.NOOP));
+    store.forget(SubjectId.of("first")); // borrows the long-lived handle's write connection
+    recording.resetRecording();
+
+    store.forget(SubjectId.of("second"));
+    engine.deleteKey(SubjectId.of("third"));
+
+    assertThat(recording.transcript())
+        .as("both writes ran on the held write connection, which nothing borrowed or returned")
+        .noneMatch(call -> call.endsWith(" getConnection") || call.endsWith(" close"))
+        .filteredOn(call -> call.endsWith(" execute BEGIN IMMEDIATE"))
+        .hasSize(2);
+
+    longLived.close();
+    recording.resetRecording();
+    store.forget(SubjectId.of("fourth"));
+
+    assertThat(recording.transcript()).first().isEqualTo("#1 getConnection");
+    assertThat(recording.transcript()).last().isEqualTo("#1 close");
+    assertThat(store.isForgotten(SubjectId.of("fourth"))).isTrue();
+  }
+
   @Test
   void theForgottenSubjectStoreIsTheSqliteStoreAndWorksAfterTheCall() {
     storeHalf.migrate(org.streamrune.sqlite.SqliteSchemaSeries.CRYPTO);

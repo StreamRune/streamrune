@@ -16,6 +16,7 @@ import jakarta.inject.Named;
 import jakarta.interceptor.Interceptor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.runtime.DeadLetterRetentionSweeper;
 import org.streamrune.runtime.DeadLetterRetryRunner;
@@ -46,9 +47,13 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * compensation-retry sweepers, which follow the lease of the saga's subscription the application
  * stops, and {@link SseEventFeedLifecycle} stops the SSE event feed, which only publishes to the
  * {@code SseEventPublisher}. At {@link #STOP_AFTER_APPLICATION_PRIORITY}, after them, this
- * lifecycle stops its runners and then closes the shared leadership and the command bus. A
- * subscription the application stops at a lower priority therefore still holds its lease and can
- * still dispatch through the command bus until its last batch ends.
+ * lifecycle stops its runners and then closes the shared leadership and the command bus, and last
+ * asks the {@link BackendStores} bundle, if the container created it, to return the connections it
+ * holds for its lifetime ({@link BackendStores#releaseConnections()}): Arc destroys the
+ * application's {@code DataSource} before the singleton context where the bundle closes, so the
+ * pool closes with every connection back. A subscription the application stops at a lower priority
+ * therefore still holds its lease and can still dispatch through the command bus until its last
+ * batch ends.
  *
  * <p>The runner producers are dependent-scoped optional beans ({@link ProjectionProducer}, {@link
  * StreamRuneProducers}): when a feature is disabled or has no registrations, {@link Instance#get()}
@@ -346,6 +351,30 @@ public class StreamRuneLifecycle {
     leadership = null;
 
     closeQuietly(existingCommandBus(), "VirtualThreadCommandBus");
+
+    // Last: the SQLite backend holds a write connection for the bundle's lifetime, and the
+    // DataSource closes before the singleton context where the bundle closes. Its stores stay
+    // usable (a later write borrows a connection for itself), and it keeps the instance guard.
+    releaseBackendConnections();
+  }
+
+  /**
+   * Asks the {@link BackendStores} bundle to return the connections it holds, if the container has
+   * created it. Looked up in its context, so a bundle nothing used is not opened during shutdown; a
+   * failure is logged, never thrown, so the rest of the shutdown still runs.
+   */
+  private void releaseBackendConnections() {
+    try {
+      Bean<?> bean = beanManager.resolve(beanManager.getBeans(BackendStores.class));
+      if (bean == null) {
+        return;
+      }
+      if (beanManager.getContext(bean.getScope()).get(bean) instanceof BackendStores stores) {
+        stores.releaseConnections();
+      }
+    } catch (RuntimeException e) {
+      logger.warn("StreamRune: failed to return the connections the backend stores hold", e);
+    }
   }
 
   /**

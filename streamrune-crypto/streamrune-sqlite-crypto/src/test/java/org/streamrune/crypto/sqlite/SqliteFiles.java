@@ -49,13 +49,35 @@ final class SqliteFiles {
   }
 
   /**
-   * A handle on {@code dataSource}, closed at once, as {@code SqliteCryptoBackend} builds its
-   * products: each write of a product built on it borrows a connection of its own and returns it.
+   * A handle on a data source of its own that passes {@code dataSource}'s connections through,
+   * closed at once: no open handle shares that data source, so each write of a product built on it
+   * borrows a connection of its own and returns it, and a recording {@code dataSource} sees it.
    */
   static SqliteDatabase closedHandle(DataSource dataSource) {
-    SqliteDatabase handle = SqliteDatabase.open(dataSource);
+    SqliteDatabase handle = SqliteDatabase.open(viewOf(dataSource));
     handle.close();
     return handle;
+  }
+
+  /** A data source of its own whose connections are {@code dataSource}'s. */
+  static DataSource viewOf(DataSource dataSource) {
+    return (DataSource)
+        java.lang.reflect.Proxy.newProxyInstance(
+            SqliteFiles.class.getClassLoader(),
+            new Class<?>[] {DataSource.class},
+            (proxy, method, args) -> {
+              if (method.getName().equals("equals")) {
+                return proxy == args[0];
+              }
+              if (method.getName().equals("hashCode")) {
+                return System.identityHashCode(proxy);
+              }
+              try {
+                return method.invoke(dataSource, args);
+              } catch (java.lang.reflect.InvocationTargetException e) {
+                throw e.getCause();
+              }
+            });
   }
 
   /** Opens {@code dataSource} and applies the crypto series. */

@@ -4,6 +4,8 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -85,6 +87,13 @@ public final class SqliteDatabase implements AutoCloseable {
           + " to hand out connections in autocommit mode (for HikariCP: autoCommit=true, its"
           + " default).";
 
+  /**
+   * The open handles by canonical database file, so that a closed handle's crypto products find the
+   * long-lived handle on the same data source ({@link #sharedWriter()}).
+   */
+  private static final ConcurrentHashMap<Path, Set<SqliteDatabase>> OPEN_BY_FILE =
+      new ConcurrentHashMap<>();
+
   private final DataSource dataSource;
   private final InstanceGuardRegistry.Lease guard;
   private final SqliteWriter writer;
@@ -129,7 +138,16 @@ public final class SqliteDatabase implements AutoCloseable {
       throw new EventStoreException(
           "Cannot open the SQLite database: " + LogSanitizer.sanitizeFreeText(e.getMessage()), e);
     }
-    return new SqliteDatabase(dataSource, InstanceGuardRegistry.acquire(file), busyTimeoutMillis);
+    SqliteDatabase database =
+        new SqliteDatabase(dataSource, InstanceGuardRegistry.acquire(file), busyTimeoutMillis);
+    OPEN_BY_FILE.compute(
+        database.file(),
+        (f, open) -> {
+          Set<SqliteDatabase> handles = open != null ? open : ConcurrentHashMap.newKeySet();
+          handles.add(database);
+          return handles;
+        });
+    return database;
   }
 
   /**
@@ -237,6 +255,39 @@ public final class SqliteDatabase implements AutoCloseable {
   }
 
   /**
+   * The writer of a write that may run on another handle's write connection: this handle's own
+   * while it is open; once it is closed, the writer of an open handle on the same file and the same
+   * {@link DataSource} instance, if there is one, otherwise this handle's own, which borrows a
+   * connection per write. {@code SqliteCryptoBackend} builds its products on a handle it closes at
+   * once, so their key-store and tombstone writes run on the write connection of the long-lived
+   * handle the application opened on the same data source (the bundle's), and follow its release
+   * and its close.
+   */
+  SqliteWriter sharedWriter() {
+    if (!guard.isReleased()) {
+      return writer;
+    }
+    Set<SqliteDatabase> open = OPEN_BY_FILE.get(file());
+    if (open != null) {
+      for (SqliteDatabase other : open) {
+        if (other.dataSource == dataSource && !other.guard.isReleased()) {
+          return other.writer;
+        }
+      }
+    }
+    return writer;
+  }
+
+  /**
+   * Returns the write connection to the data source, waiting at most {@code busy_timeout} for a
+   * write in flight, as {@link #close()} does; the guard stays held. Later writes borrow a
+   * connection each. Idempotent.
+   */
+  void releaseWriteConnection() {
+    writer.close();
+  }
+
+  /**
    * Refuses a closed handle: a store built on it would write without the instance guard, even when
    * no schema step would notice that the handle is closed.
    *
@@ -261,6 +312,12 @@ public final class SqliteDatabase implements AutoCloseable {
    */
   @Override
   public void close() {
+    OPEN_BY_FILE.computeIfPresent(
+        file(),
+        (f, open) -> {
+          open.remove(this);
+          return open.isEmpty() ? null : open;
+        });
     try {
       writer.close();
     } finally {

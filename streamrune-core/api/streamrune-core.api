@@ -797,6 +797,7 @@ public interface org.streamrune.core.backend.BackendStores extends java.lang.Aut
   public abstract org.streamrune.core.saga.SagaStore sagaStore()
   public abstract org.streamrune.core.subscription.SubscriptionLeadership leadership(java.time.Duration)
   public default void close()
+  public default void releaseConnections()
 
 public final record org.streamrune.core.backend.EventStoreOptions
   public <init>(org.streamrune.core.EventTypeRegistry, java.util.List<org.streamrune.core.upcasting.EventUpcaster>, java.util.List<org.streamrune.core.SnapshotMigration>, org.streamrune.core.outbox.OutboxStore, org.streamrune.core.outbox.OutboxEventMapper, org.streamrune.core.CommandInbox, org.streamrune.core.audit.EventAuditStore, java.time.Duration)
