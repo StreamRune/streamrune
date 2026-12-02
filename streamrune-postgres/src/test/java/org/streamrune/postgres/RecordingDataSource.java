@@ -44,8 +44,12 @@ import org.postgresql.jdbc.PgStatement;
  *   <li>{@code #n close}.
  * </ul>
  *
- * <p>Two fault and race hooks: {@link #beforePrepare} runs caller code on the real connection right
- * before a matching statement is prepared, and {@link #failNextCloseAfterCommit} makes a committed
+ * <p>A connection the {@link AppendNotifier}'s thread borrows is handed out unrecorded: its NOTIFY
+ * has no fixed place among the events of the threads a test drives.
+ *
+ * <p>Three fault and race hooks: {@link #beforePrepare} runs caller code on the real connection
+ * right before a matching statement is prepared, {@link #loseNextConnectionAfterCommit} closes the
+ * real connection once its commit returned, and {@link #failNextCloseAfterCommit} makes a committed
  * connection's close fail after the real close.
  *
  * <p>Thread-safe: the transcript and the counters are guarded by this object.
@@ -77,6 +81,9 @@ final class RecordingDataSource implements DataSource {
 
   /** What the next {@code setAutoCommit(true)} after a commit throws; {@code null} for nothing. */
   private Throwable restoreFailureAfterCommit;
+
+  /** Whether the next {@code commit()} closes the real connection once it returned. */
+  private boolean loseNextConnectionAfterCommit;
 
   /** Whether the next {@code commit()} throws once the real commit returned. */
   private boolean failNextCommitAfterItCommitted;
@@ -187,6 +194,20 @@ final class RecordingDataSource implements DataSource {
   }
 
   /**
+   * Closes the real connection of the next {@code commit()} right after it returned, unrecorded: a
+   * connection that dies after its commit. One-shot.
+   */
+  synchronized void loseNextConnectionAfterCommit() {
+    loseNextConnectionAfterCommit = true;
+  }
+
+  private synchronized boolean consumeConnectionLoss() {
+    boolean lose = loseNextConnectionAfterCommit;
+    loseNextConnectionAfterCommit = false;
+    return lose;
+  }
+
+  /**
    * Forgets the transcript, restarts the connection numbering at {@code #1} and resets {@link
    * #connectionsOpened()}. {@link #openConnections()} keeps counting the connections still open;
    * pending hooks and the close-failure arm are kept.
@@ -239,6 +260,9 @@ final class RecordingDataSource implements DataSource {
 
   @Override
   public Connection getConnection() throws SQLException {
+    if (AppendNotifier.THREAD_NAME.equals(Thread.currentThread().getName())) {
+      return delegate.getConnection();
+    }
     return wrap(delegate.getConnection());
   }
 
@@ -315,6 +339,9 @@ final class RecordingDataSource implements DataSource {
       switch (name) {
         case "commit" -> {
           committed = true;
+          if (consumeConnectionLoss()) {
+            real.close();
+          }
           if (consumeCommitFailure()) {
             throw new SQLException("injected commit failure");
           }

@@ -13,6 +13,8 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
@@ -250,21 +252,32 @@ class PostgresEventStoreIsolationRestoreIT {
   /**
    * A pool of exactly one physical connection that is never actually closed on return — the shape
    * every real pool has, and the only shape in which a session-scoped isolation change is
-   * observable by the next borrower.
+   * observable by the next borrower. One borrower has it at a time; the next one (an append's
+   * NOTIFY, on its own thread, or the next append) waits for it, as in every pool.
    */
   private static final class PinnedConnectionDataSource implements DataSource {
-    private final Connection handle;
+    private final Connection physical;
+    private final Semaphore free = new Semaphore(1);
     final AtomicInteger isolationWrites = new AtomicInteger();
 
     PinnedConnectionDataSource(Connection physical) {
+      this.physical = physical;
+    }
+
+    private Connection borrow() {
+      free.acquireUninterruptibly();
+      AtomicBoolean returned = new AtomicBoolean();
       InvocationHandler handler =
           (proxy, method, args) -> {
             switch (method.getName()) {
               case "close" -> {
+                if (returned.compareAndSet(false, true)) {
+                  free.release();
+                }
                 return null; // returned to the pool, not closed
               }
               case "isClosed" -> {
-                return Boolean.FALSE;
+                return returned.get();
               }
               case "setTransactionIsolation" -> isolationWrites.incrementAndGet();
               default -> {
@@ -277,22 +290,21 @@ class PostgresEventStoreIsolationRestoreIT {
               throw e.getCause();
             }
           };
-      this.handle =
-          (Connection)
-              Proxy.newProxyInstance(
-                  PinnedConnectionDataSource.class.getClassLoader(),
-                  new Class<?>[] {Connection.class},
-                  handler);
+      return (Connection)
+          Proxy.newProxyInstance(
+              PinnedConnectionDataSource.class.getClassLoader(),
+              new Class<?>[] {Connection.class},
+              handler);
     }
 
     @Override
     public Connection getConnection() {
-      return handle;
+      return borrow();
     }
 
     @Override
     public Connection getConnection(String username, String password) {
-      return handle;
+      return borrow();
     }
 
     @Override

@@ -1,6 +1,7 @@
 package org.streamrune.postgres;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -107,11 +108,18 @@ class PostgresEventStoreFactoryDataSourceTest {
     assertEquals(1, store.readGlobalStream(GlobalOffset.initial(), 10).size());
 
     assertTrue(counting.borrowed() > 0, "the store must borrow from the application DataSource");
-    assertEquals(
-        0,
-        counting.open(),
-        "every connection the store borrowed must be back with the application DataSource; one"
-            + " still open means something between the store and the DataSource holds it");
+    // The append's NOTIFY borrows on its own thread, at once; a connection held for good stays
+    // open.
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(
+            () ->
+                assertEquals(
+                    0,
+                    counting.open(),
+                    "every connection the store borrowed must be back with the application"
+                        + " DataSource; one still open means something between the store and the"
+                        + " DataSource holds it"));
     assertFalse(
         Thread.getAllStackTraces().keySet().stream()
             .anyMatch(t -> t.getName().startsWith("streamrune-event-store")),

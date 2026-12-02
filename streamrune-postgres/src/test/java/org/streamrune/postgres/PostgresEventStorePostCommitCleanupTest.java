@@ -13,6 +13,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.logging.Logger;
@@ -170,6 +171,26 @@ class PostgresEventStorePostCommitCleanupTest {
     assertEquals(new Version(1), result.finalVersion());
     assertEquals(1, eventCount(streamId), "the event is durably committed");
     assertTrue(faultyDs.faultTriggered(), "the post-commit close fault must actually have fired");
+  }
+
+  /** The NOTIFY goes over a connection of its own, so it does not die with the append's. */
+  @Test
+  void append_stillNotifies_whenItsConnectionDiesAfterCommit() throws Exception {
+    for (CleanupFault fault : CleanupFault.values()) {
+      var faultyDs = new PostCommitCleanupFailingDataSource(realDataSource, fault);
+      var store =
+          PostgresEventStore.builder().dataSource(faultyDs).typeRegistry(typeRegistry).build();
+      var streamId = TestStreams.stream("post-commit-notify-" + fault);
+
+      try (var listener = new ChannelListener(realDataSource)) {
+        AppendResult result =
+            store.append(streamId, List.of(envelope(streamId, 1)), Version.initial());
+
+        listener.await(
+            Long.toString(result.globalOffsets().getLast().value()), Duration.ofSeconds(10));
+      }
+      assertTrue(faultyDs.faultTriggered(), "the post-commit fault must actually have fired");
+    }
   }
 
   @Test

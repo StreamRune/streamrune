@@ -81,9 +81,10 @@ import org.streamrune.runtime.TracingEventListener;
  * <h2>Setup</h2>
  *
  * <p>{@link PostgresEventStore} issues {@code pg_notify('streamrune_events', ...)} (the payload is
- * the last appended global offset) after each append it commits — best-effort, which is why the
- * periodic poll fallback exists. Code that appends through another path can call {@link
- * #notifyNewEvents()} on an active subscription to trigger an immediate poll.
+ * the newest committed global offset) after the appends it commits, at most once every 20 ms per
+ * store — best-effort, which is why the periodic poll fallback exists. Code that appends through
+ * another path can call {@link #notifyNewEvents()} on an active subscription to trigger an
+ * immediate poll.
  *
  * <p>The notification channel is {@code streamrune_events}. The dedicated connection issues {@code
  * LISTEN streamrune_events} on start.

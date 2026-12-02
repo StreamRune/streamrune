@@ -214,6 +214,42 @@ class RecordingDataSourceTest {
   }
 
   @Test
+  void anArmedConnectionLossClosesTheRealConnectionAfterItsCommit() throws Exception {
+    var recorder = new RecordingDataSource(dataSource);
+    recorder.loseNextConnectionAfterCommit();
+    try (Connection conn = recorder.getConnection()) {
+      conn.setAutoCommit(false);
+      conn.commit();
+      assertThat(conn.isClosed()).isTrue();
+    }
+    try (Connection conn = recorder.getConnection()) {
+      conn.setAutoCommit(false);
+      conn.commit();
+      assertThat(conn.isClosed()).as("one-shot").isFalse();
+    }
+  }
+
+  @Test
+  void aConnectionOfTheAppendNotifiersThreadIsNotRecorded() throws Exception {
+    var recorder = new RecordingDataSource(dataSource);
+    Thread.ofVirtual()
+        .name(AppendNotifier.THREAD_NAME)
+        .start(
+            () -> {
+              try (Connection conn = recorder.getConnection()) {
+                conn.prepareStatement("SELECT 1").close();
+              } catch (SQLException e) {
+                throw new IllegalStateException(e);
+              }
+            })
+        .join();
+
+    assertThat(recorder.transcript()).isEmpty();
+    assertThat(recorder.connectionsOpened()).isZero();
+    assertThat(recorder.openConnections()).isZero();
+  }
+
+  @Test
   void clearKeepsPendingHooksAndTheCloseFailureArm() throws Exception {
     var recorder = new RecordingDataSource(dataSource);
     var runs = new AtomicInteger();
