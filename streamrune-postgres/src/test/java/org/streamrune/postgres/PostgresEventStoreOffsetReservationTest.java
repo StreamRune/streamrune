@@ -1,9 +1,11 @@
 package org.streamrune.postgres;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -14,9 +16,12 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,7 +79,10 @@ class PostgresEventStoreOffsetReservationTest {
   void setUp() throws Exception {
     var objectMapper = new ObjectMapper();
     objectMapper.registerModule(new JavaTimeModule());
-    when(dataSource.getConnection()).thenReturn(conn);
+    // Each test appends once; the second borrow is the append's NOTIFY, on a thread of its own.
+    when(dataSource.getConnection())
+        .thenReturn(conn)
+        .thenThrow(new SQLException("no connection for the NOTIFY"));
     // The append transaction pins its isolation with a plain Statement executing
     // SET TRANSACTION ISOLATION LEVEL READ COMMITTED as its FIRST statement — transaction-scoped,
     // so nothing is left on the pooled connection's session. Model it here or every append NPEs on
@@ -96,8 +104,6 @@ class PostgresEventStoreOffsetReservationTest {
     when(headPs.executeQuery()).thenReturn(headRs);
     when(headRs.next()).thenReturn(true);
     when(headRs.getLong(1)).thenReturn(0L);
-    // Append no longer takes any advisory lock (gap-freeness is a read-side watermark now), so the
-    // only other 1-arg prepareStatement call in append is the post-commit NOTIFY.
     store =
         PostgresEventStore.builder()
             .dataSource(dataSource)
@@ -148,9 +154,7 @@ class PostgresEventStoreOffsetReservationTest {
   void appendRestoresAutoCommitOnErrorPathBeforeReturningConnection() throws Exception {
     // Hygiene parity with appendWithKey: when the append aborts before commit (here the counter row
     // is missing), the pooled connection's autoCommit must be restored to true in a finally BEFORE
-    // it returns to the pool — never left at the false the append set. Without the finally-restore
-    // added in append(), setAutoCommit(true) is only ever reached via the post-commit NOTIFY, which
-    // this error path never runs, so the connection would go back to the pool at autoCommit=false.
+    // it returns to the pool — never left at the false the append set.
     when(reserveRs.next()).thenReturn(false); // driver anomaly: pre-commit failure
 
     StreamId streamId = TestStreams.stream("restore-autocommit");
@@ -169,9 +173,24 @@ class PostgresEventStoreOffsetReservationTest {
     when(reserveRs.getLong(1)).thenReturn(7L); // reserved exactly 1 offset -> base=6, offset=7
 
     // NOTIFY is best-effort: any failure after commit must not fail the append. RuntimeException
-    // (not SQLException) proves the catch is not limited to SQL errors.
-    when(conn.prepareStatement(argThat(containsSql("pg_notify"))))
-        .thenThrow(new RuntimeException("listener wakeup failed"));
+    // (not SQLException) proves the catch is not limited to SQL errors. It borrows a connection of
+    // its own, after the append gave its own back.
+    AtomicBoolean appendConnectionReturned = new AtomicBoolean();
+    doAnswer(
+            _ -> {
+              appendConnectionReturned.set(true);
+              return null;
+            })
+        .when(conn)
+        .close();
+    AtomicReference<Boolean> returnedWhenNotifyBorrowed = new AtomicReference<>();
+    when(dataSource.getConnection())
+        .thenReturn(conn)
+        .thenAnswer(
+            _ -> {
+              returnedWhenNotifyBorrowed.set(appendConnectionReturned.get());
+              throw new RuntimeException("listener wakeup failed");
+            });
 
     StreamId streamId = TestStreams.stream("notify-fails");
     var result = store.append(streamId, List.of(envelope(streamId)), Version.initial());
@@ -180,6 +199,8 @@ class PostgresEventStoreOffsetReservationTest {
     assertEquals(1, result.finalVersion().value());
     verify(conn).commit();
     verify(conn, never()).rollback();
+    verify(conn, never()).prepareStatement(argThat(containsSql("pg_notify")));
+    await().untilAsserted(() -> assertEquals(Boolean.TRUE, returnedWhenNotifyBorrowed.get()));
   }
 
   @Test

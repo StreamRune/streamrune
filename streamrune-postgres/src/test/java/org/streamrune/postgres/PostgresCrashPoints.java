@@ -198,6 +198,7 @@ final class PostgresCrashPoints {
               throw die(conn);
             }
             if (result instanceof Statement stmt
+                && !sendsNotify(args)
                 && (method.getName().equals("prepareStatement")
                     || method.getName().equals("createStatement"))) {
               return statement(conn, stmt, method.getReturnType());
@@ -207,6 +208,11 @@ final class PostgresCrashPoints {
       return (Connection)
           Proxy.newProxyInstance(
               Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, handler);
+    }
+
+    /** A NOTIFY makes nothing durable, and it is sent at a moment of its own: it takes no point. */
+    private static boolean sendsNotify(Object[] args) {
+      return args != null && args[0] instanceof String sql && sql.contains("pg_notify");
     }
 
     private Object statement(Connection conn, Statement stmt, Class<?> type) {

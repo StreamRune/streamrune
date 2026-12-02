@@ -135,20 +135,27 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * trip on the read side can never hold a pooled connection either.
  *
  * <p><b>Connections and the statement bound.</b> Every operation borrows one connection from the
- * {@link DataSource} it was built with and returns it when the operation ends; the store keeps no
- * connection and no pool of its own, so the application's pool is the only one to size. Each
- * statement the store runs is bounded by {@link Builder#statementTimeout(Duration)} (30 seconds by
- * default): an append transaction starts with {@code SET LOCAL statement_timeout}, which covers the
- * outbox, inbox and audit writes made in that transaction and ends with it; every other statement
- * carries the bound as its JDBC query timeout. Neither changes the connection's session, so the
- * application's own {@code statement_timeout} is back in force for the next borrower. A statement
- * that runs past the bound fails with SQLState {@code 57014}, surfaced as an {@link
- * EventStoreException}. The append transaction also starts with {@code SET LOCAL
- * idle_in_transaction_session_timeout}, the same number of milliseconds: a client that goes silent
- * inside an append — a process paused, or cut off from the database — has its session ended by the
- * server at the bound (SQLState {@code 25P03}), which releases the command's inbox key, a saga's
- * shared fence lock and the global offset counter. So a saga-row write waiting behind a silent
- * append waits for at most one statement timeout.
+ * {@link DataSource} it was built with and returns it when the operation ends, and the NOTIFY of
+ * committed appends (below) borrows one for itself; the store keeps no connection and no pool of
+ * its own, so the application's pool is the only one to size. Each statement the store runs is
+ * bounded by {@link Builder#statementTimeout(Duration)} (30 seconds by default): an append
+ * transaction starts with {@code SET LOCAL statement_timeout}, which covers the outbox, inbox and
+ * audit writes made in that transaction and ends with it; every other statement carries the bound
+ * as its JDBC query timeout. Neither changes the connection's session, so the application's own
+ * {@code statement_timeout} is back in force for the next borrower. A statement that runs past the
+ * bound fails with SQLState {@code 57014}, surfaced as an {@link EventStoreException}. The append
+ * transaction also starts with {@code SET LOCAL idle_in_transaction_session_timeout}, the same
+ * number of milliseconds: a client that goes silent inside an append — a process paused, or cut off
+ * from the database — has its session ended by the server at the bound (SQLState {@code 25P03}),
+ * which releases the command's inbox key, a saga's shared fence lock and the global offset counter.
+ * So a saga-row write waiting behind a silent append waits for at most one statement timeout.
+ *
+ * <p><b>NOTIFY.</b> Once an append committed and its connection is back with the pool, the store
+ * wakes the listeners of the {@code streamrune_events} channel: at most one {@code pg_notify} every
+ * 20 ms, with the newest committed offset, from a virtual thread that borrows one connection for
+ * it. The NOTIFY is no part of the append's latency and may be sent after the append returned. It
+ * is best effort: a failed one is logged at DEBUG and dropped, and the subscriptions' polling
+ * delivers.
  *
  * <p><b>Tracing.</b> With a {@link StreamRuneTracing} whose {@link TracingArea#EVENT_STORE} area is
  * on ({@link Builder#tracing}), an append starts {@value TraceAttributes#EVENT_STORE_APPEND} with
@@ -270,8 +277,6 @@ public final class PostgresEventStore implements EventStore {
           + " schema_version FROM event_stream WHERE global_offset > ? "
           + "ORDER BY global_offset LIMIT ?";
 
-  private static final String NOTIFY_NEW_EVENTS = "SELECT pg_notify('streamrune_events', ?)";
-
   // Writes only while the row still has the purge generation the command's load saw. The purge
   // (PostgresSnapshotStorePurger) upserts the same primary key, so the unique index serializes the
   // two statements: a purge committed first makes the WHERE fail and the save writes nothing; a
@@ -300,6 +305,7 @@ public final class PostgresEventStore implements EventStore {
   private final OutboxEventMapper outboxEventMapper;
   private final PostgresCommandInbox commandInbox;
   private final StatementTimeout statementTimeout;
+  private final AppendNotifier notifier;
 
   // Set on the FIRST call to warnIfLegacySnapshotExists, regardless of outcome, so the probe query
   // itself runs at most ONCE per store instance for its whole lifetime. With legacySnapshotWarned
@@ -368,6 +374,7 @@ public final class PostgresEventStore implements EventStore {
     this.commandInbox = builder.commandInbox;
     Objects.requireNonNull(metrics, "metrics is required");
     this.statementTimeout = builder.statementTimeout;
+    this.notifier = new AppendNotifier(this.dataSource, this.statementTimeout);
     this.tracing =
         GuardedTracing.of(Objects.requireNonNull(builder.tracing, "tracing is required"), metrics);
     this.traced = this.tracing.enabled(TracingArea.EVENT_STORE);
@@ -740,14 +747,14 @@ public final class PostgresEventStore implements EventStore {
         || events.isEmpty()
         || expectedVersion == null
         || outboxEntries == null) {
-      return appendEvents(streamId, events, expectedVersion, outboxEntries, false);
+      return notified(appendEvents(streamId, events, expectedVersion, outboxEntries, false));
     }
     return support.tracedAppend(
         streamId,
         events.size(),
         expectedVersion,
         outboxEntries.size(),
-        () -> appendEvents(streamId, events, expectedVersion, outboxEntries, true),
+        () -> notified(appendEvents(streamId, events, expectedVersion, outboxEntries, true)),
         result -> "APPENDED");
   }
 
@@ -798,8 +805,7 @@ public final class PostgresEventStore implements EventStore {
     // command as failed, dead-letter it, and a DLQ replay of an UNKEYED command (no inbox row to
     // dedup) would re-append duplicate domain events. The restore logs its failure at WARN
     // (PostgresTransactions.restoreAutoCommitAfterCommit, in the finally below), and so does the
-    // close of the connection, which PostgresTransactions.runAndClose borrows and closes. Mirrors
-    // notifyAfterCommit's "nothing after the commit can fail the append" intent.
+    // close of the connection, which PostgresTransactions.runAndClose borrows and closes.
     try {
       return PostgresTransactions.runAndClose(
           dataSource,
@@ -846,14 +852,7 @@ public final class PostgresEventStore implements EventStore {
               conn.commit();
               committed = true;
               long finalVersion = expectedVersion.value() + events.size();
-              AppendResult appendResult =
-                  new AppendResult(List.copyOf(globalOffsets), new Version(finalVersion));
-
-              // Notify subscribers about new events (best-effort: LISTEN connections are woken up).
-              // Auto-commit is reset so that the NOTIFY is sent, then restored for the pool.
-              notifyAfterCommit(conn, globalOffsets);
-
-              return appendResult;
+              return new AppendResult(List.copyOf(globalOffsets), new Version(finalVersion));
             } catch (SQLException e) {
               // No rollback here — the finally below is the single rollback point (committed ==
               // false). Only an append that did not commit reaches this catch: the cleanup after
@@ -1092,8 +1091,8 @@ public final class PostgresEventStore implements EventStore {
                     return null;
                   } else {
                     // (c) fence a saga's forward command, then append events, outbox/audit,
-                    // commit, notify. A refusal throws here with committed == false, so the finally
-                    // below rolls back the inbox claim.
+                    // commit. A refusal throws here with committed == false, so the finally below
+                    // rolls back the inbox claim.
                     if (forwardOf != null) {
                       requireSagaForward(conn, forwardOf);
                     }
@@ -1105,11 +1104,8 @@ public final class PostgresEventStore implements EventStore {
                     writeAuditEntries(conn, streamId, events, expectedVersion);
                     conn.commit();
                     committed = true;
-                    var appended =
-                        new IdempotentAppendResult(
-                            List.copyOf(globalOffsets), new Version(finalVersionLong), false);
-                    notifyAfterCommit(conn, globalOffsets);
-                    return appended;
+                    return new IdempotentAppendResult(
+                        List.copyOf(globalOffsets), new Version(finalVersionLong), false);
                   }
                 } catch (SQLException e) {
                   // No rollback here — the finally below is the single rollback point (committed ==
@@ -1150,6 +1146,7 @@ public final class PostgresEventStore implements EventStore {
       return EventAppendSupport.replayLostClaim(
           commandInbox, idempotencyKey, commandType, streamId);
     }
+    notifyListeners(result.globalOffsets());
     return result;
   }
 
@@ -1463,26 +1460,19 @@ public final class PostgresEventStore implements EventStore {
         EventAppendSupport.auditEntries(streamId, events, expectedVersion), conn);
   }
 
+  /** Wakes the listeners for {@code appended}, whose connection is back with the pool. */
+  private AppendResult notified(AppendResult appended) {
+    notifyListeners(appended.globalOffsets());
+    return appended;
+  }
+
   /**
-   * Best-effort NOTIFY after commit. Sets autoCommit=true so the notification is actually sent.
-   * Catches all exceptions — the events are already committed and subscribers fall back to polling.
-   * No-op if {@code globalOffsets} is empty.
+   * Wakes the listeners for an append that committed {@code offsets}. The {@link AppendNotifier}
+   * sends the NOTIFY later, on a connection of its own. No-op for an append without events.
    */
-  private void notifyAfterCommit(java.sql.Connection conn, List<GlobalOffset> globalOffsets) {
-    if (globalOffsets.isEmpty()) {
-      return;
-    }
-    try {
-      conn.setAutoCommit(true);
-      try (var notifyStmt = conn.prepareStatement(NOTIFY_NEW_EVENTS)) {
-        statementTimeout.applyTo(notifyStmt);
-        notifyStmt.setString(1, String.valueOf(globalOffsets.getLast().value()));
-        notifyStmt.execute();
-      }
-    } catch (Exception _) {
-      // Best-effort: the events are already committed — a failed append report here would
-      // make the caller retry and hit a spurious OptimisticLockException. Catch everything,
-      // not just SQLException; subscribers fall back to polling.
+  private void notifyListeners(List<GlobalOffset> offsets) {
+    if (!offsets.isEmpty()) {
+      notifier.committed(offsets.getLast());
     }
   }
 

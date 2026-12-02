@@ -129,6 +129,22 @@ class PostgresNotificationSubscriptionTest {
     }
   }
 
+  /**
+   * Appends one event and waits until its NOTIFY was sent, which happens on a thread of its own
+   * after the append returned: a subscription started afterwards cannot hear it.
+   */
+  private void appendAndLoseItsNotify(StreamId s) throws Exception {
+    var direct = new PGSimpleDataSource();
+    direct.setUrl(PG.getJdbcUrl());
+    direct.setUser(PG.getUsername());
+    direct.setPassword(PG.getPassword());
+    try (var listener = new ChannelListener(direct)) {
+      var result = store.append(s, List.of(envelope(s, 1)), Version.initial());
+      listener.await(
+          Long.toString(result.globalOffsets().getLast().value()), Duration.ofSeconds(10));
+    }
+  }
+
   private EventEnvelope envelope(StreamId s, long v) {
     return new EventEnvelope(
         GlobalOffset.initial(),
@@ -162,12 +178,12 @@ class PostgresNotificationSubscriptionTest {
 
   /**
    * Proves REAL server-side LISTEN/NOTIFY end to end: appending an event must fire {@code
-   * pg_notify('streamrune_events', …)} from {@link PostgresEventStore}'s post-commit hook, the
+   * pg_notify('streamrune_events', …)} from {@link PostgresEventStore} after its commit, the
    * subscription's {@code LISTEN streamrune_events} connection must receive it, and delivery must
    * happen within a short bounded wait — <em>without</em> any in-process shortcut. There is
    * deliberately NO {@code sub.notifyNewEvents()} call here: that in-process flag would fire the
    * poll directly and make this test pass even if the server NOTIFY channel were renamed or the
-   * post-commit NOTIFY hook were removed.
+   * NOTIFY after the commit were removed.
    *
    * <p><b>Closing the catch-up loophole.</b> The subscription runs exactly ONE catch-up poll right
    * after LISTEN is established, then delivers only when a notification arrives (there is no
@@ -203,7 +219,7 @@ class PostgresNotificationSubscriptionTest {
     // Warm-up event appended BEFORE start(): its NOTIFY fires before the LISTEN connection exists,
     // so it is lost and can reach the subscription ONLY through the start-time catch-up poll.
     StreamId warmup = TestStreams.stream("cart-notify-warmup");
-    store.append(warmup, List.of(envelope(warmup, 1)), Version.initial());
+    appendAndLoseItsNotify(warmup);
 
     sub.start();
     try (sub) {
@@ -220,7 +236,7 @@ class PostgresNotificationSubscriptionTest {
 
       // Now append the asserted event, strictly AFTER the catch-up poll has completed. Its only
       // possible delivery path is the server-side pg_notify('streamrune_events', …) from the
-      // post-commit hook reaching the live LISTEN connection.
+      // committed append reaching the live LISTEN connection.
       StreamId s = TestStreams.stream("cart-notify-1");
       store.append(s, List.of(envelope(s, 1)), Version.initial());
       // NO belt-and-braces sub.notifyNewEvents() — delivery must come from the real server NOTIFY.
@@ -233,7 +249,7 @@ class PostgresNotificationSubscriptionTest {
           2,
           received.size(),
           "the post-catch-up event must be delivered via the server-side LISTEN/NOTIFY round-trip"
-              + " (pg_notify on the 'streamrune_events' channel from the post-commit hook) — the"
+              + " (pg_notify on the 'streamrune_events' channel after the commit) — the"
               + " only remaining delivery path once the catch-up poll has completed");
       assertEquals(TestStreams.stream("cart-notify-1"), received.get(1).streamId());
       // Offset should have been advanced by pollAndDeliver
@@ -291,7 +307,7 @@ class PostgresNotificationSubscriptionTest {
     // Append BEFORE the subscription starts — its NOTIFY is gone forever. The catch-up poll
     // on start must deliver it anyway, without any notification arriving.
     StreamId s = TestStreams.stream("cart-catchup-1");
-    store.append(s, List.of(envelope(s, 1)), Version.initial());
+    appendAndLoseItsNotify(s);
 
     HikariDataSource listenDs = PostgresNotificationSubscription.createListenPool(eventDataSource);
     var received = new CopyOnWriteArrayList<EventEnvelope>();
@@ -381,7 +397,7 @@ class PostgresNotificationSubscriptionTest {
     // catch-up poll. Observing it is a barrier proving catch-up completed — so the burst below is
     // delivered strictly by the live server NOTIFY, not by the catch-up poll.
     StreamId warmup = TestStreams.stream("drain-warmup");
-    store.append(warmup, List.of(envelope(warmup, 1)), Version.initial());
+    appendAndLoseItsNotify(warmup);
 
     sub.start();
     try (sub) {
@@ -621,7 +637,7 @@ class PostgresNotificationSubscriptionTest {
     // Appended before start(): only the catch-up poll that follows the LISTEN can deliver it, so
     // seeing it proves the LISTEN is registered.
     StreamId warmup = TestStreams.stream("cart-non-hikari-warmup");
-    store.append(warmup, List.of(envelope(warmup, 1)), Version.initial());
+    appendAndLoseItsNotify(warmup);
     sub.start();
     try (sub) {
       long listening = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);

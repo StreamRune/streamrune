@@ -589,8 +589,9 @@ license.
   detects a connection whose server vanished without closing it: after 10 s without a notification it
   runs `SELECT 1` with a 5 s timeout and reconnects on failure. `HybridEventSubscription.pushHealthy()`
   and `pushPathStatus()` report the push path, which reads dead after 30 s without a LISTEN
-  connection. `NOTIFY` is sent after commit and carries only the highest new offset; events are
-  always read from `event_stream`, so a lost notification costs latency, never delivery.
+  connection. `NOTIFY` is sent after the append returned its connection, at most once every 20 ms
+  per event store, and carries only the newest committed offset; events are always read from
+  `event_stream`, so a lost notification costs latency, never delivery.
 - `SubscriptionHealthContributor` + `HealthTrackingEventListener`: per-subscription status.
   `DOWN` only for a stopped or terminally halted subscription; `DEGRADED` for lag at or above
   `streamrune.subscription.health.lag-threshold` (default 1000 events), consecutive delivery errors,

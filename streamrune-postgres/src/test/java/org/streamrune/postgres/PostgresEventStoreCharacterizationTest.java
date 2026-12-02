@@ -81,7 +81,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * seconds: a load reads in one connection's explicit transaction (autocommit off, fetch size 500,
  * committed, autocommit restored), the other reads run in autocommit with the driver's millisecond
  * timeout, and an append opens its transaction with one statement that pins READ COMMITTED and sets
- * the two transaction-local timeouts, commits, and then sends its NOTIFY in autocommit.
+ * the two transaction-local timeouts, and ends with its commit: an append holds no NOTIFY on its
+ * connection ({@link AppendNotifier} sends it on another one, which the recorder leaves out).
  */
 @Testcontainers
 class PostgresEventStoreCharacterizationTest {
@@ -130,7 +131,6 @@ class PostgresEventStoreCharacterizationTest {
       "SELECT global_offset, aggregate_type, aggregate_id, version, event_type, payload, metadata,"
           + " schema_version FROM event_stream"
           + " WHERE aggregate_type = ? AND aggregate_id = ? AND version > ? ORDER BY version LIMIT ?";
-  private static final String NOTIFY = "SELECT pg_notify('streamrune_events', ?)";
   private static final String UPSERT_SNAPSHOT =
       "INSERT INTO snapshot_store (aggregate_type, aggregate_id, version, state_type,"
           + " state_payload, snapshot_version, purge_generation)"
@@ -455,9 +455,6 @@ class PostgresEventStoreCharacterizationTest {
             "#1 prepare " + AUDIT_INSERT,
             "#1 commit",
             "#1 autoCommit=true",
-            "#1 prepare " + NOTIFY,
-            "#1 queryTimeout=driver",
-            "#1 autoCommit=true",
             "#1 close");
     assertThat(recorder.openConnections()).isZero();
   }
@@ -484,9 +481,6 @@ class PostgresEventStoreCharacterizationTest {
             "#1 prepare " + OUTBOX_INSERT,
             "#1 prepare " + AUDIT_INSERT,
             "#1 commit",
-            "#1 autoCommit=true",
-            "#1 prepare " + NOTIFY,
-            "#1 queryTimeout=driver",
             "#1 autoCommit=true",
             "#1 close");
   }
@@ -522,7 +516,7 @@ class PostgresEventStoreCharacterizationTest {
 
   /**
    * A keyed command with no events only claims its key; it reserves no offsets, makes no head check
-   * and sends no NOTIFY.
+   * and is done.
    */
   @Test
   void transcript_appendWithKeyAndNoEvents() {
@@ -1236,9 +1230,6 @@ class PostgresEventStoreCharacterizationTest {
             "#1 prepare " + AUDIT_INSERT,
             "#1 commit",
             "#1 autoCommit=true",
-            "#1 prepare " + NOTIFY,
-            "#1 queryTimeout=driver",
-            "#1 autoCommit=true",
             "#1 close");
     assertThat(store.load(A).events()).hasSize(2);
   }
@@ -1308,18 +1299,15 @@ class PostgresEventStoreCharacterizationTest {
   }
 
   /**
-   * One Error thrown after the commit (from the NOTIFY) and again by the close stays that Error: it
-   * is neither turned into another exception nor taken for a close failure of a returned append.
+   * One Error thrown after the commit (by the autocommit restore) and again by the close stays that
+   * Error: it is neither turned into another exception nor taken for a close failure of a returned
+   * append.
    */
   @Test
   void theSameErrorAfterTheCommitAndFromTheClose_staysThatError() {
     PostgresEventStore store = wired();
     AssertionError error = new AssertionError("injected error");
-    recorder.beforePrepare(
-        NOTIFY,
-        c -> {
-          throw error;
-        });
+    recorder.failNextAutoCommitRestoreAfterCommit(error);
     recorder.failNextCloseAfterCommitWith(error);
 
     try (LogCapture logs = LogCapture.attach(PostgresEventStore.class)) {
@@ -1365,13 +1353,13 @@ class PostgresEventStoreCharacterizationTest {
   }
 
   /**
-   * The connection dies right after the commit, before the NOTIFY: the NOTIFY's failure is
-   * swallowed, the autocommit restore's failure is a WARN line, and the append returns.
+   * The connection dies right after the commit: the autocommit restore's failure is a WARN line,
+   * and the append returns.
    */
   @Test
   void connectionLostAfterCommit_stillReturnsTheAppend() {
     PostgresEventStore store = plain();
-    recorder.beforePrepare(NOTIFY, Connection::close);
+    recorder.loseNextConnectionAfterCommit();
 
     try (LogCapture logs = LogCapture.attach(PostgresEventStore.class)) {
       AppendResult result = store.append(A, events(A, 2), Version.initial());
@@ -1399,8 +1387,6 @@ class PostgresEventStoreCharacterizationTest {
             "#1 prepare " + STREAM_HEAD_VERSION,
             "#1 prepare " + INSERT_EVENT,
             "#1 commit",
-            "#1 autoCommit=true",
-            "#1 prepare " + NOTIFY,
             "#1 autoCommit=true",
             "#1 close");
     assertThat(store.lastGlobalOffset()).isEqualTo(GlobalOffset.of(2));

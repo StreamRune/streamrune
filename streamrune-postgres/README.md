@@ -151,5 +151,5 @@ up to 271 characters; every other event holds the caller's own, which the reques
 
 - **One write lane** — every append reserves its global offsets from the single-row `global_offset_sequence` counter and holds that row lock until it commits, so appends to unrelated streams serialize. This is the price of gap-free, commit-ordered global offsets: write throughput does not grow with application instances (see the `PostgresEventStore` class javadoc). Reads and projections never touch the counter.
 - **Single writable primary** — no multi-master replication; use primary/standby failover (e.g. Patroni) for HA.
-- **NOTIFY is best-effort** — it is sent after commit and carries only the highest new global offset; events are always read from `event_stream`. A lost notification is recovered by the subscriptions' polling fallback.
+- **NOTIFY is best-effort** — it is sent after the append returned its connection, at most once every 20 ms per event store, and carries only the newest committed global offset; events are always read from `event_stream`. A lost notification is recovered by the subscriptions' polling fallback.
 - **No embedded mode** — requires a running PostgreSQL instance. Use `InMemoryEventStore` for development without Docker.
