@@ -672,7 +672,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
     }
     ProjectionName name = ProjectionName.of(subscriptionName.value());
     try {
-      // DRAIN to the head, not a single page. A single append fires exactly ONE
+      // DRAIN to the head, not a single page. A single append fires at most one
       // pg_notify regardless of how many events it wrote (and NOTIFYs coalesce), so reading only
       // one fetchSize page per wake-up strands every event beyond the first page until some LATER
       // append happens to notify again — which may never come. Loop until a read genuinely returns

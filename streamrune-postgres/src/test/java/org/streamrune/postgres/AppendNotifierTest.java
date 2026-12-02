@@ -354,13 +354,16 @@ class AppendNotifierTest {
 
   /** The store's own constructor: the real clock, a real wait between two sends. */
   @Test
-  void theProductionNotifier_keepsTheIntervalBetweenTwoSends() {
+  void theProductionNotifier_keepsTheIntervalBetweenTwoSends() throws Exception {
     NotifySource real = new NotifySource();
     real.clock = System::nanoTime;
     AppendNotifier production = new AppendNotifier(real, TIMEOUT);
+    // The second commit comes while the first send is held, so the flusher has to wait for it.
+    Gate gate = real.holdNextExecute();
     production.committed(GlobalOffset.of(1));
-    await().until(() -> real.payloads().size() == 1);
+    gate.awaitHeld();
     production.committed(GlobalOffset.of(2));
+    gate.release();
     await().until(() -> real.payloads().size() == 2);
 
     assertThat(real.payloads()).containsExactly("1", "2");
@@ -374,13 +377,22 @@ class AppendNotifierTest {
     Steps steps = new Steps();
     AppendNotifier production =
         new AppendNotifier(
-            source, TIMEOUT, INTERVAL, System::nanoTime, AppendNotifier::sleep, steps);
+            source,
+            TIMEOUT,
+            TimeUnit.SECONDS.toNanos(30),
+            System::nanoTime,
+            AppendNotifier::sleep,
+            steps);
     production.committed(GlobalOffset.of(1));
     steps.runAll();
     source.onOpen = () -> flagWhileSending.set(Thread.currentThread().isInterrupted());
     production.committed(GlobalOffset.of(2));
-    Thread.currentThread().interrupt();
-    steps.runAll();
+    try {
+      Thread.currentThread().interrupt();
+      steps.runAll();
+    } finally {
+      Thread.interrupted(); // never left set on the test's own thread
+    }
 
     assertThat(source.payloads()).containsExactly("1", "2");
     assertThat(flagWhileSending)
@@ -582,8 +594,12 @@ class AppendNotifierTest {
                       yield statement();
                     }
                     case "close" -> {
-                      closed.incrementAndGet();
-                      step("close", "close");
+                      // Recorded first: a test that waits for the counter then sees the record.
+                      try {
+                        step("close", "close");
+                      } finally {
+                        closed.incrementAndGet();
+                      }
                       yield null;
                     }
                     default -> throw new UnsupportedOperationException(method.getName());

@@ -65,8 +65,11 @@ final class AppendNotifier {
   /** Whether a flusher is running or about to start. */
   private final AtomicBoolean flushing = new AtomicBoolean();
 
-  /** When the last attempt ended. Only the holder of {@link #flushing} reads and writes it. */
-  private long lastAttempt;
+  /**
+   * When the last attempt ended. Only the holder of {@link #flushing} reads and writes it; volatile
+   * because the JVM may still run a flusher whose start it reported as failed.
+   */
+  private volatile long lastAttempt;
 
   AppendNotifier(DataSource dataSource, StatementTimeout timeout) {
     this(dataSource, timeout, INTERVAL.toNanos(), System::nanoTime, AppendNotifier::sleep);
