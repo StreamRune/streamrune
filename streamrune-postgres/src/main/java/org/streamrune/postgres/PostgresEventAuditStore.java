@@ -2,9 +2,12 @@ package org.streamrune.postgres;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.ToLongFunction;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,6 +34,20 @@ public final class PostgresEventAuditStore implements EventAuditStore {
           + "(event_id, event_type, aggregate_type, aggregate_id, version, command_id, "
           + "correlation_id, causation_id, user_id, occurred_at) "
           + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
+  // INSERT over arrays, for AppendFlight. It reads from n, the count of the append's written
+  // events, so an append whose events are refused reaches no audit row. occurred_at travels as
+  // epoch microseconds; whole seconds and the rest are added apart, each an exact interval.
+  private static final String FLIGHT_FRAGMENT =
+      ", au AS (INSERT INTO event_audit_log (event_id, event_type, aggregate_type, aggregate_id,"
+          + " version, command_id, correlation_id, causation_id, user_id, occurred_at)"
+          + " SELECT u.id, u.et, u.agt, u.agi, u.v, u.cmd, u.cor, u.cau, u.usr,"
+          + " TIMESTAMPTZ 'epoch' + (u.at / 1000000) * INTERVAL '1 second'"
+          + " + (u.at % 1000000) * INTERVAL '1 microsecond'"
+          + " FROM n, unnest(?::text[], ?::text[], ?::text[], ?::text[], ?::bigint[], ?::text[],"
+          + " ?::text[], ?::text[], ?::text[], ?::bigint[])"
+          + " WITH ORDINALITY AS u(id, et, agt, agi, v, cmd, cor, cau, usr, at, ord)"
+          + " WHERE n.written > 0 ORDER BY u.ord)";
 
   private final DataSource dataSource;
 
@@ -95,5 +112,57 @@ public final class PostgresEventAuditStore implements EventAuditStore {
     } catch (Exception e) {
       throw new EventStoreException("Failed to save event audit entries", e);
     }
+  }
+
+  /**
+   * The part of {@link AppendFlight}'s event statement that writes the audit entries: a CTE that
+   * follows the statement's own and reads its {@code n}.
+   */
+  static String flightFragment() {
+    return FLIGHT_FRAGMENT;
+  }
+
+  /**
+   * Binds the parameters of {@link #flightFragment()} from {@code index} on and returns the next
+   * index. The stored values are those of {@link #saveAll}.
+   */
+  static int bindFlight(PreparedStatement ps, int index, List<EventAuditEntry> entries)
+      throws SQLException {
+    int i = index;
+    i = AppendFlight.bindTexts(ps, i, entries, entry -> entry.eventId().value());
+    i = AppendFlight.bindTexts(ps, i, entries, entry -> entry.eventType().value());
+    i = AppendFlight.bindTexts(ps, i, entries, entry -> entry.streamId().aggregateType().value());
+    i = AppendFlight.bindTexts(ps, i, entries, entry -> entry.streamId().aggregateId().value());
+    i = bindLongs(ps, i, entries, entry -> entry.version().value());
+    i = AppendFlight.bindTexts(ps, i, entries, entry -> entry.commandId().value());
+    i = AppendFlight.bindTexts(ps, i, entries, entry -> entry.correlationId().value());
+    i =
+        AppendFlight.bindTexts(
+            ps,
+            i,
+            entries,
+            entry -> entry.causationId() != null ? entry.causationId().value() : null);
+    i =
+        AppendFlight.bindTexts(
+            ps, i, entries, entry -> entry.userId() != null ? entry.userId().value() : null);
+    return bindLongs(ps, i, entries, entry -> epochMicros(entry.occurredAt()));
+  }
+
+  private static int bindLongs(
+      PreparedStatement ps,
+      int index,
+      List<EventAuditEntry> entries,
+      ToLongFunction<EventAuditEntry> column)
+      throws SQLException {
+    Long[] values = entries.stream().mapToLong(column).boxed().toArray(Long[]::new);
+    ps.setArray(index, ps.getConnection().createArrayOf("int8", values));
+    return index + 1;
+  }
+
+  /** {@code instant} in the microseconds a {@code TIMESTAMPTZ} keeps, rounded half up. */
+  private static long epochMicros(Instant instant) {
+    return Math.addExact(
+        Math.multiplyExact(instant.getEpochSecond(), 1_000_000L),
+        (instant.getNano() + 500) / 1_000);
   }
 }

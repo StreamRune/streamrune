@@ -108,6 +108,18 @@ final class StatementTimeout {
   }
 
   /**
+   * The statement that bounds the current transaction as a whole, waits for the client included:
+   * {@code transaction_timeout}, one second above the bound (at most {@value #MAX_MILLIS} ms), so
+   * that a slow statement still ends with {@code 57014} and keeps its session. A transaction that
+   * outlasts it, as when the client goes silent in the middle of a batch, is ended by the server
+   * together with its session (SQLState {@code 25P04}). Transaction-scoped like {@link
+   * #setLocalSql()}. Only meaningful when {@link #enabled()}.
+   */
+  String transactionSql() {
+    return "SET LOCAL transaction_timeout = " + Math.min(millis + 1_000L, MAX_MILLIS);
+  }
+
+  /**
    * Gives {@code statement} the bound as its JDBC query timeout; no-op when disabled. The driver's
    * own statement takes it in milliseconds; a statement that cannot be unwrapped to it (a proxy
    * that hides the driver) gets the standard whole-second timeout, rounded up so it is never

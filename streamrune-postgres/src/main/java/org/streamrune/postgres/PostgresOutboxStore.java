@@ -125,6 +125,18 @@ public final class PostgresOutboxStore implements OutboxStore {
           + "VALUES (?, ?::jsonb, ?, ?, ?, ?, ?, 'PENDING', 0, NULL, NOW(), NULL) "
           + "ON CONFLICT (entry_id) DO NOTHING";
 
+  // INSERT over arrays, for AppendFlight. It reads from c, the append's counter update, so seq is
+  // drawn while the append holds the counter row. The columns and their values are INSERT's.
+  private static final String FLIGHT_FRAGMENT =
+      ", ob AS (INSERT INTO outbox_events (entry_id, payload, payload_type, aggregate_type,"
+          + " aggregate_id, trace_id, span_id, status, attempts, last_error, created_at,"
+          + " processed_at)"
+          + " SELECT u.id, u.pl::jsonb, u.pt, u.agt, u.agi, u.tr, u.sp, 'PENDING', 0, NULL, NOW(),"
+          + " NULL"
+          + " FROM c, unnest(?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[],"
+          + " ?::text[]) WITH ORDINALITY AS u(id, pl, pt, agt, agi, tr, sp, ord) ORDER BY u.ord"
+          + " ON CONFLICT (entry_id) DO NOTHING)";
+
   // Per-stream claim, one statement per OutboxOrderingMode (claimPendingSql). Invariant: at any
   // instant, for any non-null stream (aggregate_type, aggregate_id), at most ONE entry is
   // IN_PROGRESS, and it is that stream's lowest-seq eligible head. NULL-stream entries carry no
@@ -505,10 +517,7 @@ public final class PostgresOutboxStore implements OutboxStore {
     if (entries.isEmpty()) {
       return;
     }
-    for (OutboxEntry entry : entries) {
-      // strict-mode stream check over the whole batch before any addBatch
-      OutboxRules.requireStreamIfStrict(orderingMode, entry);
-    }
+    requireStrictStreams(entries);
     try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
       for (OutboxEntry entry : entries) {
         ps.setString(1, entry.id().value());
@@ -522,6 +531,61 @@ public final class PostgresOutboxStore implements OutboxStore {
     } catch (Exception e) {
       throw new EventStoreException("Failed to save " + entries.size() + " outbox entries", e);
     }
+  }
+
+  /**
+   * The strict-mode stream check over the whole list, before any write: the append runs it before
+   * it borrows a connection.
+   *
+   * @throws OutboxOrderingViolationException if this channel is {@code STRICT_PER_AGGREGATE} and an
+   *     entry has no {@code streamId}
+   */
+  void requireStrictStreams(List<OutboxEntry> entries) {
+    for (OutboxEntry entry : entries) {
+      OutboxRules.requireStreamIfStrict(orderingMode, entry);
+    }
+  }
+
+  /**
+   * The part of {@link AppendFlight}'s event statement that writes the outbox entries: a CTE that
+   * follows the statement's own and reads its {@code c}.
+   */
+  static String flightFragment() {
+    return FLIGHT_FRAGMENT;
+  }
+
+  /**
+   * Binds the parameters of {@link #flightFragment()} from {@code index} on and returns the next
+   * index. The stored values are those of {@link #saveAll}.
+   */
+  static int bindFlight(PreparedStatement ps, int index, List<OutboxEntry> entries)
+      throws SQLException {
+    int i = index;
+    i = AppendFlight.bindTexts(ps, i, entries, entry -> entry.id().value());
+    i = AppendFlight.bindTexts(ps, i, entries, OutboxEntry::payload);
+    i = AppendFlight.bindTexts(ps, i, entries, OutboxEntry::payloadType);
+    i =
+        AppendFlight.bindTexts(
+            ps,
+            i,
+            entries,
+            entry -> entry.streamId() == null ? null : entry.streamId().aggregateType().value());
+    i =
+        AppendFlight.bindTexts(
+            ps,
+            i,
+            entries,
+            entry -> entry.streamId() == null ? null : entry.streamId().aggregateId().value());
+    i =
+        AppendFlight.bindTexts(
+            ps, i, entries, entry -> hasLink(entry) ? entry.traceLink().traceId().value() : null);
+    return AppendFlight.bindTexts(
+        ps, i, entries, entry -> hasLink(entry) ? entry.traceLink().spanId().value() : null);
+  }
+
+  /** Whether the entry's trace link is stored: the rule of {@link OutboxRules#bindTraceLink}. */
+  private static boolean hasLink(OutboxEntry entry) {
+    return entry.traceLink().isPresent() && entry.traceLink().isW3c();
   }
 
   /**
