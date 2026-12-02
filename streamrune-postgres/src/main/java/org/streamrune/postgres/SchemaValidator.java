@@ -241,6 +241,9 @@ public final class SchemaValidator {
   private static final Map<String, Set<String>> READ_MODEL_REQUIRED_COLUMNS =
       Map.of("readmodel_checkpoint", Set.of("projection_name", "last_offset", "epoch"));
 
+  /** The function the append raises its failed checks through. */
+  private static final String RAISE_FUNCTION = "streamrune_raise";
+
   private SchemaValidator() {}
 
   /**
@@ -295,6 +298,18 @@ public final class SchemaValidator {
       // .global_offset), which fails every append just as totally and far less legibly.
       if (tableExists(meta, schema, "global_offset_sequence")) {
         checkGlobalOffsetSequenceRow(conn, tableExists(meta, schema, "event_stream"), issues);
+      }
+
+      // The append raises its failed checks through streamrune_raise, looked up in the current
+      // schema only: a function of the same name elsewhere is not on this connection's path.
+      if (!raiseFunctionExists(conn, schema)) {
+        issues.add(
+            new SchemaIssue(
+                SchemaIssue.Severity.ERROR,
+                RAISE_FUNCTION,
+                "Required function missing: "
+                    + RAISE_FUNCTION
+                    + "(text, text, text) — apply classpath:db/streamrune-migration"));
       }
 
       // Check Flyway version
@@ -588,6 +603,21 @@ public final class SchemaValidator {
         + alter
         + " (the full key-table DDL, and the same caveat, are in"
         + " streamrune-postgres-crypto/README.md)";
+  }
+
+  private static boolean raiseFunctionExists(java.sql.Connection conn, String schema)
+      throws SQLException {
+    try (var stmt =
+        conn.prepareStatement(
+            "SELECT to_regprocedure(quote_ident(?) || '."
+                + RAISE_FUNCTION
+                + "(text,text,text)')"
+                + " IS NOT NULL")) {
+      stmt.setString(1, schema);
+      try (ResultSet rs = stmt.executeQuery()) {
+        return rs.next() && rs.getBoolean(1);
+      }
+    }
   }
 
   private static boolean tableExists(DatabaseMetaData meta, String schema, String table)

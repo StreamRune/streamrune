@@ -79,7 +79,7 @@ license.
   recorded in `flyway_schema_history_streamrune` creates `event_stream`, `global_offset_sequence`,
   `snapshot_store`, `subscription_checkpoint`, `subscription_leases`, `projection_dead_letters`,
   `command_inbox`, `dead_letter_queue`, `audit_log`, `event_audit_log`, `outbox_events`, `saga_state`
-  and `saga_dead_letters`; the crypto series `classpath:db/crypto-migration/V001__crypto_baseline.sql`
+  and `saga_dead_letters`, plus the function `streamrune_raise(text, text, text)`; the crypto series `classpath:db/crypto-migration/V001__crypto_baseline.sql`
   (in `streamrune-postgres-crypto`, history table `flyway_schema_history_crypto`) creates
   `encryption_keys`, `forgotten_subjects` and `erased_key_generations`, each only when absent. Every
   object is created unqualified in the connection's current schema.

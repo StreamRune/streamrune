@@ -46,7 +46,8 @@ The schema ships with the module as one Flyway baseline, `V001__streamrune_basel
 own migrations, and every object is created unqualified in the connection's current schema. The
 baseline creates `event_stream`, `global_offset_sequence`, `snapshot_store`, `subscription_checkpoint`,
 `subscription_leases`, `projection_dead_letters`, `command_inbox`, `dead_letter_queue`,
-`audit_log`, `event_audit_log`, `outbox_events`, `saga_state` and `saga_dead_letters`. Read the
+`audit_log`, `event_audit_log`, `outbox_events`, `saga_state` and `saga_dead_letters`, and the function
+`streamrune_raise(text, text, text)`, through which the append reports a failed check. Read the
 file itself for the column definitions.
 
 `PostgresEventStoreFactory.create()` applies it by default (`autoInitializeSchema(true)`); it

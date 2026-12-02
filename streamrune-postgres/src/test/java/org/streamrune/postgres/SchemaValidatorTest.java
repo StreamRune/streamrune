@@ -336,6 +336,55 @@ class SchemaValidatorTest {
   }
 
   @Test
+  void missingRaiseFunction_isReported() throws Exception {
+    // The append raises its failed checks through streamrune_raise; a schema without it must fail
+    // validation. A function of the same name in another schema must not satisfy the check: it is
+    // looked up in the connection's current schema only.
+    try (var conn = dataSource.getConnection();
+        var stmt = conn.createStatement()) {
+      stmt.execute("CREATE SCHEMA IF NOT EXISTS missing_raise_schema");
+    }
+
+    var ds = new PGSimpleDataSource();
+    ds.setUrl(PG.getJdbcUrl() + "&currentSchema=missing_raise_schema");
+    ds.setUser(PG.getUsername());
+    ds.setPassword(PG.getPassword());
+
+    Flyway.configure()
+        .dataSource(ds)
+        .schemas("missing_raise_schema")
+        .locations("classpath:db/streamrune-migration")
+        .table("flyway_schema_history_streamrune")
+        .baselineOnMigrate(false)
+        .load()
+        .migrate();
+
+    try (var conn = ds.getConnection();
+        var stmt = conn.createStatement()) {
+      stmt.execute("DROP FUNCTION streamrune_raise(text, text, text)");
+      // A same-named function elsewhere (public) is not on this connection's search path.
+      stmt.execute(
+          "CREATE OR REPLACE FUNCTION public.streamrune_raise(p_state text, p_message text,"
+              + " p_detail text) RETURNS boolean LANGUAGE sql AS 'SELECT true'");
+    }
+
+    var result = SchemaValidator.validate(ds);
+    assertFalse(result.isValid(), () -> "Missing streamrune_raise must fail: " + result.issues());
+    assertTrue(
+        result.issues().stream()
+            .anyMatch(
+                i ->
+                    i.severity() == SchemaIssue.Severity.ERROR
+                        && "streamrune_raise".equals(i.table())),
+        () -> "Should report missing streamrune_raise: " + result.issues());
+
+    try (var conn = dataSource.getConnection();
+        var stmt = conn.createStatement()) {
+      stmt.execute("DROP FUNCTION IF EXISTS public.streamrune_raise(text, text, text)");
+    }
+  }
+
+  @Test
   void missingGlobalOffsetSequenceRowReportsError() throws Exception {
     // A present-but-empty global_offset_sequence (e.g. the single row lost in a
     // restore/copy) validated green before this change, then failed 100% of appends at runtime with
