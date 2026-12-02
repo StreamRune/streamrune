@@ -11,7 +11,8 @@ import javax.sql.DataSource;
 
 /**
  * Validates that the database schema matches the expected StreamRune schema. Checks required
- * tables, critical columns, and Flyway migration version.
+ * tables, critical columns, the {@code streamrune_raise} function and its EXECUTE privilege, and
+ * Flyway migration version.
  */
 public final class SchemaValidator {
 
@@ -300,16 +301,14 @@ public final class SchemaValidator {
         checkGlobalOffsetSequenceRow(conn, tableExists(meta, schema, "event_stream"), issues);
       }
 
-      // The append raises its failed checks through streamrune_raise, looked up in the current
-      // schema only: a function of the same name elsewhere is not on this connection's path.
-      if (!raiseFunctionExists(conn, schema)) {
-        issues.add(
-            new SchemaIssue(
-                SchemaIssue.Severity.ERROR,
-                RAISE_FUNCTION,
-                "Required function missing: "
-                    + RAISE_FUNCTION
-                    + "(text, text, text) — apply classpath:db/streamrune-migration"));
+      // The append raises its failed checks through streamrune_raise. It is looked up by its exact
+      // signature in the current schema, where the baseline creates it beside the tables: a
+      // function of the same name in another schema does not count. It must also be callable by
+      // this role, because PostgreSQL checks EXECUTE when a statement starts, not when the call is
+      // reached.
+      String raiseProblem = raiseFunctionProblem(conn, schema);
+      if (raiseProblem != null) {
+        issues.add(new SchemaIssue(SchemaIssue.Severity.ERROR, RAISE_FUNCTION, raiseProblem));
       }
 
       // Check Flyway version
@@ -605,17 +604,44 @@ public final class SchemaValidator {
         + " streamrune-postgres-crypto/README.md)";
   }
 
-  private static boolean raiseFunctionExists(java.sql.Connection conn, String schema)
+  /**
+   * The problem with {@code streamrune_raise(text, text, text)} in the given schema, or {@code
+   * null} when it is a boolean function this role may execute.
+   */
+  private static String raiseFunctionProblem(java.sql.Connection conn, String schema)
       throws SQLException {
+    String qualified = RAISE_FUNCTION + "(text, text, text)";
     try (var stmt =
         conn.prepareStatement(
-            "SELECT to_regprocedure(quote_ident(?) || '."
-                + RAISE_FUNCTION
-                + "(text,text,text)')"
-                + " IS NOT NULL")) {
+            "SELECT p.prokind = 'f' AND p.prorettype = 'boolean'::regtype,"
+                + " has_function_privilege(p.oid, 'EXECUTE'),"
+                + " quote_ident(current_user)"
+                + " FROM pg_proc p"
+                + " WHERE p.oid = to_regprocedure(quote_ident(?) || '.' || ?)")) {
       stmt.setString(1, schema);
+      stmt.setString(2, qualified);
       try (ResultSet rs = stmt.executeQuery()) {
-        return rs.next() && rs.getBoolean(1);
+        if (!rs.next()) {
+          return "Required function missing: "
+              + qualified
+              + " — re-create it from the CREATE FUNCTION statement of"
+              + " db/streamrune-migration/V001__streamrune_baseline.sql in this schema";
+        }
+        if (!rs.getBoolean(1)) {
+          return "Function "
+              + qualified
+              + " must be a function returning boolean — re-create it from the CREATE FUNCTION"
+              + " statement of db/streamrune-migration/V001__streamrune_baseline.sql";
+        }
+        if (!rs.getBoolean(2)) {
+          return "Function "
+              + qualified
+              + " cannot be executed by the connected role — GRANT EXECUTE ON FUNCTION "
+              + RAISE_FUNCTION
+              + "(text, text, text) TO "
+              + rs.getString(3);
+        }
+        return null;
       }
     }
   }

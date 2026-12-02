@@ -1716,7 +1716,7 @@ Each statement below is a property of the shipped code and holds under the state
     mode is refused at startup; a role-annotated command on a bus without the annotation interceptor
     is refused when the bus is built.
 16. **The schema is validated before traffic.** With validation on, a missing table or column, a
-    missing or behind counter row or a schema-history version behind this build stops startup; an
+    missing or behind counter row, a missing or non-executable `streamrune_raise` function or a schema-history version behind this build stops startup; an
     unsupported PostgreSQL version stops startup before any migration runs.
 17. **Dead-letter replays never re-execute redacted commands.** A command dead-letter entry whose
     `@Encrypted` fields read `[REDACTED]`, or that cannot be checked, records a failed attempt and is

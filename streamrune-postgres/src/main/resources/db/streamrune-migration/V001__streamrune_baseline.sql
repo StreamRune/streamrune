@@ -404,7 +404,7 @@ CREATE INDEX idx_saga_dead_letters_retention
 -- The append sends its checks and its inserts as one multi-statement text; a failed check has to
 -- abort that text with a state the client can tell apart, which plain SQL cannot do. Called as
 -- SELECT streamrune_raise(...) from a statement that evaluates it only when the check fails. It
--- never returns: the boolean result only lets it appear in a WHERE clause. A NULL detail is left
+-- never returns: the boolean result only lets it stand wherever a boolean is expected. A NULL detail is left
 -- out of the error. Created unqualified, like the tables, so it lands in the connection's current
 -- schema and is found through the same search_path.
 CREATE FUNCTION streamrune_raise(p_state text, p_message text, p_detail text)

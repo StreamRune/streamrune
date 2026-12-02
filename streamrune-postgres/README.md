@@ -131,7 +131,7 @@ up to 271 characters; every other event holds the caller's own, which the reques
 | `HybridEventSubscription` | Combines polling + notifications |
 | `PostgresDeadLetterQueue` | Dead letter queue for failed commands |
 | `LeaseBasedLeadership` | Single-active-consumer leadership: a database-clocked lease with a fencing epoch |
-| `SchemaValidator` | Checks required tables, columns and the schema history version |
+| `SchemaValidator` | Checks required tables, columns, the `streamrune_raise` function and the schema history version |
 | `PostgresServerVersion` | The supported server floor (PostgreSQL 17) and its startup check, `requireSupported(dataSource)`; `UnsupportedServerVersionException` is what an older server gets |
 
 ## Requirements
