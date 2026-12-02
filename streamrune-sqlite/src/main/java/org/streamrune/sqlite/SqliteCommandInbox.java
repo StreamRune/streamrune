@@ -40,10 +40,9 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * that gets the lock first records it and the other finds the record.
  *
  * <p>{@code processed_at} is the application {@link Clock}'s instant at the claim, in epoch
- * microseconds; {@code global_offsets} is a JSON array of the events' offsets ({@code BIGINT[]} on
- * Postgres). {@link #deleteProcessedBefore} deletes in chunks, each in a write transaction of its
- * own, and refuses a connection in manual-commit mode with {@link IllegalStateException}, as every
- * SQLite store does.
+ * microseconds; {@code global_offsets} is a JSON array of the events' offsets. {@link
+ * #deleteProcessedBefore} deletes in chunks, each in a write transaction of its own, and refuses a
+ * connection in manual-commit mode with {@link IllegalStateException}, as every SQLite store does.
  */
 public final class SqliteCommandInbox implements CommandInbox {
 
