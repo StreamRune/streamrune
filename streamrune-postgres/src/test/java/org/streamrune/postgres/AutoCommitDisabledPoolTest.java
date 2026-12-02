@@ -299,8 +299,8 @@ class AutoCommitDisabledPoolTest {
         var ps =
             conn.prepareStatement(
                 "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type,"
-                    + " aggregate_id, final_version, processed_at) VALUES (?, 'PlaceOrder', 'test',"
-                    + " 'order-1', 1,"
+                    + " aggregate_id, final_version, event_count, processed_at)"
+                    + " VALUES (?, 'PlaceOrder', 'test', 'order-1', 1, 1,"
                     + " now() - interval '2 days')")) {
       ps.setString(1, "key-old");
       ps.executeUpdate();

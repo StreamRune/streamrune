@@ -28,11 +28,11 @@ import org.streamrune.runtime.jdbc.RetentionBatches;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
- * The SQLite {@link CommandInbox}: the {@code command_inbox} table of a {@link SqliteDatabase},
- * with the semantics of {@code PostgresCommandInbox}. A row is written by {@link
- * SqliteEventStore}'s keyed append, on the append's connection and inside its write transaction
- * (see {@link SqliteEventStoreFactory#commandInbox}): the claim, the command's events and the
- * backfill of their offsets commit together or not at all.
+ * The SQLite {@link CommandInbox}: the {@code command_inbox} table of a {@link SqliteDatabase}. A
+ * row keeps the offsets of the command's events, where {@code PostgresCommandInbox} reads them from
+ * {@code event_stream}. It is written by {@link SqliteEventStore}'s keyed append, on the append's
+ * connection and inside its write transaction (see {@link SqliteEventStoreFactory#commandInbox}):
+ * the claim, the command's events and the backfill of their offsets commit together or not at all.
  *
  * <p>The claim is an insert that does nothing when the key is recorded. Every write of the database
  * holds SQLite's write lock from its {@code BEGIN IMMEDIATE} to its commit, so a claim finds a key
@@ -40,10 +40,9 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * that gets the lock first records it and the other finds the record.
  *
  * <p>{@code processed_at} is the application {@link Clock}'s instant at the claim, in epoch
- * microseconds; {@code global_offsets} is a JSON array of the events' offsets ({@code BIGINT[]} on
- * Postgres). {@link #deleteProcessedBefore} deletes in chunks, each in a write transaction of its
- * own, and refuses a connection in manual-commit mode with {@link IllegalStateException}, as every
- * SQLite store does.
+ * microseconds; {@code global_offsets} is a JSON array of the events' offsets. {@link
+ * #deleteProcessedBefore} deletes in chunks, each in a write transaction of its own, and refuses a
+ * connection in manual-commit mode with {@link IllegalStateException}, as every SQLite store does.
  */
 public final class SqliteCommandInbox implements CommandInbox {
 

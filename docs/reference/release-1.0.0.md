@@ -269,14 +269,15 @@ license.
   before its future completes, so a caller that resubmits on completion is never refused by its own
   finished command. The synchronous `execute` is not gated. `close()` drains in-flight commands.
 - Idempotent (effectively-once) execution: `execute(command, IdempotencyKey)` records the key inside
-  the append transaction (`EventStore.appendWithKey`); a replay reconstructs the original result from
-  the `command_inbox` row without running the handler and reports `idempotentReplay() == true`. The
-  bus re-checks the key under the aggregate lock on every attempt and once more when a keyed decider
-  rejects, so a duplicate that overlaps the original execution is answered from the inbox, never
-  turned into a business rejection. A key is bound to its command type and its stream — reuse with
-  another command or stream throws `IllegalArgumentException`. `IdempotencyKey.scopedTo(scope, key)`
-  builds caller-scoped keys. `supportsIdempotentExecution()` reports whether a `CommandInbox` is
-  wired; without one the keyed overload throws `IllegalStateException`.
+  the append transaction (`EventStore.appendWithKey`); a replay reconstructs the original result
+  from the `command_inbox` row (on PostgreSQL with the offsets of the events the row names) without
+  running the handler and reports `idempotentReplay() == true`. The bus re-checks the key under the
+  aggregate lock on every attempt and once more when a keyed decider rejects, so a duplicate that
+  overlaps the original execution is answered from the inbox, never turned into a business
+  rejection. A key is bound to its command type and its stream — reuse with another command or
+  stream throws `IllegalArgumentException`. `IdempotencyKey.scopedTo(scope, key)` builds
+  caller-scoped keys. `supportsIdempotentExecution()` reports whether a `CommandInbox` is wired;
+  without one the keyed overload throws `IllegalStateException`.
 - `CommandInbox` SPI (`find`, `deleteProcessedBefore`) with `PostgresCommandInbox`; the write side
   lives only inside `appendWithKey`. `InboxRetentionSweeper` prunes processed keys after
   `streamrune.inbox.retention-max-age` (default 7 days; zero or negative disables pruning). The window

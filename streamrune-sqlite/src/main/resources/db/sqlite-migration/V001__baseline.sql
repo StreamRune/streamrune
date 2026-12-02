@@ -25,9 +25,9 @@
 -- keeps its limit as CHECK (length(col) <= n), which counts characters as VARCHAR does. JSONB
 -- becomes TEXT holding JSON, with CHECK (json_valid(col)) for Postgres' refusal of text that is not
 -- JSON (SQLite keeps the text as written; JSONB normalizes it). BOOLEAN becomes INTEGER 0 or 1.
--- BIGINT[] becomes a TEXT JSON array. TIMESTAMPTZ becomes INTEGER, see above. The aggregate-type
--- syntax, Postgres' regex '^[a-z][a-z0-9_]{0,31}$', becomes GLOB patterns plus a length check, since
--- SQLite has no regex operator by default.
+-- TIMESTAMPTZ becomes INTEGER, see above. The aggregate-type syntax, Postgres' regex
+-- '^[a-z][a-z0-9_]{0,31}$', becomes GLOB patterns plus a length check, since SQLite has no regex
+-- operator by default.
 --
 -- ROW IDS. No table uses AUTOINCREMENT. An INTEGER PRIMARY KEY column is SQLite's row id: an insert
 -- that does not set it gets one more than the largest row id in the table. Postgres' BIGSERIAL
@@ -38,6 +38,10 @@
 --
 -- LEFT OUT: subscription_leases. Leadership on SQLite is always SubscriptionLeadership.NOOP (one
 -- process per database file, enforced by the instance guard), so no lease is ever taken.
+--
+-- DIFFERENT COLUMN: command_inbox. SQLite keeps the offsets of a command's events in
+-- global_offsets; Postgres keeps their number in event_count and reads the offsets from
+-- event_stream.
 
 
 -- ===========================================================================================
@@ -175,7 +179,7 @@ CREATE TABLE command_inbox (
     aggregate_type  TEXT    NOT NULL,
     aggregate_id    TEXT    NOT NULL CHECK (length(aggregate_id) <= 255),
     final_version   INTEGER NOT NULL,
-    -- Offsets of the events it appended, as a JSON array of integers (Postgres: BIGINT[]).
+    -- Offsets of the events it appended, as a JSON array of integers.
     global_offsets  TEXT    NOT NULL DEFAULT '[]'
                             CHECK (json_valid(global_offsets) AND json_type(global_offsets) = 'array'),
     processed_at    INTEGER NOT NULL,

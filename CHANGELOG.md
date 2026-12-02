@@ -179,7 +179,9 @@ The unique key of `saga_dead_letters` is `(saga_id, saga_type, event_offset)`, a
 `InMemorySagaDeadLetterStore` keys its entries the same way: two saga types that derive the same
 `SagaId` keep one dead-letter entry each at an offset, so a hold or a poison record of one type
 never replaces the other type's entry, and `SagaDeadLetterStore.publishShieldedIfAbsent` keeps only
-an entry at its full key.
+an entry at its full key. On PostgreSQL a `command_inbox` row keeps the number of events its command
+appended (`event_count`, in place of `global_offsets`), `PostgresCommandInbox.find` reads their
+offsets from `event_stream`, and the class has no public `tryClaim` or `backfillOffsets`.
 
 Unreleased changes to how the integrations open their stores (Changed):
 

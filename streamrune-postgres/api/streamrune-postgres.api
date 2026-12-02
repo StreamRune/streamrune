@@ -126,10 +126,8 @@ public final class org.streamrune.postgres.PostgresCommandAuditQuery implements 
 
 public final class org.streamrune.postgres.PostgresCommandInbox implements org.streamrune.core.CommandInbox
   public <init>(javax.sql.DataSource)
-  public boolean tryClaim(org.streamrune.core.types.IdempotencyKey, java.lang.String, org.streamrune.core.types.StreamId, org.streamrune.core.types.Version, java.sql.Connection) throws java.sql.SQLException
   public int deleteProcessedBefore(java.time.Instant, org.streamrune.core.StopSignal)
   public java.util.Optional<org.streamrune.core.CommandInbox$InboxResult> find(org.streamrune.core.types.IdempotencyKey)
-  public void backfillOffsets(org.streamrune.core.types.IdempotencyKey, java.util.List<org.streamrune.core.types.GlobalOffset>, java.sql.Connection) throws java.sql.SQLException
 
 public final class org.streamrune.postgres.PostgresComplianceReportQuery implements org.streamrune.core.audit.ComplianceReportQuery
   public <init>(javax.sql.DataSource)

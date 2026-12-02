@@ -207,7 +207,7 @@ public interface CommandInbox {
 
 The write side is deliberately *not* on this interface: a new inbox row is committed inside `EventStore.appendWithKey`, atomically with the events, so the `CommandInbox` never exposes an un-transactional write.
 
-The production implementation is **`PostgresCommandInbox`**, backed by the `command_inbox` table (part of the Flyway baseline schema shipped in `streamrune-postgres`, `V001__streamrune_baseline.sql`). An in-memory implementation, `InMemoryCommandInbox`, ships in `streamrune-test` for unit tests.
+The production implementation is **`PostgresCommandInbox`**, backed by the `command_inbox` table (part of the Flyway baseline schema shipped in `streamrune-postgres`, `V001__streamrune_baseline.sql`). Its rows store no offsets: a row names the stream, the final version and the number of events, and `find` reads the offsets of those versions from `event_stream`. It throws `EventStoreException` when the events are missing, as after a restore of the two tables to different points (see the [production guide](../production.md)). An in-memory implementation, `InMemoryCommandInbox`, ships in `streamrune-test` for unit tests.
 
 > **Least-privilege note:** the retention sweeper issues `DELETE FROM command_inbox`, so a least-privilege database role for StreamRune must include `DELETE` on that table (see the [production guide](../production.md) grant list).
 

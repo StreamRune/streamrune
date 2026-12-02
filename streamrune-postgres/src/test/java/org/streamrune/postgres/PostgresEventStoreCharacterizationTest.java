@@ -153,12 +153,16 @@ class PostgresEventStoreCharacterizationTest {
           + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
   private static final String INBOX_CLAIM =
       "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type, aggregate_id,"
-          + " final_version) VALUES (?, ?, ?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING";
-  private static final String INBOX_BACKFILL =
-      "UPDATE command_inbox SET global_offsets = ? WHERE idempotency_key = ?";
+          + " final_version, event_count) VALUES (?, ?, ?, ?, ?, ?)"
+          + " ON CONFLICT (idempotency_key) DO NOTHING";
   private static final String INBOX_FIND =
-      "SELECT command_type, aggregate_type, aggregate_id, final_version, global_offsets,"
-          + " processed_at FROM command_inbox WHERE idempotency_key = ?";
+      "SELECT i.command_type, i.aggregate_type, i.aggregate_id, i.final_version, i.event_count,"
+          + " i.processed_at,"
+          + " ARRAY(SELECT e.global_offset FROM event_stream e"
+          + " WHERE e.aggregate_type = i.aggregate_type AND e.aggregate_id = i.aggregate_id"
+          + " AND e.version > i.final_version - i.event_count AND e.version <= i.final_version"
+          + " ORDER BY e.version) AS global_offsets"
+          + " FROM command_inbox i WHERE i.idempotency_key = ?";
 
   /** A snapshot payload that is valid JSON but no ContractState. */
   private static final String UNREADABLE_SNAPSHOT =
@@ -477,7 +481,6 @@ class PostgresEventStoreCharacterizationTest {
             "#1 prepare " + RESERVE_OFFSETS,
             "#1 prepare " + STREAM_HEAD_VERSION,
             "#1 prepare " + INSERT_EVENT,
-            "#1 prepare " + INBOX_BACKFILL,
             "#1 prepare " + OUTBOX_INSERT,
             "#1 prepare " + AUDIT_INSERT,
             "#1 commit",
@@ -518,8 +521,8 @@ class PostgresEventStoreCharacterizationTest {
   }
 
   /**
-   * A keyed command with no events claims its key and backfills no offset; it reserves no offsets,
-   * makes no head check and sends no NOTIFY.
+   * A keyed command with no events only claims its key; it reserves no offsets, makes no head check
+   * and sends no NOTIFY.
    */
   @Test
   void transcript_appendWithKeyAndNoEvents() {
@@ -535,7 +538,6 @@ class PostgresEventStoreCharacterizationTest {
             "#1 autoCommit=false",
             "#1 execute " + BEGIN_APPEND,
             "#1 prepare " + INBOX_CLAIM,
-            "#1 prepare " + INBOX_BACKFILL,
             "#1 commit",
             "#1 autoCommit=true",
             "#1 close");

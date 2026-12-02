@@ -20,9 +20,9 @@ import org.streamrune.core.types.GlobalOffset;
  * The invariant the forward fence keeps, read from the database two ways.
  *
  * <ul>
- *   <li>{@link #lateForwardCommands}: from {@code command_inbox}. A forward command of a saga (key
- *       {@code saga:<id>:<offset>:<index>}) whose last stored event lies after the first stored
- *       event of one of the saga's compensation commands (key {@code
+ *   <li>{@link #lateForwardCommands}: from {@code command_inbox} and {@code event_stream}. A
+ *       forward command of a saga (key {@code saga:<id>:<offset>:<index>}) whose last stored event
+ *       lies after the first stored event of one of the saga's compensation commands (key {@code
  *       saga:<id>:episode:<version>:comp:<index>}). The saga ids of these tests contain no {@code
  *       :}, and every command of them stores an event.
  *   <li>{@link #sagasWithAForwardEventAfterACompensationEvent}: from {@code event_stream}, read
@@ -43,8 +43,12 @@ final class SagaForwardFenceInvariant {
        WHERE c.idempotency_key LIKE 'saga:%:episode:%:comp:%'
          AND f.idempotency_key LIKE 'saga:%'
          AND f.idempotency_key NOT LIKE 'saga:%:episode:%'
-         AND (SELECT max(o) FROM unnest(f.global_offsets) o)
-           > (SELECT min(o) FROM unnest(c.global_offsets) o)
+         AND (SELECT max(e.global_offset) FROM event_stream e
+               WHERE e.aggregate_type = f.aggregate_type AND e.aggregate_id = f.aggregate_id
+                 AND e.version > f.final_version - f.event_count AND e.version <= f.final_version)
+           > (SELECT min(e.global_offset) FROM event_stream e
+               WHERE e.aggregate_type = c.aggregate_type AND e.aggregate_id = c.aggregate_id
+                 AND e.version > c.final_version - c.event_count AND e.version <= c.final_version)
        ORDER BY f.idempotency_key, c.idempotency_key
       """;
 
