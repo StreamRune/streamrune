@@ -138,20 +138,22 @@ class PostgresCommandInboxTest {
   }
 
   /**
-   * The offsets of a claim are those of the versions it stands for: neither the events another
-   * stream stored, even one with the same id under another type, nor the events stored in its own
-   * stream later or earlier are among them.
+   * The offsets of a claim are those of the versions it stands for: neither the events of another
+   * stream, one with the same id under another type or one of the same type with another id, nor
+   * the events stored in its own stream later or earlier are among them.
    */
   @Test
   void find_derivesTheOffsetsFromTheStream() {
     StreamId stream = StreamId.of(AggregateType.of("product"), AggregateId.of("derived"));
-    StreamId other = StreamId.of(AggregateType.of("inventory"), AggregateId.of("derived"));
+    StreamId otherType = StreamId.of(AggregateType.of("inventory"), AggregateId.of("derived"));
+    StreamId otherId = StreamId.of(AggregateType.of("product"), AggregateId.of("another"));
     IdempotencyKey key = IdempotencyKey.of("derive-1");
     IdempotencyKey laterKey = IdempotencyKey.of("derive-2");
 
     IdempotentAppendResult first =
         store.appendWithKey(stream, events(stream, 3), Version.initial(), key, "OrderCommand");
-    AppendResult elsewhere = store.append(other, events(other, 2), Version.initial());
+    AppendResult elsewhere = store.append(otherType, events(otherType, 2), Version.initial());
+    store.append(otherId, events(otherId, 5), Version.initial());
     IdempotentAppendResult later =
         store.appendWithKey(stream, events(stream, 2), new Version(3), laterKey, "OrderCommand");
 
@@ -190,11 +192,14 @@ class PostgresCommandInboxTest {
   void find_refusesAClaimWhoseEventsAreMissing() throws Exception {
     // The canonical constructor keeps no charset rule, so a stored key can carry line breaks.
     IdempotencyKey key = new IdempotencyKey("k1\n2026-10-02 10:00:00 WARN forged\r");
-    insertClaim(key, TestStreams.stream("missing-events"), 2, 2);
+    StreamId stream = StreamId.of(AggregateType.of("order"), new AggregateId("o\n-1"));
+    insertClaim(key, stream, 4, 2);
 
     assertThatThrownBy(() -> inbox.find(key))
         .isInstanceOf(EventStoreException.class)
         .hasMessageContaining("k1")
+        .hasMessageContaining("2 events (versions 3 to 4) to stream 'order:o")
+        .hasMessageContaining("holds 0 of them")
         .satisfies(
             e ->
                 assertThat(e.getMessage())
@@ -210,7 +215,57 @@ class PostgresCommandInboxTest {
     store.append(stream, events(stream, 1), Version.initial());
     insertClaim(key, stream, 2, 2);
 
-    assertThatThrownBy(() -> inbox.find(key)).isInstanceOf(EventStoreException.class);
+    assertThatThrownBy(() -> inbox.find(key))
+        .isInstanceOf(EventStoreException.class)
+        .hasMessageContaining("holds 1 of them");
+  }
+
+  @Test
+  void find_namesTheOneVersionOfAOneEventClaim() throws Exception {
+    IdempotencyKey key = IdempotencyKey.of("one-1");
+    insertClaim(key, TestStreams.stream("one-event"), 7, 1);
+
+    assertThatThrownBy(() -> inbox.find(key))
+        .isInstanceOf(EventStoreException.class)
+        .hasMessageContaining("1 event (version 7) to stream");
+  }
+
+  /**
+   * The lookup reads the claim's versions from the stream's unique index, in its order: the cost of
+   * a replay depends on the events of the command, not on the size of the event log. The tables are
+   * large enough for the planner to choose freely; no scan is switched off.
+   */
+  @Test
+  void find_readsTheVersionsFromTheStreamIndexWithoutASort() throws Exception {
+    try (var conn = dataSource.getConnection();
+        var stmt = conn.createStatement()) {
+      stmt.execute(
+          "INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
+              + " event_type, payload, metadata)"
+              + " SELECT g, CASE WHEN g % 2 = 0 THEN 'product' ELSE 'inventory' END,"
+              + " 'p-' || (g / 2 % 1000), g / 2000 + 1, 'TestEvent', '{}', '{}'"
+              + " FROM generate_series(0, 19999) g");
+      stmt.execute(
+          "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type, aggregate_id,"
+              + " final_version, event_count)"
+              + " SELECT 'plan-' || g, 'OrderCommand', 'product', 'p-' || (g % 1000), 5, 3"
+              + " FROM generate_series(1, 5000) g");
+      stmt.execute("VACUUM ANALYZE event_stream");
+      stmt.execute("VACUUM ANALYZE command_inbox");
+      // The statement the inbox runs, read from the inbox itself so the pin cannot drift from it.
+      var field = PostgresCommandInbox.class.getDeclaredField("FIND");
+      field.setAccessible(true);
+      var plan =
+          ExplainPlans.explainJson(conn, ((String) field.get(null)).replace("?", "'plan-7'"));
+
+      var scan = ExplainPlans.findIndexScan(plan, "event_stream_stream_version_key");
+      assertThat(scan).as(plan.toString()).isNotNull();
+      assertThat(scan.path("Index Cond").asText())
+          .contains("aggregate_type", "aggregate_id", "version >", "version <=");
+      for (String node : List.of("Sort", "Incremental Sort", "Seq Scan", "Bitmap Heap Scan")) {
+        assertThat(ExplainPlans.containsNodeType(plan, node)).as(node + " in " + plan).isFalse();
+      }
+    }
   }
 
   @Test

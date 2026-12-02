@@ -115,23 +115,18 @@ public final class PostgresCommandInbox implements CommandInbox {
         for (Long offset : (Long[]) rs.getArray("global_offsets").getArray()) {
           offsets.add(GlobalOffset.of(offset));
         }
+        StreamId streamId = StreamKeys.read(rs);
+        long finalVersion = rs.getLong("final_version");
         int eventCount = rs.getInt("event_count");
         if (offsets.size() != eventCount) {
-          throw new EventStoreException(
-              "The command recorded under key "
-                  + LogSanitizer.sanitizeForLog(key.value())
-                  + " appended "
-                  + eventCount
-                  + " events, but its stream holds "
-                  + offsets.size()
-                  + " of them; restore the event store to one consistent point");
+          throw eventsMissing(key, streamId, finalVersion, eventCount, offsets.size());
         }
         return Optional.of(
             new InboxResult(
                 key,
                 rs.getString("command_type"),
-                StreamKeys.read(rs),
-                new Version(rs.getLong("final_version")),
+                streamId,
+                new Version(finalVersion),
                 offsets,
                 rs.getTimestamp("processed_at").toInstant()));
       }
@@ -140,6 +135,29 @@ public final class PostgresCommandInbox implements CommandInbox {
       throw new EventStoreException(
           "Failed to read command inbox for key: " + LogSanitizer.sanitizeForLog(key.value()), e);
     }
+  }
+
+  /** The refusal of a row whose events its stream does not hold; every id in it is sanitized. */
+  private static EventStoreException eventsMissing(
+      IdempotencyKey key, StreamId streamId, long finalVersion, int eventCount, int found) {
+    String recorded =
+        eventCount == 1
+            ? "1 event (version " + finalVersion
+            : eventCount
+                + " events (versions "
+                + (finalVersion - eventCount + 1)
+                + " to "
+                + finalVersion;
+    return new EventStoreException(
+        "The command recorded under key '"
+            + LogSanitizer.sanitizeForLog(key.value())
+            + "' appended "
+            + recorded
+            + ") to stream '"
+            + LogSanitizer.sanitizeForLog(streamId.value())
+            + "', which holds "
+            + found
+            + " of them; restore the event store to one consistent point");
   }
 
   @Override
