@@ -159,8 +159,8 @@ public final class SchemaValidator {
                   "aggregate_id",
                   "final_version",
                   "processed_at",
-                  // global_offsets is read by PostgresCommandInbox.find.
-                  "global_offsets")),
+                  // event_count is written by every claim and read by PostgresCommandInbox.find.
+                  "event_count")),
           Map.entry(
               "dead_letter_queue",
               Set.of(

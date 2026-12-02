@@ -1,23 +1,39 @@
 package org.streamrune.postgres;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.sql.Connection;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
+import java.util.stream.IntStream;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.CommandInbox.InboxResult;
+import org.streamrune.core.DomainEvent;
+import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.EventMetadata;
+import org.streamrune.core.EventStore.AppendResult;
+import org.streamrune.core.EventStore.IdempotentAppendResult;
+import org.streamrune.core.EventStoreException;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.CommandId;
+import org.streamrune.core.types.CorrelationId;
+import org.streamrune.core.types.EventId;
+import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
@@ -36,6 +52,9 @@ class PostgresCommandInboxTest {
 
   static PGSimpleDataSource dataSource;
   PostgresCommandInbox inbox;
+  PostgresEventStore store;
+
+  record TestEvent(String value) implements DomainEvent {}
 
   @BeforeAll
   static void setUpSchema() {
@@ -54,10 +73,144 @@ class PostgresCommandInboxTest {
   @BeforeEach
   void setUp() throws Exception {
     inbox = new PostgresCommandInbox(dataSource);
+    store =
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .objectMapper(new ObjectMapper().registerModule(new JavaTimeModule()))
+            .typeRegistry(
+                new EventTypeRegistry() {
+                  @Override
+                  public Class<?> resolveEventType(EventType eventType) {
+                    return TestEvent.class;
+                  }
+
+                  @Override
+                  public Class<?> resolveStateType(String stateType) {
+                    return null;
+                  }
+                })
+            .commandInbox(inbox)
+            .buildAfterCryptoCheck();
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM command_inbox");
+      stmt.execute("DELETE FROM event_stream");
     }
+  }
+
+  private static List<EventEnvelope> events(StreamId streamId, int count) {
+    return IntStream.rangeClosed(1, count)
+        .mapToObj(
+            i ->
+                new EventEnvelope(
+                    GlobalOffset.initial(),
+                    streamId,
+                    new Version(i),
+                    new EventType("TestEvent"),
+                    new TestEvent("v" + i),
+                    new EventMetadata(
+                        EventId.of(UUID.randomUUID().toString()),
+                        CommandId.of("cmd-" + i),
+                        null,
+                        CorrelationId.of("corr-1"),
+                        null,
+                        null,
+                        Instant.now())))
+        .toList();
+  }
+
+  /** Inserts a claim without the events it stands for. */
+  private static void insertClaim(
+      IdempotencyKey key, StreamId streamId, long finalVersion, int eventCount) throws Exception {
+    try (var conn = dataSource.getConnection();
+        var ps =
+            conn.prepareStatement(
+                "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type,"
+                    + " aggregate_id, final_version, event_count)"
+                    + " VALUES (?, 'OrderCommand', ?, ?, ?, ?)")) {
+      ps.setString(1, key.value());
+      ps.setString(2, streamId.aggregateType().value());
+      ps.setString(3, streamId.aggregateId().value());
+      ps.setLong(4, finalVersion);
+      ps.setInt(5, eventCount);
+      ps.executeUpdate();
+    }
+  }
+
+  /**
+   * The offsets of a claim are those of the versions it stands for: neither the events another
+   * stream stored, even one with the same id under another type, nor the events stored in its own
+   * stream later or earlier are among them.
+   */
+  @Test
+  void find_derivesTheOffsetsFromTheStream() {
+    StreamId stream = StreamId.of(AggregateType.of("product"), AggregateId.of("derived"));
+    StreamId other = StreamId.of(AggregateType.of("inventory"), AggregateId.of("derived"));
+    IdempotencyKey key = IdempotencyKey.of("derive-1");
+    IdempotencyKey laterKey = IdempotencyKey.of("derive-2");
+
+    IdempotentAppendResult first =
+        store.appendWithKey(stream, events(stream, 3), Version.initial(), key, "OrderCommand");
+    AppendResult elsewhere = store.append(other, events(other, 2), Version.initial());
+    IdempotentAppendResult later =
+        store.appendWithKey(stream, events(stream, 2), new Version(3), laterKey, "OrderCommand");
+
+    assertThat(first.globalOffsets()).hasSize(3);
+    assertThat(elsewhere.globalOffsets()).hasSize(2);
+    assertThat(later.globalOffsets()).hasSize(2);
+    InboxResult found = inbox.find(key).orElseThrow();
+    assertThat(found.key()).isEqualTo(key);
+    assertThat(found.commandType()).isEqualTo("OrderCommand");
+    assertThat(found.streamId()).isEqualTo(stream);
+    assertThat(found.finalVersion()).isEqualTo(new Version(3));
+    assertThat(found.globalOffsets()).isEqualTo(first.globalOffsets());
+    assertThat(found.processedAt()).isNotNull();
+    assertThat(inbox.find(laterKey).orElseThrow().globalOffsets()).isEqualTo(later.globalOffsets());
+  }
+
+  /** A zero-event claim stands for no version, whether its stream is empty or has events. */
+  @Test
+  void find_zeroEventClaim_hasNoOffsets() {
+    StreamId stream = TestStreams.stream("zero-events");
+    IdempotencyKey onEmptyStream = IdempotencyKey.of("zero-1");
+    IdempotencyKey onStreamWithEvents = IdempotencyKey.of("zero-2");
+    store.appendWithKey(stream, List.of(), Version.initial(), onEmptyStream, "OrderCommand");
+    store.append(stream, events(stream, 2), Version.initial());
+    store.appendWithKey(stream, List.of(), new Version(2), onStreamWithEvents, "OrderCommand");
+
+    InboxResult result = inbox.find(onEmptyStream).orElseThrow();
+    assertThat(result.globalOffsets()).isEmpty();
+    assertThat(result.finalVersion()).isEqualTo(Version.initial());
+    result = inbox.find(onStreamWithEvents).orElseThrow();
+    assertThat(result.globalOffsets()).isEmpty();
+    assertThat(result.finalVersion()).isEqualTo(new Version(2));
+  }
+
+  @Test
+  void find_refusesAClaimWhoseEventsAreMissing() throws Exception {
+    // The canonical constructor keeps no charset rule, so a stored key can carry line breaks.
+    IdempotencyKey key = new IdempotencyKey("k1\n2026-10-02 10:00:00 WARN forged\r");
+    insertClaim(key, TestStreams.stream("missing-events"), 2, 2);
+
+    assertThatThrownBy(() -> inbox.find(key))
+        .isInstanceOf(EventStoreException.class)
+        .hasMessageContaining("k1")
+        .satisfies(
+            e ->
+                assertThat(e.getMessage())
+                    .doesNotContain("\n", "\r")
+                    .doesNotContainIgnoringCase("SELECT", "command_inbox", "event_stream"));
+  }
+
+  /** Some of the events are not enough: a claim is answered with all its offsets or refused. */
+  @Test
+  void find_refusesAClaimWithFewerEventsThanItCounts() throws Exception {
+    StreamId stream = TestStreams.stream("fewer-events");
+    IdempotencyKey key = IdempotencyKey.of("fewer-1");
+    store.append(stream, events(stream, 1), Version.initial());
+    insertClaim(key, stream, 2, 2);
+
+    assertThatThrownBy(() -> inbox.find(key)).isInstanceOf(EventStoreException.class);
   }
 
   @Test
@@ -68,44 +221,17 @@ class PostgresCommandInboxTest {
 
     try (Connection conn = dataSource.getConnection()) {
       conn.setAutoCommit(false);
-      boolean first = inbox.tryClaim(key, "TestCommand", streamId, finalVersion, conn);
+      boolean first = inbox.tryClaim(key, "TestCommand", streamId, finalVersion, 1, conn);
       conn.commit();
       assertTrue(first, "First claim should succeed");
     }
 
     try (Connection conn = dataSource.getConnection()) {
       conn.setAutoCommit(false);
-      boolean second = inbox.tryClaim(key, "TestCommand", streamId, finalVersion, conn);
+      boolean second = inbox.tryClaim(key, "TestCommand", streamId, finalVersion, 1, conn);
       conn.commit();
       assertFalse(second, "Second claim for same key should fail");
     }
-  }
-
-  @Test
-  void findReturnsRowWithBackfilledOffsets() throws Exception {
-    IdempotencyKey key = IdempotencyKey.of("cmd-2");
-    StreamId streamId = TestStreams.stream("stream-2");
-    Version finalVersion = new Version(3);
-    List<GlobalOffset> offsets = List.of(GlobalOffset.of(10L), GlobalOffset.of(11L));
-
-    // claim
-    try (Connection conn = dataSource.getConnection()) {
-      conn.setAutoCommit(false);
-      inbox.tryClaim(key, "OrderCommand", streamId, finalVersion, conn);
-      inbox.backfillOffsets(key, offsets, conn);
-      conn.commit();
-    }
-
-    // find
-    var result = inbox.find(key);
-    assertTrue(result.isPresent());
-    InboxResult r = result.get();
-    assertEquals(key, r.key());
-    assertEquals("OrderCommand", r.commandType());
-    assertEquals(streamId, r.streamId());
-    assertEquals(finalVersion, r.finalVersion());
-    assertEquals(offsets, r.globalOffsets());
-    assertNotNull(r.processedAt());
   }
 
   @Test
@@ -115,7 +241,7 @@ class PostgresCommandInboxTest {
 
     try (Connection conn = dataSource.getConnection()) {
       conn.setAutoCommit(false);
-      assertTrue(inbox.tryClaim(key, "CreateProduct", product, new Version(1), conn));
+      assertTrue(inbox.tryClaim(key, "CreateProduct", product, new Version(1), 0, conn));
       conn.commit();
     }
 
@@ -143,7 +269,7 @@ class PostgresCommandInboxTest {
 
     try (Connection conn = dataSource.getConnection()) {
       conn.setAutoCommit(false);
-      inbox.tryClaim(key, "CreateProduct", product, new Version(1), conn);
+      inbox.tryClaim(key, "CreateProduct", product, new Version(1), 0, conn);
       conn.commit();
     }
 
@@ -174,7 +300,7 @@ class PostgresCommandInboxTest {
             conn.prepareStatement(
                 "INSERT INTO command_inbox"
                     + " (idempotency_key, command_type, aggregate_type, aggregate_id, final_version,"
-                    + " processed_at) VALUES (?, 'T', 'test', 'stream', 0, ?)")) {
+                    + " event_count, processed_at) VALUES (?, 'T', 'test', 'stream', 0, 0, ?)")) {
       for (int i = 0; i < aged; i++) {
         ps.setString(1, String.format("aged-%04d", i));
         ps.setObject(2, java.sql.Timestamp.from(old.plusMillis(i)));

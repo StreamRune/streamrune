@@ -1855,9 +1855,11 @@ carry invariants that a restore from mixed points breaks:
 - `event_stream` and `global_offset_sequence`: a counter behind `max(event_stream.global_offset)`
   makes every append collide. `SchemaValidator` refuses to start on a missing or behind counter row
   and prints the statement that re-seeds it.
-- `event_stream` and `command_inbox`: an inbox row records the offsets its command appended and is
-  returned to a client retry instead of re-running the command, so an inbox restored ahead of the
-  events answers retries with results whose events do not exist.
+- `event_stream` and `command_inbox`: an inbox row names the stream versions its command appended,
+  and a client retry is answered from those events instead of re-running the command. With an inbox
+  restored ahead of the events, a retry fails with `EventStoreException` while those versions do not
+  exist, and once later commands have appended them it is answered with those commands' offsets:
+  restore both tables to one consistent point.
 - `event_stream` and `subscription_checkpoint`: readers select only offsets above their checkpoint, so a
   checkpoint restored ahead of the stream silently skips the events later appended at the offsets in
   between. Read models kept in the same database belong to the same point. Subscription health

@@ -294,7 +294,7 @@ class PostgresEventStoreAppendWithKeyTest {
     try (Connection winnerConn = dataSource.getConnection()) {
       winnerConn.setAutoCommit(false);
       assertTrue(
-          commandInbox.tryClaim(key, "TestCommand", streamId, new Version(1), winnerConn),
+          commandInbox.tryClaim(key, "TestCommand", streamId, new Version(1), 1, winnerConn),
           "the winner claims the key first (uncommitted)");
 
       ExecutorService pool = Executors.newSingleThreadExecutor();
@@ -350,8 +350,8 @@ class PostgresEventStoreAppendWithKeyTest {
         var ps =
             conn.prepareStatement(
                 "INSERT INTO command_inbox"
-                    + " (idempotency_key, command_type, aggregate_type, aggregate_id, final_version)"
-                    + " VALUES (?, 'TestCommand', ?, ?, 1)")) {
+                    + " (idempotency_key, command_type, aggregate_type, aggregate_id, final_version,"
+                    + " event_count) VALUES (?, 'TestCommand', ?, ?, 1, 0)")) {
       ps.setString(1, key.value());
       ps.setString(2, streamId.aggregateType().value());
       ps.setString(3, streamId.aggregateId().value());
@@ -391,8 +391,8 @@ class PostgresEventStoreAppendWithKeyTest {
         var ps =
             conn.prepareStatement(
                 "INSERT INTO command_inbox"
-                    + " (idempotency_key, command_type, aggregate_type, aggregate_id, final_version)"
-                    + " VALUES (?, 'TestCommand', ?, ?, 1)")) {
+                    + " (idempotency_key, command_type, aggregate_type, aggregate_id, final_version,"
+                    + " event_count) VALUES (?, 'TestCommand', ?, ?, 1, 0)")) {
       ps.setString(1, key.value());
       ps.setString(2, streamId.aggregateType().value());
       ps.setString(3, streamId.aggregateId().value());

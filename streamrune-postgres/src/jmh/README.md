@@ -36,10 +36,10 @@ trips of the statements between them:
 | `appendWrites` | Round trips under the lock |
 | --- | --- |
 | `plain` | 3: the stream's head check, the batch insert, the commit |
-| `withKey` | 4: the inbox row's offsets as well (the inbox claim runs before the reservation, outside the lock) |
+| `withKey` | 3: the same (the inbox claim runs before the reservation, outside the lock) |
 | `outbox` | 4: the outbox batch as well |
 | `audit` | 4: the audit batch as well |
-| `all` | 6 |
+| `all` | 5 |
 
 The ceiling is about one append per (round trips under the lock × round-trip time + statement
 execution + the commit's WAL flush, which `synchronous_commit=off` takes out of the lock). It moves

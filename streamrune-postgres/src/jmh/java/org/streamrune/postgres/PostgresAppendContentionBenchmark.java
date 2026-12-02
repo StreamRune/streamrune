@@ -55,10 +55,10 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  *
  * <ul>
  *   <li>{@code plain}: three (the stream's head check, the batch insert, the commit);
- *   <li>{@code withKey}, {@code outbox}, {@code audit}: four (one more: the inbox row's offsets,
- *       the outbox batch or the audit batch; the keyed append claims its inbox row before the
+ *   <li>{@code withKey}: the same three (the keyed append claims its inbox row before the
  *       reservation, outside the lock);
- *   <li>{@code all}: six.
+ *   <li>{@code outbox}, {@code audit}: four (one more: the outbox batch or the audit batch);
+ *   <li>{@code all}: five.
  * </ul>
  *
  * <p>The ceiling is therefore about one append per (round trips under the lock × round-trip time +

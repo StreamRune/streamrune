@@ -1078,6 +1078,7 @@ public final class PostgresEventStore implements EventStore {
                           commandType,
                           streamId,
                           new Version(finalVersionLong),
+                          events.size(),
                           conn);
                   if (!claimed) {
                     // (b) concurrent winner already committed — ON CONFLICT DO NOTHING blocks on
@@ -1090,15 +1091,14 @@ public final class PostgresEventStore implements EventStore {
                     // point) before this connection is released for the fresh lookback read.
                     return null;
                   } else {
-                    // (c) fence a saga's forward command, then append events, backfill offsets,
-                    // outbox/audit, commit, notify. A refusal throws here with committed == false,
-                    // so the finally below rolls back the inbox claim.
+                    // (c) fence a saga's forward command, then append events, outbox/audit,
+                    // commit, notify. A refusal throws here with committed == false, so the finally
+                    // below rolls back the inbox claim.
                     if (forwardOf != null) {
                       requireSagaForward(conn, forwardOf);
                     }
                     List<GlobalOffset> globalOffsets =
                         insertEvents(conn, streamId, rows, expectedVersion);
-                    commandInbox.backfillOffsets(idempotencyKey, globalOffsets, conn);
                     if (!outboxEntries.isEmpty()) {
                       outboxStore.saveAll(outboxEntries, conn);
                     }

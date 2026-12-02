@@ -546,11 +546,11 @@ public interface EventStore {
 
   /**
    * Idempotent, atomic append: claims {@code key} in the command inbox and appends {@code events}
-   * in a single database transaction (claim → append → backfill offsets). If {@code key} was
-   * already claimed by a prior call, nothing is appended and the recorded offsets and version are
-   * returned with {@code alreadyApplied() == true}. An empty {@code events} list still claims the
-   * key so a zero-event command is not re-run on redelivery; like an empty {@link #append} it does
-   * not consult the stream's head, and it records {@code expectedVersion} as its final version.
+   * in a single database transaction (claim → append). If {@code key} was already claimed by a
+   * prior call, nothing is appended and the recorded offsets and version are returned with {@code
+   * alreadyApplied() == true}. An empty {@code events} list still claims the key so a zero-event
+   * command is not re-run on redelivery; like an empty {@link #append} it does not consult the
+   * stream's head, and it records {@code expectedVersion} as its final version.
    *
    * <p>The atomicity guarantee is the foundation of effectively-once delivery for saga commands:
    * the inbox row and the command's events commit together, so either both are visible or neither

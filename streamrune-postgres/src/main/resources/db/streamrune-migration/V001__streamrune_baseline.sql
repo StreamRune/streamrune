@@ -126,7 +126,9 @@ CREATE TABLE command_inbox (
     aggregate_type  VARCHAR(32)  NOT NULL,
     aggregate_id    VARCHAR(255) NOT NULL,
     final_version   BIGINT       NOT NULL,
-    global_offsets  BIGINT[]     NOT NULL DEFAULT '{}',   -- offsets of the events it appended
+    -- How many events the command appended: the versions (final_version - event_count,
+    -- final_version] of its stream. Their global offsets are read from event_stream.
+    event_count     INT          NOT NULL CHECK (event_count >= 0),
     processed_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     CONSTRAINT command_inbox_aggregate_type_syntax CHECK (aggregate_type ~ '^[a-z][a-z0-9_]{0,31}$')
 );

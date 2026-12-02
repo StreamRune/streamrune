@@ -382,7 +382,7 @@ class SchemaValidatorTest {
   @Test
   void missingRuntimeRequiredColumnReportsError() throws Exception {
     // Columns the store SQL hard-depends on are required (here
-    // command_inbox.global_offsets, read by PostgresCommandInbox.find). Fully
+    // command_inbox.event_count, read by PostgresCommandInbox.find). Fully
     // migrate a fresh schema, drop the column, and assert validation flags it.
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
@@ -404,21 +404,20 @@ class SchemaValidatorTest {
 
     try (var conn = ds.getConnection();
         var stmt = conn.createStatement()) {
-      stmt.execute("ALTER TABLE command_inbox DROP COLUMN global_offsets");
+      stmt.execute("ALTER TABLE command_inbox DROP COLUMN event_count");
     }
 
     var result = SchemaValidator.validate(ds);
     assertFalse(
-        result.isValid(),
-        () -> "Missing command_inbox.global_offsets must fail: " + result.issues());
+        result.isValid(), () -> "Missing command_inbox.event_count must fail: " + result.issues());
     assertTrue(
         result.issues().stream()
             .anyMatch(
                 i ->
                     i.severity() == SchemaIssue.Severity.ERROR
                         && "command_inbox".equals(i.table())
-                        && i.message().contains("global_offsets")),
-        () -> "Should report missing command_inbox.global_offsets column: " + result.issues());
+                        && i.message().contains("event_count")),
+        () -> "Should report missing command_inbox.event_count column: " + result.issues());
   }
 
   @Test
