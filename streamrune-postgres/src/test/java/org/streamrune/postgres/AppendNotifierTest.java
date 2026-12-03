@@ -387,12 +387,20 @@ class AppendNotifierTest {
     steps.runAll();
     source.onOpen = () -> flagWhileSending.set(Thread.currentThread().isInterrupted());
     production.committed(GlobalOffset.of(2));
+    long started = System.nanoTime();
     try {
       Thread.currentThread().interrupt();
       steps.runAll();
     } finally {
       Thread.interrupted(); // never left set on the test's own thread
     }
+    long waited = System.nanoTime() - started;
+
+    // The interval is 30 s; an ignored interrupt would wait all of it. A third of it is far above
+    // any scheduling delay of a slow runner and far below the full wait.
+    assertThat(waited)
+        .as("the interrupt shortens the wait")
+        .isLessThan(TimeUnit.SECONDS.toNanos(10));
 
     assertThat(source.payloads()).containsExactly("1", "2");
     assertThat(flagWhileSending)
