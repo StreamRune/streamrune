@@ -11,9 +11,11 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Test-only TCP forwarder in front of PostgreSQL that reads the frontend messages it forwards: it
@@ -22,10 +24,14 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>A client waits for the server at a {@code Sync}, and at a {@code Query} unless it has more to
  * send (the driver sends its {@code BEGIN} as one and goes on). A message is counted before it is
- * forwarded, so its answer cannot reach the client first. The connection must be neither encrypted
- * nor negotiate encryption: {@link #jdbcUrl} turns both off.
+ * forwarded, so its answer cannot reach the client first. {@link #holdAnswersUntilSync()} proves
+ * that a client waits nowhere else. The connection must be neither encrypted nor negotiate
+ * encryption: {@link #jdbcUrl} turns both off.
  */
 final class SyncCountingProxy implements AutoCloseable {
+
+  /** How long answers are held from a client that does not send its {@code Sync}. */
+  private static final Duration GIVE_WAY = Duration.ofSeconds(5);
 
   private final ServerSocket server;
   private final String targetHost;
@@ -35,6 +41,8 @@ final class SyncCountingProxy implements AutoCloseable {
   private final List<String> queries = new CopyOnWriteArrayList<>();
   private final AtomicLong parses = new AtomicLong();
   private final AtomicLong describes = new AtomicLong();
+  private final AtomicLong heldUntilSyncs = new AtomicLong();
+  private final AtomicLong gaveWay = new AtomicLong();
 
   SyncCountingProxy(String targetHost, int targetPort) throws IOException {
     this.targetHost = targetHost;
@@ -72,6 +80,32 @@ final class SyncCountingProxy implements AutoCloseable {
     return describes.get();
   }
 
+  /**
+   * From now on nothing the server sends reaches the client before the next {@code Sync} was
+   * forwarded. A client that waits for an answer before it sends its {@code Sync} is let go after
+   * {@link #GIVE_WAY} and counted by {@link #gaveWay()}.
+   */
+  void holdAnswersUntilSync() {
+    heldUntilSyncs.set(syncs.get() + 1);
+  }
+
+  /** How often a client waited for the server before its {@code Sync} while answers were held. */
+  long gaveWay() {
+    return gaveWay.get();
+  }
+
+  private void awaitSync() {
+    long deadline = System.nanoTime() + GIVE_WAY.toNanos();
+    while (syncs.get() < heldUntilSyncs.get()) {
+      if (System.nanoTime() > deadline) {
+        gaveWay.incrementAndGet();
+        heldUntilSyncs.set(0);
+        return;
+      }
+      LockSupport.parkNanos(100_000);
+    }
+  }
+
   private void acceptLoop() {
     while (true) {
       try {
@@ -80,7 +114,7 @@ final class SyncCountingProxy implements AutoCloseable {
         Socket upstream = new Socket(targetHost, targetPort);
         sockets.add(upstream);
         Thread.ofVirtual().start(() -> forwardMessages(client, upstream));
-        Thread.ofVirtual().start(() -> forwardBytes(upstream, client));
+        Thread.ofVirtual().start(() -> forwardAnswers(upstream, client));
       } catch (IOException _) {
         return;
       }
@@ -130,12 +164,17 @@ final class SyncCountingProxy implements AutoCloseable {
     return body;
   }
 
-  private static void forwardBytes(Socket from, Socket to) {
+  private void forwardAnswers(Socket from, Socket to) {
     try (from;
         to) {
       InputStream in = from.getInputStream();
       OutputStream out = to.getOutputStream();
-      in.transferTo(out);
+      byte[] buffer = new byte[8192];
+      int read;
+      while ((read = in.read(buffer)) >= 0) {
+        awaitSync();
+        out.write(buffer, 0, read);
+      }
     } catch (IOException _) {
       // one side went away
     }

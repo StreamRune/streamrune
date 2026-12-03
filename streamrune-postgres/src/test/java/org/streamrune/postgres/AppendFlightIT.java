@@ -631,6 +631,58 @@ class AppendFlightIT {
   }
 
   @Test
+  void theFenceReadsTheSagaAsItIsAfterItsLock() throws Exception {
+    // A function of the lock's name, found first on the flight's search path, holds the flight
+    // between the start of the lock's statement and the lock; the saga leaves its forward phase
+    // meanwhile. A read in the lock's own statement would use a snapshot from before that.
+    Input in = input(ALL);
+    SagaOrigin saga = in.forwardOf();
+    runningSaga(saga);
+    execute(
+        "CREATE SCHEMA hooks",
+        "CREATE FUNCTION hooks.pg_try_advisory_xact_lock_shared(int, int) RETURNS boolean"
+            + " LANGUAGE plpgsql AS 'BEGIN PERFORM pg_catalog.pg_advisory_xact_lock(42);"
+            + " RETURN pg_catalog.pg_try_advisory_xact_lock_shared($1, $2); END'");
+    try (Connection gate = connect();
+        Connection writer = connect();
+        Connection conn = connect();
+        var pool = Executors.newSingleThreadExecutor()) {
+      try (var st = conn.createStatement()) {
+        st.execute("SET search_path = hooks, pg_catalog, public");
+      }
+      conn.commit();
+      try (var st = gate.createStatement()) {
+        st.execute("SELECT pg_advisory_xact_lock(42)");
+      }
+      Future<OptionalLong> flight = pool.submit(() -> send(conn, in));
+      Awaitility.await()
+          .until(
+              () ->
+                  column("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+                          .size()
+                      == 1);
+      SagaFenceLock.lockExclusive(
+          writer, saga.sagaType(), saga.sagaId(), StatementTimeout.DISABLED);
+      try (var st = writer.createStatement()) {
+        st.execute(
+            "UPDATE saga_state SET status = 'COMPENSATING', episode_version = 1,"
+                + " episode_claimed_at = now()");
+      }
+      writer.commit();
+      gate.rollback();
+
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> flight.get(10, TimeUnit.SECONDS));
+      assertEquals("SR411", ((SQLException) failure.getCause()).getSQLState());
+      conn.rollback();
+    } finally {
+      execute("DROP SCHEMA hooks CASCADE");
+    }
+    assertThat(column("SELECT count(*) FROM event_stream")).containsExactly(0L);
+    assertThat(column("SELECT count(*) FROM command_inbox")).containsExactly(0L);
+  }
+
+  @Test
   void counterRowMissing() throws SQLException {
     execute("DELETE FROM global_offset_sequence");
     try (Connection conn = connect()) {
@@ -809,8 +861,90 @@ class AppendFlightIT {
       }
       refused(conn, flight, in, "57014");
       holder.rollback();
-      assertEquals(OptionalLong.of(2), flight.send(conn, in));
+      assertEquals(OptionalLong.of(2), send(conn, in));
     }
+  }
+
+  @Test
+  void theTransactionBoundHoldsOverTheSessionsLongerOne() throws SQLException {
+    // Every statement stays under its 3 s; together they pass the 4 s of the transaction.
+    try (var doze = new Doze("2.0", "2.0", "2.5");
+        Connection conn = connect()) {
+      sessionTransactionTimeout(conn, "60s");
+      Map<String, Object> before = tables();
+      AppendFlight flight =
+          AppendFlight.of(doze.shape(), StatementTimeout.of(Duration.ofSeconds(3)));
+      SQLException ended =
+          assertThrows(SQLException.class, () -> flight.send(conn, input(doze.shape())));
+      assertEquals("25P04", ended.getSQLState(), ended.getMessage());
+      assertEquals(before, tables());
+    }
+  }
+
+  @Test
+  void theTransactionBoundHoldsOverTheSessionsShorterOne() throws SQLException {
+    try (var doze = new Doze("1.5", "0", "0");
+        Connection conn = connect()) {
+      sessionTransactionTimeout(conn, "1s");
+      assertEquals(OptionalLong.of(2), send(conn, input(doze.shape())));
+      assertIdle(conn);
+      assertEquals("1s", show(conn, "transaction_timeout"));
+      conn.rollback();
+    }
+  }
+
+  private static void sessionTransactionTimeout(Connection conn, String value) throws SQLException {
+    try (var st = conn.createStatement()) {
+      st.execute("SET transaction_timeout = '" + value + "'");
+    }
+    conn.commit();
+  }
+
+  /** While open, the server sleeps in the claim, in the event statement and in the commit. */
+  private static final class Doze implements AutoCloseable {
+
+    Doze(String claim, String events, String commit) throws SQLException {
+      execute(
+          "CREATE FUNCTION doze() RETURNS trigger LANGUAGE plpgsql AS"
+              + " 'BEGIN PERFORM pg_sleep(TG_ARGV[0]::float8); RETURN NEW; END'",
+          "CREATE TRIGGER doze BEFORE INSERT ON command_inbox"
+              + " FOR EACH ROW EXECUTE FUNCTION doze('"
+              + claim
+              + "')",
+          "CREATE TRIGGER doze BEFORE INSERT ON event_stream"
+              + " FOR EACH STATEMENT EXECUTE FUNCTION doze('"
+              + events
+              + "')",
+          "CREATE CONSTRAINT TRIGGER doze_commit AFTER INSERT ON command_inbox"
+              + " DEFERRABLE INITIALLY DEFERRED"
+              + " FOR EACH ROW EXECUTE FUNCTION doze('"
+              + commit
+              + "')");
+    }
+
+    Shape shape() {
+      return new Shape(true, false, true, false, false);
+    }
+
+    @Override
+    public void close() throws SQLException {
+      execute("DROP FUNCTION doze() CASCADE");
+    }
+  }
+
+  @Test
+  void aConnectionInAutoCommitIsRefusedBeforeAnythingIsSent() throws SQLException {
+    Input in = input(new Shape(true, false, true, true, true));
+    for (String mode : List.of("extended", "simple")) {
+      try (Connection conn =
+          dataSource(PG.getJdbcUrl() + "&preferQueryMode=" + mode).getConnection()) {
+        assertThatThrownBy(() -> send(conn, in))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("autoCommit");
+      }
+    }
+    assertThat(column("SELECT count(*) FROM command_inbox")).containsExactly(0L);
+    assertThat(column("SELECT count(*) FROM event_stream")).containsExactly(0L);
   }
 
   @Test
@@ -850,6 +984,7 @@ class AppendFlightIT {
             int queries = proxy.queries().size();
             long parsed = proxy.parses();
             long described = proxy.statementDescribes();
+            proxy.holdAnswersUntilSync();
             flight.send(conn, in);
             String what = shape + ", send " + i;
             assertEquals(1, proxy.syncs() - syncs, what);
@@ -864,6 +999,7 @@ class AppendFlightIT {
           assertThat(parses.getLast()).as("the later sends are prepared").isZero();
         }
       }
+      assertEquals(0, proxy.gaveWay(), "no send waits for the server before its Sync");
       // The counter does count: a statement and its commit are two round trips.
       try (Connection conn = connect(ds)) {
         long syncs = proxy.syncs();
@@ -883,9 +1019,25 @@ class AppendFlightIT {
         Connection conn = connect(dataSource(proxy.jdbcUrl(PG.getDatabaseName())))) {
       for (int i = 0; i < 12; i++) {
         long syncs = proxy.syncs();
+        proxy.holdAnswersUntilSync();
         send(conn, withOutboxPerEvent(TestStreams.stream("batch-" + i), 500));
         assertEquals(1, proxy.syncs() - syncs, "send " + i);
       }
+      assertEquals(0, proxy.gaveWay());
+    }
+  }
+
+  @Test
+  void theProxyNoticesAClientThatWaitsWithoutASync() throws Exception {
+    try (var proxy = new SyncCountingProxy(PG.getHost(), PG.getMappedPort(5432));
+        Connection conn =
+            connect(dataSource(proxy.jdbcUrl(PG.getDatabaseName()) + "&preferQueryMode=simple"))) {
+      proxy.holdAnswersUntilSync();
+      try (var st = conn.createStatement()) {
+        st.execute("SELECT 1");
+      }
+      assertEquals(1, proxy.gaveWay());
+      conn.rollback();
     }
   }
 
@@ -956,6 +1108,15 @@ class AppendFlightIT {
   }
 
   // ---------------------------------------------------------------- shapes
+
+  /** The order of the writes is the data dependency, not what today's executor happens to do. */
+  @Test
+  void theOutboxReadsTheCounterAndTheAuditReadsTheWrittenEvents() {
+    assertThat(PostgresOutboxStore.flightFragment()).contains(" FROM c, unnest(");
+    assertThat(PostgresEventAuditStore.flightFragment())
+        .contains(" FROM n, unnest(")
+        .contains(" WHERE n.written > 0 ");
+  }
 
   @Test
   void aShapeWithoutEventsWritesNeitherOutboxNorAudit() {

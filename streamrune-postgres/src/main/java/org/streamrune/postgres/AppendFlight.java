@@ -52,7 +52,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * <p><b>A refusal</b> is a server error raised by {@code streamrune_raise} with one of the
  * SQLSTATEs below. The server skips the rest of the text, {@code COMMIT} included, so the caller
  * owes exactly one {@code rollback()}, as after any other {@link SQLException}. No message and no
- * detail contains a stream id, a key or a saga id.
+ * detail contains a stream id, a key or a saga id. All of this needs a connection that is not in
+ * autocommit, where the statements could commit one by one: {@link #send} refuses one that is.
  *
  * <p>Nothing here unwraps the connection, names a driver class, or describes the statement before
  * it is executed: a description is a round trip of its own, and it can make the driver wait for the
@@ -82,7 +83,11 @@ final class AppendFlight {
 
   private static final Logger log = LoggerFactory.getLogger(AppendFlight.class);
 
-  /** Refused when a query precedes it in the transaction, so it is the first statement. */
+  /**
+   * The first statement: PostgreSQL refuses it after a query of the same transaction when it
+   * changes the isolation level. When it changes nothing it is accepted there, so it does not guard
+   * against a connection whose transaction is already open.
+   */
   private static final String PIN_READ_COMMITTED = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 
   private static final String LOCK_KEY =
@@ -180,7 +185,9 @@ final class AppendFlight {
    *
    * @param stream the stream
    * @param expected the version the stream's head must have
-   * @param rows the serialized events, in order; empty for a keyed append without events
+   * @param rows the serialized events, in order; empty for a keyed append without events. They are
+   *     stored at {@code expected + 1}, {@code expected + 2} and so on, which is what their own
+   *     versions have to be: those are not read
    * @param claim the claim of a keyed append, or {@code null}
    * @param forwardOf the saga whose forward command this is, or {@code null}
    * @param outbox the outbox entries, in order; may be empty
@@ -227,13 +234,15 @@ final class AppendFlight {
    *
    * @param shape the parts of the append
    * @param bound the statement bound; the transaction as a whole is bounded one second above it
-   *     ({@link StatementTimeout#transactionSql}). Disabled, the transaction sets no bound
+   *     ({@link StatementTimeout#transactionSql}). Both replace the session's own bounds, shorter
+   *     ones included, for the transaction. Disabled, the transaction sets no bound
    */
   static AppendFlight of(Shape shape, StatementTimeout bound) {
     List<String> statements = new ArrayList<>();
     statements.add(PIN_READ_COMMITTED);
     if (bound.enabled()) {
       statements.add(bound.setLocalSql());
+      statements.add(StatementTimeout.STOP_TRANSACTION_TIMER_SQL);
       statements.add(bound.transactionSql());
     }
     if (shape.keyed()) {
@@ -262,17 +271,25 @@ final class AppendFlight {
    * <p>Once that result was read the append is never reported as failed: a failure to close the
    * statement afterwards is logged.
    *
-   * @param conn a connection with {@code autoCommit == false} and no open transaction
+   * @param conn a connection with {@code autoCommit == false} and no open transaction. An open one
+   *     is not detected: its work would be committed, or rolled back, with the append
    * @param in the append, of this flight's shape
    * @return the global offset of the last event; empty for an append without events. The offsets
    *     are the block that ends there
    * @throws IllegalArgumentException if {@code in} has another shape; nothing was sent
-   * @throws SQLException if the append was refused or failed; the caller rolls back once
+   * @throws IllegalStateException if {@code conn} is in autocommit; nothing was sent
+   * @throws SQLException if the append was refused or failed, or its outcome is unknown; the caller
+   *     rolls back once. A server error that leaves the session alive, a refusal included, proves
+   *     that nothing was committed. A lost connection, a session the server ended ({@code 25P04},
+   *     {@code 57P01}) and a missing result do not: the append may be durable
    */
   OptionalLong send(Connection conn, Input in) throws SQLException {
     if (!in.shape().equals(shape)) {
       throw new IllegalArgumentException(
           "an append of " + in.shape() + " needs its own flight, not the one of " + shape);
+    }
+    if (conn.getAutoCommit()) {
+      throw new IllegalStateException("an append needs a connection with autoCommit off");
     }
     OptionalLong last = OptionalLong.empty();
     boolean committed = false;

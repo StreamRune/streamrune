@@ -108,12 +108,20 @@ final class StatementTimeout {
   }
 
   /**
+   * Stops the transaction timer the session's own {@code transaction_timeout} started with the
+   * current transaction. PostgreSQL starts a timer for {@code SET LOCAL transaction_timeout} only
+   * when none runs, so it precedes {@link #transactionSql()}.
+   */
+  static final String STOP_TRANSACTION_TIMER_SQL = "SET LOCAL transaction_timeout = 0";
+
+  /**
    * The statement that bounds the current transaction as a whole, waits for the client included:
    * {@code transaction_timeout}, one second above the bound (at most {@value #MAX_MILLIS} ms), so
    * that a slow statement still ends with {@code 57014} and keeps its session. A transaction that
    * outlasts it, as when the client goes silent in the middle of a batch, is ended by the server
    * together with its session (SQLState {@code 25P04}). Transaction-scoped like {@link
-   * #setLocalSql()}. Only meaningful when {@link #enabled()}.
+   * #setLocalSql()}; after {@link #STOP_TRANSACTION_TIMER_SQL} it replaces the session's own value,
+   * also a shorter one, for this one transaction. Only meaningful when {@link #enabled()}.
    */
   String transactionSql() {
     return "SET LOCAL transaction_timeout = " + Math.min(millis + 1_000L, MAX_MILLIS);
