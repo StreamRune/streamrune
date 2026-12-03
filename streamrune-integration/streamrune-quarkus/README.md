@@ -218,7 +218,8 @@ aggregate type plus its id as two path segments; an invalid part answers `400`.
   head (an `EventSource`'s `onopen`), is the signal that the client is subscribed.
 - **A client that goes away** — when a client closes its connection, the stream ends as on any
   other end. A frame already on its way to the closed connection fails with a
-  `ClosedChannelException`, which Quarkus REST's publisher response handler
+  `ClosedChannelException` or Vert.x's equivalent (`HttpClosedException`, `StreamResetException`,
+  `VertxException` "Connection was closed"), which Quarkus REST's publisher response handler
   (`org.jboss.resteasy.reactive.server.handlers.PublisherResponseHandler`) logs at `ERROR`; the
   integration installs a filter on that logger while the endpoint exists, so the record is logged at
   `DEBUG` by `org.streamrune.quarkus.SseController` instead. Any other failure of a frame keeps its

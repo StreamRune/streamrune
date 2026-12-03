@@ -1,5 +1,8 @@
 package org.streamrune.quarkus;
 
+import io.vertx.core.VertxException;
+import io.vertx.core.http.HttpClosedException;
+import io.vertx.core.http.StreamResetException;
 import java.nio.channels.ClosedChannelException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Filter;
@@ -14,19 +17,21 @@ import org.slf4j.LoggerFactory;
  * <p>Quarkus REST writes each frame of a stream asynchronously, and its publisher response handler
  * logs a frame it cannot write once the response has started as "Exception in SSE server handling,
  * impossible to send it to client", at {@code ERROR}. A client that closes its connection makes the
- * next frame fail with a {@link ClosedChannelException} (Netty's {@code
- * StacklessClosedChannelException}) whenever that frame is already on its way when the connection
- * closes; Quarkus REST then cancels the stream and {@link SseController}'s teardown runs as on
- * every other end. That is the client going away, which every Server-Sent Events client does.
+ * next frame fail whenever that frame is already on its way when the connection closes: with
+ * Netty's {@link ClosedChannelException}, or with Vert.x's own failure of a closed connection
+ * ({@link HttpClosedException}, {@link StreamResetException} of an HTTP/2 stream, and the plain
+ * {@link VertxException} "{@value #VERTX_CONNECTION_CLOSED}"). Quarkus REST then cancels the stream
+ * and {@link SseController}'s teardown runs as on every other end. That is the client going away,
+ * which every Server-Sent Events client does.
  *
  * <p>This filter sits on that handler's logger ({@value #QUARKUS_REST_PUBLISHER_LOGGER}). A record
- * whose exception, or a cause of it, is a {@link ClosedChannelException} is logged by {@link
- * SseController}'s logger at {@code DEBUG} and not published at its own level; every other record
- * passes to the filter that was installed before, or is published. Quarkus logs through JBoss
- * LogManager, an implementation of {@code java.util.logging}, so the filter is one of that API.
- * {@link SseController} installs it when it is created ({@link #install()}) and releases it when it
- * is destroyed. Installs are counted: the filter stays on the logger while one of them is held, and
- * the last release removes it.
+ * whose exception, or a cause of it, is one of these is logged by {@link SseController}'s logger at
+ * {@code DEBUG} and not published at its own level; every other record passes to the filter that
+ * was installed before, or is published. Quarkus logs through JBoss LogManager, an implementation
+ * of {@code java.util.logging}, so the filter is one of that API. {@link SseController} installs it
+ * when it is created ({@link #install()}) and releases it when it is destroyed. Installs are
+ * counted: the filter stays on the logger while one of them is held, and the last release removes
+ * it.
  *
  * <p>The logger is Quarkus REST's, not the endpoint's, so while the filter is installed it applies
  * to every streaming endpoint of the application: a client of the application's own stream that
@@ -42,6 +47,12 @@ final class SseClientDisconnectLogFilter implements Filter {
 
   /** Depth cap so a cyclic cause chain cannot loop. */
   private static final int MAX_CAUSE_DEPTH = 50;
+
+  /**
+   * The message of the {@link VertxException} a write to a closed connection fails with: Vert.x
+   * gives that failure no type of its own.
+   */
+  static final String VERTX_CONNECTION_CLOSED = "Connection was closed";
 
   private final Filter previous;
 
@@ -61,15 +72,22 @@ final class SseClientDisconnectLogFilter implements Filter {
     return previous == null || previous.isLoggable(logRecord);
   }
 
-  /** Whether {@code failure} or a cause of it is a {@link ClosedChannelException}. */
+  /** Whether {@code failure} or a cause of it is a write to a connection the client has closed. */
   static boolean isClientGone(Throwable failure) {
     Throwable c = failure;
     for (int depth = 0; c != null && depth < MAX_CAUSE_DEPTH; depth++, c = c.getCause()) {
-      if (c instanceof ClosedChannelException) {
+      if (isClosedConnection(c)) {
         return true;
       }
     }
     return false;
+  }
+
+  private static boolean isClosedConnection(Throwable c) {
+    return c instanceof ClosedChannelException
+        || c instanceof HttpClosedException
+        || c instanceof StreamResetException
+        || (c instanceof VertxException && VERTX_CONNECTION_CLOSED.equals(c.getMessage()));
   }
 
   /**
