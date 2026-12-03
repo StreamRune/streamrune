@@ -27,8 +27,8 @@ import org.streamrune.test.InMemoryEventStore;
 
 /**
  * A controller that returns a {@link SubjectExport} answers with the subject's data, written by
- * Micronaut Serde. The application declares no serialization of the type: {@link
- * SubjectExportSerde} does.
+ * Micronaut Serde. The application declares no serialization of the type: {@link GdprResultSerde}
+ * does.
  */
 @MicronautTest
 @Property(name = "spec.name", value = "SubjectExportHttpTest")
