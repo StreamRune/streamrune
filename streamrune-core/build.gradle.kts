@@ -1,9 +1,12 @@
 description = "StreamRune core API: event store contracts, aggregate state, event envelopes, upcasting."
 
-// Minimal dependencies — jackson-annotations is needed for serialization support in downstream modules
+// Minimal dependencies — jackson-annotations is needed for serialization support in downstream modules.
+// No type of this module uses jackson-databind, so it is not on a consumer's classpath through core:
+// a module whose public signatures name a databind type (ObjectMapper) declares it as `api` itself.
+// The tests of core serialize its types, so databind is a test dependency.
 dependencies {
     api(libs.jackson.annotations)
-    api(libs.jackson.databind)
+    testImplementation(libs.jackson.databind)
     testImplementation(project(":streamrune-test"))
     testImplementation(libs.assertj.core)
 }

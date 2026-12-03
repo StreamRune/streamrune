@@ -24,7 +24,9 @@ dependencies {
     // classpath to even write the call. Enforced by the verifyModularApiScopes check in the root
     // build.
     api(project(":streamrune-crypto:streamrune-crypto-api"))
-    implementation(libs.jackson.databind)
+    // api: public signatures of the stores name Jackson's ObjectMapper, so a consumer needs databind
+    // on its own compile classpath.
+    api(libs.jackson.databind)
     implementation(libs.jackson.datatype.jsr310)
     implementation(libs.postgresql)
     // api, not implementation, by decision: HikariCP is the pool this module builds (the LISTEN

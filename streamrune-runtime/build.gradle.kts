@@ -13,7 +13,9 @@ dependencies {
     // a consumer calling either method needs CryptoEngine resolvable on ITS OWN compile classpath
     // to even write the call. Enforced by the verifyModularApiScopes check in the root build.
     api(project(":streamrune-crypto:streamrune-crypto-api"))
-    implementation(libs.jackson.databind)
+    // api: public signatures name Jackson's ObjectMapper (for example the dead-letter command
+    // serialization), so a consumer needs databind on its own compile classpath.
+    api(libs.jackson.databind)
     implementation(libs.jackson.datatype.jsr310)
     implementation(libs.slf4j.api)
     implementation(libs.caffeine)
