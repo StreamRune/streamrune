@@ -18,11 +18,12 @@ dependencies {
     // crypto engine through its EncryptedTypeGuard, and guards its tracing with the runtime's
     // GuardedTracing, as PostgresEventStore does. No public signature of this module names a type
     // of these modules (CryptoEngine and the tracing SPI live in core), so implementation, not api.
-    // The saga store's public signatures name Jackson's ObjectMapper, which streamrune-core already
-    // exports as api, as for PostgresSagaStore.
+    // The saga store's public signatures name Jackson's ObjectMapper, so databind is api below.
     implementation(project(":streamrune-runtime"))
     implementation(project(":streamrune-crypto:streamrune-crypto-api"))
-    implementation(libs.jackson.databind)
+    // api: public signatures of the stores name Jackson's ObjectMapper, so a consumer needs databind
+    // on its own compile classpath.
+    api(libs.jackson.databind)
     implementation(libs.jackson.datatype.jsr310)
     testImplementation(project(":streamrune-test"))
     testImplementation(libs.assertj.core)
