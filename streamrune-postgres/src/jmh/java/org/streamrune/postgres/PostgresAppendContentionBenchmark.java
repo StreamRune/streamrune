@@ -58,8 +58,8 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * <p>The ceiling is therefore about one append per (execution of that statement + the WAL flush,
  * which {@code synchronous_commit=off} takes out of the lock). It moves with the server's CPU and
  * disk, not with the network and not with the number of appending threads; one thread alone adds a
- * round trip to every append. The store admits four appends at a time, its default limit; with 16
- * and 32 threads the others wait for a permit, without a connection. {@link
+ * round trip to every append. The store admits {@code maxConcurrentAppends} appends at a time (4 by
+ * default); with more threads than that, the others wait for a permit, without a connection. {@link
  * PostgresEventStoreBenchmark} times one append on one thread and cannot show it; this benchmark
  * runs the same append on several threads in throughput mode, so the operations per second of the
  * four methods, read side by side, are the store's scaling curve, and the probes give the
@@ -70,8 +70,8 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * same stream and no append fails its optimistic-concurrency check. The threads share nothing but
  * the store, the pool and the database; a loss of scaling between one thread and many is the
  * appends queueing on the counter row and for permits, not contention on a stream. The pool has one
- * connection per thread ({@link BenchmarkDatabase#open(int, String)}), so a thread never waits for
- * a connection.
+ * connection per thread, and at least {@code maxConcurrentAppends} plus one ({@link
+ * BenchmarkDatabase#open(int, String)}), so a thread never waits for a connection.
  *
  * <p><b>Parameters.</b>
  *
@@ -88,6 +88,10 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  *       outbox, which also writes one {@code outbox_events} row per event), {@code audit} (a store
  *       with the event audit, which also writes one {@code event_audit_log} row per event) and
  *       {@code all} (the three together, keyed).
+ *   <li>{@code maxConcurrentAppends} (4): the store's limit on appends in flight at once, handed to
+ *       the store through the event store options. With the thread counts above it, the surplus
+ *       threads wait for a permit, so at 16 and 32 threads a result mostly shows that wait; a limit
+ *       at or above the thread count never makes a thread wait.
  * </ul>
  *
  * <p><b>The probes.</b> {@code probeSelectOne} is one {@code SELECT 1} on a pooled connection: the
@@ -190,6 +194,9 @@ public class PostgresAppendContentionBenchmark {
     @Param({"plain", "withKey", "outbox", "audit", "all"})
     public String appendWrites;
 
+    @Param({"4"})
+    public int maxConcurrentAppends;
+
     Writes writes;
     BenchmarkDatabase database;
     BackendStores stores;
@@ -201,14 +208,15 @@ public class PostgresAppendContentionBenchmark {
     }
 
     /**
-     * Opens the database with one connection per writer thread and builds the store through the
-     * PostgreSQL backend, as an integration does: the backend's own inbox, outbox and audit stores
-     * (the outbox with the default claim lease and per-aggregate ordering) in the event store
-     * options, and the store from the backend's event store factory.
+     * Opens the database with a pool of {@link #poolSize(int, int)} connections and builds the
+     * store through the PostgreSQL backend, as an integration does: the backend's own inbox, outbox
+     * and audit stores (the outbox with the default claim lease and per-aggregate ordering) and
+     * {@code maxConcurrentAppends} in the event store options, and the store from the backend's
+     * event store factory.
      */
     void openDatabase(int writers) {
       writes = Writes.of(appendWrites);
-      database = BenchmarkDatabase.open(writers, synchronousCommit);
+      database = BenchmarkDatabase.open(poolSize(writers, maxConcurrentAppends), synchronousCommit);
       stores =
           new PostgresBackend()
               .open(
@@ -236,8 +244,18 @@ public class PostgresAppendContentionBenchmark {
               writes.keyed ? stores.commandInbox() : null,
               writes.audit ? stores.eventAuditStore() : null,
               null,
-              null);
+              maxConcurrentAppends);
       store = stores.eventStoreFactory(options).create();
+    }
+
+    /**
+     * The pool for {@code writers} threads and a limit of {@code permits} appends at a time: one
+     * connection per thread, and never fewer than the permits plus one, so the permits are never
+     * limited by the pool. With one thread that is more than the thread uses: the thread has a
+     * connection to itself, and the others stay idle.
+     */
+    static int poolSize(int writers, int permits) {
+      return Math.max(writers, permits + 1);
     }
 
     @Setup(Level.Iteration)

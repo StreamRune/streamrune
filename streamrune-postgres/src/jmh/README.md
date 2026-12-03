@@ -35,19 +35,30 @@ reserving `UPDATE` to the end of that `COMMIT`, with no client round trip betwee
 rest of one statement, which writes the events and the outbox and audit rows, and the commit's WAL
 flush. The inbox claim of a keyed append runs before it, outside the lock.
 
+| `appendWrites` | What runs under the lock |
+| --- | --- |
+| `plain` | the statement that writes the events, the commit |
+| `withKey` | the same (the inbox claim is outside the lock) |
+| `outbox` | the same, with one `outbox_events` row per event |
+| `audit` | the same, with one `event_audit_log` row per event |
+| `all` | the same, with both |
+
 The ceiling is about one append per (execution of that statement + the WAL flush, which
 `synchronous_commit=off` takes out of the lock). It moves with the server's CPU and disk, not with
 the network and not with the number of appending threads. One thread alone adds a round trip to
 every append, so its rate does depend on the network.
 
-The store admits four appends at a time, its default limit; with 16 and 32 threads the others wait
-for a permit, without a connection.
+The store admits `maxConcurrentAppends` appends at a time (4 by default); with more threads than
+that, the others wait for a permit, without a connection. At the default limit the 16- and
+32-thread rows therefore mostly measure that wait; a limit at or above the thread count never makes
+a thread wait.
 
 Each operation appends to a new stream of its own thread (`writer-<thread>-<n>`), so no two threads
 touch the same stream and no append fails its optimistic-concurrency check: a loss of scaling is the
 appends queueing on the counter row and for permits, not stream contention. The pool has one
-connection per thread, so it is never the bottleneck; the trial setup fails when the pool cannot
-open them all.
+connection per thread and at least `maxConcurrentAppends` plus one, so it is never the bottleneck
+(with one thread that is more connections than the thread uses); the trial setup fails when the
+pool cannot open them all.
 
 | Benchmark | Threads | What one operation is |
 | --- | --- | --- |
@@ -70,6 +81,7 @@ on one thread.
 | `synchronousCommit` | `on`, `off` | `synchronous_commit` of every pooled connection (set with HikariCP's `connectionInitSql`), not of the server; appends and probes |
 | `batchSize` | 1, 10 | events per append; events per second are operations per second times the batch |
 | `appendWrites` | `plain`, `withKey`, `outbox`, `audit`, `all` | what the append writes in its transaction: the events only; `appendWithKey`, which also claims the idempotency key in `command_inbox`; a store with the transactional outbox (one `outbox_events` row per event); a store with the event audit (one `event_audit_log` row per event); the three together, keyed |
+| `maxConcurrentAppends` | `4` | the store's limit on appends in flight at once, passed to the store in the event store options; the pool is the larger of the thread count and the limit plus one |
 
 The store is built through the PostgreSQL backend as an integration builds it: `PostgresBackend`
 opens the store bundle on the pool, its own inbox, outbox (default claim lease, per-aggregate
@@ -147,5 +159,5 @@ framework code runs on their path, so the nightly would judge the runner's netwo
 `PostgresEventStoreBenchmarkSmokeTest` runs every method twice outside the harness in
 `jmhSmokeTest`, part of `check`, against a Testcontainers PostgreSQL;
 `PostgresAppendContentionBenchmarkSmokeTest` runs every `appendWrites` mode with four writer threads
-on a pool of four there, checks the rows each mode writes, `fsync` and the pool size, checks that
+on the pool the benchmark opens for them there, checks the rows each mode writes, `fsync` and the pool size, checks that the `maxConcurrentAppends` parameter reaches the store as its permits, checks that
 each `appendThreadsNN` method runs on NN threads, and calls each probe.

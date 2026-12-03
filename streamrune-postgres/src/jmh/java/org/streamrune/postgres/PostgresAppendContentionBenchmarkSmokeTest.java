@@ -28,19 +28,22 @@ import org.streamrune.postgres.PostgresAppendContentionBenchmark.Writes;
 /**
  * Runs {@link PostgresAppendContentionBenchmark} outside the JMH harness, on a Testcontainers
  * PostgreSQL (or the server {@link BenchmarkDatabase} is pointed at). In every {@code appendWrites}
- * mode, four writer threads append twice each, as four JMH threads would, on a pool of four
- * connections, and the test checks the rows each mode writes besides its events. Part of {@code
+ * mode, four writer threads append twice each, as four JMH threads would, on the pool the benchmark
+ * opens for them, and the test checks the rows each mode writes besides its events. It also checks
+ * that the {@code maxConcurrentAppends} parameter reaches the store as its permits. Part of {@code
  * check} through {@code jmhSmokeTest}: a benchmark that compiles but throws, lets two threads
- * collide on a stream, writes less than its mode promises, runs on a smaller pool than its threads
- * or on a server with {@code fsync} off fails the build. The four append methods differ only in
- * their thread count, which this test reads back from their annotations, and all run the method
- * this test runs; each is called once here as well, and each probe twice.
+ * collide on a stream, writes less than its mode promises, ignores the limit it is given, runs on a
+ * smaller pool than its threads or on a server with {@code fsync} off fails the build. The four
+ * append methods differ only in their thread count, which this test reads back from their
+ * annotations, and all run the method this test runs; each is called once here as well, and each
+ * probe twice.
  */
 class PostgresAppendContentionBenchmarkSmokeTest {
 
   private static final int WRITERS = 4;
   private static final int APPENDS_PER_WRITER = 2;
   private static final int BATCH_SIZE = 10;
+  private static final int DEFAULT_LIMIT = 4;
 
   private final PostgresAppendContentionBenchmark benchmark =
       new PostgresAppendContentionBenchmark();
@@ -53,9 +56,11 @@ class PostgresAppendContentionBenchmarkSmokeTest {
     state.synchronousCommit = "off";
     state.batchSize = BATCH_SIZE;
     state.appendWrites = writes.param;
+    state.maxConcurrentAppends = DEFAULT_LIMIT;
     state.openDatabase(WRITERS);
     try {
-      assertThat(state.database.openConnections()).isEqualTo(WRITERS);
+      assertThat(state.database.openConnections())
+          .isEqualTo(AppendState.poolSize(WRITERS, DEFAULT_LIMIT));
       assertThat(state.database.setting("fsync")).isEqualTo("on");
       state.startIteration();
 
@@ -82,6 +87,33 @@ class PostgresAppendContentionBenchmarkSmokeTest {
     }
   }
 
+  @ParameterizedTest(name = "maxConcurrentAppends {0}")
+  @ValueSource(ints = {1, 2, 4, 8})
+  @DisplayName("the store admits the appends the parameter names, on a pool that never limits them")
+  void storeAdmitsTheConfiguredAppends(int limit) throws Exception {
+    var state = new AppendState();
+    state.synchronousCommit = "off";
+    state.batchSize = 1;
+    state.appendWrites = Writes.PLAIN.param;
+    state.maxConcurrentAppends = limit;
+    state.openDatabase(WRITERS);
+    try {
+      state.startIteration();
+      var permits = ((PostgresEventStore) state.store).appendPermits();
+
+      assertThat(permits.available()).isEqualTo(limit);
+      assertThat(state.database.openConnections())
+          .isEqualTo(Math.max(WRITERS, limit + 1))
+          .isGreaterThan(limit);
+      var writer = new WriterState();
+      writer.name(0);
+      assertThat(finalVersion(benchmark.appendThreads04(state, writer))).isEqualTo(1);
+      assertThat(permits.available()).isEqualTo(limit);
+    } finally {
+      state.closeDatabase();
+    }
+  }
+
   @ParameterizedTest(name = "synchronous_commit {0}")
   @ValueSource(strings = {"on", "off"})
   @DisplayName("every append method appends on a pool that sets synchronous_commit")
@@ -90,6 +122,7 @@ class PostgresAppendContentionBenchmarkSmokeTest {
     state.synchronousCommit = synchronousCommit;
     state.batchSize = 1;
     state.appendWrites = Writes.PLAIN.param;
+    state.maxConcurrentAppends = DEFAULT_LIMIT;
     state.openDatabase(1);
     try {
       state.startIteration();
@@ -147,6 +180,15 @@ class PostgresAppendContentionBenchmarkSmokeTest {
                     .as(method.getName())
                     .isEqualTo(
                         Integer.parseInt(method.getName().substring("appendThreads".length()))));
+  }
+
+  @Test
+  @DisplayName("maxConcurrentAppends is a parameter of one value, the store's default limit")
+  void maxConcurrentAppendsParameterIsTheDefaultLimit() throws Exception {
+    String[] values =
+        AppendState.class.getField("maxConcurrentAppends").getAnnotation(Param.class).value();
+
+    assertThat(values).containsExactly(String.valueOf(DEFAULT_LIMIT));
   }
 
   @Test
