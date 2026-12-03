@@ -9,9 +9,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.io.PrintWriter;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -42,18 +44,15 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Regression: {@link PostgresEventStore#append} / {@link PostgresEventStore#appendWithKey} commit
- * the transaction (events durable) and then run post-commit connection cleanup ({@code
+ * {@link PostgresEventStore#append} / {@link PostgresEventStore#appendWithKey} commit the
+ * transaction (events durable) and then run post-commit connection cleanup ({@code
  * setAutoCommit(true)}, {@code close()}). If the connection dies in that tiny window the cleanup
  * throws — but the events are ALREADY committed, so append MUST report success. Reporting a failure
  * here makes the command bus dead-letter a committed command; a DLQ replay of an UNKEYED command
  * (no inbox row to dedup) then re-appends duplicate domain events.
  *
  * <p>Each test wraps the pooled {@link Connection} so a chosen cleanup call throws <em>only after
- * commit()</em>. Against the pre-fix code the unguarded {@code finally { conn.setAutoCommit(true);
- * }} (and the try-with-resources close) let that throw propagate and be re-wrapped as an
- * EventStoreException — the assertions below fail. The fix swallows post-commit cleanup failures
- * and returns the committed result.
+ * the commit</em>: {@code commit()}, or the execution of a text that ends with {@code COMMIT}.
  */
 @Testcontainers
 class PostgresEventStorePostCommitCleanupTest {
@@ -154,6 +153,7 @@ class PostgresEventStorePostCommitCleanupTest {
     assertEquals(1, result.globalOffsets().size());
     assertEquals(1, eventCount(streamId), "the event is durably committed");
     assertTrue(faultyDs.faultTriggered(), "the post-commit cleanup fault must actually have fired");
+    assertEquals(4, store.appendPermits().available(), "the permit is free again");
   }
 
   @Test
@@ -171,6 +171,7 @@ class PostgresEventStorePostCommitCleanupTest {
     assertEquals(new Version(1), result.finalVersion());
     assertEquals(1, eventCount(streamId), "the event is durably committed");
     assertTrue(faultyDs.faultTriggered(), "the post-commit close fault must actually have fired");
+    assertEquals(4, store.appendPermits().available(), "the permit is free again");
   }
 
   /** The NOTIFY goes over a connection of its own, so it does not die with the append's. */
@@ -239,9 +240,9 @@ class PostgresEventStorePostCommitCleanupTest {
 
   /**
    * Wraps a {@link DataSource} so the returned {@link Connection} throws a {@link SQLException} on
-   * the chosen cleanup call, but ONLY after {@code commit()} has been invoked — modelling a
-   * connection that dies in the window right after the transaction commits. Everything else
-   * delegates to the real connection.
+   * the chosen cleanup call, but ONLY after the transaction committed ({@code commit()}, or the
+   * execution of a text that ends with {@code COMMIT}) — modelling a connection that dies in the
+   * window right after it. Everything else delegates to the real connection.
    */
   static final class PostCommitCleanupFailingDataSource implements DataSource {
     private final DataSource delegate;
@@ -291,13 +292,36 @@ class PostgresEventStorePostCommitCleanupTest {
               Object out;
               try {
                 out = method.invoke(real, args);
-              } catch (java.lang.reflect.InvocationTargetException e) {
+              } catch (InvocationTargetException e) {
                 throw e.getCause();
               }
               if ("commit".equals(name)) {
                 committed = true;
               }
+              if ("prepareStatement".equals(name) && ((String) args[0]).endsWith("COMMIT")) {
+                return committing((PreparedStatement) out);
+              }
               return out;
+            }
+
+            /** {@code real}, which sets {@code committed} once it was executed. */
+            private PreparedStatement committing(PreparedStatement real) {
+              return (PreparedStatement)
+                  Proxy.newProxyInstance(
+                      Connection.class.getClassLoader(),
+                      new Class<?>[] {PreparedStatement.class},
+                      (_, method, args) -> {
+                        Object out;
+                        try {
+                          out = method.invoke(real, args);
+                        } catch (InvocationTargetException e) {
+                          throw e.getCause();
+                        }
+                        if ("execute".equals(method.getName())) {
+                          committed = true;
+                        }
+                        return out;
+                      });
             }
           };
       return (Connection)

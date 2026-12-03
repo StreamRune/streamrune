@@ -2,6 +2,7 @@ package org.streamrune.test;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -447,6 +448,16 @@ public class RecordingStreamRuneMetrics implements StreamRuneMetrics {
   @Override
   public void recordEventAppendDuration(long durationNanos) {
     record(MetricNames.EVENTS_DURATION, durationNanos);
+  }
+
+  @Override
+  public void recordAppendPermitWait(Duration wait) {
+    record(MetricNames.EVENTS_APPEND_PERMIT_WAIT, wait.toNanos());
+  }
+
+  @Override
+  public void recordAppendRetry(String reason) {
+    record(MetricNames.EVENTS_APPEND_RETRIES, 1, MetricNames.TAG_REASON, reason);
   }
 
   @Override

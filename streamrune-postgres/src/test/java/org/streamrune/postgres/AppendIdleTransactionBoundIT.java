@@ -12,15 +12,18 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.streamrune.core.EventStore.AppendResult;
 import org.streamrune.core.EventStore.IdempotentAppendResult;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
@@ -50,6 +53,10 @@ import org.testcontainers.utility.DockerImageName;
  * LOCAL idle_in_transaction_session_timeout}, so the exclusive lock a saga-row write asks for is
  * granted within that bound: on a direct connection, through a transaction-pooling PgBouncer, and
  * behind a peer that went silent without closing its socket.
+ *
+ * <p>A plain append sends its whole transaction at once, so the server waits for its client only
+ * when part of that never arrives. Its {@code SET LOCAL transaction_timeout} ends the session then,
+ * and with it the lock on the counter row every other append needs.
  *
  * <p>The {@code rawSql_…} methods test PostgreSQL (and the pooler) with the statements the stores
  * run; every wait is observed as elapsed time against the bound, and the end of the idle session is
@@ -198,6 +205,95 @@ class AppendIdleTransactionBoundIT {
     assertThat(thrown).isInstanceOf(ExecutionException.class);
     assertThat(thrown.getCause()).isInstanceOf(EventStoreException.class);
     assertThat(otherNode.readStream(TARGET, Version.initial(), 10)).hasSize(1);
+  }
+
+  /** The server has run everything up to the counter update and the rows, and gets no more. */
+  @Test
+  void aClientSilentAfterTheCounterUpdate_isEndedAtTheBound() throws Exception {
+    aCutOffAppendIsEndedAtItsBound(CutOffProxy.beforeParseOf("COMMIT"), "v1", true);
+  }
+
+  @Test
+  void aClientSilentAfterTheCounterUpdate_isEndedAtTheBoundInTheMiddleOfAMessage()
+      throws Exception {
+    aCutOffAppendIsEndedAtItsBound(CutOffProxy.insideParseOf("COMMIT"), "v1", true);
+  }
+
+  /** More than the driver's and the server's 8 kB buffers: the server has read a part already. */
+  @Test
+  void aClientSilentAfterTheCounterUpdate_isEndedAtTheBoundWithAPayloadOver8kB() throws Exception {
+    String payload = "v".repeat(100_000);
+    aCutOffAppendIsEndedAtItsBound(CutOffProxy.beforeParseOf("COMMIT"), payload, true);
+    aCutOffAppendIsEndedAtItsBound(CutOffProxy.insideBindAfter(50_000), payload, false);
+  }
+
+  /**
+   * A plain append under a statement bound of one second whose client is cut off at {@code cut}:
+   * the server ends the session at the bound of the transaction, one second above the statement's,
+   * and a second append succeeds within three seconds of the cut. The append that was cut off is
+   * not stored, and fails as an append whose outcome is unknown.
+   *
+   * @param holdsTheCounter whether the server had already updated the counter row
+   */
+  private void aCutOffAppendIsEndedAtItsBound(
+      CutOffProxy.Cut cut, String payload, boolean holdsTheCounter) throws Exception {
+    CutOffProxy proxy = new CutOffProxy(PG.getHost(), PG.getMappedPort(5432), cut);
+    closeables.add(proxy);
+    PGSimpleDataSource cutOff = new PGSimpleDataSource();
+    cutOff.setUrl(proxy.jdbcUrl(DB));
+    cutOff.setUser(USER);
+    cutOff.setPassword(PASSWORD);
+    cutOff.setSocketTimeout(10);
+    PostgresEventStore silentNode = eventStore(cutOff, Duration.ofSeconds(1));
+    PostgresEventStore otherNode = eventStore(direct, StatementTimeout.DEFAULT);
+    StreamId lost = TestStreams.stream("lost-" + UUID.randomUUID());
+    StreamId second = TestStreams.stream("second-" + UUID.randomUUID());
+
+    CompletableFuture<?> silent =
+        CompletableFuture.supplyAsync(() -> plainAppend(silentNode, lost, payload));
+    proxy.cutOff().get(10, TimeUnit.SECONDS);
+    long cutAt = System.nanoTime();
+    if (holdsTheCounter) {
+      Awaitility.await().until(AppendIdleTransactionBoundIT::counterIsLocked);
+    }
+
+    assertThat(plainAppend(otherNode, second, "v1").finalVersion()).isEqualTo(new Version(1));
+
+    assertThat(Duration.ofNanos(System.nanoTime() - cutAt))
+        .as("the second append")
+        .isLessThan(Duration.ofSeconds(3));
+    assertThat(proxy.errorAfterTheCut().get(3, TimeUnit.SECONDS))
+        .as("the silent session")
+        .isEqualTo("25P04");
+    assertThat(otherNode.readStream(lost, Version.initial(), 10)).isEmpty();
+
+    proxy.close();
+    Throwable thrown = catchThrowable(() -> silent.get(30, TimeUnit.SECONDS));
+    assertThat(thrown).isInstanceOf(ExecutionException.class);
+    assertThat(thrown.getCause()).isExactlyInstanceOf(EventStoreException.class);
+    assertThat(silentNode.appendPermits().available()).isEqualTo(AppendPermits.DEFAULT);
+  }
+
+  /** Whether another transaction holds the counter row. */
+  private static boolean counterIsLocked() throws SQLException {
+    try (Connection conn = direct.getConnection();
+        Statement st = conn.createStatement();
+        ResultSet rs =
+            st.executeQuery("SELECT 1 FROM global_offset_sequence FOR UPDATE SKIP LOCKED")) {
+      return !rs.next();
+    }
+  }
+
+  private static AppendResult plainAppend(PostgresEventStore store, StreamId stream, String value) {
+    return store.append(
+        stream,
+        List.of(
+            EventStoreFixture.event(
+                stream,
+                new Version(1),
+                SagaForwardFenceContract.EVENT_TYPE,
+                new FenceEvent(value))),
+        Version.initial());
   }
 
   // ---------------------------------------------------------------------------------------------

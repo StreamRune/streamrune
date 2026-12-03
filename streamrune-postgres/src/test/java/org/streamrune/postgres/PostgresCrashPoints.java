@@ -31,15 +31,17 @@ import org.streamrune.test.EventStoreContract.CrashPoint;
  * <p>A trigger kill lands inside the statement that writes the row: the row is written and its
  * statement has not returned. A point therefore shows that nothing the write did before that
  * statement was committed on its own; the row of the killed statement is gone whatever the store's
- * transactions are. So the two points named after a first row fire on the second row, when the
- * statement of the first has returned: a store that commits rows one at a time keeps that first
- * row, and the case sees it. The window after the key claim's statement belongs to the next point:
- * a key committed apart from its events survives a kill at {@code AFTER_OFFSET_RESERVATION}, not
- * one at {@code AFTER_KEY_CLAIM}.
+ * transactions are. (A plain append writes all its rows in one statement, so for it the points
+ * before the write is durable are moments inside that one statement.) So the two points named after
+ * a first row fire on the second row, when the statement of the first has returned: a store that
+ * commits rows one at a time keeps that first row, and the case sees it. The window after the key
+ * claim's statement belongs to the next point: a key committed apart from its events survives a
+ * kill at {@code AFTER_OFFSET_RESERVATION}, not one at {@code AFTER_KEY_CLAIM}.
  *
  * <p>A point after the write is durable cannot be reached from the server: the connections of
- * {@link #connections(DataSource)} commit, or run an autocommit update, then terminate their
- * backend and report the lost acknowledgement a dead connection reports, SQLState {@code 08006}.
+ * {@link #connections(DataSource)} commit, run a text that ends with {@code COMMIT}, or run an
+ * autocommit update, then terminate their backend and report the lost acknowledgement a dead
+ * connection reports, SQLState {@code 08006}.
  *
  * <p>Arming applies to the database, not to one store: the crash cases run one write at a time.
  */
@@ -120,8 +122,8 @@ final class PostgresCrashPoints {
   /**
    * Arms {@code point}: the next write over the database that reaches it dies there. A point after
    * the write is durable is taken by the next commit on a connection of {@link
-   * #connections(DataSource)}, of a write or of a read transaction, or by the next autocommit
-   * update; arm it right before the write.
+   * #connections(DataSource)}, of a write or of a read transaction, by the next text that ends with
+   * {@code COMMIT}, or by the next autocommit update; arm it right before the write.
    */
   void arm(CrashPoint point) {
     if (AFTER_DURABLE.contains(point)) {
@@ -201,7 +203,8 @@ final class PostgresCrashPoints {
                 && !sendsNotify(args)
                 && (method.getName().equals("prepareStatement")
                     || method.getName().equals("createStatement"))) {
-              return statement(conn, stmt, method.getReturnType());
+              boolean commits = args != null && args[0] instanceof String s && s.endsWith("COMMIT");
+              return statement(conn, stmt, method.getReturnType(), commits);
             }
             return result;
           };
@@ -215,14 +218,14 @@ final class PostgresCrashPoints {
       return args != null && args[0] instanceof String sql && sql.contains("pg_notify");
     }
 
-    private Object statement(Connection conn, Statement stmt, Class<?> type) {
+    private Object statement(Connection conn, Statement stmt, Class<?> type, boolean commits) {
       InvocationHandler handler =
           (proxy, method, args) -> {
             Object result = invoke(stmt, method, args);
             if (dieAfterDurable
                 && method.getName().startsWith("execute")
                 && !method.getName().equals("executeQuery")
-                && conn.getAutoCommit()) {
+                && (commits || conn.getAutoCommit())) {
               throw die(conn);
             }
             return result;

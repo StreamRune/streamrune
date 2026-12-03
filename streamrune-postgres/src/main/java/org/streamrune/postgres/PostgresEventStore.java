@@ -10,8 +10,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -27,6 +29,7 @@ import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SnapshotMigration;
 import org.streamrune.core.SnapshotMigrationChain;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEventMapper;
@@ -46,7 +49,6 @@ import org.streamrune.core.upcasting.UpcasterChain;
 import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.crypto.EncryptedTypeGuard;
 import org.streamrune.runtime.GuardedTracing;
-import org.streamrune.runtime.jdbc.Causes;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
 import org.streamrune.runtime.jdbc.EventAppendSupport.SnapshotPayload;
@@ -63,14 +65,16 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * rehydration.
  *
  * <p><b>All appends serialize on the global-offset counter.</b> {@code global_offset} is assigned
- * by reserving a dense block from the single-row {@code global_offset_sequence} counter (see {@link
- * #insertEvents}) inside the append transaction. That reservation {@code UPDATE ... WHERE id = 1}
- * takes a row-exclusive lock on the single counter row and PostgreSQL holds it until the append
- * transaction commits or rolls back — so a second append, <em>even to a completely unrelated
- * stream</em>, cannot reserve its offsets until the first append fully commits. Every append's
- * commit path (reserve → batch INSERT → outbox → audit → commit/fsync) is therefore globally
- * serialized: this is the deliberate price of a gap-free global offset, not a lock-free fast path.
- * Consequences operators must size for:
+ * by reserving a dense block from the single-row {@code global_offset_sequence} counter inside the
+ * append transaction. That reservation {@code UPDATE ... WHERE id = 1} takes a row-exclusive lock
+ * on the single counter row and PostgreSQL holds it until the append transaction commits or rolls
+ * back — so a second append, <em>even to a completely unrelated stream</em>, cannot reserve its
+ * offsets until the first append fully commits. Every append's commit path (reserve → events →
+ * outbox → audit → commit/fsync) is therefore globally serialized: this is the deliberate price of
+ * a gap-free global offset, not a lock-free fast path. {@link #append} sends its whole transaction,
+ * the {@code COMMIT} included, as one batch ({@link AppendFlight}), so the server never waits for
+ * the client while it holds the counter row; a keyed append makes its statements one by one (see
+ * {@link #insertEvents}). Consequences operators must size for:
  *
  * <ul>
  *   <li><b>Single-writer throughput ceiling.</b> Sustained global write throughput is bounded by
@@ -95,11 +99,19 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * commits. Under REPEATABLE READ or SERIALIZABLE that same unblock instead aborts with {@code
  * serialization_failure} (SQLState {@code 40001}). {@link #append} and {@link #appendWithKey}
  * therefore pin READ COMMITTED with a transaction-scoped {@code SET TRANSACTION ISOLATION LEVEL}
- * issued as the first statement inside the transaction (see {@link #beginAppendTransaction}), so
- * the design is independent of the connection/server default (e.g. a server with {@code
- * default_transaction_isolation='repeatable read'} or a pool that sets it). As defense-in-depth a
- * {@code 40001} is additionally mapped to a retryable {@link OptimisticLockException} (see {@link
- * #isRetryableConflict}) rather than a dead-lettering {@link EventStoreException}.
+ * issued as the first statement inside the transaction (see {@link AppendFlight} and {@link
+ * #beginAppendTransaction}), so the design is independent of the connection/server default (e.g. a
+ * server with {@code default_transaction_isolation='repeatable read'} or a pool that sets it). As
+ * defense-in-depth a {@code 40001} is additionally mapped to a retryable {@link
+ * OptimisticLockException} (see {@link #isRetryableConflict}) rather than a dead-lettering {@link
+ * EventStoreException}.
+ *
+ * <p><b>Permits.</b> At most {@link Builder#maxConcurrentAppends(int)} (4 by default) {@link
+ * #append} calls of one store are in the database at a time; a further one waits for a permit
+ * before it borrows a connection, after its events are serialized, and gives it back once its
+ * outcome is known and its connection is returned. The wait is limited by the statement bound
+ * (below) and fails with an {@link EventStoreException} when it runs out or the thread is
+ * interrupted. A keyed append takes no permit.
  *
  * <p>The reservation runs after every event has already been serialized by {@link #serializeRows} —
  * which runs BEFORE the JDBC connection is even acquired, so neither the counter's row lock nor the
@@ -143,12 +155,17 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * audit writes made in that transaction and ends with it; every other statement carries the bound
  * as its JDBC query timeout. Neither changes the connection's session, so the application's own
  * {@code statement_timeout} is back in force for the next borrower. A statement that runs past the
- * bound fails with SQLState {@code 57014}, surfaced as an {@link EventStoreException}. The append
- * transaction also starts with {@code SET LOCAL idle_in_transaction_session_timeout}, the same
- * number of milliseconds: a client that goes silent inside an append — a process paused, or cut off
- * from the database — has its session ended by the server at the bound (SQLState {@code 25P03}),
- * which releases the command's inbox key, a saga's shared fence lock and the global offset counter.
- * So a saga-row write waiting behind a silent append waits for at most one statement timeout.
+ * bound fails with SQLState {@code 57014}, surfaced as an {@link EventStoreException}.
+ *
+ * <p>An append transaction is also bounded while the server waits for the client, so that a client
+ * that goes silent inside it — a process paused, or cut off from the database — has its session
+ * ended by the server, which releases what the transaction holds. {@link #append} bounds its whole
+ * transaction: {@code SET LOCAL transaction_timeout}, one second above the statement bound
+ * (SQLState {@code 25P04}), which also ends a transaction whose client stopped in the middle of a
+ * batch. A keyed append bounds its pauses: {@code SET LOCAL idle_in_transaction_session_timeout},
+ * the same number of milliseconds (SQLState {@code 25P03}); that releases the command's inbox key,
+ * a saga's shared fence lock and the global offset counter, so a saga-row write waiting behind a
+ * silent append waits for at most one statement timeout.
  *
  * <p><b>NOTIFY.</b> Once an append committed and its connection is back with the pool, the store
  * wakes the listeners of the {@code streamrune_events} channel: at most one {@code pg_notify} every
@@ -190,19 +207,6 @@ public final class PostgresEventStore implements EventStore {
   private static final Logger log = LoggerFactory.getLogger(PostgresEventStore.class);
 
   /**
-   * PostgreSQL {@code unique_violation} — the {@code UNIQUE (aggregate_type, aggregate_id,
-   * version)} conflict ({@code event_stream_stream_version_key}).
-   */
-  private static final String SQLSTATE_UNIQUE_VIOLATION = "23505";
-
-  /**
-   * The PRIMARY KEY on {@code event_stream.global_offset} (V001). {@code event_stream} carries two
-   * unique constraints; a 23505 on THIS one is a desynced offset counter, not a version conflict —
-   * see {@link #isGlobalOffsetCollision}.
-   */
-  private static final String EVENT_STREAM_PK_CONSTRAINT = "event_stream_pkey";
-
-  /**
    * PostgreSQL {@code serialization_failure} — a concurrent append aborted on the shared
    * global-offset counter row under REPEATABLE READ/SERIALIZABLE. See {@link #append} for why the
    * append transaction pins READ COMMITTED (so this normally cannot arise) and why it is still
@@ -231,9 +235,9 @@ public final class PostgresEventStore implements EventStore {
           + " payload, metadata, schema_version) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?)";
 
   /**
-   * The append transaction's isolation pin, issued as the FIRST statement inside the transaction so
-   * PostgreSQL scopes it to that transaction and reverts it at commit/rollback — see {@link
-   * #beginAppendTransaction}.
+   * The keyed append transaction's isolation pin, issued as the FIRST statement inside the
+   * transaction so PostgreSQL scopes it to that transaction and reverts it at commit/rollback — see
+   * {@link #beginAppendTransaction}.
    */
   private static final String PIN_READ_COMMITTED = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 
@@ -306,6 +310,10 @@ public final class PostgresEventStore implements EventStore {
   private final PostgresCommandInbox commandInbox;
   private final StatementTimeout statementTimeout;
   private final AppendNotifier notifier;
+  private final AppendPermits permits;
+
+  /** The flights of this instance's appends, one per shape. */
+  private final Map<AppendFlight.Shape, AppendFlight> flights = new ConcurrentHashMap<>();
 
   // Set on the FIRST call to warnIfLegacySnapshotExists, regardless of outcome, so the probe query
   // itself runs at most ONCE per store instance for its whole lifetime. With legacySnapshotWarned
@@ -375,6 +383,7 @@ public final class PostgresEventStore implements EventStore {
     Objects.requireNonNull(metrics, "metrics is required");
     this.statementTimeout = builder.statementTimeout;
     this.notifier = new AppendNotifier(this.dataSource, this.statementTimeout);
+    this.permits = new AppendPermits(builder.maxConcurrentAppends, metrics);
     this.tracing =
         GuardedTracing.of(Objects.requireNonNull(builder.tracing, "tracing is required"), metrics);
     this.traced = this.tracing.enabled(TracingArea.EVENT_STORE);
@@ -769,8 +778,8 @@ public final class PostgresEventStore implements EventStore {
       Version expectedVersion,
       List<OutboxEntry> outboxEntries,
       boolean traced) {
-    // The empty-events no-op returns BEFORE any transaction is opened, so outboxStore.saveAll
-    // below is unreachable; entries passed with no events are refused rather than lost silently.
+    // The empty-events no-op returns BEFORE any permit is taken; entries passed with no events are
+    // refused rather than lost silently.
     Optional<AppendResult> noOp =
         EventAppendSupport.preamble(
             streamId,
@@ -787,9 +796,14 @@ public final class PostgresEventStore implements EventStore {
 
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
 
-    // Serialize (Jackson, including any @Encrypted field KMS/Vault calls) BEFORE acquiring a
-    // pooled connection — see serializeRows — so a slow crypto round trip never holds a connection
-    // the pool could otherwise hand to another caller.
+    // The flight writes the entries without this check (PostgresOutboxStore.requireStrictStreams).
+    if (!outboxEntries.isEmpty()) {
+      outboxStore.requireStrictStreams(outboxEntries);
+    }
+
+    // Serialize (Jackson, including any @Encrypted field KMS/Vault calls) BEFORE waiting for a
+    // permit and acquiring a pooled connection — see serializeRows — so a slow crypto round trip
+    // never holds what another append could use.
     List<EventRow> rows;
     try {
       rows =
@@ -799,98 +813,111 @@ public final class PostgresEventStore implements EventStore {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
 
-    // Once conn.commit() returns the events are durable, and a failure of the post-commit
-    // connection cleanup (the autoCommit restore, the close, on a connection that died right after
-    // the commit) must NOT be reported as an append failure: the bus would then treat a committed
-    // command as failed, dead-letter it, and a DLQ replay of an UNKEYED command (no inbox row to
-    // dedup) would re-append duplicate domain events. The restore logs its failure at WARN
-    // (PostgresTransactions.restoreAutoCommitAfterCommit, in the finally below), and so does the
-    // close of the connection, which PostgresTransactions.runAndClose borrows and closes.
+    // Stream id and versions of the audit entries are derived from the append parameters exactly
+    // like those of the events — never trusted from the envelope — so audit rows always mirror what
+    // is written to event_stream even when a direct caller passes envelopes whose streamId/version
+    // fields diverge.
+    List<EventAuditEntry> audit =
+        eventAuditStore == null
+            ? List.of()
+            : EventAppendSupport.auditEntries(streamId, events, expectedVersion);
+
+    long last =
+        fly(
+            new AppendFlight.Input(
+                streamId, expectedVersion, rows, null, null, outboxEntries, audit),
+            shownStream);
+    return new AppendResult(
+        blockEndingAt(last, rows.size()), new Version(expectedVersion.value() + rows.size()));
+  }
+
+  /**
+   * Sends one append with events: waits for a permit, borrows a connection, sends the flight, rolls
+   * back when it failed, gives the connection back and then the permit.
+   *
+   * <p>Once the flight returned the events are durable, and a failure of the post-commit connection
+   * cleanup (the autoCommit restore, the close, on a connection that died right after the commit)
+   * must NOT be reported as an append failure: the bus would then treat a committed command as
+   * failed, dead-letter it, and a DLQ replay of an UNKEYED command (no inbox row to dedup) would
+   * re-append duplicate domain events. The restore logs its failure at WARN ({@link
+   * PostgresTransactions#restoreAutoCommitAfterCommit}), and so does the close of the connection,
+   * which {@link PostgresTransactions#runAndClose} borrows and closes.
+   *
+   * @return the global offset of the last event
+   */
+  private long fly(AppendFlight.Input in, String shownStream) {
+    AppendFlight flight =
+        flights.computeIfAbsent(in.shape(), shape -> AppendFlight.of(shape, statementTimeout));
+    permits.acquire(AppendDeadline.start(statementTimeout), shownStream);
     try {
       return PostgresTransactions.runAndClose(
-          dataSource,
-          log,
-          "append",
-          conn -> {
-            conn.setAutoCommit(false);
-            boolean committed = false;
-            try {
-              // Pin READ COMMITTED for the append transaction. The gapless counter + 23505 conflict
-              // mapping assume READ COMMITTED semantics: when a blocked appender's RESERVE_OFFSETS
-              // UPDATE unblocks after the holder commits, READ COMMITTED re-reads the
-              // just-committed counter row and proceeds. Under REPEATABLE READ/SERIALIZABLE (a
-              // legitimate server/pool default) that same unblock instead aborts with
-              // serialization_failure (40001) — which, unpinned, would dead-letter appends under
-              // ANY concurrency. The pin removes the ambient-default dependency entirely, and being
-              // TRANSACTION-scoped it leaves nothing behind. The statement bound rides on the same
-              // round trip and is transaction-scoped too.
-              beginAppendTransaction(conn);
-
-              // insertEvents reserves the global-offset block from the single-row counter; that
-              // reservation takes the counter's row-exclusive lock and holds it until THIS
-              // transaction commits/rolls back, so every append — even to a different stream —
-              // serializes here. That is the deliberate price of a gap-free global offset (see the
-              // class javadoc for the single-writer throughput ceiling and the lock_timeout
-              // caveat), and it is exactly why gap-free global reads need no read-side visibility
-              // gate: the gapless commit-ordered counter (see READ_GLOBAL) guarantees it.
-              // Same-aggregate ordering is still enforced by UNIQUE (aggregate_type, aggregate_id,
-              // version).
-              List<GlobalOffset> globalOffsets =
-                  insertEvents(conn, streamId, rows, expectedVersion);
-
-              // Write outbox entries in the same transaction (transactional outbox pattern)
-              if (!outboxEntries.isEmpty()) {
-                outboxStore.saveAll(outboxEntries, conn);
-              }
-
-              // Write event audit entries in the same transaction. Stream id and versions are
-              // derived from the append parameters exactly like the INSERT above — never trusted
-              // from the envelope — so audit rows always mirror what was written to event_stream
-              // even when a direct caller passes envelopes whose streamId/version fields diverge.
-              writeAuditEntries(conn, streamId, events, expectedVersion);
-
-              conn.commit();
-              committed = true;
-              long finalVersion = expectedVersion.value() + events.size();
-              return new AppendResult(List.copyOf(globalOffsets), new Version(finalVersion));
-            } catch (SQLException e) {
-              // No rollback here — the finally below is the single rollback point (committed ==
-              // false). Only an append that did not commit reaches this catch: the cleanup after
-              // the commit swallows its own failures (the restore in the finally below, the close
-              // in runAndClose). The shared mapping discriminates BEFORE the retryable mapping: a
-              // 23505 naming the global_offset PRIMARY KEY is a desynced counter, not a version
-              // conflict, and no retry can resolve it — see isGlobalOffsetCollision. Any other
-              // failure is rethrown for the plain wrap around runAndClose.
-              RuntimeException mapped =
-                  EventAppendSupport.appendConflict(
-                      e, PostgresAppendFailures.INSTANCE, shownStream, expectedVersion);
-              if (mapped != null) {
-                throw mapped;
-              }
-              throw e;
-            } finally {
-              // The SINGLE rollback point for every non-committed exit — SQLException,
-              // EventStoreException, and any OTHER Throwable (an Error such as OutOfMemoryError, or
-              // an unwrapped RuntimeException like GlobalOffset.of's IAE from a corrupted counter)
-              // escaping between insertEvents and conn.commit(). It must run BEFORE restoring
-              // autoCommit: pgjdbc's setAutoCommit(true) COMMITS an open transaction, so without
-              // this rollback a partial write would become durable (event + inbox rows WITHOUT
-              // their outbox and audit rows) while the caller sees a failure — silent outbox loss +
-              // an audit gap. A FAILED rollback must not be followed by that restore either, and
-              // the pool must not be left to commit it on return (Agroal resets autoCommit with no
-              // rollback first): the transaction may still be open, so the physical connection is
-              // aborted instead and autoCommit is left alone (PostgresTransactions). An Error from
-              // the rollback propagates after the abort.
-              if (committed) {
-                PostgresTransactions.restoreAutoCommitAfterCommit(conn, true, log, "append");
-              } else if (PostgresTransactions.rollbackOrAbort(conn, "append")) {
-                restoreAutoCommitQuietly(conn);
-              }
-            }
-          });
+          dataSource, log, "append", conn -> send(flight, conn, in, shownStream));
     } catch (SQLException e) {
       throw new EventStoreException("Failed to append events to stream: " + shownStream, e);
+    } finally {
+      permits.release();
     }
+  }
+
+  /** The append's transaction on {@code conn}: one flight, and the rollback when it failed. */
+  private static long send(
+      AppendFlight flight, Connection conn, AppendFlight.Input in, String shownStream)
+      throws SQLException {
+    conn.setAutoCommit(false);
+    boolean committed = false;
+    try {
+      long last = flight.send(conn, in).orElseThrow();
+      committed = true;
+      return last;
+    } catch (SQLException e) {
+      // No rollback here — the finally below is the single rollback point (committed == false).
+      // Only an append not known to be committed reaches this catch. The shared mapping
+      // discriminates BEFORE the retryable mapping: a 23505 naming the global_offset PRIMARY KEY is
+      // a desynced counter, not a version conflict, and no retry can resolve it — see
+      // isGlobalOffsetCollision. Any other failure is rethrown for the plain wrap in fly. That
+      // includes the ones whose outcome is unknown (a lost connection, a session the server ended):
+      // they are never taken for a conflict, and repeating such an append is refused with a version
+      // conflict if it was committed.
+      RuntimeException mapped = PostgresAppendFailures.refusal(e, in.stream(), in.expected());
+      if (mapped == null) {
+        mapped =
+            EventAppendSupport.appendConflict(
+                e, PostgresAppendFailures.INSTANCE, shownStream, in.expected());
+      }
+      if (mapped != null) {
+        throw mapped;
+      }
+      throw e;
+    } finally {
+      // The SINGLE rollback point for every non-committed exit — SQLException, and any OTHER
+      // Throwable (an Error such as OutOfMemoryError, or an unwrapped RuntimeException) that leaves
+      // the flight, also while the server is in the middle of it. It must run BEFORE restoring
+      // autoCommit: pgjdbc's setAutoCommit(true) COMMITS an open transaction, so without this
+      // rollback a partial write could become durable while the caller sees a failure. A FAILED
+      // rollback must not be followed by that restore either, and the pool must not be left to
+      // commit it on return (Agroal resets autoCommit with no rollback first): the transaction may
+      // still be open, so the physical connection is aborted instead and autoCommit is left alone
+      // (PostgresTransactions). An Error from the rollback propagates after the abort.
+      if (committed) {
+        PostgresTransactions.restoreAutoCommitAfterCommit(conn, true, log, "append");
+      } else if (PostgresTransactions.rollbackOrAbort(conn, "append")) {
+        restoreAutoCommitQuietly(conn);
+      }
+    }
+  }
+
+  /** The {@code count} offsets of the dense block that ends at {@code last}, in order. */
+  private static List<GlobalOffset> blockEndingAt(long last, int count) {
+    List<GlobalOffset> offsets = new ArrayList<>(count);
+    for (long offset = last - count + 1; offset <= last; offset++) {
+      offsets.add(GlobalOffset.of(offset));
+    }
+    return List.copyOf(offsets);
+  }
+
+  /** The permits of this store's appends. */
+  AppendPermits appendPermits() {
+    return permits;
   }
 
   /**
@@ -1049,7 +1076,7 @@ public final class PostgresEventStore implements EventStore {
     // would otherwise mistake for a primary-command failure and wrongly compensate. A close that
     // fails after a lost claim is logged as a close after a rollback (Objects::nonNull below).
     //
-    // See append(): once conn.commit() returns the events are durable, so a post-commit connection
+    // See fly: once conn.commit() returns the events are durable, so a post-commit connection
     // cleanup failure (setAutoCommit / close) must not be reported as a failed append. Keyed
     // appends are additionally reconciled by the inbox on replay, but reporting a committed append
     // as failed would still trigger spurious caller compensation/retries — so we harden it
@@ -1065,9 +1092,15 @@ public final class PostgresEventStore implements EventStore {
                 conn.setAutoCommit(false);
                 boolean committed = false;
                 try {
-                  // Pin READ COMMITTED for the keyed append transaction too — same reason as
-                  // append(), and transaction-scoped for the same reason; so is the statement
-                  // bound.
+                  // Pin READ COMMITTED for the append transaction. The gapless counter + 23505
+                  // conflict mapping assume READ COMMITTED semantics: when a blocked appender's
+                  // RESERVE_OFFSETS UPDATE unblocks after the holder commits, READ COMMITTED
+                  // re-reads the just-committed counter row and proceeds. Under REPEATABLE
+                  // READ/SERIALIZABLE (a legitimate server/pool default) that same unblock instead
+                  // aborts with serialization_failure (40001) — which, unpinned, would dead-letter
+                  // appends under ANY concurrency. The pin removes the ambient-default dependency
+                  // entirely, and being TRANSACTION-scoped it leaves nothing behind. The statement
+                  // bound rides on the same round trip and is transaction-scoped too.
                   beginAppendTransaction(conn);
                   long finalVersionLong = expectedVersion.value() + events.size();
                   // (a) claim the key
@@ -1110,7 +1143,7 @@ public final class PostgresEventStore implements EventStore {
                 } catch (SQLException e) {
                   // No rollback here — the finally below is the single rollback point (committed ==
                   // false). Only a keyed append that did not commit reaches this catch. It reaches
-                  // the same verdict as append() — one guard, both call sites, so the
+                  // the same verdict as send — one guard, both call sites, so the
                   // classification cannot depend on whether the caller passed a key.
                   throw EventAppendSupport.keyedAppendFailure(
                       e, PostgresAppendFailures.INSTANCE, shownStream);
@@ -1121,7 +1154,7 @@ public final class PostgresEventStore implements EventStore {
                   // conn.commit(). It must run BEFORE restoring autoCommit: pgjdbc's
                   // setAutoCommit(true) would otherwise COMMIT that partial write (durable events +
                   // inbox claim WITHOUT their outbox/audit rows). A failed rollback aborts the
-                  // connection instead of restoring autoCommit. See append()'s finally for the full
+                  // connection instead of restoring autoCommit. See send's finally for the full
                   // rationale.
                   if (committed) {
                     PostgresTransactions.restoreAutoCommitAfterCommit(
@@ -1225,10 +1258,10 @@ public final class PostgresEventStore implements EventStore {
 
   /**
    * Serializes {@code events} (Jackson, including any {@code @Encrypted} field KMS/Vault calls)
-   * into {@link EventRow}s ready for {@link #insertEvents}. Touches no JDBC connection — callers
-   * invoke this BEFORE {@code dataSource.getConnection()} so a pooled connection is never held
-   * across potentially slow encryption round trips. Returns an empty list immediately if {@code
-   * events} is empty.
+   * into {@link EventRow}s ready for {@link AppendFlight} and {@link #insertEvents}. Touches no
+   * JDBC connection — callers invoke this BEFORE {@code dataSource.getConnection()} so a pooled
+   * connection is never held across potentially slow encryption round trips. Returns an empty list
+   * immediately if {@code events} is empty.
    */
   private List<EventRow> serializeRows(
       StreamId streamId, List<EventEnvelope> events, Version expectedVersion)
@@ -1259,10 +1292,11 @@ public final class PostgresEventStore implements EventStore {
    * dense {@code global_offset} values and returns them in row order. Returns an empty list
    * immediately if {@code rows} is empty.
    *
-   * <p>Callers must serialize events via {@link #serializeRows} BEFORE opening {@code conn} — this
-   * method only reserves offsets and batch-inserts, so the counter row's lock — which serializes
-   * offset assignment across concurrent appenders — and the connection itself are held only across
-   * fast DB work, never across Jackson/KMS serialization.
+   * <p>The keyed append's; {@link #append} sends an {@link AppendFlight} instead. Callers must
+   * serialize events via {@link #serializeRows} BEFORE opening {@code conn} — this method only
+   * reserves offsets and batch-inserts, so the counter row's lock — which serializes offset
+   * assignment across concurrent appenders — and the connection itself are held only across fast DB
+   * work, never across Jackson/KMS serialization.
    */
   private List<GlobalOffset> insertEvents(
       java.sql.Connection conn, StreamId streamId, List<EventRow> rows, Version expectedVersion)
@@ -1336,16 +1370,17 @@ public final class PostgresEventStore implements EventStore {
    * conflict this store maps to a retryable {@link OptimisticLockException}:
    *
    * <ul>
-   *   <li>{@code 23505} unique_violation — the {@code UNIQUE (aggregate_type, aggregate_id,
-   *       version)} optimistic-concurrency check. A real aggregate emits 2+ events, so on a version
-   *       conflict the FIRST row of the batch collides and {@code executeBatch()} throws a {@link
-   *       java.sql.BatchUpdateException} whose underlying {@code 23505} PSQLException is linked via
-   *       {@code getNextException()} (and, on most driver versions, {@code getCause()}) — NOT
-   *       necessarily the top-level {@code getSQLState()}. Checking only the top-level SQLState (as
-   *       this once did) risks misclassifying a routine multi-event conflict as a hard {@link
-   *       EventStoreException}: the command bus retries only {@code OptimisticLockException}, so it
-   *       would dead-letter the conflict, and an unkeyed DLQ replay would re-append duplicate
-   *       domain events. Mirrors {@code PostgresOutboxStore}'s cause-chain 23505 walk.
+   *   <li>{@code SR409}: the head check of {@link AppendFlight} refused the expected version.
+   *   <li>{@code 23505} unique_violation on {@code UNIQUE (aggregate_type, aggregate_id, version)}:
+   *       a concurrent append stored the version after the head was read. The {@code 23505} can be
+   *       linked via {@code getNextException()} or {@code getCause()}, NOT necessarily the
+   *       top-level {@code getSQLState()}. Checking only the top-level SQLState risks
+   *       misclassifying a routine conflict as a hard {@link EventStoreException}: the command bus
+   *       retries only {@code OptimisticLockException}, so it would dead-letter the conflict, and
+   *       an unkeyed DLQ replay would re-append duplicate domain events. A {@code 23505} whose
+   *       constraint cannot be read ({@link PostgresAppendFailures#constraintOf}) counts as this
+   *       one for the same reason; one that names another constraint (the audit log's event id)
+   *       does not: no retry resolves it.
    *   <li>{@code 40001} serialization_failure — a concurrent append aborted on the global-offset
    *       counter row under REPEATABLE READ/SERIALIZABLE (see {@link #append}). Retryable so the
    *       bus retries rather than dead-letters it. The append transaction pins READ COMMITTED, so
@@ -1353,21 +1388,28 @@ public final class PostgresEventStore implements EventStore {
    * </ul>
    */
   static boolean isRetryableConflict(SQLException e) {
-    // Bounded walk (Causes.MAX_DEPTH) so a self-referential/cyclic cause chain terminates.
-    return Causes.anyMatch(e, t -> t instanceof SQLException sqlEx && hasRetryableSqlState(sqlEx));
+    if (PostgresAppendFailures.hasSqlState(e, AppendFlight.VERSION_CONFLICT)
+        || PostgresAppendFailures.hasSqlState(e, SQLSTATE_SERIALIZATION_FAILURE)) {
+      return true;
+    }
+    if (!PostgresAppendFailures.hasSqlState(e, PostgresAppendFailures.UNIQUE_VIOLATION)) {
+      return false;
+    }
+    String constraint = PostgresAppendFailures.constraintOf(e);
+    return constraint == null || PostgresAppendFailures.STREAM_VERSION_KEY.equals(constraint);
   }
 
   /**
    * True iff {@code e} — or anything in its {@code getCause()} / {@code getNextException()} chains
-   * — is a {@code 23505} that positively names {@link #EVENT_STREAM_PK_CONSTRAINT}, the PRIMARY KEY
-   * on the explicitly-assigned {@code global_offset} (V001).
+   * — is a {@code 23505} that positively names {@link PostgresAppendFailures#GLOBAL_OFFSET_KEY},
+   * the PRIMARY KEY on the explicitly-assigned {@code global_offset} (V001).
    *
    * <p>{@code event_stream} carries two unique constraints and only one of them is an
    * optimistic-concurrency conflict. {@code UNIQUE (aggregate_type, aggregate_id, version)} is a
    * version conflict: a retry reloads the aggregate and succeeds. A {@code global_offset} PK
    * collision means {@code global_offset_sequence.next_value} has fallen at or below {@code
-   * max(global_offset)} — the reservation RESERVE_OFFSETS takes is rolled back together with the
-   * failed append, so every retry reserves the identical already-committed offsets and fails
+   * max(global_offset)} — the block an append takes from the counter is rolled back together with
+   * the failed append, so every retry takes the identical already-committed offsets and fails
    * identically. Retrying it burns the full retry budget with backoff on EVERY command in the
    * system and reports an optimistic conflict on a stream that has none; the desynced counter
    * appears in no message, metric or DLQ row.
@@ -1375,31 +1417,10 @@ public final class PostgresEventStore implements EventStore {
    * <p>The test is deliberately one-sided — only a POSITIVELY identified {@code event_stream_pkey}
    * is reclassified. A {@code 23505} whose constraint cannot be read keeps its retryable
    * classification, because the opposite default would dead-letter a routine version conflict and
-   * an unkeyed DLQ replay of that would re-append duplicate domain events. Matching on the
-   * constraint name in the message mirrors {@code
-   * PostgresOutboxStore.isBenignInflightUniqueViolation}; the name inside PostgreSQL's quotes is
-   * not localized even when {@code lc_messages} is.
+   * an unkeyed DLQ replay of that would re-append duplicate domain events.
    */
   static boolean isGlobalOffsetCollision(SQLException e) {
-    // Bounded walk (Causes.MAX_DEPTH) so a self-referential/cyclic cause chain terminates.
-    return Causes.anyMatch(
-        e, t -> t instanceof SQLException sqlEx && namesEventStreamPrimaryKey(sqlEx));
-  }
-
-  /** Walks one {@link SQLException}'s {@code getNextException()} chain for the PK 23505. */
-  private static boolean namesEventStreamPrimaryKey(SQLException e) {
-    for (SQLException sqlEx = e; sqlEx != null; sqlEx = sqlEx.getNextException()) {
-      if (SQLSTATE_UNIQUE_VIOLATION.equals(sqlEx.getSQLState())) {
-        String message = sqlEx.getMessage();
-        if (message != null && message.contains(EVENT_STREAM_PK_CONSTRAINT)) {
-          return true;
-        }
-      }
-      if (sqlEx.getNextException() == sqlEx) {
-        break; // guard against a self-referential chain
-      }
-    }
-    return false;
+    return PostgresAppendFailures.GLOBAL_OFFSET_KEY.equals(PostgresAppendFailures.constraintOf(e));
   }
 
   /**
@@ -1424,24 +1445,6 @@ public final class PostgresEventStore implements EventStore {
         + " attempt reserves the same used offsets. Re-seed the counter with: UPDATE"
         + " global_offset_sequence SET next_value = (SELECT COALESCE(max(global_offset), 0) FROM"
         + " event_stream) WHERE id = 1";
-  }
-
-  /**
-   * Walks a single {@link SQLException}'s {@code getNextException()} chain (the JDBC-standard link
-   * a {@link java.sql.BatchUpdateException} uses to attach the failing sub-statement's
-   * PSQLException) checking each for a retryable SQLState.
-   */
-  private static boolean hasRetryableSqlState(SQLException e) {
-    for (SQLException sqlEx = e; sqlEx != null; sqlEx = sqlEx.getNextException()) {
-      String state = sqlEx.getSQLState();
-      if (SQLSTATE_UNIQUE_VIOLATION.equals(state) || SQLSTATE_SERIALIZATION_FAILURE.equals(state)) {
-        return true;
-      }
-      if (sqlEx.getNextException() == sqlEx) {
-        break; // guard against a self-referential chain
-      }
-    }
-    return false;
   }
 
   /**
@@ -1722,6 +1725,7 @@ public final class PostgresEventStore implements EventStore {
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
     private StatementTimeout statementTimeout = StatementTimeout.of(StatementTimeout.DEFAULT);
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+    private int maxConcurrentAppends = AppendPermits.DEFAULT;
     private ObjectMapper objectMapper;
 
     /** Sets the JDBC data source (required). */
@@ -1827,9 +1831,11 @@ public final class PostgresEventStore implements EventStore {
      * applies unchanged.
      *
      * <p>An append transaction carries the bound as {@code SET LOCAL statement_timeout}, which also
-     * covers the outbox, inbox and audit writes made in it; every other statement carries it as its
-     * JDBC query timeout. Neither outlives the operation, so the connection goes back to the
-     * application's pool exactly as it was borrowed.
+     * covers the outbox, inbox and audit writes made in it; {@link PostgresEventStore#append}
+     * bounds that transaction as a whole one second above it, and its wait for a {@link
+     * #maxConcurrentAppends(int) permit} by it. Every other statement carries it as its JDBC query
+     * timeout. Neither outlives the operation, so the connection goes back to the application's
+     * pool exactly as it was borrowed.
      *
      * <p>A positive value shorter than one millisecond is rejected: the bound is a whole number of
      * milliseconds, such a value truncates to {@code 0}, and {@code 0} is PostgreSQL's spelling of
@@ -1842,6 +1848,22 @@ public final class PostgresEventStore implements EventStore {
      */
     public Builder statementTimeout(Duration timeout) {
       this.statementTimeout = StatementTimeout.of(timeout);
+      return this;
+    }
+
+    /**
+     * Sets how many {@code append} calls of this store may be in the database at a time. Default is
+     * 4. Every append needs the global offset counter, so more of them would queue there, each with
+     * a connection of the pool; further calls wait for a permit instead, in the order they came and
+     * before they borrow a connection, at most one {@link #statementTimeout(Duration) statement
+     * timeout}. Two stores, also over one pool, each have their own permits.
+     *
+     * @param permits the number of concurrent appends, at least 1
+     * @return this builder
+     * @throws IllegalArgumentException if permits is less than 1
+     */
+    public Builder maxConcurrentAppends(int permits) {
+      this.maxConcurrentAppends = AppendPermits.requireValid(permits);
       return this;
     }
 

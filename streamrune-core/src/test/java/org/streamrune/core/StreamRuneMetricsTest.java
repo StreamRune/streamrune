@@ -2,6 +2,7 @@ package org.streamrune.core;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.metrics.MetricNames;
@@ -27,6 +28,8 @@ class StreamRuneMetricsTest {
           m.recordEventAppended();
           m.recordEventReplayed();
           m.recordEventAppendDuration(1000);
+          m.recordAppendPermitWait(Duration.ofMillis(1));
+          m.recordAppendRetry("key");
           m.recordSnapshotCreated();
           m.recordSnapshotLoaded();
           m.recordSnapshotRefused();

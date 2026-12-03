@@ -163,6 +163,18 @@ public final class MetricNames {
    */
   public static final String EVENTS_DURATION = "streamrune.events.duration";
 
+  /**
+   * How long appends waited for a permit of their event store before they borrowed a connection,
+   * the waits that gave up included. Emitted by an event store that bounds its concurrent appends.
+   */
+  public static final String EVENTS_APPEND_PERMIT_WAIT = "streamrune.events.append.permit.wait";
+
+  /**
+   * Appends sent again because another transaction held a lock they need. Tagged by {@link
+   * #TAG_REASON}: {@code key} (the idempotency key's lock) or {@code fence} (the saga's).
+   */
+  public static final String EVENTS_APPEND_RETRIES = "streamrune.events.append.retries";
+
   // ==================== Projection Metrics ====================
 
   /** Total events processed by projections */

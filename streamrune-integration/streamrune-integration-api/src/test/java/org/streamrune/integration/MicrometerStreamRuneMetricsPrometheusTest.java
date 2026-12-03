@@ -9,6 +9,7 @@ import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -320,6 +321,8 @@ class MicrometerStreamRuneMetricsPrometheusTest {
     metrics.recordEventAppended("OrderPlaced");
     metrics.recordEventReplayed();
     metrics.recordEventAppendDuration(1_000L);
+    metrics.recordAppendPermitWait(Duration.ofNanos(1_000L));
+    metrics.recordAppendRetry("key");
 
     metrics.recordProjectionProcessed();
     metrics.recordProjectionProcessed(ProjectionName.of("orders"));

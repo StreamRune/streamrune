@@ -1038,6 +1038,8 @@ public class org.streamrune.test.RecordingStreamRuneMetrics implements org.strea
   public long sagaPageFailed(java.lang.String)
   public long total(java.lang.String, java.lang.String...)
   public void assertIncremented(java.lang.String, java.lang.String...)
+  public void recordAppendPermitWait(java.time.Duration)
+  public void recordAppendRetry(java.lang.String)
   public void recordCommandAsyncRejected()
   public void recordCommandDispatched()
   public void recordCommandDispatched(java.lang.String)

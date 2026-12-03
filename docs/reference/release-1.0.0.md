@@ -1454,6 +1454,7 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
     `commands.retried`, `commands.short.circuited`, `commands.async.rejected`, `commands.in_flight`,
     `locks.wait`
   - events and snapshots: `events.appended`, `events.replayed`, `events.duration`,
+    `events.append.permit.wait`, `events.append.retries{reason}`,
     `snapshots.created`, `snapshots.loaded`, `snapshots.discarded{reason}`
   - command DLQ and inbox: `dlq.published`, `dlq.exhausted`, `dlq.pending`, `dlq.swept_rows`,
     `dlq.retry.consecutive_failures`, `inbox.replay_hits`, `inbox.swept_rows`

@@ -606,9 +606,11 @@ public final class SchemaValidator {
 
   /**
    * The problem with {@code streamrune_raise(text, text, text)} in the given schema, or {@code
-   * null} when it is a volatile boolean function this role may execute. Volatile matters: a call of
-   * any other function with constant arguments is evaluated when the statement is planned, so a
-   * check that passes would raise too.
+   * null} when it is a volatile boolean function this role may execute. Volatile is what the
+   * baseline declares and what a function that raises is: an {@code IMMUTABLE} one is evaluated
+   * when a statement that calls it with constant arguments is planned, so a check that passes would
+   * raise too. A {@code STABLE} one is not, and is refused as another declaration than the
+   * baseline's.
    */
   private static String raiseFunctionProblem(java.sql.Connection conn, String schema)
       throws SQLException {

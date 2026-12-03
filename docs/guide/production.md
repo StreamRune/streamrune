@@ -381,6 +381,8 @@ single source of truth — the table below tracks it):
 | `streamrune.events.appended` | Counter | Total domain events persisted |
 | `streamrune.events.replayed` | Counter | Events folded into aggregate state during reconstruction (the events after the snapshot, or the whole stream when none exists). `events.replayed / commands.dispatched` is the average replay depth — a rising ratio means the snapshot interval is too coarse |
 | `streamrune.events.duration` | Timer | Event append duration — the event-store round trip, sampled on both the success and the failure path (a keyed zero-event inbox claim appends nothing and is not sampled) |
+| `streamrune.events.append.permit.wait` | Timer | Time an append waited for a permit of its event store before it borrowed a connection, also when it gave up. The PostgreSQL store runs at most `maxConcurrentAppends` (4) appends at a time; a rising wait means appends arrive faster than they commit. The wait is part of `streamrune.events.duration` |
+| `streamrune.events.append.retries` | Counter | Appends sent again because another transaction held a lock they need. Tagged by `reason`: `key` (the idempotency key's lock) or `fence` (the saga's) |
 | `streamrune.projections.processed` | Counter | Events processed by projections |
 | `streamrune.projections.failed` | Counter | Projection processing failures |
 | `streamrune.projections.dead_lettered` | Counter | Projection batches dead-lettered under the DLQ error strategy — the read model advances **past** the failed range, so **alert on this** (the one projection path that skips data) |

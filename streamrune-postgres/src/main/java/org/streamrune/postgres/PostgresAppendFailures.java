@@ -1,24 +1,160 @@
 package org.streamrune.postgres;
 
 import java.sql.SQLException;
+import java.util.OptionalLong;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.postgresql.util.PSQLException;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.Version;
 import org.streamrune.runtime.jdbc.AppendFailureClassifier;
+import org.streamrune.runtime.jdbc.Causes;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 
 /**
  * What PostgreSQL knows about a failed append, for {@link EventAppendSupport#appendConflict} and
  * {@link EventAppendSupport#keyedAppendFailure}: the classification stays {@link
  * PostgresEventStore}'s own ({@link PostgresEventStore#isGlobalOffsetCollision}, {@link
- * PostgresEventStore#isRetryableConflict} and its desync message); this class only hands it to the
- * shared mapping. A lock PostgreSQL did not grant is not singled out: it surfaces as the store's
- * plain append failure, so {@link #lockFailure} is always {@code null}.
+ * PostgresEventStore#isRetryableConflict} and its desync message); this class hands it to the
+ * shared mapping, and reads what an error says: the constraint a unique violation names, and the
+ * refusals {@link AppendFlight} raises. A lock PostgreSQL did not grant is not singled out: it
+ * surfaces as the store's plain append failure, so {@link #lockFailure} is always {@code null}. So
+ * do a statement, a transaction or a session the server ended and a lost connection: they prove
+ * nothing about the append, and are never a conflict.
  */
 final class PostgresAppendFailures implements AppendFailureClassifier {
 
   /** The one instance; it has no state. */
   static final PostgresAppendFailures INSTANCE = new PostgresAppendFailures();
 
+  /** PostgreSQL {@code unique_violation}. */
+  static final String UNIQUE_VIOLATION = "23505";
+
+  /** The PRIMARY KEY of {@code event_stream}, on {@code global_offset} (V001). */
+  static final String GLOBAL_OFFSET_KEY = "event_stream_pkey";
+
+  /** The UNIQUE key of {@code event_stream} on the stream and its version (V001). */
+  static final String STREAM_VERSION_KEY = "event_stream_stream_version_key";
+
+  /** The constraint in the (untranslated) message of a unique violation. */
+  private static final Pattern NAMED_CONSTRAINT = Pattern.compile("unique constraint \"([^\"]+)\"");
+
   private PostgresAppendFailures() {}
+
+  /**
+   * The constraint of the unique violation ({@code 23505}) in {@code e}, or in anything reachable
+   * from it through {@code getCause()} and {@code getNextException()}; {@code null} when there is
+   * none or its constraint cannot be read.
+   *
+   * <p>The server's own field is read wherever the driver's exception is reachable. Only when a
+   * proxy replaced it, the message is: the untranslated text, or the name of the {@code
+   * global_offset} key, which PostgreSQL does not translate.
+   */
+  static String constraintOf(SQLException e) {
+    SQLException server =
+        find(
+            e,
+            link ->
+                UNIQUE_VIOLATION.equals(link.getSQLState())
+                    && link instanceof PSQLException driver
+                    && driver.getServerErrorMessage() != null
+                    && driver.getServerErrorMessage().getConstraint() != null);
+    if (server instanceof PSQLException driver) {
+      return driver.getServerErrorMessage().getConstraint();
+    }
+    SQLException named =
+        find(
+            e,
+            link ->
+                UNIQUE_VIOLATION.equals(link.getSQLState())
+                    && constraintIn(link.getMessage()) != null);
+    return named == null ? null : constraintIn(named.getMessage());
+  }
+
+  private static String constraintIn(String message) {
+    if (message == null) {
+      return null;
+    }
+    Matcher matcher = NAMED_CONSTRAINT.matcher(message);
+    if (matcher.find()) {
+      return matcher.group(1);
+    }
+    return message.contains(GLOBAL_OFFSET_KEY) ? GLOBAL_OFFSET_KEY : null;
+  }
+
+  /**
+   * The store's exception for a check of {@link AppendFlight}'s event statement that refused the
+   * append; nothing was committed. {@code null} for any other failure, and for a version conflict
+   * whose head cannot be read (a proxy replaced the driver's exception), which is still a retryable
+   * conflict.
+   *
+   * @param e the failure
+   * @param stream the stream appended to
+   * @param expected the version the append expected
+   */
+  static RuntimeException refusal(SQLException e, StreamId stream, Version expected) {
+    if (hasSqlState(e, AppendFlight.COUNTER_MISSING)) {
+      return new EventStoreException("global_offset_sequence row missing");
+    }
+    OptionalLong head = headOf(e);
+    if (head.isEmpty()) {
+      return null;
+    }
+    try {
+      EventAppendSupport.requireExpectedHead(stream, expected, head.getAsLong());
+      return null;
+    } catch (OptimisticLockException conflict) {
+      return conflict;
+    }
+  }
+
+  /** The head a version conflict of {@link AppendFlight} reports as its DETAIL. */
+  private static OptionalLong headOf(SQLException e) {
+    SQLException conflict =
+        find(
+            e,
+            link ->
+                AppendFlight.VERSION_CONFLICT.equals(link.getSQLState())
+                    && link instanceof PSQLException driver
+                    && driver.getServerErrorMessage() != null);
+    if (!(conflict instanceof PSQLException driver)) {
+      return OptionalLong.empty();
+    }
+    try {
+      return OptionalLong.of(Long.parseLong(driver.getServerErrorMessage().getDetail()));
+    } catch (NumberFormatException _) {
+      return OptionalLong.empty();
+    }
+  }
+
+  /** Whether {@code e}, or a link of its two chains, carries {@code state}. */
+  static boolean hasSqlState(SQLException e, String state) {
+    return find(e, link -> state.equals(link.getSQLState())) != null;
+  }
+
+  /**
+   * The first link of {@code e}'s {@code getCause()} chain, or of the {@code getNextException()}
+   * chain of one of them, that {@code test} accepts; {@code null} when none does. Both walks are
+   * bounded ({@link Causes#MAX_DEPTH}), so a cyclic chain terminates.
+   */
+  private static SQLException find(SQLException e, Predicate<SQLException> test) {
+    Throwable cause = e;
+    for (int depth = 0; cause != null && depth < Causes.MAX_DEPTH; depth++) {
+      if (cause instanceof SQLException link) {
+        for (int next = 0; link != null && next < Causes.MAX_DEPTH; next++) {
+          if (test.test(link)) {
+            return link;
+          }
+          link = link.getNextException();
+        }
+      }
+      cause = cause.getCause();
+    }
+    return null;
+  }
 
   @Override
   public boolean isGlobalOffsetCollision(SQLException e) {

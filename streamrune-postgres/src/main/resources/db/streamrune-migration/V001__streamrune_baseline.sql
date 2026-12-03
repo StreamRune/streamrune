@@ -43,7 +43,9 @@ CREATE INDEX idx_event_type ON event_stream (event_type);
 -- ===========================================================================================
 CREATE TABLE global_offset_sequence (
     id          smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),   -- exactly one row
-    next_value  bigint   NOT NULL                                -- highest offset handed out so far
+    -- Highest offset handed out so far. The CHECK refuses an append from a counter that was set
+    -- below zero: its offsets would be negative, which no reader accepts.
+    next_value  bigint   NOT NULL CHECK (next_value >= 0)
 );
 
 -- The counter row must exist before the first append; an empty store starts at 0.

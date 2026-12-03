@@ -6,9 +6,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
@@ -35,17 +37,16 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * A non-{@link java.sql.SQLException} {@link Throwable} escaping {@code append} / {@code
- * appendWithKey} <em>mid-transaction</em> (after the event rows are inserted, before {@code
- * conn.commit()}) must roll the transaction back — NOT let the {@code finally}'s {@code
- * setAutoCommit(true)} silently COMMIT the partial transaction.
+ * appendWithKey} <em>mid-transaction</em> (after the event rows are inserted, before the commit)
+ * must roll the transaction back — NOT let the {@code finally}'s {@code setAutoCommit(true)}
+ * silently COMMIT the partial transaction.
  *
- * <p>The fault is injected by a {@link Connection} proxy whose {@code prepareStatement} throws a
- * plain {@link RuntimeException} for the {@code event_audit_log} INSERT — which runs last, after
- * the event rows and the outbox rows have already been inserted in the same transaction. Neither
- * inner {@code catch} (SQLException / EventStoreException) matches it, so before the fix the {@code
- * finally} restored autoCommit on a connection with an open transaction and pgjdbc COMMITted the
- * partial write: durable domain events + outbox claim WITHOUT their audit rows (and, for the
- * variant, the outbox rows without the events / the inbox claim without either).
+ * <p>The fault is injected by a {@link Connection} proxy. The plain append is one text: the proxy
+ * runs it without its {@code COMMIT}, so every row is written and the transaction is open, and then
+ * throws an {@link Error}. For the keyed append {@code prepareStatement} throws the {@link Error}
+ * at the {@code event_audit_log} INSERT, which runs after the event rows and the outbox rows have
+ * been inserted in the same transaction. No {@code catch} of the store matches an {@link Error}: an
+ * autoCommit restore on the open transaction would make pgjdbc COMMIT the partial write.
  */
 @Testcontainers
 class PostgresEventStoreAppendThrowableRollbackIT {
@@ -100,30 +101,24 @@ class PostgresEventStoreAppendThrowableRollbackIT {
 
   @Test
   void append_nonSqlThrowableMidTransaction_rollsBackEverything() throws Exception {
-    DataSource faulting =
-        faultInjectingDataSource(dataSource, sql -> sql.contains("event_audit_log"));
-    var outboxStore = new PostgresOutboxStore(dataSource, Duration.ofMinutes(1));
-    var store =
-        PostgresEventStore.builder()
-            .dataSource(faulting)
-            .typeRegistry(typeRegistry)
-            .outboxStore(outboxStore)
-            .outboxEventMapper(TEST_MAPPER)
-            .eventAuditStore(new PostgresEventAuditStore(faulting))
-            .build();
+    AtomicInteger stopped = new AtomicInteger();
+    var store = store(stoppedBeforeItsCommit(dataSource, stopped, null, false));
 
     var streamId = TestStreams.stream("esint1-append-" + System.nanoTime());
     var env = envelope(streamId, new MappedEvent("boom"));
 
     assertThatThrownBy(() -> store.append(streamId, List.of(env), Version.initial()))
-        .isInstanceOf(AssertionError.class);
+        .isInstanceOf(AssertionError.class)
+        .hasMessage("injected mid-transaction fault");
 
+    assertThat(stopped).as("the rows were written before the fault").hasValue(1);
     assertThat(eventRows(streamId))
         .as("event_stream must be rolled back, not partially committed")
         .isZero();
     assertThat(outboxRows(streamId))
         .as("outbox_events must be rolled back, not partially committed")
         .isZero();
+    assertThat(store.appendPermits().available()).as("the permit is free again").isEqualTo(4);
   }
 
   // ── (b) appendWithKey rolls back events + outbox + the inbox claim ───────────────────
@@ -166,27 +161,30 @@ class PostgresEventStoreAppendThrowableRollbackIT {
   // ── A failed rollback must not be committed by the autoCommit restore or the pool ─────────
 
   /**
-   * On append: the audit INSERT fails and the rollback itself fails with a {@code SQLException} on
-   * a connection that still works. The finally used to log that as benign and call {@code
-   * setAutoCommit(true)}, which COMMITTED the events and outbox rows without their audit rows. The
-   * connection is now aborted instead, nothing commits, and a rerun appends once.
+   * On append: the flight stops before its {@code COMMIT} and the rollback itself fails with a
+   * {@code SQLException} on a connection that still works, where {@code setAutoCommit(true)} would
+   * COMMIT the rows. The connection is aborted instead, nothing commits, and a rerun appends once.
    */
   @Test
   void append_aFailedRollbackOnALiveConnection_commitsNothing_andARerunConverges()
       throws Exception {
-    DataSource faulting =
-        faultInjectingDataSource(
-            dataSource,
-            sql -> sql.contains("event_audit_log"),
-            new java.sql.SQLException("injected rollback failure"),
-            false);
+    AtomicInteger stopped = new AtomicInteger();
+    var failing =
+        store(
+            stoppedBeforeItsCommit(
+                dataSource,
+                stopped,
+                new java.sql.SQLException("injected rollback failure"),
+                false));
     var streamId = TestStreams.stream("c2-append-live-" + System.nanoTime());
     var env = envelope(streamId, new MappedEvent("boom"));
 
-    assertThatThrownBy(() -> store(faulting).append(streamId, List.of(env), Version.initial()))
+    assertThatThrownBy(() -> failing.append(streamId, List.of(env), Version.initial()))
         .isInstanceOf(AssertionError.class)
-        .hasMessageContaining("event_audit_log");
+        .hasMessage("injected mid-transaction fault");
 
+    assertThat(stopped).as("the rows were written before the fault").hasValue(1);
+    assertThat(failing.appendPermits().available()).isEqualTo(4);
     assertThat(eventRows(streamId)).as("the aborted append must commit no event").isZero();
     assertThat(outboxRows(streamId)).as("nor its outbox rows").isZero();
 
@@ -196,35 +194,36 @@ class PostgresEventStoreAppendThrowableRollbackIT {
   }
 
   /**
-   * The Agroal variant: an {@link Error} from the rollback used to skip the autoCommit restore and
-   * propagate, and the pool's reset on return ({@code setAutoCommit(true)}, no rollback first)
-   * COMMITTED the partial append. The Error still reaches the caller, after the abort.
+   * The Agroal variant: the rollback throws an {@link Error}, and the pool's reset on return is
+   * {@code setAutoCommit(true)} with no rollback first, which would COMMIT the append on an open
+   * connection. The Error reaches the caller, after the abort.
    */
   @Test
   void append_aRollbackThatThrowsAnError_onAPoolThatResetsAutoCommitOnReturn_commitsNothing()
       throws Exception {
-    DataSource faulting =
-        faultInjectingDataSource(
-            dataSource,
-            sql -> sql.contains("event_audit_log"),
-            new AssertionError("injected Error in the rollback"),
-            true);
+    AtomicInteger stopped = new AtomicInteger();
+    var failing =
+        store(
+            stoppedBeforeItsCommit(
+                dataSource, stopped, new AssertionError("injected Error in the rollback"), true));
     var streamId = TestStreams.stream("c2-append-agroal-" + System.nanoTime());
     var env = envelope(streamId, new MappedEvent("boom"));
 
-    assertThatThrownBy(() -> store(faulting).append(streamId, List.of(env), Version.initial()))
+    assertThatThrownBy(() -> failing.append(streamId, List.of(env), Version.initial()))
         .isInstanceOf(AssertionError.class)
         .hasMessage("injected Error in the rollback");
 
+    assertThat(stopped).as("the rows were written before the fault").hasValue(1);
+    assertThat(failing.appendPermits().available()).isEqualTo(4);
     assertThat(eventRows(streamId)).as("the pool's reset must not commit the append").isZero();
     assertThat(outboxRows(streamId)).isZero();
   }
 
   /**
    * On the keyed append, with a {@code RuntimeException} from the rollback under the Agroal return:
-   * it used to escape the finally (only a {@code SQLException} was caught) and leave the pool's
-   * reset to commit the events and the inbox claim. A committed claim would also have turned the
-   * rerun into a fabricated "already applied". Now nothing commits, and the rerun appends.
+   * the pool's reset would commit the events and the inbox claim on a connection left open, and a
+   * committed claim would turn the rerun into a fabricated "already applied". Nothing commits, and
+   * the rerun appends.
    */
   @Test
   void appendWithKey_aFailedRollback_onAPoolThatResetsAutoCommitOnReturn_commitsNothing()
@@ -319,11 +318,69 @@ class PostgresEventStoreAppendThrowableRollbackIT {
   }
 
   /**
-   * Wraps {@code real} so every connection it hands out throws a plain {@link RuntimeException}
-   * from {@code prepareStatement} when the SQL matches {@code failOnSql} — modelling an
-   * OOM/AssertionError / RuntimeException escaping mid-transaction (here, at the audit INSERT). All
-   * other calls delegate, so {@code commit}/{@code rollback}/{@code setAutoCommit} run against the
-   * real connection.
+   * Wraps {@code real} so that a plain append stops right before its {@code COMMIT}: the text is
+   * prepared without it and executed, {@code stopped} counts the execution once the event and the
+   * outbox rows are seen in the open transaction, and an {@link Error} is thrown. {@code
+   * rollbackFailure} and {@code agroalReturn} are those of {@link #faultInjectingDataSource}.
+   */
+  private static DataSource stoppedBeforeItsCommit(
+      DataSource real, AtomicInteger stopped, Throwable rollbackFailure, boolean agroalReturn) {
+    return (DataSource)
+        Proxy.newProxyInstance(
+            DataSource.class.getClassLoader(),
+            new Class<?>[] {DataSource.class},
+            (_, method, args) -> {
+              Object result = invoke(method, real, args);
+              return result instanceof Connection conn
+                  ? stopFlights(
+                      conn,
+                      wrapConnection(conn, _ -> false, rollbackFailure, agroalReturn),
+                      stopped)
+                  : result;
+            });
+  }
+
+  private static Connection stopFlights(
+      Connection real, Connection wrapped, AtomicInteger stopped) {
+    return (Connection)
+        Proxy.newProxyInstance(
+            Connection.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (_, method, args) -> {
+              if ("prepareStatement".equals(method.getName())
+                  && ((String) args[0]).endsWith(";\nCOMMIT")) {
+                String sql = (String) args[0];
+                PreparedStatement ps =
+                    real.prepareStatement(sql.substring(0, sql.length() - ";\nCOMMIT".length()));
+                return Proxy.newProxyInstance(
+                    Connection.class.getClassLoader(),
+                    new Class<?>[] {PreparedStatement.class},
+                    (_, call, values) -> {
+                      Object result = invoke(call, ps, values);
+                      if ("execute".equals(call.getName())) {
+                        try (var st = real.createStatement();
+                            var rows =
+                                st.executeQuery(
+                                    "SELECT 1 FROM event_stream e JOIN outbox_events o"
+                                        + " ON o.aggregate_id = e.aggregate_id"
+                                        + " WHERE e.xmin = pg_current_xact_id()::xid")) {
+                          stopped.addAndGet(rows.next() ? 1 : 0);
+                        }
+                        throw new AssertionError("injected mid-transaction fault");
+                      }
+                      return result;
+                    });
+              }
+              return invoke(method, wrapped, args);
+            });
+  }
+
+  /**
+   * Wraps {@code real} so every connection it hands out throws an {@link Error} from {@code
+   * prepareStatement} when the SQL matches {@code failOnSql} — modelling an OOM/AssertionError
+   * escaping mid-transaction (here, at the audit INSERT of a keyed append). All other calls
+   * delegate, so {@code commit}/{@code rollback}/{@code setAutoCommit} run against the real
+   * connection.
    */
   private static DataSource faultInjectingDataSource(DataSource real, Predicate<String> failOnSql) {
     return faultInjectingDataSource(real, failOnSql, null, false);

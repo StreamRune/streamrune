@@ -84,6 +84,7 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   private boolean validateSchema = true;
   private Duration statementTimeout = StatementTimeout.DEFAULT;
   private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+  private int maxConcurrentAppends = AppendPermits.DEFAULT;
 
   /**
    * Creates a new factory.
@@ -236,6 +237,21 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   public PostgresEventStoreFactory statementTimeout(Duration timeout) {
     StatementTimeout.of(timeout);
     this.statementTimeout = timeout;
+    return this;
+  }
+
+  /**
+   * Sets how many {@code append} calls of the created event store may be in the database at a time.
+   * Default is 4; further calls wait for a permit before they borrow a connection, at most one
+   * {@link #statementTimeout(Duration) statement timeout} — see {@link
+   * PostgresEventStore.Builder#maxConcurrentAppends(int)}.
+   *
+   * @param permits the number of concurrent appends, at least 1
+   * @return this factory for method chaining
+   * @throws IllegalArgumentException if permits is less than 1
+   */
+  public PostgresEventStoreFactory maxConcurrentAppends(int permits) {
+    this.maxConcurrentAppends = AppendPermits.requireValid(permits);
     return this;
   }
 
@@ -394,6 +410,7 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
         .outboxEventMapper(outboxEventMapper)
         .commandInbox(commandInbox)
         .statementTimeout(statementTimeout)
+        .maxConcurrentAppends(maxConcurrentAppends)
         .tracing(GuardedTracing.of(tracing, metrics))
         .buildAfterCryptoCheck();
   }

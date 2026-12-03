@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.sql.BatchUpdateException;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -66,5 +67,39 @@ class PostgresEventStoreConflictClassificationTest {
   @Test
   void nullSqlStateIsNotRetryable() {
     assertFalse(PostgresEventStore.isRetryableConflict(new SQLException("no state")));
+  }
+
+  /** The flight's head check. */
+  @Test
+  void aRefusedHeadIsRetryable() {
+    assertTrue(PostgresEventStore.isRetryableConflict(new SQLException("version", "SR409")));
+  }
+
+  @Test
+  void aUniqueViolationOfTheStreamVersionKeyIsRetryable() {
+    assertTrue(
+        PostgresEventStore.isRetryableConflict(
+            violation("event_stream_stream_version_key", "23505")));
+  }
+
+  /** The stored row is another one than the stream's next version: no reload resolves it. */
+  @Test
+  void aUniqueViolationOfAnotherKeyIsNotRetryable() {
+    assertFalse(
+        PostgresEventStore.isRetryableConflict(violation("event_audit_log_event_id_key", "23505")));
+    assertFalse(PostgresEventStore.isRetryableConflict(violation("event_stream_pkey", "23505")));
+  }
+
+  /** The append may be committed, or its locks were not granted in time: not a conflict. */
+  @Test
+  void anUnknownOutcomeAndAnEndedStatementAreNotRetryable() {
+    for (String state : List.of("08003", "08006", "25P04", "57P01", "57014", "55P03", "SR414")) {
+      assertFalse(PostgresEventStore.isRetryableConflict(new SQLException("ended", state)), state);
+    }
+  }
+
+  private static SQLException violation(String constraint, String state) {
+    return new SQLException(
+        "ERROR: duplicate key value violates unique constraint \"" + constraint + "\"", state);
   }
 }

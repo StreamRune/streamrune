@@ -40,7 +40,8 @@ import org.postgresql.jdbc.PgStatement;
  *       way {@code StatementTimeout.applyTo} does before setting its millisecond timeout on the
  *       real statement (which still applies);
  *   <li>{@code #n commit}, {@code #n rollback}, {@code #n rollback to savepoint} — recorded before
- *       the real call, so a failing commit or rollback still leaves its event;
+ *       the real call, so a failing commit or rollback still leaves its event. A prepared text that
+ *       ends with {@code COMMIT} (an {@link AppendFlight}) commits by itself and has no such event;
  *   <li>{@code #n close}.
  * </ul>
  *
@@ -50,7 +51,8 @@ import org.postgresql.jdbc.PgStatement;
  * <p>Three fault and race hooks: {@link #beforePrepare} runs caller code on the real connection
  * right before a matching statement is prepared, {@link #loseNextConnectionAfterCommit} closes the
  * real connection once its commit returned, and {@link #failNextCloseAfterCommit} makes a committed
- * connection's close fail after the real close.
+ * connection's close fail after the real close. A commit is a {@code commit()} or the execution of
+ * a text that ends with {@code COMMIT}.
  *
  * <p>Thread-safe: the transcript and the counters are guarded by this object.
  */
@@ -82,10 +84,10 @@ final class RecordingDataSource implements DataSource {
   /** What the next {@code setAutoCommit(true)} after a commit throws; {@code null} for nothing. */
   private Throwable restoreFailureAfterCommit;
 
-  /** Whether the next {@code commit()} closes the real connection once it returned. */
+  /** Whether the next commit closes the real connection once it returned. */
   private boolean loseNextConnectionAfterCommit;
 
-  /** Whether the next {@code commit()} throws once the real commit returned. */
+  /** Whether the next commit throws once the real commit returned. */
   private boolean failNextCommitAfterItCommitted;
 
   RecordingDataSource(DataSource delegate) {
@@ -141,9 +143,10 @@ final class RecordingDataSource implements DataSource {
   }
 
   /**
-   * Makes the next {@code close()} of a connection that committed (a {@code commit()} returned
-   * normally on it, or a statement ran on it in autocommit) throw {@code SQLException("injected
-   * close failure")} after the real close ran and the {@code close} event was recorded. One-shot.
+   * Makes the next {@code close()} of a connection that committed (a {@code commit()} or a text
+   * ending with {@code COMMIT} returned normally on it, or a statement ran on it in autocommit)
+   * throw {@code SQLException("injected close failure")} after the real close ran and the {@code
+   * close} event was recorded. One-shot.
    */
   synchronized void failNextCloseAfterCommit() {
     closeFailureAfterCommit = new SQLException("injected close failure");
@@ -186,7 +189,7 @@ final class RecordingDataSource implements DataSource {
   }
 
   /**
-   * Makes the next {@code commit()} commit on the real connection and then throw {@code
+   * Makes the next commit commit on the real connection and then throw {@code
    * SQLException("injected commit failure")}: a commit whose outcome the caller cannot know.
    */
   synchronized void failNextCommitAfterItCommitted() {
@@ -194,8 +197,9 @@ final class RecordingDataSource implements DataSource {
   }
 
   /**
-   * Closes the real connection of the next {@code commit()} right after it returned, unrecorded: a
-   * connection that dies after its commit. One-shot.
+   * Closes the real connection of the next commit, unrecorded: a connection that dies after its
+   * commit. It is closed once the {@code commit()} returned, or once the statement that ran a text
+   * ending with {@code COMMIT} is closed, its results read. One-shot.
    */
   synchronized void loseNextConnectionAfterCommit() {
     loseNextConnectionAfterCommit = true;
@@ -354,7 +358,13 @@ final class RecordingDataSource implements DataSource {
           }
         }
         case "createStatement", "prepareStatement", "prepareCall" -> {
-          return wrapStatement((Statement) result, (Connection) proxy, method.getReturnType());
+          String sql =
+              args != null && args.length > 0 && args[0] instanceof String text ? text : "";
+          return wrapStatement(
+              (Statement) result,
+              (Connection) proxy,
+              method.getReturnType(),
+              sql.endsWith("COMMIT"));
         }
         default -> {
           // nothing to record
@@ -384,7 +394,8 @@ final class RecordingDataSource implements DataSource {
       return null;
     }
 
-    private Statement wrapStatement(Statement statement, Connection connection, Class<?> type) {
+    private Statement wrapStatement(
+        Statement statement, Connection connection, Class<?> type, boolean commits) {
       Class<?> iface =
           CallableStatement.class.isAssignableFrom(type)
               ? CallableStatement.class
@@ -395,7 +406,7 @@ final class RecordingDataSource implements DataSource {
           Proxy.newProxyInstance(
               RecordingDataSource.class.getClassLoader(),
               new Class<?>[] {iface},
-              new StatementHandler(statement, connection, n, this));
+              new StatementHandler(statement, connection, n, this, commits));
     }
   }
 
@@ -407,11 +418,16 @@ final class RecordingDataSource implements DataSource {
     private final int n;
     private final ConnectionHandler owner;
 
-    StatementHandler(Statement real, Connection connection, int n, ConnectionHandler owner) {
+    /** Whether the prepared text ends with {@code COMMIT}. */
+    private final boolean commits;
+
+    StatementHandler(
+        Statement real, Connection connection, int n, ConnectionHandler owner, boolean commits) {
       this.real = real;
       this.connection = connection;
       this.n = n;
       this.owner = owner;
+      this.commits = commits;
     }
 
     @Override
@@ -448,6 +464,15 @@ final class RecordingDataSource implements DataSource {
       if (SQL_EXECUTES.contains(name) && inAutoCommit()) {
         // A statement in autocommit is a transaction of its own, committed when it returns.
         owner.committed = true;
+      }
+      if (commits && "execute".equals(name)) {
+        owner.committed = true;
+        if (consumeCommitFailure()) {
+          throw new SQLException("injected commit failure");
+        }
+      }
+      if (commits && "close".equals(name) && owner.committed && consumeConnectionLoss()) {
+        owner.real.close();
       }
       return result;
     }

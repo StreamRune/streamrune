@@ -407,7 +407,8 @@ class SchemaValidatorTest {
 
   @Test
   void raiseFunctionThatIsNotVolatile_isReported() throws Exception {
-    // Planned with constant arguments, such a function raises although its check passes.
+    // An IMMUTABLE function with constant arguments raises when the statement is planned, although
+    // its check passes. A STABLE one does not; it is refused as not the baseline's declaration.
     var ds = migratedSchema("raise_volatile_schema", "raise_volatile_schema");
     executeSql(ds, "ALTER FUNCTION streamrune_raise(text, text, text) IMMUTABLE");
     assertRaiseFunctionReported(ds, "must be a volatile function returning boolean");
