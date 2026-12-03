@@ -2,6 +2,9 @@ package org.streamrune.quarkus;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.vertx.core.VertxException;
+import io.vertx.core.http.HttpClosedException;
+import io.vertx.core.http.StreamResetException;
 import java.io.IOException;
 import java.nio.channels.ClosedChannelException;
 import java.util.logging.Filter;
@@ -39,6 +42,12 @@ class SseClientDisconnectLogFilterTest {
       assertThat(filter.isLoggable(error(new ClosedWithoutAStackTrace()))).isFalse();
       assertThat(filter.isLoggable(error(new IOException("write", new ClosedChannelException()))))
           .isFalse();
+      assertThat(filter.isLoggable(error(new VertxException("Connection was closed")))).isFalse();
+      assertThat(filter.isLoggable(error(new HttpClosedException("Stream was closed")))).isFalse();
+      assertThat(filter.isLoggable(error(new StreamResetException(8)))).isFalse();
+      assertThat(filter.isLoggable(error(new VertxException("another failure"))))
+          .as("a Vert.x failure that is not a closed connection is published")
+          .isTrue();
       assertThat(filter.isLoggable(error(new IOException("Connection reset by peer"))))
           .as("another failure is published at its own level")
           .isTrue();

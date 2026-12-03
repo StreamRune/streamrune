@@ -1427,7 +1427,7 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   `PT5M`, and `streamrune.crypto.cache.expire-after-access` as an optional one; an empty
   `expire-after-write=` is a binding error. A Server-Sent Events client that closes its connection is
   logged at `DEBUG` by `org.streamrune.quarkus.SseController`: Quarkus REST's `ERROR` line for the
-  `ClosedChannelException` is filtered on Quarkus REST's publisher logger, so the filter applies to
+  closed connection (`ClosedChannelException` or Vert.x's equivalent) is filtered on Quarkus REST's publisher logger, so the filter applies to
   every streaming endpoint of the application; any other failure of a frame keeps its `ERROR` line.
 - **Micronaut**: `StreamRuneMicronautModule`, `ProjectionFactory`, `StreamRuneLifecycle`,
   `StreamRuneContextFilter` with `StreamRuneContextHelper`, `BeanValidationInterceptor` with Micronaut's
