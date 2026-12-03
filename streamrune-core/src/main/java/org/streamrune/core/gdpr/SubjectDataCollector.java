@@ -38,9 +38,11 @@ public interface SubjectDataCollector {
    * {@code Map} with {@code String} keys, a {@code Collection}, a {@code String}, a {@code
    * Boolean}, a number or {@code null}, nested as needed. Any other type, a date or a record among
    * them, ends the export as a failure of this collector: the collector decides how its data reads
-   * in JSON. A JSON mapper's {@code convertValue(view, Map.class)} turns a record into such a map;
-   * the mapper must not be one with the crypto-shredding module, which would export the ciphertext
-   * of an {@link org.streamrune.core.crypto.Encrypted} field.
+   * in JSON. A JSON mapper's {@code convertValue(view, Map.class)} turns a record into such a map.
+   * The mapper must write dates as text: a Jackson 2 mapper writes them as numbers by default, and
+   * a number is accepted as it is. Bytes go in as Base64 text; a {@code byte[]} is refused. The
+   * mapper must not be one with the crypto-shredding module, which would export the ciphertext of
+   * an {@link org.streamrune.core.crypto.Encrypted} field.
    *
    * @param subjectId the data subject identifier; never null
    * @return the section payload, or {@code null} if no data exists for this subject (the section

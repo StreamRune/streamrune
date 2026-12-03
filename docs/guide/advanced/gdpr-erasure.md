@@ -486,7 +486,7 @@ Export a subject's data (GDPR Article 15, "right of access") before erasing it. 
 
 ```java
 ExportSubjectDataService exporter = ExportSubjectDataService.builder()
-    .collectors(List.of(new CustomerProfileCollector()))
+    .collectors(List.of(new CustomerProfileCollector(customers)))
     .auditStore(auditStore)
     .build();
 
@@ -505,11 +505,16 @@ public final class CustomerProfileCollector implements SubjectDataCollector {
 
     @Override public Object collect(SubjectId subjectId) {
         return customers.find(subjectId.value())
-            .map(c -> Map.of(
-                "email", c.email(),
-                "registeredAt", c.registeredAt().toString(),
-                "addresses", c.addresses()))                     // a List<String>
+            .map(CustomerProfileCollector::section)
             .orElse(null);                                       // no data: the section is omitted
+    }
+
+    private static Map<String, Object> section(Customer customer) {
+        Map<String, Object> section = new LinkedHashMap<>();     // keeps the order, allows null
+        section.put("email", customer.email());
+        section.put("registeredAt", customer.registeredAt().toString());
+        section.put("addresses", customer.addresses());          // a List<String>
+        return section;
     }
 }
 ```
@@ -519,22 +524,27 @@ collection, and the numbers `Byte`, `Short`, `Integer`, `Long`, `BigInteger`, `B
 finite `Float` and `Double`; maps and collections nest at most 256 levels. Any other type, such as a
 record, a date, an enum or a JSON library's tree node, ends the export as a failure of that
 collector, because JSON libraries disagree about how to write it: write a date as the text you want
-the subject to read. A JSON mapper turns a record into a map (`mapper.convertValue(view, Map.class)`);
-use one without the `CryptoShreddingModule`, which would put the ciphertext of an `@Encrypted` field
-into the export. The export holds an unmodifiable copy of each section, with every number in the
-precision the collector gave it.
+the subject to read. A JSON mapper turns a record into a map (`mapper.convertValue(view, Map.class)`).
+Use a mapper that writes dates as text: a Jackson 2 mapper writes them as numbers by default, and the
+export takes a number as it is. Write bytes as Base64 text, as a `byte[]` is refused. Use a mapper
+without the `CryptoShreddingModule`, which would put the ciphertext of an `@Encrypted` field into the
+export. The export holds an unmodifiable copy of each section, in order, with every number in the
+precision the collector gave it; a JavaScript client rounds an integer above 2^53, so return such
+ids as `String`.
 
 A controller may return the `SubjectExport` itself: Spring Boot, Quarkus and Micronaut write it as
 `{"subjectId": "customer-42", "requestedAt": "2026-04-16T10:00:00Z", "sections": {"profile": {…}}}`
 with the JSON mapper they configure by default, Jackson 2, Jackson 3 or Micronaut Serde. `sections`
-is present also when it is empty. Authorize the caller before the export: the service records who
+is present also when it is empty. To change the JSON on Micronaut, declare a
+`Serializer<SubjectExport>` bean or return a type of your own: the integration imports the type into
+Serde itself, and a `@SerdeImport` of your own with a mixin may be ignored. Authorize the caller before the export: the service records who
 asked, but checks nothing. `SubjectExport.toString()` shows the hash of the subject id and the
 section names, never the data.
 
 `export(SubjectId, UserId)` throws `IllegalStateException` if no collector was registered, and
 `GdprExportException` (carrying the partial sections and the failing collector's name) if a collector
-throws an exception or returns a payload that is not a JSON value. An `Error` from a collector (for example `OutOfMemoryError`) is audited as
-FAILURE and rethrown unchanged.
+throws an exception or returns a payload that is not a JSON value. An `Error` from a collector (for
+example `OutOfMemoryError`) is audited as FAILURE and rethrown unchanged.
 
 A collector's `name()` is read once, when `build()` runs; every export keys that collector's
 section by it, and `export` never calls it. Each collector needs a name of its own: `build()` throws
