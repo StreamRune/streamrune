@@ -81,8 +81,11 @@ Three modules have JMH benchmarks in `src/jmh`: `streamrune-runtime`, `streamrun
 `check` compiles every benchmark and invokes each benchmark method twice outside the JMH harness
 (`jmhSmokeTest`). The `Benchmarks` workflow (`.github/workflows/benchmark.yml`) runs all of them
 every night and records the results on the `gh-pages` branch, which GitHub Pages shows as a chart
-per benchmark at <https://streamrune.github.io/streamrune/dev/bench/>; a benchmark more than 30%
-slower than in the previous recorded run gets a comment on its commit. A change to a hot path is
+per benchmark at <https://streamrune.github.io/streamrune/dev/bench/>. A judge job then compares each
+benchmark of the newest point with the median of its previous nine points and fails the run, with a
+warning and a table in the job summary, when a benchmark is over 2.5 times that baseline in the two
+newest points, or over 1.5 times it relative to the median of its run in three of its last four
+points; nothing is commented on a commit. A change to a hot path is
 worth a run of the benchmarks that cover it, on the change and on its base, on one machine.
 `streamrune-runtime/src/jmh/README.md` describes the benchmarks, the nightly settings
 (`-PbenchCi`) and how to read the history.
