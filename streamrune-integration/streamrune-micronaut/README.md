@@ -290,9 +290,11 @@ aggregate type plus its id as two path segments; an invalid part answers `400`.
   the decrypted event as JSON (the event types must be serializable by the application's JSON
   mapper — with Micronaut Serialization, `@Serdeable`). An event the mapper cannot write ends every
   stream it was published to, other streams go on, and a WARN names the event type and the exception
-  class, never the event or the exception's message. A client that reconnects gets the events stored
-  from then on, so its stream ends again at the next event of that type, until the type is made
-  serializable. `: keepalive` comment frames are written
+  class, never the event or the exception's message (the same for an `AssertionError`; any other
+  `Error` ends the stream too, with its message in the log). A client that reconnects gets the
+  events stored from then on, so its stream ends again at the next event that cannot be written. A
+  `Serializer` runs with the context of the request that opened the stream; an application's
+  `MessageBodyWriter` is not asked for the event. `: keepalive` comment frames are written
   every `streamrune.sse.keep-alive-interval` (default `30s`), and the server completes a stream
   after `streamrune.sse.timeout` (default `5m`); an `EventSource` reconnects on its own.
 - **Opening frame** — as soon as the client is subscribed the endpoint writes one `: keepalive`
@@ -519,8 +521,8 @@ Micronaut Serde writes only types it has a compile-time introspection of. The in
 `SubjectExport`, `ForgetResult`, `ForgetResult.PurgeOutcome` and `SubjectId`, and no other type of
 the framework: import any other type with `@SerdeImport`, or map it to a type of your own, before a
 controller returns it. An object Serde cannot write answers `500`, and Micronaut logs the object's
-`toString()`. `EventEnvelope`, `AggregateHistory` and `CommandResult` render the application's own
-objects there.
+`toString()`. Types that hold the application's own objects, for example `Page`, `Versioned` and
+`EventEnvelope`, render them there.
 
 ## Validation
 

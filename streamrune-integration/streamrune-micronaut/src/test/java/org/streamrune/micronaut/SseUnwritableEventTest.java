@@ -17,6 +17,7 @@ import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Produces;
+import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.http.sse.Event;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.micronaut.serde.Encoder;
@@ -66,6 +67,7 @@ import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SseAuthorizer;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.SseEventPublisher;
@@ -96,7 +98,9 @@ class SseUnwritableEventTest {
       permits OrderEvent.Placed,
           OrderEvent.NotIntrospected,
           OrderEvent.Checked,
-          OrderEvent.Unchecked {
+          OrderEvent.Unchecked,
+          OrderEvent.Assertion,
+          OrderEvent.OtherError {
 
     @Serdeable
     record Placed(String note) implements OrderEvent {}
@@ -109,6 +113,12 @@ class SseUnwritableEventTest {
 
     /** Its serializer fails with an unchecked exception that shows the data. */
     record Unchecked(String note) implements OrderEvent {}
+
+    /** Its serializer fails with an assertion that shows the data, and so does its cause. */
+    record Assertion(String note) implements OrderEvent {}
+
+    /** Its serializer fails with an error of its own. */
+    record OtherError() implements OrderEvent {}
   }
 
   static final class OrderDecider implements Decider<OrderCommand, OrderState, OrderEvent> {
@@ -126,6 +136,8 @@ class SseUnwritableEventTest {
                   case "NotIntrospected" -> new OrderEvent.NotIntrospected(SECRET);
                   case "Checked" -> new OrderEvent.Checked(SECRET);
                   case "Unchecked" -> new OrderEvent.Unchecked(SECRET);
+                  case "Assertion" -> new OrderEvent.Assertion(SECRET);
+                  case "OtherError" -> new OrderEvent.OtherError();
                   default -> new OrderEvent.Placed(add.what());
                 });
       };
@@ -141,7 +153,8 @@ class SseUnwritableEventTest {
   @CsvSource({
     "NotIntrospected, SerdeException",
     "Checked, SerdeException",
-    "Unchecked, IllegalStateException"
+    "Unchecked, IllegalStateException",
+    "Assertion, AssertionError"
   })
   void anEventTheMapperCannotWriteEndsItsStreamsAndLeavesNothingOfItselfInTheLogs(
       String unwritable, String failure) throws Exception {
@@ -173,19 +186,80 @@ class SseUnwritableEventTest {
       again.awaitData("{\"note\":\"later\"}");
       assertThat(again.data()).containsExactly("{\"note\":\"later\"}");
 
+      // The next event of the type ends the new stream again.
+      app.add("o-1", unwritable);
+      assertThat(again.ending).succeedsWithin(Duration.ofSeconds(10)).isEqualTo(Ending.CUT);
+      await().atMost(Duration.ofSeconds(5)).until(() -> app.publisher.subscribed("o-1") == 0);
+      assertThat(other.ending).isNotDone();
+
       assertThat(logs.texts())
           .as("no log event of any logger at any level shows the event's data")
           .filteredOn(text -> text.contains(SECRET))
           .isEmpty();
+      assertThat(logs.standardError()).as("System.err").doesNotContain(SECRET);
       List<String> warnings =
-          logs.atLeast(Level.WARN).stream().map(ILoggingEvent::getFormattedMessage).toList();
+          logs.atLeast(Level.WARN).stream()
+              .filter(event -> event.getLoggerName().contains(".Sse"))
+              .map(ILoggingEvent::getFormattedMessage)
+              .toList();
       assertThat(warnings)
-          .as("one line per stream names the type and the class of the failure: %s", warnings)
-          .filteredOn(
+          .as("the framework's one line per stream names the type and the class of the failure")
+          .hasSize(3)
+          .allSatisfy(
               line ->
-                  line.contains("OrderEvent$" + unwritable + " cannot be written as JSON (")
-                      && line.contains("." + failure + ")"))
-          .hasSize(2);
+                  assertThat(line)
+                      .contains("OrderEvent$" + unwritable + " cannot be written as JSON (")
+                      .contains("." + failure + ")"));
+      assertThat(warnings)
+          .as("the advice for a type Serde does not know is given for such a type only")
+          .allSatisfy(
+              line ->
+                  assertThat(line.contains("@Serdeable"))
+                      .isEqualTo(unwritable.equals("NotIntrospected")));
+      assertThat(logs.atLeast(Level.WARN))
+          .as("the exception that ends a stream has no stack trace to log")
+          .filteredOn(event -> event.getThrowableProxy() != null)
+          .allSatisfy(
+              event ->
+                  assertThat(event.getThrowableProxy().getStackTraceElementProxyArray()).isEmpty());
+    }
+  }
+
+  /** A worker in the middle of a hand-over may still deliver to a stream that has just ended. */
+  @Test
+  void nothingIsWrittenForAStreamThatHasEnded() {
+    var subscribed = new ArrayList<SseEventPublisher.SseSubscriber>();
+    var publisher =
+        new SseEventPublisher() {
+          @Override
+          public void subscribe(
+              StreamId streamId, SseSubscriber subscriber, Consumer<Throwable> onDisconnect) {
+            subscribed.add(subscriber);
+          }
+        };
+    var controller =
+        new SseController(
+            publisher, (caller, streamId) -> true, RequestIdentityPolicy.of(null, false));
+    var stream = controller.stream("order", "wire", List.of(), SseCallers.anonymous());
+    stream.subscribe().dispose();
+    try (var logs = new CapturedLogs()) {
+      subscribed.getFirst().send(envelope(1, new OrderEvent.NotIntrospected(SECRET)));
+
+      assertThat(logs.atLeast(Level.WARN)).isEmpty();
+    }
+  }
+
+  @Test
+  void anyOtherErrorEndsTheStreamToo() throws Exception {
+    try (var app = new App();
+        var _ = new CapturedLogs()) {
+      Client client = app.open("o-1");
+
+      app.add("o-1", "OtherError");
+
+      assertThat(client.ending).succeedsWithin(Duration.ofSeconds(10)).isEqualTo(Ending.CUT);
+      await().atMost(Duration.ofSeconds(5)).until(() -> app.controller.openStreamCount() == 0);
+      await().atMost(Duration.ofSeconds(5)).until(() -> app.publisher.subscribed("o-1") == 0);
     }
   }
 
@@ -217,6 +291,7 @@ class SseUnwritableEventTest {
           app.readUntil(
               "/api/sse/order/wire", "\"last\"", () -> frames().forEach(app.publisher::publish));
 
+      assertThat(byMicronaut).contains("data: \"aware for client-7\"\n");
       assertThat(byTheEndpoint).isEqualTo(": keepalive\n\n\n" + byMicronaut);
       return byMicronaut;
     }
@@ -257,6 +332,9 @@ class SseUnwritableEventTest {
   /** Written by a serializer of the application. */
   record Custom(String note) implements DomainEvent {}
 
+  /** Written by a serializer that reads the request the stream was opened with. */
+  record RequestAware(String note) implements DomainEvent {}
+
   private static List<EventEnvelope> frames() {
     Map<String, Object> map = new HashMap<>();
     map.put("key", null);
@@ -277,6 +355,7 @@ class SseUnwritableEventTest {
             new NoFields(),
             new Card("polymorphic root"),
             new Custom("custom"),
+            new RequestAware("aware"),
             new Last("last"));
     List<EventEnvelope> frames = new ArrayList<>();
     for (DomainEvent event : events) {
@@ -361,6 +440,7 @@ class SseUnwritableEventTest {
           http.send(
               HttpRequest.newBuilder(URI.create("http://localhost:" + server.getPort() + path))
                   .header("Accept", "text/event-stream")
+                  .header("X-Client", "client-7")
                   .timeout(Duration.ofSeconds(10))
                   .build(),
               HttpResponse.BodyHandlers.ofInputStream());
@@ -476,6 +556,51 @@ class SseUnwritableEventTest {
 
   @Singleton
   @Requires(property = "spec.name", value = SPEC)
+  static class RequestAwareSerializer implements Serializer<RequestAware> {
+    @Override
+    public void serialize(
+        Encoder encoder,
+        EncoderContext context,
+        Argument<? extends RequestAware> type,
+        RequestAware value)
+        throws IOException {
+      String client =
+          ServerRequestContext.currentRequest()
+              .map(request -> request.getHeaders().get("X-Client"))
+              .orElse("nobody");
+      encoder.encodeString(value.note() + " for " + client);
+    }
+  }
+
+  @Singleton
+  @Requires(property = "spec.name", value = SPEC)
+  static class AssertionFailure implements Serializer<OrderEvent.Assertion> {
+    @Override
+    public void serialize(
+        Encoder encoder,
+        EncoderContext context,
+        Argument<? extends OrderEvent.Assertion> type,
+        OrderEvent.Assertion value) {
+      throw new AssertionError(
+          "cannot write " + value.note(), new IllegalStateException("cause " + value.note()));
+    }
+  }
+
+  @Singleton
+  @Requires(property = "spec.name", value = SPEC)
+  static class OtherErrorFailure implements Serializer<OrderEvent.OtherError> {
+    @Override
+    public void serialize(
+        Encoder encoder,
+        EncoderContext context,
+        Argument<? extends OrderEvent.OtherError> type,
+        OrderEvent.OtherError value) {
+      throw new Error("an error of the serializer");
+    }
+  }
+
+  @Singleton
+  @Requires(property = "spec.name", value = SPEC)
   static class CheckedFailure implements Serializer<OrderEvent.Checked> {
     @Override
     public void serialize(
@@ -514,6 +639,8 @@ class SseUnwritableEventTest {
               .registerEvent(OrderEvent.NotIntrospected.class)
               .registerEvent(OrderEvent.Checked.class)
               .registerEvent(OrderEvent.Unchecked.class)
+              .registerEvent(OrderEvent.Assertion.class)
+              .registerEvent(OrderEvent.OtherError.class)
               .registerState("OrderState", OrderState.class)
               .build());
     }

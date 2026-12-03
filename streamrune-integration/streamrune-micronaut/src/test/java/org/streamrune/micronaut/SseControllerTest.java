@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.http.sse.Event;
 import io.micronaut.serde.annotation.Serdeable;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -251,6 +252,20 @@ class SseControllerTest {
     var publisher = mock(SseEventPublisher.class);
     assertThrows(
         IllegalArgumentException.class, () -> new SseController(publisher, ALLOW_ALL, null));
+  }
+
+  @Test
+  void aMissingJsonMapperIsRefusedInsteadOfEndingEveryStream() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new SseController(
+                new SseEventPublisher(),
+                ALLOW_ALL,
+                ANONYMOUS,
+                null,
+                Duration.ofMinutes(5),
+                Duration.ofSeconds(30)));
   }
 
   /**
