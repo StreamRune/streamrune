@@ -606,40 +606,45 @@ public final class SchemaValidator {
 
   /**
    * The problem with {@code streamrune_raise(text, text, text)} in the given schema, or {@code
-   * null} when it is a boolean function this role may execute.
+   * null} when it is a volatile boolean function this role may execute. Volatile matters: a call of
+   * any other function with constant arguments is evaluated when the statement is planned, so a
+   * check that passes would raise too.
    */
   private static String raiseFunctionProblem(java.sql.Connection conn, String schema)
       throws SQLException {
-    String qualified = RAISE_FUNCTION + "(text, text, text)";
+    String signature = RAISE_FUNCTION + "(text, text, text)";
     try (var stmt =
         conn.prepareStatement(
-            "SELECT p.prokind = 'f' AND p.prorettype = 'boolean'::regtype,"
+            "SELECT p.prokind = 'f' AND p.prorettype = 'boolean'::regtype AND p.provolatile = 'v',"
                 + " has_function_privilege(p.oid, 'EXECUTE'),"
+                + " p.pronamespace::regnamespace::text,"
                 + " quote_ident(current_user)"
                 + " FROM pg_proc p"
                 + " WHERE p.oid = to_regprocedure(quote_ident(?) || '.' || ?)")) {
       stmt.setString(1, schema);
-      stmt.setString(2, qualified);
+      stmt.setString(2, signature);
       try (ResultSet rs = stmt.executeQuery()) {
         if (!rs.next()) {
           return "Required function missing: "
-              + qualified
+              + signature
               + " — re-create it from the CREATE FUNCTION statement of"
               + " db/streamrune-migration/V001__streamrune_baseline.sql in this schema";
         }
         if (!rs.getBoolean(1)) {
           return "Function "
-              + qualified
-              + " must be a function returning boolean — re-create it from the CREATE FUNCTION"
+              + signature
+              + " must be a volatile function returning boolean — re-create it from the CREATE FUNCTION"
               + " statement of db/streamrune-migration/V001__streamrune_baseline.sql";
         }
         if (!rs.getBoolean(2)) {
           return "Function "
-              + qualified
+              + signature
               + " cannot be executed by the connected role — GRANT EXECUTE ON FUNCTION "
-              + RAISE_FUNCTION
-              + "(text, text, text) TO "
-              + rs.getString(3);
+              + rs.getString(3)
+              + "."
+              + signature
+              + " TO "
+              + rs.getString(4);
         }
         return null;
       }

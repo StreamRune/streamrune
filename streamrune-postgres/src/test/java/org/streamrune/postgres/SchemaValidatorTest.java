@@ -406,24 +406,36 @@ class SchemaValidatorTest {
   }
 
   @Test
+  void raiseFunctionThatIsNotVolatile_isReported() throws Exception {
+    // Planned with constant arguments, such a function raises although its check passes.
+    var ds = migratedSchema("raise_volatile_schema", "raise_volatile_schema");
+    executeSql(ds, "ALTER FUNCTION streamrune_raise(text, text, text) IMMUTABLE");
+    assertRaiseFunctionReported(ds, "must be a volatile function returning boolean");
+    executeSql(ds, "ALTER FUNCTION streamrune_raise(text, text, text) STABLE");
+    assertRaiseFunctionReported(ds, "must be a volatile function returning boolean");
+  }
+
+  @Test
   void raiseFunctionTheRoleCannotExecute_isReported() throws Exception {
-    var ds = migratedSchema("raise_noexec_schema", "raise_noexec_schema");
+    var ds = migratedSchema("\"Raise-Noexec\"", "Raise-Noexec");
     executeSql(
         ds,
         "DROP ROLE IF EXISTS raise_noexec_role",
         "CREATE ROLE raise_noexec_role LOGIN PASSWORD 'pw'",
-        "GRANT USAGE ON SCHEMA raise_noexec_schema TO raise_noexec_role",
-        "GRANT SELECT ON ALL TABLES IN SCHEMA raise_noexec_schema TO raise_noexec_role",
+        "GRANT USAGE ON SCHEMA \"Raise-Noexec\" TO raise_noexec_role",
+        "GRANT SELECT ON ALL TABLES IN SCHEMA \"Raise-Noexec\" TO raise_noexec_role",
         "REVOKE EXECUTE ON FUNCTION streamrune_raise(text, text, text) FROM PUBLIC");
 
     var restricted = new PGSimpleDataSource();
-    restricted.setUrl(PG.getJdbcUrl() + "&currentSchema=raise_noexec_schema");
+    restricted.setUrl(PG.getJdbcUrl() + "&currentSchema=%22Raise-Noexec%22");
     restricted.setUser("raise_noexec_role");
     restricted.setPassword("pw");
 
-    assertRaiseFunctionReported(restricted, "GRANT EXECUTE ON FUNCTION streamrune_raise");
-    executeSql(
-        ds, "GRANT EXECUTE ON FUNCTION streamrune_raise(text, text, text) TO raise_noexec_role");
+    String grant =
+        "GRANT EXECUTE ON FUNCTION \"Raise-Noexec\".streamrune_raise(text, text, text)"
+            + " TO raise_noexec_role";
+    assertRaiseFunctionReported(restricted, grant);
+    executeSql(ds, grant);
     var granted = SchemaValidator.validate(restricted);
     assertTrue(
         granted.issues().stream().noneMatch(i -> "streamrune_raise".equals(i.table())),
