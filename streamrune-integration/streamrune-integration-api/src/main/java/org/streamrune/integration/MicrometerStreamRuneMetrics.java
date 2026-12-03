@@ -722,7 +722,7 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
   public void recordAppendRetry(String reason) {
     Counter.builder(meter(MetricNames.EVENTS_APPEND_RETRIES))
         .tag(MetricNames.TAG_REASON, reason)
-        .description("Appends sent again because another transaction held a lock they need")
+        .description("Flights of appends refused because another transaction held a lock they need")
         .register(registry)
         .increment();
   }
