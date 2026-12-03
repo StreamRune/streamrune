@@ -841,6 +841,7 @@ public final class org.streamrune.test.MutableClock extends java.time.Clock
 public final class org.streamrune.test.NativeReflectionTypes
   public static java.util.Set<java.lang.Class<?>> allFrameworkSerializableTypes()
   public static java.util.Set<java.lang.Class<?>> expectedNativeReflectionTypes(java.util.Collection<java.lang.Class<?>>)
+  public static java.util.Set<java.lang.Class<?>> gdprResultTypes()
   public static java.util.Set<java.lang.Class<?>> jsonValueTypesInCorePackage()
   public static java.util.Set<java.lang.Class<?>> reachableSerializableTypes(java.util.Collection<java.lang.Class<?>>)
 
