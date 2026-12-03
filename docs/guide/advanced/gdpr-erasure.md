@@ -494,9 +494,46 @@ SubjectExport data = exporter.export(SubjectId.of("customer-42"), UserId.of("dpo
 // -> immutable SubjectExport with one JSON section per collector, in registration order
 ```
 
+A collector returns its section as a JSON value made of plain Java types:
+
+```java
+public final class CustomerProfileCollector implements SubjectDataCollector {
+    private final CustomerReadModel customers;
+    CustomerProfileCollector(CustomerReadModel customers) { this.customers = customers; }
+
+    @Override public String name() { return "profile"; }
+
+    @Override public Object collect(SubjectId subjectId) {
+        return customers.find(subjectId.value())
+            .map(c -> Map.of(
+                "email", c.email(),
+                "registeredAt", c.registeredAt().toString(),
+                "addresses", c.addresses()))                     // a List<String>
+            .orElse(null);                                       // no data: the section is omitted
+    }
+}
+```
+
+The types are `Map` with `String` keys, `Collection`, `String`, `Boolean`, `null` inside a map or a
+collection, and the numbers `Byte`, `Short`, `Integer`, `Long`, `BigInteger`, `BigDecimal`, and
+finite `Float` and `Double`; maps and collections nest at most 256 levels. Any other type, such as a
+record, a date, an enum or a JSON library's tree node, ends the export as a failure of that
+collector, because JSON libraries disagree about how to write it: write a date as the text you want
+the subject to read. A JSON mapper turns a record into a map (`mapper.convertValue(view, Map.class)`);
+use one without the `CryptoShreddingModule`, which would put the ciphertext of an `@Encrypted` field
+into the export. The export holds an unmodifiable copy of each section, with every number in the
+precision the collector gave it.
+
+A controller may return the `SubjectExport` itself: Spring Boot, Quarkus and Micronaut write it as
+`{"subjectId": "customer-42", "requestedAt": "2026-04-16T10:00:00Z", "sections": {"profile": {…}}}`
+with the JSON mapper they configure by default, Jackson 2, Jackson 3 or Micronaut Serde. `sections`
+is present also when it is empty. Authorize the caller before the export: the service records who
+asked, but checks nothing. `SubjectExport.toString()` shows the hash of the subject id and the
+section names, never the data.
+
 `export(SubjectId, UserId)` throws `IllegalStateException` if no collector was registered, and
 `GdprExportException` (carrying the partial sections and the failing collector's name) if a collector
-throws an exception. An `Error` from a collector (for example `OutOfMemoryError`) is audited as
+throws an exception or returns a payload that is not a JSON value. An `Error` from a collector (for example `OutOfMemoryError`) is audited as
 FAILURE and rethrown unchanged.
 
 A collector's `name()` is read once, when `build()` runs; every export keys that collector's

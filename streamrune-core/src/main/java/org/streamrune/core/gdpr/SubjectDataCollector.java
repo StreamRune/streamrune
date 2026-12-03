@@ -1,6 +1,5 @@
 package org.streamrune.core.gdpr;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import org.streamrune.core.types.SubjectId;
 
 /**
@@ -35,9 +34,17 @@ public interface SubjectDataCollector {
   /**
    * Collects all data tied to the given subject from this collector's source.
    *
+   * <p>The payload is a JSON value of plain Java types, as {@link SubjectExport} lists them: a
+   * {@code Map} with {@code String} keys, a {@code Collection}, a {@code String}, a {@code
+   * Boolean}, a number or {@code null}, nested as needed. Any other type, a date or a record among
+   * them, ends the export as a failure of this collector: the collector decides how its data reads
+   * in JSON. A JSON mapper's {@code convertValue(view, Map.class)} turns a record into such a map;
+   * the mapper must not be one with the crypto-shredding module, which would export the ciphertext
+   * of an {@link org.streamrune.core.crypto.Encrypted} field.
+   *
    * @param subjectId the data subject identifier; never null
-   * @return a {@link JsonNode} representing the section payload, or {@code null} if no data exists
-   *     for this subject (the section will be omitted from the export)
+   * @return the section payload, or {@code null} if no data exists for this subject (the section
+   *     will be omitted from the export)
    */
-  JsonNode collect(SubjectId subjectId);
+  Object collect(SubjectId subjectId);
 }

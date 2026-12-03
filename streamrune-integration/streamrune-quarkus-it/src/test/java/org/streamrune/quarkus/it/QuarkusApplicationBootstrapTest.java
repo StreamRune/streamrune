@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.streamrune.integration.tck.SubjectExportSample;
 import org.streamrune.runtime.MultiProjectionRunner;
 
 /**
@@ -38,6 +39,9 @@ class QuarkusApplicationBootstrapTest {
 
   @TestHTTPResource("/caller")
   URI caller;
+
+  @TestHTTPResource("/export")
+  URI export;
 
   @Test
   void theProjectionKeysOfTheFileAndOfASystemPropertyApply() {
@@ -64,5 +68,18 @@ class QuarkusApplicationBootstrapTest {
     // streamrune.security.trust-user-id-header=true, read from the runtime configuration: the
     // trusted-gateway mode takes the user from X-User-Id.
     assertThat(response.body()).isEqualTo("bootstrap-correlation\ngateway-user");
+  }
+
+  /** Written by the JSON mapper quarkus-rest-jackson configures by default. */
+  @Test
+  void aResourceReturnsTheSubjectsDataOfASubjectExport() throws Exception {
+    HttpResponse<String> response =
+        HttpClient.newHttpClient()
+            .send(
+                HttpRequest.newBuilder(export).timeout(Duration.ofSeconds(30)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+
+    assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+    SubjectExportSample.assertIsTheSubjectsData(response.body());
   }
 }

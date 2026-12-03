@@ -19,6 +19,10 @@ dependencies {
     testImplementation(enforcedPlatform(libs.quarkus.bom))
     testImplementation(project(":streamrune-integration:streamrune-quarkus"))
     testImplementation(libs.quarkus.rest)
+    // The JSON mapper that writes what a resource returns (ExportResource).
+    testImplementation(libs.quarkus.rest.jackson)
+    // The data export ExportResource answers with, and the JSON a client must read.
+    testImplementation(project(":streamrune-integration:streamrune-integration-tck"))
     testImplementation(libs.quarkus.agroal)
     testImplementation(libs.quarkus.jdbc.postgresql)
     testImplementation(libs.quarkus.junit5)

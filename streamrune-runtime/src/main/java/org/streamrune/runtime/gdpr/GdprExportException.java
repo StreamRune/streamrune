@@ -1,7 +1,8 @@
 package org.streamrune.runtime.gdpr;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import java.io.Serial;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import org.streamrune.core.types.LogSanitizer;
@@ -28,12 +29,12 @@ public final class GdprExportException extends RuntimeException {
   // The raw value, not the SubjectId record: the record is not Serializable and an exception is.
   private final String subjectId;
   private final String failedCollectorName;
-  private final transient Map<String, JsonNode> partialSections;
+  private final transient Map<String, Object> partialSections;
 
   public GdprExportException(
       SubjectId subjectId,
       String failedCollectorName,
-      Map<String, JsonNode> partialSections,
+      Map<String, Object> partialSections,
       Throwable cause) {
     super(
         "GDPR export failed for subject-hash="
@@ -43,7 +44,10 @@ public final class GdprExportException extends RuntimeException {
         cause);
     this.subjectId = subjectId.value();
     this.failedCollectorName = failedCollectorName;
-    this.partialSections = partialSections == null ? Map.of() : Map.copyOf(partialSections);
+    this.partialSections =
+        partialSections == null
+            ? Map.of()
+            : Collections.unmodifiableMap(new LinkedHashMap<>(partialSections));
   }
 
   public SubjectId subjectId() {
@@ -54,8 +58,11 @@ public final class GdprExportException extends RuntimeException {
     return failedCollectorName;
   }
 
-  /** Immutable snapshot of sections collected before the failure. */
-  public Map<String, JsonNode> partialSections() {
+  /**
+   * Immutable snapshot of the sections collected before the failure, in collector registration
+   * order. The values are those a {@link org.streamrune.core.gdpr.SubjectExport} holds.
+   */
+  public Map<String, Object> partialSections() {
     return partialSections;
   }
 }
