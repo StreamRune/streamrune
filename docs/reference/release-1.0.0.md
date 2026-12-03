@@ -1269,7 +1269,7 @@ license.
   of its stream stored after its opening frame. The feed is the `sse-event-feed` component of the health indicators (`DOWN` when
   its polling thread has died, until the application restarts or calls `start()` on the feed), and an application's own `SseEventFeed` bean replaces it. Each frame carries the global offset as `id` and the decrypted event as JSON. An event the
   JSON mapper cannot write ends every stream it was published to and is not logged; on Micronaut the
-  log names its type and the class of the exception only. A stream
+  log names the stream, the global offset, the event type and the class of the exception. A stream
   opens with one `: keepalive` comment frame, written as soon as the client is subscribed, so the
   response is committed at once and a client that has read the frame receives every event of the
   stream stored from then on while it stays connected; the same comment is written every

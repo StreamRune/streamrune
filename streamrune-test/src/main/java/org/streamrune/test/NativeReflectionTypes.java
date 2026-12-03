@@ -43,7 +43,7 @@ import org.streamrune.runtime.gdpr.ForgetResult;
  *       a subset of the exhaustive scan; kept because it states the value-type invariant
  *       independently (the exact way {@code SubjectId}/{@code ProjectionName} etc. shipped
  *       unregistered).
- *   <li>{@link #gdprResultTypes()} — the public records and enums of {@code
+ *   <li>Every GDPR result type — the public records and enums of {@code
  *       org.streamrune.runtime.gdpr}, nested ones included: what a controller returns to a data
  *       subject.
  *   <li>{@link #reachableSerializableTypes(Collection)} — the transitive closure of framework
@@ -103,8 +103,9 @@ public final class NativeReflectionTypes {
 
   /**
    * The complete, code-derived set of types every native-hint registry must contain: every
-   * {@code @JsonValue} value type plus every framework record/enum reachable from the registered
-   * DTO roots.
+   * top-level public core record and enum, every {@code @JsonValue} value type, every result a
+   * controller returns to a data subject, and every framework record/enum reachable from the
+   * registered DTO roots.
    *
    * @param registeredRoots the types a framework's registry currently registers (used as walk
    *     roots; nested reachable types are discovered from them)
@@ -178,7 +179,7 @@ public final class NativeReflectionTypes {
    *
    * @return the result types
    */
-  public static Set<Class<?>> gdprResultTypes() {
+  private static Set<Class<?>> gdprResultTypes() {
     var result = new LinkedHashSet<Class<?>>();
     for (Class<?> type : classesUnderPackage(ForgetResult.class, GDPR_RESULT_PACKAGE)) {
       if ((type.isRecord() || type.isEnum()) && Modifier.isPublic(type.getModifiers())) {

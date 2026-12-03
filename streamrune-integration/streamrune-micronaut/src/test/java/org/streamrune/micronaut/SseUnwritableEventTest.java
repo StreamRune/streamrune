@@ -2,6 +2,9 @@ package org.streamrune.micronaut;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -12,6 +15,7 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Replaces;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.propagation.PropagatedContextConfiguration;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.MediaType;
 import io.micronaut.http.annotation.Controller;
@@ -19,6 +23,7 @@ import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.http.sse.Event;
+import io.micronaut.json.JsonMapper;
 import io.micronaut.runtime.server.EmbeddedServer;
 import io.micronaut.serde.Encoder;
 import io.micronaut.serde.Serializer;
@@ -45,6 +50,8 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -203,11 +210,12 @@ class SseUnwritableEventTest {
               .map(ILoggingEvent::getFormattedMessage)
               .toList();
       assertThat(warnings)
-          .as("the framework's one line per stream names the type and the class of the failure")
+          .as("the framework's one line per stream names the event, its type and the failure")
           .hasSize(3)
           .allSatisfy(
               line ->
                   assertThat(line)
+                      .containsPattern("event \\d+ of stream order:o-1 ")
                       .contains("OrderEvent$" + unwritable + " cannot be written as JSON (")
                       .contains("." + failure + ")"));
       assertThat(warnings)
@@ -247,6 +255,65 @@ class SseUnwritableEventTest {
 
       assertThat(logs.atLeast(Level.WARN)).isEmpty();
     }
+  }
+
+  /** The disconnect interrupts the worker, so a serializer that waits for something fails. */
+  @Test
+  void anEncodeAClientInterruptsByLeavingIsNoFailureOfTheEvent() throws Exception {
+    var worker = new CompletableFuture<Thread>();
+    JsonMapper waiting = mock(JsonMapper.class);
+    when(waiting.writeValueAsBytes(any(Argument.class), any()))
+        .thenAnswer(
+            call -> {
+              worker.complete(Thread.currentThread());
+              try {
+                new CountDownLatch(1).await();
+              } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+              }
+              return null;
+            });
+    try (var publisher = new SseEventPublisher();
+        var logs = new CapturedLogs()) {
+      var stream = controller(publisher, waiting);
+      var client = stream.subscribe();
+      publisher.publish(envelope(1, new OrderEvent.Placed(SECRET)));
+      Thread encoding = worker.get(10, TimeUnit.SECONDS);
+
+      client.dispose();
+
+      assertThat(encoding.join(Duration.ofSeconds(10))).isTrue();
+      assertThat(logs.atLeast(Level.WARN)).isEmpty();
+    }
+  }
+
+  @Test
+  void anEventIsWrittenWhenTheContextIsPropagatedInScopedValues() {
+    PropagatedContextConfiguration.set(PropagatedContextConfiguration.Mode.SCOPED_VALUE);
+    try (var publisher = new SseEventPublisher()) {
+      var data = new CopyOnWriteArrayList<Object>();
+      controller(publisher, JsonMapper.createDefault())
+          .subscribe(frame -> data.add(frame.getData()));
+
+      publisher.publish(envelope(1, new OrderEvent.Placed("written")));
+
+      await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(() -> assertThat(data).contains("{\"note\":\"written\"}"));
+    } finally {
+      PropagatedContextConfiguration.reset();
+    }
+  }
+
+  private static Flux<Event<?>> controller(SseEventPublisher publisher, JsonMapper mapper) {
+    return new SseController(
+            publisher,
+            (caller, streamId) -> true,
+            RequestIdentityPolicy.of(null, false),
+            mapper,
+            Duration.ofMinutes(5),
+            Duration.ofSeconds(30))
+        .stream("order", "wire", List.of(), SseCallers.anonymous());
   }
 
   @Test

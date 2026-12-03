@@ -289,9 +289,10 @@ aggregate type plus its id as two path segments; an invalid part answers `400`.
 - **What it emits** — one frame per domain event of that stream: `id` is the global offset, `data`
   the decrypted event as JSON (the event types must be serializable by the application's JSON
   mapper — with Micronaut Serialization, `@Serdeable`). An event the mapper cannot write ends every
-  stream it was published to, other streams go on, and a WARN names the event type and the exception
-  class, never the event or the exception's message (the same for an `AssertionError`; any other
-  `Error` ends the stream too, with its message in the log). A client that reconnects gets the
+  stream it was published to, other streams go on, and a WARN names the stream, the global
+  offset, the event type and the exception class, never the event or the exception's message (the
+  same for an `AssertionError`; any other `Error` ends the stream too, and its message and causes
+  can be logged). A client that reconnects gets the
   events stored from then on, so its stream ends again at the next event that cannot be written. A
   `Serializer` runs with the context of the request that opened the stream; an application's
   `MessageBodyWriter` is not asked for the event. `: keepalive` comment frames are written

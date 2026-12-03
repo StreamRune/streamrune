@@ -16,7 +16,6 @@ import io.micronaut.http.sse.Event;
 import io.micronaut.json.JsonMapper;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
-import java.io.IOException;
 import java.io.Serial;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -29,6 +28,7 @@ import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.DomainEvent;
+import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -75,13 +75,13 @@ import reactor.core.scheduler.Schedulers;
  * writes only types it has a compile-time introspection of, so an event type that is neither
  * {@code @Serdeable} nor imported with {@code @SerdeImport} ends every stream it is published to,
  * and so does an event an accessor or a serializer fails on with an exception or an {@link
- * AssertionError}. One WARN names the event type and the class of the failure. It never shows the
- * event, nor the failure's message or causes, which can quote it: the event is decrypted here, and
- * a log is beyond crypto-shredding. That is why the event is not left to Micronaut, which puts an
- * object it cannot write into the message it logs. Any other {@link Error} ends the stream too, and
- * its message is logged. Each client has its own stream, so the other streams go on. A client that
- * reconnects gets the events stored from then on; the next event that cannot be written ends its
- * stream again.
+ * AssertionError}. One WARN names the stream, the event's global offset, its type and the class of
+ * the failure. It never shows the event, nor the failure's message or causes, which can quote it:
+ * the event is decrypted here, and a log is beyond crypto-shredding. That is why the event is not
+ * left to Micronaut, which puts an object it cannot write into the message it logs. Any other
+ * {@link Error} ends the stream too, and its message and causes can be logged. Each client has its
+ * own stream, so the other streams go on. A client that reconnects gets the events stored from then
+ * on; the next event that cannot be written ends its stream again.
  *
  * <p>Back-pressure: events for a slow client are buffered up to {@link #SLOW_CLIENT_BUFFER} items;
  * beyond that the stream fails and the client must reconnect, instead of growing heap without
@@ -95,9 +95,10 @@ import reactor.core.scheduler.Schedulers;
  * either bound fires: up to {@link #SLOW_CLIENT_BUFFER} events as JSON text, a copy of its own per
  * client, and up to {@code SseEventPublisher.DEFAULT_QUEUE_CAPACITY} decrypted domain events, which
  * all clients of the stream share. An event is written when it is delivered and not when the client
- * reads it: a failure ends the stream, and releases what it holds, also when the client reads
- * nothing, a JVM-fatal error of a serializer does not poison the sink, and a serializer never runs
- * on a Netty event loop.
+ * reads it: a failure releases the subscription, its worker and its keepalive at once, also when
+ * the client reads nothing; the frames already buffered and the connection go when the client reads
+ * on, disconnects, or at {@code streamrune.sse.timeout}. A JVM-fatal error of a serializer does not
+ * poison the sink, and a serializer never runs on a Netty event loop.
  *
  * <p><b>Opening frame.</b> The last step of a subscription writes one {@code : keepalive} comment
  * frame, the same frame on the wire as the Spring and Quarkus integrations write. It commits the
@@ -405,9 +406,11 @@ public class SseController {
                         }
                         String json;
                         try {
-                          json = json(requestScope, envelope.event());
+                          json = json(requestScope, envelope, resources);
                         } catch (UnwritableEventException e) {
-                          terminate.accept(e);
+                          if (!resources.isDisposed()) {
+                            terminate.accept(e);
+                          }
                           return;
                         }
                         sink.next(
@@ -458,18 +461,30 @@ public class SseController {
    * the stream the way a failed keepalive tick does, and an {@link Error} other than {@link
    * AssertionError} reaches the publisher, which evicts this subscriber.
    *
+   * <p>A stream that has ended meanwhile is no failure of the event: the end of the stream
+   * interrupts the worker, and a serializer that waits for something fails with that.
+   *
    * @param requestScope the context of the request that opened the stream
+   * @param resources disposed when the stream has ended
    * @throws UnwritableEventException if the mapper cannot write the event; it holds no value of it
    */
-  private String json(PropagatedContext requestScope, DomainEvent event)
+  private String json(PropagatedContext requestScope, EventEnvelope envelope, Disposable resources)
       throws UnwritableEventException {
-    try (PropagatedContext.Scope _ = requestScope.propagate()) {
+    DomainEvent event = envelope.event();
+    try {
       return new String(
-          jsonMapper.writeValueAsBytes(Argument.OBJECT_ARGUMENT, event), StandardCharsets.UTF_8);
-    } catch (IOException | RuntimeException | AssertionError e) {
+          requestScope.propagateCall(
+              () -> jsonMapper.writeValueAsBytes(Argument.OBJECT_ARGUMENT, event)),
+          StandardCharsets.UTF_8);
+    } catch (Exception | AssertionError e) {
+      if (resources.isDisposed()) {
+        throw new UnwritableEventException(event.getClass(), e.getClass());
+      }
       // Neither e nor its message: a message can quote the event, and so can a cause's.
       log.warn(
-          "Ending an SSE stream: an event of type {} cannot be written as JSON ({}).{}",
+          "Ending an SSE stream: event {} of stream {} of type {} cannot be written as JSON ({}).{}",
+          envelope.globalOffset().value(),
+          LogSanitizer.sanitizeForLog(envelope.streamId().value()),
           event.getClass().getName(),
           e.getClass().getName(),
           e.getCause() instanceof IntrospectionException
