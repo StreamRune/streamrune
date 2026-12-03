@@ -34,7 +34,8 @@ jars. In brief:
   that it keeps none. A field whose key is gone reads `[REDACTED]`, so replays and rebuilds keep
   working. The PostgreSQL, filesystem and AWS KMS engines verify every encryption before they
   return it, so a wrong cipher result is never stored, and retry a decryption that fails its
-  authentication tag once. `ExportSubjectDataService` collects a subject's data for an access request.
+  authentication tag once. `ExportSubjectDataService` collects a subject's data for an access request
+  into a `SubjectExport`, which Spring Boot, Quarkus and Micronaut write as plain JSON.
 - **Sagas with subscription leadership.** `SagaRunner` drives a saga from any subscription: every
   command it dispatches is keyed for the command inbox, a failed step opens a compensation episode,
   and the event store's forward fence (on by default) refuses a forward command once that episode

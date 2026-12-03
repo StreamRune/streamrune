@@ -2,6 +2,8 @@ description = "StreamRune Micronaut integration: factory beans, configuration pr
 
 dependencies {
     annotationProcessor(libs.micronaut.inject.java)
+    // Writes the Serde introspections SubjectExportSerde imports.
+    annotationProcessor(libs.micronaut.serde.processor)
     testAnnotationProcessor(libs.micronaut.inject.java)
 
     api(project(":streamrune-core"))

@@ -1133,9 +1133,13 @@ license.
   `failedPurgers()` and `queryCacheEvicted()`. An interrupted erasure is completed by
   calling `forget` again. `ForgetSubjectService.reinstate(subjectId, requestedBy)` lifts a tombstone
   and records it as `GDPR_REINSTATE`. `ExportSubjectDataService.export(subjectId, requestedBy)`
-  (Article 15) collects one JSON section per `SubjectDataCollector` into a `SubjectExport`; a
-  failing collector ends it with `GdprExportException`, which carries the sections collected before
-  it, the collector's name and the `SubjectId`, and whose message names the subject by its hash. Both
+  (Article 15) collects one JSON section per `SubjectDataCollector` into a `SubjectExport`. A section
+  is a JSON value of plain Java types (maps, collections, strings, numbers, booleans, null), so a
+  controller that returns the export answers with the subject's data under Jackson 2, Jackson 3 and
+  Micronaut Serde; a payload of any other type is a failure of its collector. A failing collector
+  ends the export with `GdprExportException`, which carries the sections collected before it, the
+  collector's name and the `SubjectId`, and whose message names the subject by its hash.
+  `SubjectExport.toString()` shows the subject's hash and the section names, not the data. Both
   builders read each collector's or purger's `name()` once and refuse two under one name; a `name()`
   that throws or returns nothing is replaced by the class name with a WARN.
 - A forget purges aggregate snapshots, or the application says it has none. A snapshot keeps every

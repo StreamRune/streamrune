@@ -3,8 +3,6 @@ package org.streamrune.spring;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -396,8 +394,8 @@ class SpringGdprAutoConfigTest {
         }
 
         @Override
-        public JsonNode collect(SubjectId subjectId) {
-          return new ObjectMapper().createObjectNode();
+        public Object collect(SubjectId subjectId) {
+          return Map.of();
         }
       };
     }
@@ -414,8 +412,8 @@ class SpringGdprAutoConfigTest {
         }
 
         @Override
-        public JsonNode collect(SubjectId subjectId) {
-          return new ObjectMapper().createObjectNode();
+        public Object collect(SubjectId subjectId) {
+          return Map.of();
         }
       };
     }

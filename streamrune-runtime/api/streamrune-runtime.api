@@ -1012,9 +1012,9 @@ public static final class org.streamrune.runtime.gdpr.ForgetSubjectService$Build
   public org.streamrune.runtime.gdpr.ForgetSubjectService$Builder withoutSnapshotPurge()
 
 public final class org.streamrune.runtime.gdpr.GdprExportException extends java.lang.RuntimeException
-  public <init>(org.streamrune.core.types.SubjectId, java.lang.String, java.util.Map<java.lang.String, com.fasterxml.jackson.databind.JsonNode>, java.lang.Throwable)
+  public <init>(org.streamrune.core.types.SubjectId, java.lang.String, java.util.Map<java.lang.String, java.lang.Object>, java.lang.Throwable)
   public java.lang.String failedCollectorName()
-  public java.util.Map<java.lang.String, com.fasterxml.jackson.databind.JsonNode> partialSections()
+  public java.util.Map<java.lang.String, java.lang.Object> partialSections()
   public org.streamrune.core.types.SubjectId subjectId()
 
 public final class org.streamrune.runtime.health.RelayComponentNames

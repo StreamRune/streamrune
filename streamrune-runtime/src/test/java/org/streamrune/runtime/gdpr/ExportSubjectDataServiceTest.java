@@ -12,8 +12,6 @@ import static org.mockito.Mockito.*;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.classfile.ClassFile;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.ConstantDescs;
@@ -21,6 +19,7 @@ import java.lang.constant.MethodTypeDesc;
 import java.lang.invoke.MethodHandles;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -38,9 +37,7 @@ import org.streamrune.core.types.UserId;
 
 class ExportSubjectDataServiceTest {
 
-  private final ObjectMapper mapper = new ObjectMapper();
-
-  private SubjectDataCollector collector(String name, JsonNode value) {
+  private SubjectDataCollector collector(String name, Object value) {
     return new SubjectDataCollector() {
       @Override
       public String name() {
@@ -48,7 +45,7 @@ class ExportSubjectDataServiceTest {
       }
 
       @Override
-      public JsonNode collect(SubjectId subjectId) {
+      public Object collect(SubjectId subjectId) {
         return value;
       }
     };
@@ -62,7 +59,7 @@ class ExportSubjectDataServiceTest {
       }
 
       @Override
-      public JsonNode collect(SubjectId subjectId) {
+      public Object collect(SubjectId subjectId) {
         throw ex;
       }
     };
@@ -76,7 +73,7 @@ class ExportSubjectDataServiceTest {
       }
 
       @Override
-      public JsonNode collect(SubjectId subjectId) {
+      public Object collect(SubjectId subjectId) {
         if (t instanceof RuntimeException re) {
           throw re;
         }
@@ -90,8 +87,8 @@ class ExportSubjectDataServiceTest {
 
   @Test
   void export_mergesAllCollectorsInOrder() {
-    var profile = mapper.createObjectNode().put("email", "x@y.z");
-    var orders = mapper.createArrayNode().add("ord-1");
+    var profile = Map.<String, Object>of("email", "x@y.z");
+    var orders = List.<Object>of("ord-1");
     var service =
         ExportSubjectDataService.builder()
             .collectors(List.of(collector("profile", profile), collector("orders", orders)))
@@ -108,7 +105,7 @@ class ExportSubjectDataServiceTest {
 
   @Test
   void export_skipsCollectorsReturningNull() {
-    var profile = mapper.createObjectNode().put("email", "x@y.z");
+    var profile = Map.<String, Object>of("email", "x@y.z");
     var service =
         ExportSubjectDataService.builder()
             .collectors(List.of(collector("profile", profile), collector("orders", null)))
@@ -122,8 +119,70 @@ class ExportSubjectDataServiceTest {
   }
 
   @Test
+  void export_holdsTheCollectedDataAsACopy() {
+    List<Object> lines = new ArrayList<>(List.of("Main 1"));
+    var service =
+        ExportSubjectDataService.builder()
+            .collectors(List.of(collector("address", Map.of("lines", lines))))
+            .build();
+
+    var export = service.export(SubjectId.of("user-1"), null);
+    lines.add("later");
+
+    assertEquals(Map.of("address", Map.of("lines", List.of("Main 1"))), export.sections());
+  }
+
+  /**
+   * A payload that is not a JSON value is the failure of the collector that returned it: it is
+   * named, audited, and the sections before it are kept. Nothing of the payload is in the messages.
+   */
+  @Test
+  void export_collectorReturnsAPayloadThatIsNotJson_isThatCollectorsFailure() {
+    record Profile(String email) {}
+    var store = mock(AuditStore.class);
+    var service =
+        ExportSubjectDataService.builder()
+            .collectors(
+                List.of(
+                    collector("orders", List.of("ord-1")),
+                    collector("profile", new Profile("secret@example.com"))))
+            .auditStore(store)
+            .build();
+
+    var ex =
+        assertThrows(GdprExportException.class, () -> service.export(SubjectId.of("user-1"), null));
+
+    assertEquals("profile", ex.failedCollectorName());
+    assertEquals(Map.of("orders", List.of("ord-1")), ex.partialSections());
+    assertTrue(ex.getCause() instanceof IllegalArgumentException, () -> "" + ex.getCause());
+    var captor = ArgumentCaptor.forClass(AuditEntry.class);
+    verify(store).save(captor.capture());
+    assertEquals(AuditOutcome.FAILURE, captor.getValue().outcome());
+    assertFalse(captor.getValue().toString().contains("secret"), captor.getValue()::toString);
+    assertFalse(ex.getCause().getMessage().contains("secret"), ex.getCause()::getMessage);
+  }
+
+  @Test
+  void partialSectionsKeepTheirOrderAndAreImmutable() {
+    var collectors = new ArrayList<SubjectDataCollector>();
+    for (String name : List.of("zeta", "alpha", "mid", "beta")) {
+      collectors.add(collector(name, List.of()));
+    }
+    collectors.add(failingCollector("crm", new RuntimeException("CRM down")));
+    var service = ExportSubjectDataService.builder().collectors(collectors).build();
+
+    var ex =
+        assertThrows(GdprExportException.class, () -> service.export(SubjectId.of("user-1"), null));
+
+    assertEquals(
+        List.of("zeta", "alpha", "mid", "beta"), List.copyOf(ex.partialSections().keySet()));
+    var sections = ex.partialSections();
+    assertThrows(UnsupportedOperationException.class, () -> sections.put("x", 1));
+  }
+
+  @Test
   void export_collectorThrows_carriesPartialSections() {
-    var profile = mapper.createObjectNode().put("email", "x@y.z");
+    var profile = Map.<String, Object>of("email", "x@y.z");
     var boom = new RuntimeException("CRM down");
     var service =
         ExportSubjectDataService.builder()
@@ -201,7 +260,7 @@ class ExportSubjectDataServiceTest {
   void export_nullAuditStore_returnsExportWithoutAudit() {
     var service =
         ExportSubjectDataService.builder()
-            .collectors(List.of(collector("profile", mapper.createObjectNode())))
+            .collectors(List.of(collector("profile", Map.of())))
             .build();
 
     var export = service.export(SubjectId.of("user-1"), null);
@@ -214,7 +273,7 @@ class ExportSubjectDataServiceTest {
     var audit = mock(AuditStore.class);
     var service =
         ExportSubjectDataService.builder()
-            .collectors(List.of(collector("profile", mapper.createObjectNode())))
+            .collectors(List.of(collector("profile", Map.of())))
             .auditStore(audit)
             .build();
 
@@ -230,7 +289,7 @@ class ExportSubjectDataServiceTest {
     var audit = mock(AuditStore.class);
     var service =
         ExportSubjectDataService.builder()
-            .collectors(List.of(collector("profile", mapper.createObjectNode())))
+            .collectors(List.of(collector("profile", Map.of())))
             .auditStore(audit)
             .build();
 
@@ -246,10 +305,7 @@ class ExportSubjectDataServiceTest {
     var audit = mock(AuditStore.class);
     var service =
         ExportSubjectDataService.builder()
-            .collectors(
-                List.of(
-                    collector("profile", mapper.createObjectNode()),
-                    collector("orders", mapper.createObjectNode())))
+            .collectors(List.of(collector("profile", Map.of()), collector("orders", Map.of())))
             .auditStore(audit)
             .build();
 
@@ -267,7 +323,7 @@ class ExportSubjectDataServiceTest {
     doThrow(new RuntimeException("audit DB down")).when(audit).save(any());
     var service =
         ExportSubjectDataService.builder()
-            .collectors(List.of(collector("profile", mapper.createObjectNode())))
+            .collectors(List.of(collector("profile", Map.of())))
             .auditStore(audit)
             .build();
 
@@ -335,8 +391,8 @@ class ExportSubjectDataServiceTest {
   @Test
   void export_collectorNameThrows_isStillCollectedUnderItsClassName_andTheOthersRun() {
     var audit = mock(AuditStore.class);
-    var profile = mapper.createObjectNode().put("email", "x@y.z");
-    var orders = mapper.createArrayNode().add("ord-1");
+    var profile = Map.<String, Object>of("email", "x@y.z");
+    var orders = List.<Object>of("ord-1");
     var nameless = mock(SubjectDataCollector.class);
     var ok = mock(SubjectDataCollector.class);
     when(nameless.name()).thenThrow(new IllegalStateException("name lookup failed"));
@@ -354,8 +410,8 @@ class ExportSubjectDataServiceTest {
 
     String placeholder = nameless.getClass().getSimpleName();
     assertEquals(List.of(placeholder, "orders"), List.copyOf(export.sections().keySet()));
-    assertSame(profile, export.sections().get(placeholder));
-    assertSame(orders, export.sections().get("orders"));
+    assertEquals(profile, export.sections().get(placeholder));
+    assertEquals(orders, export.sections().get("orders"));
     verify(nameless).collect(SubjectId.of("user-1"));
     verify(ok).collect(SubjectId.of("user-1"));
     assertEquals(
@@ -370,13 +426,13 @@ class ExportSubjectDataServiceTest {
   @ValueSource(strings = {"", "   ", "\t\n"})
   void export_collectorNameNullOrBlank_isStillCollectedUnderItsClassName(String unusableName) {
     var audit = mock(AuditStore.class);
-    var profile = mapper.createObjectNode().put("email", "x@y.z");
+    var profile = Map.<String, Object>of("email", "x@y.z");
     var nameless = mock(SubjectDataCollector.class);
     var ok = mock(SubjectDataCollector.class);
     when(nameless.name()).thenReturn(unusableName);
     when(nameless.collect(SubjectId.of("user-1"))).thenReturn(profile);
     when(ok.name()).thenReturn("orders");
-    when(ok.collect(SubjectId.of("user-1"))).thenReturn(mapper.createArrayNode());
+    when(ok.collect(SubjectId.of("user-1"))).thenReturn(List.of());
     var service =
         ExportSubjectDataService.builder()
             .collectors(List.of(nameless, ok))
@@ -388,7 +444,7 @@ class ExportSubjectDataServiceTest {
 
     String placeholder = nameless.getClass().getSimpleName();
     assertEquals(List.of(placeholder, "orders"), List.copyOf(export.sections().keySet()));
-    assertSame(profile, export.sections().get(placeholder));
+    assertEquals(profile, export.sections().get(placeholder));
     verify(ok).collect(SubjectId.of("user-1"));
     assertEquals("sections=" + placeholder + ",orders", auditSummaries(audit).getFirst());
   }
@@ -398,7 +454,7 @@ class ExportSubjectDataServiceTest {
   void builder_readsEachCollectorNameOnce_andAnExportNeverAsksAgain() {
     var collector = mock(SubjectDataCollector.class);
     when(collector.name()).thenReturn("profile");
-    when(collector.collect(SubjectId.of("user-1"))).thenReturn(mapper.createObjectNode());
+    when(collector.collect(SubjectId.of("user-1"))).thenReturn(Map.of());
     var service = ExportSubjectDataService.builder().collectors(List.of(collector)).build();
     verify(collector, times(1)).name();
 
@@ -416,7 +472,7 @@ class ExportSubjectDataServiceTest {
     when(nameless.name()).thenReturn(null);
     when(nameless.collect(SubjectId.of("user-1"))).thenReturn(null);
     when(ok.name()).thenReturn("orders");
-    when(ok.collect(SubjectId.of("user-1"))).thenReturn(mapper.createArrayNode());
+    when(ok.collect(SubjectId.of("user-1"))).thenReturn(List.of());
     var service = ExportSubjectDataService.builder().collectors(List.of(nameless, ok)).build();
 
     SubjectExport export = service.export(SubjectId.of("user-1"), UserId.of("admin"));
@@ -439,8 +495,8 @@ class ExportSubjectDataServiceTest {
           }
 
           @Override
-          public JsonNode collect(SubjectId subjectId) {
-            return mapper.createObjectNode();
+          public Object collect(SubjectId subjectId) {
+            return Map.of();
           }
         };
     var service = ExportSubjectDataService.builder().collectors(List.of(anonymous)).build();
@@ -462,7 +518,7 @@ class ExportSubjectDataServiceTest {
   @Test
   void export_collectorNameThrows_andCollectFails_isReportedUnderTheClassName() {
     var audit = mock(AuditStore.class);
-    var profile = mapper.createObjectNode().put("email", "x@y.z");
+    var profile = Map.<String, Object>of("email", "x@y.z");
     var boom = new RuntimeException("CRM down");
     var nameless = mock(SubjectDataCollector.class);
     when(nameless.name()).thenThrow(new IllegalStateException("name lookup failed"));
@@ -518,8 +574,8 @@ class ExportSubjectDataServiceTest {
    */
   @Test
   void export_sectionKeysAreFixedWhenTheServiceIsBuilt() {
-    var orders = mapper.createArrayNode().add("ord-1");
-    var profile = mapper.createObjectNode().put("email", "x@y.z");
+    var orders = List.<Object>of("ord-1");
+    var profile = Map.<String, Object>of("email", "x@y.z");
     var drifting = mock(SubjectDataCollector.class);
     when(drifting.name()).thenReturn("profile", "orders");
     when(drifting.collect(SubjectId.of("user-1"))).thenReturn(profile);
@@ -533,8 +589,8 @@ class ExportSubjectDataServiceTest {
 
     for (SubjectExport export : List.of(first, second)) {
       assertEquals(List.of("orders", "profile"), List.copyOf(export.sections().keySet()));
-      assertSame(orders, export.sections().get("orders"));
-      assertSame(profile, export.sections().get("profile"));
+      assertEquals(orders, export.sections().get("orders"));
+      assertEquals(profile, export.sections().get("profile"));
     }
   }
 
@@ -543,7 +599,7 @@ class ExportSubjectDataServiceTest {
   void export_aNameThatFailedAtBuild_staysTheClassNameUntilTheServiceIsRebuilt() {
     var flaky = mock(SubjectDataCollector.class);
     when(flaky.name()).thenThrow(new IllegalStateException("not yet")).thenReturn("profile");
-    when(flaky.collect(SubjectId.of("user-1"))).thenReturn(mapper.createObjectNode());
+    when(flaky.collect(SubjectId.of("user-1"))).thenReturn(Map.of());
     var service = ExportSubjectDataService.builder().collectors(List.of(flaky)).build();
     var rebuilt = ExportSubjectDataService.builder().collectors(List.of(flaky)).build();
 
@@ -564,7 +620,7 @@ class ExportSubjectDataServiceTest {
   void builder_collectorWithoutAUsableName_warnsWhichClassIsAtFault() {
     var throwing = mock(SubjectDataCollector.class);
     when(throwing.name()).thenThrow(new IllegalStateException("name lookup failed"));
-    SubjectDataCollector nullNamed = collector(null, mapper.createObjectNode());
+    SubjectDataCollector nullNamed = collector(null, Map.of());
     var appender = attachGdprLogAppender();
     try {
       var service =
@@ -646,7 +702,7 @@ class ExportSubjectDataServiceTest {
 
     var succeeding =
         ExportSubjectDataService.builder()
-            .collectors(List.of(collector(forgedName, mapper.createObjectNode())))
+            .collectors(List.of(collector(forgedName, Map.of())))
             .auditStore(audit)
             .build();
     SubjectExport export = succeeding.export(SubjectId.of("user-1"), UserId.of("admin"));
@@ -686,12 +742,12 @@ class ExportSubjectDataServiceTest {
    */
   @Test
   void builder_refusesTwoCollectorsUnderOneName() {
-    var first = collector("orders", mapper.createArrayNode());
+    var first = collector("orders", List.of());
     var second = mock(SubjectDataCollector.class);
     when(second.name()).thenReturn("orders");
     var builder =
         ExportSubjectDataService.builder()
-            .collectors(List.of(collector("profile", mapper.createObjectNode()), first, second));
+            .collectors(List.of(collector("profile", Map.of()), first, second));
 
     var ex = assertThrows(IllegalArgumentException.class, builder::build);
 
@@ -709,8 +765,8 @@ class ExportSubjectDataServiceTest {
    */
   @Test
   void builder_refusesTwoNamelessCollectorsOfOneClass() {
-    var nullNamed = collector(null, mapper.createObjectNode());
-    var blankNamed = collector("  ", mapper.createObjectNode());
+    var nullNamed = collector(null, Map.of());
+    var blankNamed = collector("  ", Map.of());
     String placeholder = GdprNames.classNameOf(nullNamed);
     assertEquals(placeholder, GdprNames.classNameOf(blankNamed), "premise: one class");
 
@@ -741,10 +797,7 @@ class ExportSubjectDataServiceTest {
     String forged = "orders\nERROR forged line\u202e";
     var builder =
         ExportSubjectDataService.builder()
-            .collectors(
-                List.of(
-                    collector(forged, mapper.createObjectNode()),
-                    collector(forged, mapper.createObjectNode())));
+            .collectors(List.of(collector(forged, Map.of()), collector(forged, Map.of())));
 
     var ex = assertThrows(IllegalArgumentException.class, builder::build);
 
@@ -791,13 +844,12 @@ class ExportSubjectDataServiceTest {
   /**
    * An instance of a generated {@link SubjectDataCollector} class whose simple name is exactly
    * {@code simpleName}, which may hold characters a source file cannot spell. Its {@code name()}
-   * returns {@code null} and its {@code collect} returns a text node, so the export keys its
-   * section by the class name.
+   * returns {@code null} and its {@code collect} returns a string, so the export keys its section
+   * by the class name.
    */
   private static SubjectDataCollector collectorClassNamed(String simpleName) throws Exception {
     var lookup = MethodHandles.lookup();
     ClassDesc self = ClassDesc.of(lookup.lookupClass().getPackageName(), simpleName);
-    ClassDesc json = JsonNode.class.describeConstable().orElseThrow();
     ClassDesc subject = SubjectId.class.describeConstable().orElseThrow();
     ClassDesc iface = SubjectDataCollector.class.describeConstable().orElseThrow();
     byte[] bytes =
@@ -825,21 +877,9 @@ class ExportSubjectDataServiceTest {
                             code -> code.aconst_null().areturn())
                         .withMethodBody(
                             "collect",
-                            MethodTypeDesc.of(json, subject),
+                            MethodTypeDesc.of(ConstantDescs.CD_Object, subject),
                             ClassFile.ACC_PUBLIC,
-                            code ->
-                                code.new_(
-                                        ClassDesc.of(
-                                            "com.fasterxml.jackson.databind.node.TextNode"))
-                                    .dup()
-                                    .ldc("data")
-                                    .invokespecial(
-                                        ClassDesc.of(
-                                            "com.fasterxml.jackson.databind.node.TextNode"),
-                                        ConstantDescs.INIT_NAME,
-                                        MethodTypeDesc.of(
-                                            ConstantDescs.CD_void, ConstantDescs.CD_String))
-                                    .areturn()));
+                            code -> code.ldc("data").areturn()));
     return (SubjectDataCollector) lookup.defineClass(bytes).getDeclaredConstructor().newInstance();
   }
 }

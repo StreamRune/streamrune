@@ -12,10 +12,9 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditStore;
@@ -273,8 +272,8 @@ class QuarkusGdprProducerTest {
           }
 
           @Override
-          public JsonNode collect(SubjectId subjectId) {
-            return new ObjectMapper().createObjectNode();
+          public Object collect(SubjectId subjectId) {
+            return Map.of();
           }
         };
     var service = producers.exportSubjectDataService(List.of(profile), unsatisfied());
@@ -293,8 +292,8 @@ class QuarkusGdprProducerTest {
           }
 
           @Override
-          public JsonNode collect(SubjectId subjectId) {
-            return new ObjectMapper().createObjectNode();
+          public Object collect(SubjectId subjectId) {
+            return Map.of();
           }
         };
     var service = producers.exportSubjectDataService(List.of(profile), satisfied(auditStore));

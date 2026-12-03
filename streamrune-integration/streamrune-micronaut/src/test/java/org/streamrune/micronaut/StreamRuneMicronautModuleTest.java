@@ -4,9 +4,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
+import java.util.Map;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -633,8 +633,8 @@ class StreamRuneMicronautModuleTest {
           }
 
           @Override
-          public JsonNode collect(SubjectId subjectId) {
-            return new ObjectMapper().createObjectNode();
+          public Object collect(SubjectId subjectId) {
+            return Map.of();
           }
         };
     AuditStore auditStore = mock(AuditStore.class);
