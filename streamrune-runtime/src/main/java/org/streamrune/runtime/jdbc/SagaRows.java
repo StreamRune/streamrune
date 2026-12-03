@@ -82,29 +82,30 @@ public final class SagaRows {
     /** The row without the saga's state. */
     @Override
     public String toString() {
-      return "StoredRow[status="
-          + status
-          + ", version="
-          + version
-          + ", updatedAt="
-          + updatedAt
-          + ", episodeVersion="
-          + episodeVersion
-          + ", episodeClaimedAt="
-          + episodeClaimedAt
-          + ", episodeCause="
-          + episodeCause
-          + ", genesisApplied="
-          + genesisApplied
-          + ", preFaultStatus="
-          + preFaultStatus
-          + ", deadLetterPending="
-          + deadLetterPending
-          + ", lastAppliedOffset="
-          + lastAppliedOffset
-          + ", lastReplayedOffset="
-          + lastReplayedOffset
-          + "]";
+      return LogSanitizer.sanitizeFreeText(
+          "StoredRow[status="
+              + status
+              + ", version="
+              + version
+              + ", updatedAt="
+              + updatedAt
+              + ", episodeVersion="
+              + episodeVersion
+              + ", episodeClaimedAt="
+              + episodeClaimedAt
+              + ", episodeCause="
+              + episodeCause
+              + ", genesisApplied="
+              + genesisApplied
+              + ", preFaultStatus="
+              + preFaultStatus
+              + ", deadLetterPending="
+              + deadLetterPending
+              + ", lastAppliedOffset="
+              + lastAppliedOffset
+              + ", lastReplayedOffset="
+              + lastReplayedOffset
+              + "]");
     }
 
     /**

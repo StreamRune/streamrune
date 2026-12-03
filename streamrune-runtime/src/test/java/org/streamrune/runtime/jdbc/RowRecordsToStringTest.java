@@ -55,7 +55,7 @@ class RowRecordsToStringTest {
                 at,
                 4L,
                 at.plusSeconds(1),
-                EventId.of("evt-1"),
+                new EventId("evt\n-1"),
                 true,
                 SagaStatus.RUNNING,
                 false,
@@ -63,7 +63,7 @@ class RowRecordsToStringTest {
                 8L))
         .hasToString(
             "StoredRow[status=FAULTED, version=5, updatedAt=2026-01-01T00:00:00Z,"
-                + " episodeVersion=4, episodeClaimedAt=2026-01-01T00:00:01Z, episodeCause=evt-1,"
+                + " episodeVersion=4, episodeClaimedAt=2026-01-01T00:00:01Z, episodeCause=evt -1,"
                 + " genesisApplied=true, preFaultStatus=RUNNING, deadLetterPending=false,"
                 + " lastAppliedOffset=9, lastReplayedOffset=8]");
   }

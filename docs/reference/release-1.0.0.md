@@ -1286,7 +1286,8 @@ license.
   `LogSanitizer` strips control characters from every value the framework logs or persists as free
   text. The `toString()` of `OutboxEntry`, `DeadLetterQueue.DeadLetterEntry` and
   `DeadLetterQueue.DeadLetterPublishRequest` leaves out the payload, the error text and the other
-  fields that can be or quote personal data.
+  fields that can be or quote personal data; that of `SagaDeadLetterEntry`,
+  `ProjectionDeadLetterEntry` and `AuditEntry` leaves out the error text.
 
 ## Audit
 

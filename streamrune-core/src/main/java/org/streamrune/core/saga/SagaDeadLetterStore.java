@@ -7,6 +7,7 @@ import java.util.Optional;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SagaType;
 
 /**
@@ -592,6 +593,8 @@ public interface SagaDeadLetterStore {
    * event, read the event store at that offset. Post-shred, that read correctly comes back
    * redacted/unreadable — that is the intended behavior, not a bug.
    *
+   * <p>{@link #toString()} leaves out the error message, which can quote personal data.
+   *
    * @param sagaId the saga that faulted, or {@code null} when the saga could not be identified
    *     (e.g. {@code extractSagaId} / {@code correlateByEventData} threw before a saga ID was
    *     resolved)
@@ -724,6 +727,30 @@ public interface SagaDeadLetterStore {
         String errorMessage,
         Instant faultedAt) {
       this(sagaId, sagaType, eventOffset, eventType, errorType, errorMessage, faultedAt, faultedAt);
+    }
+
+    @Override
+    public String toString() {
+      return LogSanitizer.sanitizeFreeText(
+          "SagaDeadLetterEntry[sagaId="
+              + sagaId
+              + ", sagaType="
+              + sagaType
+              + ", eventOffset="
+              + eventOffset
+              + ", eventType="
+              + eventType
+              + ", errorType="
+              + errorType
+              + ", faultedAt="
+              + faultedAt
+              + ", firstFaultedAt="
+              + firstFaultedAt
+              + ", firstReplayStartedAt="
+              + firstReplayStartedAt
+              + ", targetSagaId="
+              + targetSagaId
+              + "]");
     }
   }
 }
