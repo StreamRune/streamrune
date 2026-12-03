@@ -67,9 +67,9 @@ public final class CommittedWrites {
   }
 
   /**
-   * Logs at WARN that closing the connection failed after {@code transaction} found it had nothing
-   * to write and rolled back (a keyed append whose claim another command holds); the caller then
-   * returns the work's result.
+   * Logs at WARN that closing the connection failed after {@code transaction} returned a result
+   * without a commit and was rolled back (a keyed append whose key another command claimed, or that
+   * was refused a lock and is sent again); the caller then goes on with that result.
    *
    * @param log the store's logger
    * @param transaction what the write is (a constant, never an id)
@@ -77,8 +77,8 @@ public final class CommittedWrites {
    */
   public static void closeFailedAfterRollback(Logger log, String transaction, Exception failure) {
     log.warn(
-        "The {} transaction wrote nothing and rolled back, then closing its connection failed; its"
-            + " result is returned: {}",
+        "The {} transaction stored nothing and was rolled back, then closing its connection failed;"
+            + " the operation goes on: {}",
         transaction,
         failure.toString());
   }

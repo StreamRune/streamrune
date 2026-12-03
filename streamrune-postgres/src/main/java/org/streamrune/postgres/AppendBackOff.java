@@ -60,7 +60,7 @@ final class AppendBackOff {
    * @param waitingFor what the append waits for, for the message
    * @param shownStream the stream, already sanitized for a message
    * @throws EventStoreException if the deadline passed, or the thread is interrupted (its interrupt
-   *     status stays set); the append stored nothing
+   *     status stays set); the append stored nothing. See {@link AppendGaveUp}
    */
   void pause(String waitingFor, String shownStream) {
     long left = deadline.remainingNanos();
@@ -68,18 +68,10 @@ final class AppendBackOff {
       sleep.accept(Duration.ofNanos(Math.min(left, jittered())));
     }
     if (Thread.currentThread().isInterrupted()) {
-      throw new EventStoreException(
-          "Append to stream '" + shownStream + "' was interrupted waiting for " + waitingFor,
-          new InterruptedException());
+      throw AppendGaveUp.interrupted(new InterruptedException(), shownStream, waitingFor);
     }
     if (deadline.expired()) {
-      throw new EventStoreException(
-          "Append to stream '"
-              + shownStream
-              + "' gave up after "
-              + deadline.millis()
-              + " ms waiting for "
-              + waitingFor);
+      throw AppendGaveUp.expired(deadline, shownStream, waitingFor);
     }
   }
 

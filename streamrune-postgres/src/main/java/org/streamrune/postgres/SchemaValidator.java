@@ -708,9 +708,9 @@ public final class SchemaValidator {
    * next_value} must not have fallen behind {@code max(event_stream.global_offset)}.
    *
    * <p>A behind counter makes {@code PostgresEventStore.append} reserve offsets that are already
-   * committed, so {@code INSERT_EVENT} — which writes {@code global_offset} explicitly — violates
-   * {@code event_stream_pkey} on EVERY command. The reservation rolls back with the failed append,
-   * so it never catches up on its own and no retry can resolve it. Reachable by restoring {@code
+   * committed, so its insert — which writes {@code global_offset} explicitly — violates {@code
+   * event_stream_pkey} on EVERY command. The reservation rolls back with the failed append, so it
+   * never catches up on its own and no retry can resolve it. Reachable by restoring {@code
    * event_stream} from a newer dump than the counter, promoting a logical replica whose two tables
    * replicated with different lag, or importing event rows directly (which never advances this
    * counter). Failing boot here is strictly better than failing every append.

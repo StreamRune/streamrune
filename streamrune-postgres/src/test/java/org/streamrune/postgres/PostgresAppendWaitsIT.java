@@ -8,6 +8,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -487,6 +488,9 @@ class PostgresAppendWaitsIT {
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessage(
               "Append to stream '" + stream + "' gave up after 1000 ms waiting for " + lock.shown)
+          .cause()
+          .isExactlyInstanceOf(SQLTimeoutException.class)
+          .hasFieldOrPropertyWithValue("SQLState", "57014")
           .hasNoCause();
       assertThat(took).isBetween(Duration.ofSeconds(1), Duration.ofMillis(1_500));
       assertThat(bounded.appendPermits().available()).isEqualTo(PERMITS);
@@ -495,6 +499,34 @@ class PostgresAppendWaitsIT {
     }
     assertStored(0, 0);
     assertThat(lock.append(bounded, 0).alreadyApplied()).isFalse();
+  }
+
+  /** The wait for a permit after a pause ends at the deadline of the append's first wait. */
+  @Test
+  void oneDeadlineForPausesAndPermits() throws Exception {
+    PostgresEventStore bounded =
+        builder(recorder, Duration.ofSeconds(2)).maxConcurrentAppends(1).build();
+    AppendPermits permits = bounded.appendPermits();
+    Future<Throwable> appended;
+    Duration took;
+    try (Connection holder = Lock.KEY.hold()) {
+      long start = System.nanoTime();
+      appended = threads.submit(() -> catchThrowable(() -> append(bounded, X, K, null)));
+      awaitRetries(Lock.KEY, 1);
+      Thread.sleep(1_200);
+      permits.acquire(AppendDeadline.start(StatementTimeout.DISABLED), "held by the test");
+      Throwable thrown = appended.get(10, TimeUnit.SECONDS);
+      took = Duration.ofNanos(System.nanoTime() - start);
+      permits.release();
+
+      assertThat(thrown)
+          .isExactlyInstanceOf(EventStoreException.class)
+          .hasMessage(
+              "Append to stream 'test:x' gave up after 2000 ms waiting for an append permit");
+    }
+    assertThat(took).isBetween(Duration.ofMillis(1_950), Duration.ofMillis(2_800));
+    assertThat(permits.available()).isEqualTo(1);
+    assertStored(0, 0);
   }
 
   /** Without the bound an append waits as long as the lock is held, at the longest pause. */
@@ -506,9 +538,15 @@ class PostgresAppendWaitsIT {
     try (Connection holder = lock.hold()) {
       appended = threads.submit(() -> lock.append(unbounded, 0));
       awaitRetries(lock, 8);
+      long start = System.nanoTime();
       long before = retries(lock);
       Thread.sleep(1_000);
-      assertThat(retries(lock) - before).as("retries in a second").isBetween(10L, 41L);
+      long counted = retries(lock) - before;
+      double seconds = (System.nanoTime() - start) / 1e9;
+      // The shortest of the longest pauses is 25 ms.
+      assertThat((double) counted)
+          .as("retries in %.3f s", seconds)
+          .isBetween(10.0, 40 * seconds + 1);
       assertThat(appended).isNotDone();
     }
 
@@ -637,6 +675,9 @@ class PostgresAppendWaitsIT {
       assertThat(thrown)
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessage("Append to stream '" + stream + "' was interrupted waiting for " + lock.shown)
+          .cause()
+          .isExactlyInstanceOf(SQLTimeoutException.class)
+          .hasFieldOrPropertyWithValue("SQLState", "57014")
           .hasCauseExactlyInstanceOf(InterruptedException.class);
       assertThat(flag).as("the interrupt is kept").isTrue();
     }

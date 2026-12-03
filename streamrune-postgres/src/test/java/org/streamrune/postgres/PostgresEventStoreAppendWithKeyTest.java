@@ -201,11 +201,10 @@ class PostgresEventStoreAppendWithKeyTest {
     // two concurrent appendWithKey calls). Two threads released simultaneously by a latch call
     // appendWithKey with the SAME key/stream/event. The production semantics (PostgresEventStore
     // .appendWithKey: the loser's flight is refused while the winner holds the key's lock and is
-    // sent
-    // again, then it finds the key claimed and reads back the winner's durable offsets on a fresh
-    // connection) must yield: EXACTLY ONE winner
-    // (alreadyApplied==false with real offsets), EXACTLY ONE loser (alreadyApplied==true carrying
-    // the SAME globalOffsets()/finalVersion() as the winner), one stream row, and no exception.
+    // sent again, then it finds the key claimed and reads back the winner's durable offsets on a
+    // fresh connection) must yield: EXACTLY ONE winner (alreadyApplied==false with real offsets),
+    // EXACTLY ONE loser (alreadyApplied==true carrying the SAME globalOffsets()/finalVersion() as
+    // the winner), one stream row, and no exception.
     StreamId streamId = TestStreams.stream("stream-race");
     IdempotencyKey key = IdempotencyKey.of("cmd-race-1");
     int threads = 2;
@@ -278,9 +277,8 @@ class PostgresEventStoreAppendWithKeyTest {
     // loser never hits the "Inbox conflict but no row found" dead-end.
     //
     // The winner is a manually-controlled transaction with what a keyed append holds: the key's
-    // lock
-    // and the uncommitted inbox row. The loser's flight is refused and sent again until the winner
-    // rolls back — exactly the DB state a 23505-aborted appendWithKey leaves behind.
+    // lock and the uncommitted inbox row. The loser's flight is refused and sent again until the
+    // winner rolls back — exactly the DB state a 23505-aborted appendWithKey leaves behind.
     StreamId streamId = TestStreams.stream("stream-rollback-race");
     IdempotencyKey key = IdempotencyKey.of("cmd-rollback-race-1");
 

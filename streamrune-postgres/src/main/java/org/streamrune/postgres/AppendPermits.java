@@ -26,6 +26,9 @@ final class AppendPermits {
   /** The default number of permits. */
   static final int DEFAULT = 4;
 
+  /** What a wait here is for, in a message. */
+  private static final String PERMIT = "an append permit";
+
   private final Semaphore semaphore;
   private final StreamRuneMetrics metrics;
 
@@ -63,7 +66,7 @@ final class AppendPermits {
    * @param deadline ends the wait; once expired, a free permit is not taken either
    * @param shownStream the stream, already sanitized for a message
    * @throws EventStoreException if the deadline passed, or the thread was interrupted while it
-   *     waited (its interrupt status is set again)
+   *     waited (its interrupt status is set again); see {@link AppendGaveUp}
    */
   void acquire(AppendDeadline deadline, String shownStream) {
     long start = System.nanoTime();
@@ -73,18 +76,11 @@ final class AppendPermits {
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
       record(start, false);
-      throw new EventStoreException(
-          "Append to stream '" + shownStream + "' was interrupted waiting for an append permit",
-          interrupted);
+      throw AppendGaveUp.interrupted(interrupted, shownStream, PERMIT);
     }
     record(start, acquired);
     if (!acquired) {
-      throw new EventStoreException(
-          "Append to stream '"
-              + shownStream
-              + "' gave up after "
-              + deadline.millis()
-              + " ms waiting for an append permit");
+      throw AppendGaveUp.expired(deadline, shownStream, PERMIT);
     }
   }
 

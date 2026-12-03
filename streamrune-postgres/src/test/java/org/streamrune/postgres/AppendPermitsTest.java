@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.awaitility.Awaitility.await;
 
+import java.sql.SQLTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -64,6 +65,9 @@ class AppendPermitsTest {
     assertThatThrownBy(() -> permits.acquire(deadline, "x"))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Append to stream 'x' gave up after 50 ms waiting for an append permit")
+        .cause()
+        .isExactlyInstanceOf(SQLTimeoutException.class)
+        .hasFieldOrPropertyWithValue("SQLState", "57014")
         .hasNoCause();
     assertThat(deadline.expired()).isTrue();
 
@@ -120,6 +124,9 @@ class AppendPermitsTest {
     assertThat(thrown.get())
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Append to stream 'x' was interrupted waiting for an append permit")
+        .cause()
+        .isExactlyInstanceOf(SQLTimeoutException.class)
+        .hasFieldOrPropertyWithValue("SQLState", "57014")
         .hasCauseExactlyInstanceOf(InterruptedException.class);
     assertThat(flag.get()).isTrue();
     permits.release();

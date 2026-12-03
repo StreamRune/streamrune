@@ -99,8 +99,8 @@ final class StatementTimeout {
    * The statement that bounds how long the current transaction may sit idle between two statements:
    * the same number of milliseconds, as {@code idle_in_transaction_session_timeout}. A transaction
    * whose client goes silent past it is ended by the server, together with its session (SQLState
-   * {@code 25P03}), and everything it holds — row locks, advisory locks, an uncommitted inbox key —
-   * is released. Transaction-scoped like {@link #setLocalSql()}. Only meaningful when {@link
+   * {@code 25P03}), and everything it holds — saga rows and a saga's exclusive fence lock — is
+   * released. Transaction-scoped like {@link #setLocalSql()}. Only meaningful when {@link
    * #enabled()}.
    */
   String idleInTransactionSql() {

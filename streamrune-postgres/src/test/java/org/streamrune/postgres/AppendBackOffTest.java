@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import java.sql.SQLTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -114,6 +115,9 @@ class AppendBackOffTest {
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage(
             "Append to stream 'test:x' gave up after 60 ms waiting for its saga's fence lock")
+        .cause()
+        .isExactlyInstanceOf(SQLTimeoutException.class)
+        .hasFieldOrPropertyWithValue("SQLState", "57014")
         .hasNoCause();
     assertThat(Duration.ofNanos(System.nanoTime() - start))
         .isBetween(Duration.ofMillis(55), Duration.ofMillis(500));
@@ -154,6 +158,9 @@ class AppendBackOffTest {
     assertThat(thrown[0])
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Append to stream 'test:x' was interrupted waiting for its idempotency key")
+        .cause()
+        .isExactlyInstanceOf(SQLTimeoutException.class)
+        .hasFieldOrPropertyWithValue("SQLState", "57014")
         .hasCauseExactlyInstanceOf(InterruptedException.class);
     assertThat(flag[0]).as("the interrupt is kept").isTrue();
   }

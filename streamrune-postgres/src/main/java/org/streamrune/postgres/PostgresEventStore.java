@@ -110,21 +110,25 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * one store, plain and keyed, are in the database at a time; a further one waits for a permit
  * before it borrows a connection, after its events are serialized, and gives it back once its
  * outcome is known and its connection is returned. The wait is limited by the statement bound
- * (below) and fails with an {@link EventStoreException} when it runs out or the thread is
- * interrupted.
+ * (below) and fails with an {@link EventStoreException}, caused by SQLState {@code 57014}, when it
+ * runs out or the thread is interrupted.
  *
  * <p><b>Waiting for a key or a saga.</b> A keyed append takes its idempotency key's lock, and a
  * fenced one its saga's fence lock (below), only when it is free. Otherwise the server refuses the
  * flight, nothing of it is stored, and the append pauses — 1 ms, doubling to 50 ms, with jitter —
  * before it sends the whole flight again. During a pause it holds neither a permit nor a connection
- * nor a lock, so however many appends wait for one key or one saga, they stop no other append. Each
- * repetition is counted ({@code streamrune.events.append.retries}). One deadline covers all waits
- * of an append, for permits and pauses: the statement bound, from the start of its first wait. No
- * flight starts after it; one in progress keeps its own bound, so an append can take about twice
- * the statement timeout. At the deadline the append fails with an {@link EventStoreException} that
- * names what it waited for. Without a statement timeout there is no deadline. An interrupt ends a
- * pause the same way and stays set; a thread that is interrupted already sends its flight once and
- * does not pause. A claimed key is answered from the recorded result.
+ * nor a lock, so appends that wait for one key or one saga do not stop the others. They are not
+ * free: each waiting append costs one flight per pause, up to every 50 ms, under a permit like any
+ * other, so very many of them slow every append of the store down. Each refusal is counted ({@code
+ * streamrune.events.append.retries}), the one after which the append gives up included. One
+ * deadline covers all waits of an append, for permits and pauses: the statement bound, from the
+ * start of its first wait. No flight starts after it; one in progress keeps its own bound, so an
+ * append can take about twice the statement timeout. At the deadline the append fails with an
+ * {@link EventStoreException} that names what it waited for and is caused by SQLState {@code
+ * 57014}, like a statement that ran into the bound. Without a statement timeout there is no
+ * deadline. An interrupt ends a pause the same way and stays set; a thread that is interrupted
+ * already sends its flight once and does not pause. A claimed key is answered from the recorded
+ * result.
  *
  * <p>The reservation runs after every event has already been serialized by {@link #serializeRows} —
  * which runs BEFORE the JDBC connection is even acquired, so neither the counter's row lock nor the
@@ -222,11 +226,13 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * #sagaFenceStorageIdentity()}).
  *
  * <p><b>Lock order.</b> An append takes its idempotency key's lock → its inbox row → its saga's
- * fence lock (shared) → the offset counter, and holds them to its commit. It waits for the counter
- * only: the two advisory locks are taken when they are free or not at all, and the key's lock keeps
- * every other append off its inbox row. So no append waits for a key or a saga while it holds the
- * system-wide counter. A fence-changing write takes the saga fence lock (exclusive) and then the
- * row, and takes neither a key nor the counter.
+ * fence lock (shared) → the offset counter, and holds them to its commit. It waits for the counter,
+ * and for an uncommitted write of its inbox row by a transaction that is no append (the retention's
+ * delete): the two advisory locks are taken when they are free or not at all, and the key's lock
+ * keeps every other append off its inbox row. Whatever it waits for before the counter it waits for
+ * without the counter, so no append waits for a key or a saga while it holds the system-wide
+ * counter. A fence-changing write takes the saga fence lock (exclusive) and then the row, and takes
+ * neither a key nor the counter.
  */
 public final class PostgresEventStore implements EventStore {
 
@@ -1140,7 +1146,9 @@ public final class PostgresEventStore implements EventStore {
       SagaOrigin forwardOf) {}
 
   /**
-   * The keyed append.
+   * The keyed append. Everything the append stores is prepared before its key is claimed, so a
+   * repetition whose events or outbox entries are refused fails with that refusal, also when its
+   * key is claimed; nothing is stored.
    *
    * @param append the arguments of the append
    * @param mappedOutboxEntries the outbox entries of {@code events}, or {@code null} to derive them

@@ -25,6 +25,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -342,6 +343,9 @@ final class SagaFenceNodes {
     /** The saga type of every forward command this node's steps saw refused at the commit. */
     final List<String> fencedSamples = new CopyOnWriteArrayList<>();
 
+    /** How often an append of this node was refused a lock another transaction held. */
+    final AtomicInteger appendRetries = new AtomicInteger();
+
     final VirtualThreadCommandBus realBus;
     final HookedBus bus;
     final SagaRunner<State> runner;
@@ -370,6 +374,13 @@ final class SagaFenceNodes {
               .typeRegistry(REGISTRY)
               .commandInbox(inbox)
               .statementTimeout(statementTimeout)
+              .metrics(
+                  new StreamRuneMetrics() {
+                    @Override
+                    public void recordAppendRetry(String reason) {
+                      appendRetries.incrementAndGet();
+                    }
+                  })
               .build();
       rows = new PostgresSagaStore(source, mapper(), rowWriteTimeout);
       sagaStore = withAHookAfterTheClaim(rows, afterTheNextClaim);

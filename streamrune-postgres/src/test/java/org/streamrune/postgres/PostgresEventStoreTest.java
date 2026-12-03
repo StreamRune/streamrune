@@ -257,9 +257,8 @@ class PostgresEventStoreTest {
   }
 
   // An expectedVersion beyond the current head would leave a permanent version gap: the
-  // (aggregate_type,
-  // aggregate_id, version) unique constraint never collides with a future version. The append reads
-  // the actual head and rejects any mismatch, naming both values.
+  // (aggregate_type, aggregate_id, version) unique constraint never collides with a future version.
+  // The append reads the actual head and rejects any mismatch, naming both values.
   @Test
   void optimisticLockFailsOnFutureVersion() {
     StreamId streamId = TestStreams.stream("stream-future");

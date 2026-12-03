@@ -196,17 +196,19 @@ public interface StreamRuneMetrics {
   default void recordEventAppendDuration(long durationNanos) {}
 
   /**
-   * Records how long one append waited for a permit of its event store before it borrowed a
-   * connection, also when it gave up. Emitted by an event store that bounds its concurrent appends.
-   * See {@link org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_PERMIT_WAIT}.
+   * Records how long an append waited for a permit of its event store before it borrowed a
+   * connection, also when it gave up. Emitted by an event store that bounds its concurrent appends;
+   * an append that is sent again waits, and is recorded, each time. See {@link
+   * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_PERMIT_WAIT}.
    *
    * @param wait the time waited
    */
   default void recordAppendPermitWait(Duration wait) {}
 
   /**
-   * Records that an append was refused because another transaction held a lock it needs, and is
-   * sent again. See {@link org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_RETRIES}.
+   * Records that an append was refused because another transaction held a lock it needs. It is sent
+   * again after a pause, unless it gives up in the pause. See {@link
+   * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_RETRIES}.
    *
    * @param reason the lock: {@code "key"} (the idempotency key's) or {@code "fence"} (the saga's)
    */

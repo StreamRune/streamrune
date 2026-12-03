@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.fasterxml.jackson.databind.JsonMappingException;
+import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.time.Instant;
@@ -203,6 +204,38 @@ class SagaForwardDispatchClassificationTest {
         () ->
             new EventStoreException(
                 "append failed", new SQLTransientConnectionException("pool exhausted")));
+  }
+
+  /**
+   * The append gave up its wait for a permit or a lock at its deadline: the store reports it as a
+   * statement that ran out of its time. Nothing is stored and nothing is known against the command.
+   */
+  @Test
+  void anAppendThatGaveUpItsWait_propagates() {
+    assertForwardFailurePropagates(
+        () -> {
+          String message = "Append to stream 's' gave up after 30000 ms waiting for a permit";
+          return new EventStoreException(message, new SQLTimeoutException(message, "57014"));
+        });
+  }
+
+  /** The append's wait was interrupted: the interrupt is the cause of the SQL evidence. */
+  @Test
+  void anAppendWhoseWaitWasInterrupted_propagates() {
+    assertForwardFailurePropagates(
+        () -> {
+          String message = "Append to stream 's' was interrupted waiting for a permit";
+          return new EventStoreException(
+              message, new SQLTimeoutException(message, "57014", new InterruptedException()));
+        });
+  }
+
+  /** Without SQL evidence a store failure is not provably retriable. */
+  @Test
+  void aStoreFailureWithoutSqlEvidence_compensates() {
+    assertForwardFailureCompensates(() -> new EventStoreException("no evidence"));
+    assertForwardFailureCompensates(
+        () -> new EventStoreException("no SQL evidence", new InterruptedException()));
   }
 
   /**

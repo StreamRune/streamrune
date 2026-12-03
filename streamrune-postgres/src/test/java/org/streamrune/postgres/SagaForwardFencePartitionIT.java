@@ -93,9 +93,9 @@ class SagaForwardFencePartitionIT {
 
     Connection freezer = nodes.freezeAppends();
     closeables.add(freezer);
-    long frozenSince = System.nanoTime();
     CompletableFuture<Void> delivery = onAnotherThread(() -> a.deliver(opened));
     int appendPid = nodes.awaitBlockedBy(SagaFenceNodes.backendPid(freezer), "node-a");
+    long frozenSince = System.nanoTime();
     assertThat(nodes.sharedFenceLocksOf(appendPid)).as("it holds the fence").isEqualTo(1);
     peer.silenceOpenConnections();
 
@@ -127,9 +127,9 @@ class SagaForwardFencePartitionIT {
     Node a = silentNode(dataSource(peer.jdbcUrl(PG.getDatabaseName()), "node-a"));
     EventEnvelope opened = nodes.append(new Opened(ORDER));
 
-    long since = System.nanoTime();
     CompletableFuture<Void> delivery = onAnotherThread(() -> a.deliver(opened));
     int appendPid = nodes.silentHoldingTheFence("node-a");
+    long since = System.nanoTime();
 
     long claimedAfter = claimByB(since, () -> {});
 
