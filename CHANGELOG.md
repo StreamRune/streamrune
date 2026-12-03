@@ -687,10 +687,10 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
   `CronExpression`), the Jakarta Validation API 3.0.2 (`BeanValidationInterceptor` and
   `ValidatingProjectionDecorator`, which validate only with a provider the application adds), Caffeine
   3.2 and Jackson's `jackson-datatype-jsr310`.
-- Frameworks: Spring Boot 4.1.x (built and tested against 4.1.2, Spring Security 7.1.x), Quarkus
+- Frameworks: Spring Boot 4.2.x (built and tested against 4.2.0, Spring Security 7.2.x), Quarkus
   3.40.x, Micronaut 5.2.x (Micronaut Security 5.4, Validation 5.2, Serde 3.2). Micrometer 1.16 or
   newer: the framework declares 1.16.3, the floor it is built against, and an application runs the
-  version its framework manages (1.17 with Spring Boot 4.1 and Quarkus 3.40). OpenTelemetry API 1.47 or
+  version its framework manages (1.18 with Spring Boot 4.2, 1.17 with Quarkus 3.40). OpenTelemetry API 1.47 or
   newer (optional for Spring and Micronaut; Quarkus brings it).
 - Outbox brokers: Kafka clients 3.9 (`streamrune-kafka-outbox`), RabbitMQ `amqp-client` 5.25
   (`streamrune-rabbitmq-outbox`). Crypto backends: AWS SDK v2 KMS 2.57.3 (`streamrune-aws-kms-crypto`);

@@ -1,6 +1,6 @@
 [versions]
 # Frameworks
-spring-boot = "4.1.2"
+spring-boot = "4.2.0"
 quarkus = "3.40.1"
 # The Agroal connection pool Quarkus 3.40 pins; streamrune-quarkus compiles against its API only
 # (compileOnly) to open the crypto-forget LISTEN pool from the application's Agroal datasource.
@@ -50,8 +50,8 @@ aws-sdk = "2.57.3"
 
 # Observability
 opentelemetry = "1.47.0"
-# The Micrometer floor the framework is built against (1.16.x); Quarkus 3.40 and Spring Boot 4.1 both
-# manage 1.17.x. An application gets the version its framework manages, because Maven
+# The Micrometer floor the framework is built against (1.16.x); Quarkus 3.40 manages 1.17.x and
+# Spring Boot 4.2 manages 1.18.x. An application gets the version its framework manages, because Maven
 # applies the application's BOM and Gradle takes the highest version requested. Declaring more than
 # the Quarkus-managed version would raise Micrometer in a Gradle-built Quarkus application above
 # the one the Quarkus Micrometer extension is written for, and its native image then fails to build
@@ -59,8 +59,8 @@ opentelemetry = "1.47.0"
 micrometer = "1.16.3"
 
 # Security
-# Managed by the Spring Boot 4.1.x BOM — keep aligned when bumping spring-boot
-spring-security = "7.1.2"
+# Managed by the Spring Boot 4.2.x BOM — keep aligned when bumping spring-boot
+spring-security = "7.2.0"
 
 # Jakarta
 jakarta-annotation = "3.0.0"
@@ -68,8 +68,8 @@ jakarta-servlet = "6.0.0"
 
 # Other
 snakeyaml = "2.2"
-# Reactor 3.8.x per the Spring Boot 4.1.x BOM (reactor-bom 2025.0.x) — keep aligned
-reactor = "3.8.7"
+# Reactor 3.9.x per the Spring Boot 4.2.x BOM (reactor-bom 2026.0.x) — keep aligned
+reactor = "3.9.0"
 
 # Testing
 junit = "6.1.3"
