@@ -6,7 +6,7 @@ Step-by-step guide to building your first event-sourced application with StreamR
 
 - **Java 25** — StreamRune uses virtual threads and modern APIs
 - **Gradle 9.1 or newer** — the first Gradle release that runs on Java 25. StreamRune itself is
-  built and tested with Gradle 9.3.1 (its wrapper)
+  built and tested with Gradle 9.9.3 (its wrapper)
 - **PostgreSQL 17 or newer** (only if using `streamrune-postgres`; the test module works without it) —
   tested on 17 and 18; an older server is refused at startup. A small single-instance service can
   run on one SQLite file instead (`streamrune-sqlite`): this guide uses PostgreSQL, and the
