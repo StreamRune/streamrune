@@ -47,7 +47,7 @@ public class org.streamrune.micronaut.SagaTimeoutRunnerHealthRegistrar implement
   public void onApplicationEvent(io.micronaut.context.event.StartupEvent)
 
 public class org.streamrune.micronaut.SseController
-  public <init>(org.streamrune.runtime.SseEventPublisher, org.streamrune.integration.SseAuthorizer, org.streamrune.integration.RequestIdentityPolicy, org.streamrune.micronaut.StreamRuneMicronautProperties)
+  public <init>(org.streamrune.runtime.SseEventPublisher, org.streamrune.integration.SseAuthorizer, org.streamrune.integration.RequestIdentityPolicy, io.micronaut.json.JsonMapper, org.streamrune.micronaut.StreamRuneMicronautProperties)
   public reactor.core.publisher.Flux<io.micronaut.http.sse.Event<?>> stream(java.lang.String, java.lang.String, io.micronaut.http.HttpRequest<?>)
   public reactor.core.publisher.Flux<io.micronaut.http.sse.Event<?>> stream(java.lang.String, java.lang.String, java.util.List<java.lang.String>, org.streamrune.core.StreamRuneContext$RequestContext)
 

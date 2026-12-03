@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 
 import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.http.sse.Event;
+import io.micronaut.serde.annotation.Serdeable;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -30,6 +31,7 @@ import reactor.test.StepVerifier;
 /** Tests for {@link SseController}. */
 class SseControllerTest {
 
+  @Serdeable
   record ProductCreated(String productId) implements DomainEvent {}
 
   private static final SseAuthorizer ALLOW_ALL = (caller, streamId) -> true;
@@ -524,7 +526,7 @@ class SseControllerTest {
   }
 
   @Test
-  void publishedEventBecomesFrameworkSerializedSseEvent() {
+  void publishedEventBecomesAnSseEventWithTheEventAsJson() {
     var realPublisher = new SseEventPublisher();
     var controller = new SseController(realPublisher, ALLOW_ALL, ANONYMOUS);
 
@@ -537,10 +539,10 @@ class SseControllerTest {
         .then(() -> realPublisher.publish(envelope(cartStream("cart-3"), 99L, event)))
         .assertNext(
             sse -> {
-              // Framework-serialized event: id = global offset, data = full domain event.
-              // No hand-rolled "id:...\ndata:..." framing — Micronaut writes the wire format.
+              // id = global offset, data = the full domain event as JSON. No hand-rolled
+              // "id:...\ndata:..." framing — Micronaut writes the wire format.
               assertEquals("99", sse.getId());
-              assertSame(event, sse.getData());
+              assertEquals("{\"productId\":\"product-1\"}", sse.getData());
               assertNull(sse.getName());
             })
         .verifyComplete();
