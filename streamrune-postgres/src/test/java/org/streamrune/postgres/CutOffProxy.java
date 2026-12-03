@@ -97,7 +97,10 @@ final class CutOffProxy implements AutoCloseable {
         + "?sslmode=disable&gssEncMode=disable";
   }
 
-  /** Completes once a client was cut off. */
+  /**
+   * Completes once a client was cut off. The server may not have run what was forwarded before the
+   * cut: a test that depends on what the session holds then has to wait for that itself.
+   */
   CompletableFuture<Void> cutOff() {
     return cutOff;
   }

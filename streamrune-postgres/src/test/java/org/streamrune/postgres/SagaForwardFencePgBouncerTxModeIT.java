@@ -334,8 +334,8 @@ class SagaForwardFencePgBouncerTxModeIT {
       Node a = nodes.node("node-a", cutOff, statementTimeout, PostgresSagaStore.ROW_WRITE_TIMEOUT);
       CompletableFuture<Void> delivery = onAnotherThread(() -> a.deliver(start));
       peer.cutOff().get(30, TimeUnit.SECONDS);
-      long silentSince = System.nanoTime();
       int appendPid = nodes.silentHoldingTheFence("node-a");
+      long silentSince = System.nanoTime();
 
       // The moment B's claim returned, before its compensation commands.
       AtomicLong claimedAt = new AtomicLong();

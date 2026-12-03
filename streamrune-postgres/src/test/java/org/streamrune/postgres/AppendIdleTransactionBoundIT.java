@@ -108,6 +108,9 @@ class AppendIdleTransactionBoundIT {
 
   private static final long SLACK_MILLIS = 1_000;
 
+  /** The application name of the session that is cut off in its flight. */
+  private static final String SILENT = "silent-append";
+
   private static final String LOCK_SHARED =
       "SELECT pg_advisory_xact_lock_shared("
           + SagaFenceLock.CLASS_ID
@@ -199,6 +202,15 @@ class AppendIdleTransactionBoundIT {
     CompletableFuture<IdempotentAppendResult> silent =
         CompletableFuture.supplyAsync(() -> fencedAppend(silentNode, key));
     proxy.cutOff().get(10, TimeUnit.SECONDS);
+    awaitSilentSession(
+        "holding the key and the fence"
+            + (notArriving.equals("COMMIT") ? ", and the counter row" : ""),
+        " AND EXISTS ("
+            + advisoryLock(SagaFenceLock.INBOX_CLASS_ID, SagaFenceLock.objectId(key))
+            + " AND l.mode = 'ExclusiveLock') AND EXISTS ("
+            + advisoryLock(SagaFenceLock.CLASS_ID, SagaFenceLock.objectId(TYPE, ID))
+            + " AND l.mode = 'ShareLock')",
+        notArriving.equals("COMMIT"));
     long silentSince = System.nanoTime();
     Connection claimer = open(direct);
     claimer.setAutoCommit(false);
@@ -257,8 +269,9 @@ class AppendIdleTransactionBoundIT {
   /**
    * A plain append under a statement bound of one second whose client is cut off at {@code cut}:
    * the server ends the session at the bound of the transaction, one second above the statement's,
-   * and a second append succeeds within three seconds of the cut. The append that was cut off is
-   * not stored, and fails as an append whose outcome is unknown.
+   * and a second append succeeds within three seconds of the moment the session is seen waiting for
+   * its client. The append that was cut off is not stored, and fails as an append whose outcome is
+   * unknown.
    *
    * @param holdsTheCounter whether the server had already updated the counter row
    */
@@ -274,10 +287,9 @@ class AppendIdleTransactionBoundIT {
     CompletableFuture<?> silent =
         CompletableFuture.supplyAsync(() -> plainAppend(silentNode, lost, payload));
     proxy.cutOff().get(10, TimeUnit.SECONDS);
+    awaitSilentSession(
+        holdsTheCounter ? "holding the counter row" : "in its transaction", "", holdsTheCounter);
     long cutAt = System.nanoTime();
-    if (holdsTheCounter) {
-      Awaitility.await().until(AppendIdleTransactionBoundIT::counterIsLocked);
-    }
 
     assertThat(plainAppend(otherNode, second, "v1").finalVersion()).isEqualTo(new Version(1));
 
@@ -301,18 +313,55 @@ class AppendIdleTransactionBoundIT {
     cutOff.setUrl(proxy.jdbcUrl(DB));
     cutOff.setUser(USER);
     cutOff.setPassword(PASSWORD);
+    cutOff.setApplicationName(SILENT);
     cutOff.setSocketTimeout(10);
     return cutOff;
   }
 
-  /** Whether another transaction holds the counter row. */
-  private static boolean counterIsLocked() throws SQLException {
+  /**
+   * Waits until the server has run what it got of the flight that was cut off. {@link
+   * CutOffProxy#cutOff()} says only that the rest is withheld: the statements before the cut may
+   * still be on their way to the server, and an append that starts in between takes the locks
+   * first.
+   *
+   * @param what what the session is then seen doing, for the failure's message
+   * @param condition more conditions on the row {@code a} of {@code pg_stat_activity}; may be empty
+   * @param counter whether the counter row is locked as well
+   */
+  private static void awaitSilentSession(String what, String condition, boolean counter) {
+    // 'active': the server has begun the flight, and has not reached its Sync.
+    String silent =
+        "SELECT 1 FROM pg_stat_activity a WHERE a.application_name = '"
+            + SILENT
+            + "' AND a.state = 'active' AND a.xact_start IS NOT NULL"
+            + " AND a.wait_event = 'ClientRead'"
+            + condition;
+    Awaitility.await("the silent session, waiting for its client, " + what)
+        .atMost(Duration.ofSeconds(10))
+        .pollInterval(Duration.ofMillis(10))
+        .until(() -> isAnyRow(silent) && (!counter || counterIsLocked()));
+  }
+
+  /** The granted advisory lock of the backend {@code a}, as the start of a query. */
+  private static String advisoryLock(int classId, int objectId) {
+    return "SELECT 1 FROM pg_locks l WHERE l.pid = a.pid AND l.granted"
+        + " AND l.locktype = 'advisory' AND l.classid::bigint = "
+        + Integer.toUnsignedLong(classId)
+        + " AND l.objid::bigint = "
+        + Integer.toUnsignedLong(objectId);
+  }
+
+  private static boolean isAnyRow(String query) throws SQLException {
     try (Connection conn = direct.getConnection();
         Statement st = conn.createStatement();
-        ResultSet rs =
-            st.executeQuery("SELECT 1 FROM global_offset_sequence FOR UPDATE SKIP LOCKED")) {
-      return !rs.next();
+        ResultSet rs = st.executeQuery(query)) {
+      return rs.next();
     }
+  }
+
+  /** Whether another transaction holds the counter row. */
+  private static boolean counterIsLocked() throws SQLException {
+    return !isAnyRow("SELECT 1 FROM global_offset_sequence FOR UPDATE SKIP LOCKED");
   }
 
   private static AppendResult plainAppend(PostgresEventStore store, StreamId stream, String value) {
