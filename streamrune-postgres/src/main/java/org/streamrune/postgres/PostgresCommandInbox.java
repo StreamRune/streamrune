@@ -25,7 +25,7 @@ import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
  * PostgreSQL {@link CommandInbox}. {@link PostgresEventStore#appendWithKey} claims the key inside
- * the append transaction (same pattern as the outbox).
+ * the append transaction ({@link AppendFlight}); this class reads and prunes the rows.
  *
  * <p>A row stores no offsets. It names its stream, the final version and how many events the
  * command appended, and {@link #find} reads the offsets of those versions from {@code
@@ -36,10 +36,6 @@ public final class PostgresCommandInbox implements CommandInbox {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresCommandInbox.class);
 
-  private static final String CLAIM =
-      "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type, aggregate_id,"
-          + " final_version, event_count) VALUES (?, ?, ?, ?, ?, ?)"
-          + " ON CONFLICT (idempotency_key) DO NOTHING";
   // One statement, so the claim and the offsets of its events are read from one snapshot.
   private static final String FIND =
       "SELECT i.command_type, i.aggregate_type, i.aggregate_id, i.final_version, i.event_count,"
@@ -70,30 +66,6 @@ public final class PostgresCommandInbox implements CommandInbox {
       throw new IllegalArgumentException("dataSource is required");
     }
     this.dataSource = dataSource;
-  }
-
-  /**
-   * Claims the key in the caller's transaction. Returns true if newly inserted, false on conflict.
-   *
-   * @param finalVersion the version the stream has once the command's events are appended
-   * @param eventCount how many events the command appends
-   */
-  boolean tryClaim(
-      IdempotencyKey key,
-      String commandType,
-      StreamId streamId,
-      Version finalVersion,
-      int eventCount,
-      Connection conn)
-      throws java.sql.SQLException {
-    try (PreparedStatement ps = conn.prepareStatement(CLAIM)) {
-      ps.setString(1, key.value());
-      ps.setString(2, commandType);
-      StreamKeys.bind(ps, 3, streamId);
-      ps.setLong(5, finalVersion.value());
-      ps.setInt(6, eventCount);
-      return ps.executeUpdate() == 1;
-    }
   }
 
   /**

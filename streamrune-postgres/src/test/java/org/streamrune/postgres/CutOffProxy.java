@@ -63,6 +63,12 @@ final class CutOffProxy implements AutoCloseable {
     return (type, body) -> isParseOf(type, body, statement) ? BEFORE : body.length;
   }
 
+  /** Stops before the first {@code Parse} message of a text that starts with {@code prefix}. */
+  static Cut beforeParseOfTextStartingWith(String prefix) {
+    return (type, body) ->
+        type == 'P' && parsedText(body).startsWith(prefix) ? BEFORE : body.length;
+  }
+
   /** Stops in the middle of the {@code Parse} message of the text {@code statement}. */
   static Cut insideParseOf(String statement) {
     return (type, body) -> isParseOf(type, body, statement) ? body.length / 2 : body.length;
@@ -74,11 +80,12 @@ final class CutOffProxy implements AutoCloseable {
   }
 
   private static boolean isParseOf(char type, byte[] body, String statement) {
-    if (type != 'P') {
-      return false;
-    }
-    // the statement's name and its text, each ended by a zero byte
-    return new String(body, StandardCharsets.UTF_8).split("\0", 3)[1].strip().equals(statement);
+    return type == 'P' && parsedText(body).equals(statement);
+  }
+
+  /** The text of a {@code Parse} message: it follows the statement's name, each ended by a zero. */
+  private static String parsedText(byte[] body) {
+    return new String(body, StandardCharsets.UTF_8).split("\0", 3)[1].strip();
   }
 
   /** A JDBC URL that reaches the target database through this proxy. */

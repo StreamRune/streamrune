@@ -91,10 +91,10 @@ public final class PostgresEventAuditStore implements EventAuditStore {
   }
 
   /**
-   * Saves entries using the provided connection (same-transaction writes). Package-private for use
-   * by {@link PostgresEventStore}.
+   * Saves the entries on {@code conn}, in its transaction. An append writes its entries with {@link
+   * #flightFragment()}.
    */
-  void saveAll(List<EventAuditEntry> entries, Connection conn) {
+  private static void saveAll(List<EventAuditEntry> entries, Connection conn) {
     try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
       for (EventAuditEntry entry : entries) {
         ps.setString(1, entry.eventId().value());

@@ -11,7 +11,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Predicate;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -41,12 +40,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * must roll the transaction back — NOT let the {@code finally}'s {@code setAutoCommit(true)}
  * silently COMMIT the partial transaction.
  *
- * <p>The fault is injected by a {@link Connection} proxy. The plain append is one text: the proxy
- * runs it without its {@code COMMIT}, so every row is written and the transaction is open, and then
- * throws an {@link Error}. For the keyed append {@code prepareStatement} throws the {@link Error}
- * at the {@code event_audit_log} INSERT, which runs after the event rows and the outbox rows have
- * been inserted in the same transaction. No {@code catch} of the store matches an {@link Error}: an
- * autoCommit restore on the open transaction would make pgjdbc COMMIT the partial write.
+ * <p>The fault is injected by a {@link Connection} proxy. An append is one text: the proxy runs it
+ * without its {@code COMMIT}, so every row is written and the transaction is open, and then throws
+ * an {@link Error}. No {@code catch} of the store matches an {@link Error}: an autoCommit restore
+ * on the open transaction would make pgjdbc COMMIT the partial write.
  */
 @Testcontainers
 class PostgresEventStoreAppendThrowableRollbackIT {
@@ -126,18 +123,8 @@ class PostgresEventStoreAppendThrowableRollbackIT {
   @Test
   void appendWithKey_nonSqlThrowableMidTransaction_rollsBackEverythingIncludingInboxClaim()
       throws Exception {
-    DataSource faulting =
-        faultInjectingDataSource(dataSource, sql -> sql.contains("event_audit_log"));
-    var outboxStore = new PostgresOutboxStore(dataSource, Duration.ofMinutes(1));
-    var store =
-        PostgresEventStore.builder()
-            .dataSource(faulting)
-            .typeRegistry(typeRegistry)
-            .outboxStore(outboxStore)
-            .outboxEventMapper(TEST_MAPPER)
-            .eventAuditStore(new PostgresEventAuditStore(faulting))
-            .commandInbox(new PostgresCommandInbox(faulting))
-            .build();
+    AtomicInteger stopped = new AtomicInteger();
+    var store = store(stoppedBeforeItsCommit(dataSource, stopped, null, false));
 
     var streamId = TestStreams.stream("esint1-keyed-" + System.nanoTime());
     var key = IdempotencyKey.of("esint1-key-" + System.nanoTime());
@@ -145,8 +132,11 @@ class PostgresEventStoreAppendThrowableRollbackIT {
 
     assertThatThrownBy(
             () -> store.appendWithKey(streamId, List.of(env), Version.initial(), key, "TestCmd"))
-        .isInstanceOf(AssertionError.class);
+        .isInstanceOf(AssertionError.class)
+        .hasMessage("injected mid-transaction fault");
 
+    assertThat(stopped).as("the rows were written before the fault").hasValue(1);
+    assertThat(store.appendPermits().available()).as("the permit is free again").isEqualTo(4);
     assertThat(eventRows(streamId))
         .as("event_stream must be rolled back on the keyed path too")
         .isZero();
@@ -228,23 +218,22 @@ class PostgresEventStoreAppendThrowableRollbackIT {
   @Test
   void appendWithKey_aFailedRollback_onAPoolThatResetsAutoCommitOnReturn_commitsNothing()
       throws Exception {
-    DataSource faulting =
-        faultInjectingDataSource(
-            dataSource,
-            sql -> sql.contains("event_audit_log"),
-            new IllegalStateException("injected rollback failure"),
-            true);
+    AtomicInteger stopped = new AtomicInteger();
+    PostgresEventStore failing =
+        store(
+            stoppedBeforeItsCommit(
+                dataSource, stopped, new IllegalStateException("injected rollback failure"), true));
     var streamId = TestStreams.stream("c2-keyed-agroal-" + System.nanoTime());
     var key = IdempotencyKey.of("c2-key-" + System.nanoTime());
     var env = envelope(streamId, new MappedEvent("boom"));
 
     assertThatThrownBy(
-            () ->
-                store(faulting)
-                    .appendWithKey(streamId, List.of(env), Version.initial(), key, "TestCmd"))
+            () -> failing.appendWithKey(streamId, List.of(env), Version.initial(), key, "TestCmd"))
         .isInstanceOf(AssertionError.class)
-        .hasMessageContaining("event_audit_log");
+        .hasMessage("injected mid-transaction fault");
 
+    assertThat(stopped).as("the rows were written before the fault").hasValue(1);
+    assertThat(failing.appendPermits().available()).isEqualTo(4);
     assertThat(eventRows(streamId)).isZero();
     assertThat(outboxRows(streamId)).isZero();
     assertThat(inboxRows(key)).as("the inbox claim must not commit").isZero();
@@ -318,10 +307,15 @@ class PostgresEventStoreAppendThrowableRollbackIT {
   }
 
   /**
-   * Wraps {@code real} so that a plain append stops right before its {@code COMMIT}: the text is
+   * Wraps {@code real} so that an append stops right before its {@code COMMIT}: the text is
    * prepared without it and executed, {@code stopped} counts the execution once the event and the
-   * outbox rows are seen in the open transaction, and an {@link Error} is thrown. {@code
-   * rollbackFailure} and {@code agroalReturn} are those of {@link #faultInjectingDataSource}.
+   * outbox rows are seen in the open transaction, and an {@link Error} is thrown — an
+   * OutOfMemoryError or AssertionError that escapes mid-transaction. With a {@code
+   * rollbackFailure}, {@code rollback()} throws it without rolling back, so the transaction stays
+   * open. With {@code agroalReturn}, {@code close()} returns the connection the way Agroal 3.0 (the
+   * Quarkus pool) does: a changed autoCommit is reset with {@code setAutoCommit(true)} and no
+   * rollback first (a {@code SQLException} there is only a pool warning), then the real connection
+   * is closed.
    */
   private static DataSource stoppedBeforeItsCommit(
       DataSource real, AtomicInteger stopped, Throwable rollbackFailure, boolean agroalReturn) {
@@ -332,10 +326,7 @@ class PostgresEventStoreAppendThrowableRollbackIT {
             (_, method, args) -> {
               Object result = invoke(method, real, args);
               return result instanceof Connection conn
-                  ? stopFlights(
-                      conn,
-                      wrapConnection(conn, _ -> false, rollbackFailure, agroalReturn),
-                      stopped)
+                  ? stopFlights(conn, wrapConnection(conn, rollbackFailure, agroalReturn), stopped)
                   : result;
             });
   }
@@ -375,48 +366,8 @@ class PostgresEventStoreAppendThrowableRollbackIT {
             });
   }
 
-  /**
-   * Wraps {@code real} so every connection it hands out throws an {@link Error} from {@code
-   * prepareStatement} when the SQL matches {@code failOnSql} — modelling an OOM/AssertionError
-   * escaping mid-transaction (here, at the audit INSERT of a keyed append). All other calls
-   * delegate, so {@code commit}/{@code rollback}/{@code setAutoCommit} run against the real
-   * connection.
-   */
-  private static DataSource faultInjectingDataSource(DataSource real, Predicate<String> failOnSql) {
-    return faultInjectingDataSource(real, failOnSql, null, false);
-  }
-
-  /**
-   * As {@link #faultInjectingDataSource(DataSource, Predicate)}; in addition, with a {@code
-   * rollbackFailure}, {@code rollback()} throws it without rolling back, so the transaction stays
-   * open. With {@code agroalReturn}, {@code close()} returns the connection the way Agroal 3.0 (the
-   * Quarkus pool) does: a changed autoCommit is reset with {@code setAutoCommit(true)} and no
-   * rollback first (a {@code SQLException} there is only a pool warning), then the real connection
-   * is closed.
-   */
-  private static DataSource faultInjectingDataSource(
-      DataSource real,
-      Predicate<String> failOnSql,
-      Throwable rollbackFailure,
-      boolean agroalReturn) {
-    return (DataSource)
-        Proxy.newProxyInstance(
-            DataSource.class.getClassLoader(),
-            new Class<?>[] {DataSource.class},
-            (proxy, method, args) -> {
-              if ("getConnection".equals(method.getName())) {
-                Connection realConn = (Connection) invoke(method, real, args);
-                return wrapConnection(realConn, failOnSql, rollbackFailure, agroalReturn);
-              }
-              return invoke(method, real, args);
-            });
-  }
-
   private static Connection wrapConnection(
-      Connection real,
-      Predicate<String> failOnSql,
-      Throwable rollbackFailure,
-      boolean agroalReturn) {
+      Connection real, Throwable rollbackFailure, boolean agroalReturn) {
     boolean[] autoCommitDirty = {false};
     return (Connection)
         Proxy.newProxyInstance(
@@ -440,16 +391,6 @@ class PostgresEventStoreAppendThrowableRollbackIT {
                 } catch (java.sql.SQLException _) {
                   // Agroal logs a warning; a fatal SQLState makes it destroy the connection.
                 }
-              }
-              if ("prepareStatement".equals(method.getName())
-                  && args != null
-                  && args.length > 0
-                  && args[0] instanceof String sql
-                  && failOnSql.test(sql)) {
-                // An Error (models OutOfMemoryError/AssertionError escaping mid-transaction):
-                // slips past the store's catch(Exception) wrapping AND append's catch(SQLException
-                // | EventStoreException), so only the finally runs — exactly the window.
-                throw new AssertionError("injected mid-transaction fault at: " + sql);
               }
               return invoke(method, real, args);
             });

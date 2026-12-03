@@ -659,14 +659,20 @@ final class SagaFenceNodes {
 
   // ---- backends ----
 
-  /** The pid of the one backend of {@code applicationName} that is idle in its transaction. */
-  int idleInTransaction(String applicationName) throws Exception {
+  /**
+   * Waits until a backend of {@code applicationName} holds a saga's shared fence lock while it
+   * waits for the rest of what its client sends, and returns its pid.
+   */
+  int silentHoldingTheFence(String applicationName) throws Exception {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PATIENCE_SECONDS);
     try (Connection conn = direct.getConnection();
         PreparedStatement ps =
             conn.prepareStatement(
-                "SELECT pid FROM pg_stat_activity WHERE application_name = ?"
-                    + " AND state = 'idle in transaction'")) {
+                "SELECT a.pid FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid"
+                    + " WHERE a.application_name = ? AND a.wait_event = 'ClientRead'"
+                    + " AND l.locktype = 'advisory' AND l.classid = "
+                    + SagaFenceLock.CLASS_ID
+                    + " AND l.mode = 'ShareLock' AND l.granted")) {
       ps.setString(1, applicationName);
       while (System.nanoTime() < deadline) {
         try (ResultSet rs = ps.executeQuery()) {
@@ -677,7 +683,24 @@ final class SagaFenceNodes {
         TimeUnit.MILLISECONDS.sleep(10);
       }
     }
-    throw new AssertionError("no backend of " + applicationName + " idle in transaction");
+    throw new AssertionError("no backend of " + applicationName + " is silent holding the fence");
+  }
+
+  /** How many saga fence locks backend {@code pid} holds in shared mode. */
+  int sharedFenceLocksOf(int pid) throws SQLException {
+    try (Connection conn = direct.getConnection();
+        PreparedStatement ps =
+            conn.prepareStatement(
+                "SELECT count(*) FROM pg_locks WHERE pid = ? AND locktype = 'advisory'"
+                    + " AND classid = "
+                    + SagaFenceLock.CLASS_ID
+                    + " AND mode = 'ShareLock' AND granted")) {
+      ps.setInt(1, pid);
+      try (ResultSet rs = ps.executeQuery()) {
+        rs.next();
+        return rs.getInt(1);
+      }
+    }
   }
 
   /** The pid of a backend of {@code applicationName} that PostgreSQL reports blocked by holder. */

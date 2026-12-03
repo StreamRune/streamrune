@@ -834,16 +834,15 @@ class PostgresOutboxStoreCharacterizationTest {
     assertThat(recorder.connectionsOpened()).isZero();
     assertThat(recorder.transcript()).isEmpty();
 
-    // saveAll checks the whole list before its one insert.
-    try (Connection conn = recorder.getConnection()) {
-      Throwable all =
-          catchThrowable(
-              () -> strict.saveAll(List.of(entry("s1", stream("a")), entry("n2", null)), conn));
-      assertThat(all)
-          .isExactlyInstanceOf(OutboxOrderingViolationException.class)
-          .hasMessageStartingWith("Outbox entry n2 of type Event has no streamId");
-    }
-    assertThat(recorder.transcript()).containsExactly("open #1", "#1 close");
+    // An append's check covers the whole list, and borrows nothing.
+    Throwable all =
+        catchThrowable(
+            () ->
+                strict.requireStrictStreams(List.of(entry("s1", stream("a")), entry("n2", null))));
+    assertThat(all)
+        .isExactlyInstanceOf(OutboxOrderingViolationException.class)
+        .hasMessageStartingWith("Outbox entry n2 of type Event has no streamId");
+    assertThat(recorder.connectionsOpened()).isZero();
     assertThat(longValue("SELECT count(*) FROM outbox_events")).isZero();
 
     // The other mode accepts both.
@@ -933,20 +932,6 @@ class PostgresOutboxStoreCharacterizationTest {
     assertThat(catchThrowable(() -> strict.releaseClaims(null, c)))
         .isExactlyInstanceOf(NullPointerException.class);
     assertThat(recorder.connectionsOpened()).isZero();
-
-    // saveAll: its own arguments, then an empty list, before anything is prepared.
-    try (Connection conn = recorder.getConnection()) {
-      Throwable entries = catchThrowable(() -> strict.saveAll(null, conn));
-      assertThat(entries)
-          .isExactlyInstanceOf(IllegalArgumentException.class)
-          .hasMessage("entries is required");
-      Throwable noConn = catchThrowable(() -> strict.saveAll(List.of(), null));
-      assertThat(noConn)
-          .isExactlyInstanceOf(IllegalArgumentException.class)
-          .hasMessage("conn is required");
-      strict.saveAll(List.of(), conn);
-    }
-    assertThat(recorder.transcript()).containsExactly("open #1", "#1 close");
   }
 
   /**
@@ -1252,63 +1237,6 @@ class PostgresOutboxStoreCharacterizationTest {
     recorder.clear();
     assertThat(availabilityFirst.deleteSkipped(FIXED, StopSignal.NEVER)).isZero();
     assertThat(recorder.transcript()).containsExactly(single(DELETE_SKIPPED_BATCH));
-  }
-
-  /**
-   * saveAll joins the caller's connection: one prepared insert, no commit or close; the trace link
-   * is bound as save binds it.
-   */
-  @Test
-  void transcript_saveAll() throws SQLException {
-    try (Connection conn = recorder.getConnection()) {
-      strict.saveAll(
-          List.of(
-              entry("s1", stream("a")).withTraceLink(SpanLink.ofW3c(TRACE, SPAN)),
-              entry("s2", stream("b"))
-                  .withTraceLink(new SpanLink(new TraceId("corr-1"), new SpanId("s-1")))),
-          conn);
-      assertThat(recorder.transcript()).containsExactly("open #1", "#1 prepare " + INSERT);
-    }
-    assertThat(longValue("SELECT count(*) FROM outbox_events")).isEqualTo(2L);
-    assertThat(
-            stringValue(
-                "SELECT trace_id || '/' || span_id FROM outbox_events WHERE entry_id = 's1'"))
-        .isEqualTo(TRACE + "/" + SPAN);
-    assertThat(stringValue("SELECT trace_id FROM outbox_events WHERE entry_id = 's2'")).isNull();
-    assertThat(stringValue("SELECT span_id FROM outbox_events WHERE entry_id = 's2'")).isNull();
-
-    SQLException injected = new SQLException("injected");
-    recorder.beforePrepare(
-        INSERT,
-        c -> {
-          throw injected;
-        });
-    try (Connection conn = recorder.getConnection()) {
-      Throwable thrown =
-          catchThrowable(
-              () ->
-                  strict.saveAll(
-                      List.of(entry("s3", stream("a")), entry("s4", stream("b"))), conn));
-      assertThat(thrown)
-          .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("Failed to save 2 outbox entries");
-      assertThat(thrown.getCause()).isSameAs(injected);
-    }
-
-    RuntimeException runtime = new RuntimeException("injected runtime");
-    recorder.beforePrepare(
-        INSERT,
-        c -> {
-          throw runtime;
-        });
-    try (Connection conn = recorder.getConnection()) {
-      Throwable thrown =
-          catchThrowable(() -> strict.saveAll(List.of(entry("s5", stream("a"))), conn));
-      assertThat(thrown)
-          .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("Failed to save 1 outbox entries");
-      assertThat(thrown.getCause()).isSameAs(runtime);
-    }
   }
 
   /** One single-statement operation on connection #1 with no commit. */

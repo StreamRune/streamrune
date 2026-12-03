@@ -6,16 +6,18 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 
 /**
- * Test-only {@link DataSource} wrapper that stops a transaction at a chosen statement, or makes a
- * commit that landed look failed to its caller.
+ * Test-only {@link DataSource} wrapper that stops a transaction at a chosen statement, or makes an
+ * append that committed look failed to its caller.
  *
  * <ul>
  *   <li>{@link #pauseBefore(String)}: the first {@code prepareStatement} on any of the wrapper's
@@ -26,15 +28,15 @@ import javax.sql.DataSource;
  *       statement, on any of the wrapper's connections, parks its calling thread before the driver
  *       sends it, until {@link Pause#release()}; the transaction's backend is then idle in
  *       transaction, holding what its statements took.
- *   <li>{@link #failCommitAfterDelegating(String)}: the first {@code commit()} of a transaction
- *       that prepared a statement starting with the prefix is delegated — the transaction commits —
- *       and then throws a {@link SQLException} with SQLState {@code 08006}, as a connection lost
- *       while the commit's reply was on the wire looks to the caller.
+ *   <li>{@link #loseTheAnswerOfTheNextAppend()}: the next statement whose text ends with its own
+ *       {@code COMMIT} is executed — the transaction commits — and then throws a {@link
+ *       SQLException} with SQLState {@code 08006}, as a connection lost while the server's answer
+ *       was on the wire looks to the caller.
  * </ul>
  *
- * <p>Only the connection is wrapped: the statements are the driver's own, so {@code
- * isWrapperFor(PgStatement.class)} holds for them, and {@code unwrap}/{@code isWrapperFor} on the
- * connection answer for the driver's connection.
+ * <p>Only the connection is wrapped, and the statement whose answer is lost: the other statements
+ * are the driver's own, so {@code isWrapperFor(PgStatement.class)} holds for them, and {@code
+ * unwrap}/{@code isWrapperFor} on the connection answer for the driver's connection.
  */
 final class PausingDataSource implements DataSource {
 
@@ -75,7 +77,7 @@ final class PausingDataSource implements DataSource {
 
   private final DataSource delegate;
   private final AtomicReference<Pause> armedPause = new AtomicReference<>();
-  private final AtomicReference<String> commitFailurePrefix = new AtomicReference<>();
+  private final AtomicBoolean answerLost = new AtomicBoolean();
   private final AtomicReference<Pause> armedCommitPause = new AtomicReference<>();
 
   PausingDataSource(DataSource delegate) {
@@ -96,12 +98,9 @@ final class PausingDataSource implements DataSource {
     return pause;
   }
 
-  /**
-   * Arms a one-shot failure of the first commit of a transaction that prepared a statement starting
-   * with {@code sqlPrefix}: the commit is delegated, then a {@link SQLException} is thrown.
-   */
-  void failCommitAfterDelegating(String sqlPrefix) {
-    commitFailurePrefix.set(sqlPrefix);
+  /** Arms a one-shot failure of the next append once the server has committed it. */
+  void loseTheAnswerOfTheNextAppend() {
+    answerLost.set(true);
   }
 
   @Override
@@ -125,9 +124,6 @@ final class PausingDataSource implements DataSource {
   private final class Handler implements InvocationHandler {
     private final Connection connection;
 
-    /** The SQL of every statement this connection prepared since its last commit or rollback. */
-    private final StringBuilder transactionSql = new StringBuilder();
-
     Handler(Connection connection) {
       this.connection = connection;
     }
@@ -142,13 +138,12 @@ final class PausingDataSource implements DataSource {
             && armedPause.compareAndSet(pause, null)) {
           pause.park();
         }
-        transactionSql.append(sql).append('\n');
+        if (sql.endsWith("COMMIT") && answerLost.compareAndSet(true, false)) {
+          return answerLost((PreparedStatement) call(method, args));
+        }
       }
       if ("unwrap".equals(name) || "isWrapperFor".equals(name)) {
         return call(method, args);
-      }
-      if ("rollback".equals(name) && (args == null || args.length == 0)) {
-        transactionSql.setLength(0);
       }
       if ("commit".equals(name)) {
         if (!Borrowing.inTransaction(connection)) {
@@ -159,37 +154,36 @@ final class PausingDataSource implements DataSource {
         if (commitPause != null) {
           commitPause.park();
         }
-        Object result = call(method, args);
-        String prefix = commitFailurePrefix.get();
-        boolean fail =
-            prefix != null
-                && containsStatementStartingWith(prefix)
-                && commitFailurePrefix.compareAndSet(prefix, null);
-        transactionSql.setLength(0);
-        if (fail) {
-          throw new SQLException(
-              "the connection was lost while the commit's reply was on the wire", "08006");
-        }
-        return result;
       }
       return call(method, args);
     }
 
-    private boolean containsStatementStartingWith(String prefix) {
-      for (String line : transactionSql.toString().split("\n")) {
-        if (line.startsWith(prefix)) {
-          return true;
-        }
-      }
-      return false;
-    }
-
     private Object call(Method method, Object[] args) throws Throwable {
-      try {
-        return method.invoke(connection, args);
-      } catch (InvocationTargetException e) {
-        throw e.getCause();
-      }
+      return PausingDataSource.call(connection, method, args);
+    }
+  }
+
+  /** {@code statement}, whose {@code execute()} fails after the driver's returned. */
+  private static PreparedStatement answerLost(PreparedStatement statement) {
+    return (PreparedStatement)
+        Proxy.newProxyInstance(
+            PreparedStatement.class.getClassLoader(),
+            new Class<?>[] {PreparedStatement.class},
+            (proxy, method, args) -> {
+              Object result = call(statement, method, args);
+              if ("execute".equals(method.getName())) {
+                throw new SQLException(
+                    "the connection was lost while the server's answer was on the wire", "08006");
+              }
+              return result;
+            });
+  }
+
+  private static Object call(Object target, Method method, Object[] args) throws Throwable {
+    try {
+      return method.invoke(target, args);
+    } catch (InvocationTargetException e) {
+      throw e.getCause();
     }
   }
 

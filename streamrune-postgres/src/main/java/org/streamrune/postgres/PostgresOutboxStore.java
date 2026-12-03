@@ -58,12 +58,11 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * terminal {@code FAILED} head <b>blocks</b> every later row of its aggregate until an operator
  * replays it ({@link #resetFailedToPending} — same row, same {@code seq}, delivered before its
  * successors) or skips it ({@link #skipFailed} — audited {@code SKIPPED}, releases the aggregate).
- * On a strict channel every entry must carry a {@code streamId}; {@link #save} and {@code saveAll}
- * refuse a {@code null} one with {@link OutboxOrderingViolationException} before any write,
- * unwrapped: a keyed append rolls back, a plain one is refused before it borrows a connection.
- * Under {@link OutboxOrderingMode#AVAILABILITY_FIRST} the head set is {@code PENDING} only (the
- * original statement): a {@code FAILED} row is not a head, the next {@code PENDING} row of its
- * aggregate is delivered past it (a permanent gap, and a later replay arrives after its
+ * On a strict channel every entry must carry a {@code streamId}; {@link #save} and an append refuse
+ * a {@code null} one with {@link OutboxOrderingViolationException}, unwrapped, before they borrow a
+ * connection. Under {@link OutboxOrderingMode#AVAILABILITY_FIRST} the head set is {@code PENDING}
+ * only (the original statement): a {@code FAILED} row is not a head, the next {@code PENDING} row
+ * of its aggregate is delivered past it (a permanent gap, and a later replay arrives after its
  * already-delivered successors), and a {@code null} aggregate is accepted. In both modes {@link
  * #delete} refuses a {@code FAILED} row and no retention sweep ever removes one ({@link
  * #deleteSkipped} prunes only {@code SKIPPED}). See {@link
@@ -497,44 +496,6 @@ public final class PostgresOutboxStore implements OutboxStore {
   }
 
   /**
-   * Saves outbox entries on the caller's connection, participating in the caller's transaction.
-   * Neither commits nor rolls back — the caller owns the transaction boundary. This is what a keyed
-   * append uses to make the domain-event write and the outbox write atomic (the transactional
-   * outbox pattern); a plain append writes its entries with {@link #flightFragment()}.
-   *
-   * @param entries entries to save (required; may be empty, which is a no-op)
-   * @param conn an open connection with an active transaction (required)
-   * @throws OutboxOrderingViolationException if this channel is {@code STRICT_PER_AGGREGATE} and an
-   *     entry has no {@code streamId} — checked over the whole list before any write, so the
-   *     caller's transaction is untouched and the exception surfaces unwrapped
-   */
-  void saveAll(List<OutboxEntry> entries, Connection conn) {
-    if (entries == null) {
-      throw new IllegalArgumentException("entries is required");
-    }
-    if (conn == null) {
-      throw new IllegalArgumentException("conn is required");
-    }
-    if (entries.isEmpty()) {
-      return;
-    }
-    requireStrictStreams(entries);
-    try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
-      for (OutboxEntry entry : entries) {
-        ps.setString(1, entry.id().value());
-        ps.setString(2, entry.payload());
-        ps.setString(3, entry.payloadType());
-        StreamKeys.bind(ps, 4, entry.streamId());
-        OutboxRules.bindTraceLink(ps, 6, entry.traceLink());
-        ps.addBatch();
-      }
-      ps.executeBatch();
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to save " + entries.size() + " outbox entries", e);
-    }
-  }
-
-  /**
    * The strict-mode stream check over the whole list, before any write: the append runs it before
    * it borrows a connection.
    *
@@ -557,7 +518,7 @@ public final class PostgresOutboxStore implements OutboxStore {
 
   /**
    * Binds the parameters of {@link #flightFragment()} from {@code index} on and returns the next
-   * index. The stored values are those of {@link #saveAll}.
+   * index. The stored values are those of {@link #save}.
    */
   static int bindFlight(PreparedStatement ps, int index, List<OutboxEntry> entries)
       throws SQLException {

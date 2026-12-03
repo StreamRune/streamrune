@@ -23,9 +23,11 @@ import java.util.function.Consumer;
  *
  * <p>Elsewhere an interrupt that arrives on a virtual thread acts as it does on any JDBC call.
  * While the connection is borrowed it fails the append before anything is sent; during the rollback
- * of a failed flight it aborts the connection. Nothing is stored in either case.
+ * of a refused flight it aborts the connection. Nothing is stored in either case.
  *
- * <p>One instance belongs to one append, on its thread.
+ * <p>One instance belongs to one flight, on its append's thread. An append that is sent again has
+ * one per flight, so an interrupt is back on the thread for the pause between them. One without a
+ * flight holds back the interrupt a thread brings to the read of a recorded result.
  */
 final class AppendInterrupts {
 

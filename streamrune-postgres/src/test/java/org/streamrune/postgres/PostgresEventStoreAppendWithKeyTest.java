@@ -5,13 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -21,6 +21,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import org.awaitility.Awaitility;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +34,7 @@ import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStore.IdempotentAppendResult;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
@@ -41,6 +43,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.test.RecordingStreamRuneMetrics;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -59,6 +62,7 @@ class PostgresEventStoreAppendWithKeyTest {
 
   PostgresCommandInbox commandInbox;
   PostgresEventStore store;
+  private final RecordingStreamRuneMetrics metrics = new RecordingStreamRuneMetrics();
 
   record TestEvent(String value) implements DomainEvent {}
 
@@ -99,6 +103,7 @@ class PostgresEventStoreAppendWithKeyTest {
             .objectMapper(objectMapper)
             .typeRegistry(typeRegistry)
             .commandInbox(commandInbox)
+            .metrics(metrics)
             .buildAfterCryptoCheck();
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
@@ -130,17 +135,7 @@ class PostgresEventStoreAppendWithKeyTest {
     // key (so the inbox claim succeeds) but a conflicting (stale) expectedVersion, appendWithKey
     // must map the conflict to OptimisticLockException (retryable) NOT EventStoreException
     // (dead-lettered → an unkeyed DLQ replay re-appends duplicate events), and burn no global
-    // offset. Every pre-existing keyed conflict test used a single event; this locks the
-    // multi-event batch path.
-    //
-    // Before the strict head check, this conflict was detected only when executeBatch's
-    // FIRST row collided on UNIQUE (aggregate_type, aggregate_id, version) (pgjdbc surfacing a
-    // BatchUpdateException).
-    // The strict head check (insertEvents, right after RESERVE_OFFSETS) now catches this same
-    // stale expectedVersion earlier, before any INSERT runs — this test still pins the observable
-    // contract (OptimisticLockException, not EventStoreException; no offset burned), just via the
-    // new interception point; a genuine mid-batch 23505 is no longer reachable through this
-    // store's own API (see insertEvents' javadoc) and the mapping below is defense-in-depth only.
+    // offset. The head check refuses the expected version before an event is inserted.
     StreamId streamId = TestStreams.stream("keyed-multi-conflict");
     // Seed to version 1 under key-seed (records the offset it took).
     IdempotentAppendResult seed =
@@ -153,7 +148,7 @@ class PostgresEventStoreAppendWithKeyTest {
     long seedOffset = seed.globalOffsets().getFirst().value();
 
     // A 3-event batch at the SAME expectedVersion=initial under a NEW key: the claim succeeds, then
-    // insertEvents' first row (version 1) collides.
+    // the head check refuses the batch.
     assertThrows(
         OptimisticLockException.class,
         () ->
@@ -205,9 +200,10 @@ class PostgresEventStoreAppendWithKeyTest {
     // appendWithKey test drives the loser branch with a PRE-COMMITTED inbox row — sequential, never
     // two concurrent appendWithKey calls). Two threads released simultaneously by a latch call
     // appendWithKey with the SAME key/stream/event. The production semantics (PostgresEventStore
-    // .appendWithKey + PostgresCommandInbox: INSERT ... ON CONFLICT DO NOTHING blocks on the
-    // winner's uncommitted claim row, then loses once it commits, and the loser reads back the
-    // winner's durable offsets on a fresh connection) must yield: EXACTLY ONE winner
+    // .appendWithKey: the loser's flight is refused while the winner holds the key's lock and is
+    // sent
+    // again, then it finds the key claimed and reads back the winner's durable offsets on a fresh
+    // connection) must yield: EXACTLY ONE winner
     // (alreadyApplied==false with real offsets), EXACTLY ONE loser (alreadyApplied==true carrying
     // the SAME globalOffsets()/finalVersion() as the winner), one stream row, and no exception.
     StreamId streamId = TestStreams.stream("stream-race");
@@ -277,25 +273,20 @@ class PostgresEventStoreAppendWithKeyTest {
   @Timeout(60)
   void concurrentAppendsSameKey_winnerRollsBack_loserWins() throws Exception {
     // The inverse branch: a winner claims the key but its transaction ABORTS (e.g. its event insert
-    // hits a 23505, rolling the inbox claim back with it), so the blocked loser must then claim the
-    // key and append successfully — the key is NOT permanently blocked, and the loser never hits
-    // the
-    // "Inbox conflict but no row found" dead-end. Proves the claim/append atomicity holds under
-    // contention: an uncommitted-then-rolled-back claim leaves the key acquirable.
+    // hits a 23505, rolling the inbox claim back with it), so the waiting loser must then claim the
+    // key and append — an uncommitted-then-rolled-back claim leaves the key acquirable, and the
+    // loser never hits the "Inbox conflict but no row found" dead-end.
     //
-    // The winner is a manually-controlled transaction: it tryClaims the key (leaving the row
-    // uncommitted), the loser's real appendWithKey blocks on that row (INSERT ... ON CONFLICT DO
-    // NOTHING waits on the uncommitted duplicate), then the winner rolls back — exactly the DB
-    // state
-    // a 23505-aborted appendWithKey leaves behind — and the loser's INSERT now succeeds.
+    // The winner is a manually-controlled transaction with what a keyed append holds: the key's
+    // lock
+    // and the uncommitted inbox row. The loser's flight is refused and sent again until the winner
+    // rolls back — exactly the DB state a 23505-aborted appendWithKey leaves behind.
     StreamId streamId = TestStreams.stream("stream-rollback-race");
     IdempotencyKey key = IdempotencyKey.of("cmd-rollback-race-1");
 
     try (Connection winnerConn = dataSource.getConnection()) {
       winnerConn.setAutoCommit(false);
-      assertTrue(
-          commandInbox.tryClaim(key, "TestCommand", streamId, new Version(1), 1, winnerConn),
-          "the winner claims the key first (uncommitted)");
+      claimUncommitted(winnerConn, key, streamId);
 
       ExecutorService pool = Executors.newSingleThreadExecutor();
       try {
@@ -309,16 +300,15 @@ class PostgresEventStoreAppendWithKeyTest {
                         key,
                         "TestCommand"));
 
-        // The loser's tryClaim INSERT must be blocked on the winner's uncommitted claim row before
-        // we roll the winner back — so we deterministically exercise the block-then-win path.
-        awaitBlockedOnLock(Duration.ofSeconds(15));
+        Awaitility.await()
+            .atMost(Duration.ofSeconds(15))
+            .until(() -> metrics.total(MetricNames.EVENTS_APPEND_RETRIES) >= 2);
 
         // Winner aborts: its whole tx (including the claim) rolls back — the 23505-rollback case.
         winnerConn.rollback();
 
-        // The loser's INSERT now succeeds (no committed conflicting row): it claims the key and
-        // appends via the winner branch — NOT the claim-lost path, and never the dead-end
-        // "Inbox conflict but no row found for key" EventStoreException.
+        // The loser's next flight claims the key and appends via the winner branch — NOT the
+        // claim-lost path.
         IdempotentAppendResult loserResult = loser.get(15, TimeUnit.SECONDS);
         assertFalse(
             loserResult.alreadyApplied(), "the loser wins the key after the winner rolled back");
@@ -456,15 +446,11 @@ class PostgresEventStoreAppendWithKeyTest {
    * already does.
    *
    * <p>Two threads present the SAME key with DIFFERENT command types and are released together, so
-   * both miss any pre-check and both reach {@code tryClaim}. One wins and commits; the loser's
-   * {@code ON CONFLICT DO NOTHING} blocks on the winner's uncommitted row and then loses. Before
-   * the fix the loser took the claim-lost branch and returned {@code IdempotentAppendResult(winner
-   * offsets, winner finalVersion, alreadyApplied=true)} without ever comparing {@code
-   * prior.commandType()} to the presented one — the caller was told its command had succeeded while
-   * its events were never appended and never would be, and it received the winner's offsets and
-   * version. The sequential presentation of the same two inputs throws {@code
-   * IllegalArgumentException} (VirtualThreadCommandBus.buildReplayResult), so the same inputs
-   * produced either a loud rejection or a silent false success depending purely on timing.
+   * both miss any pre-check and both claim the key. One wins and commits; the other finds the key
+   * claimed. It must not be answered with the winner's offsets and version: the caller would be
+   * told its command succeeded while its events were never appended. The sequential presentation of
+   * the same two inputs throws {@code IllegalArgumentException}
+   * (VirtualThreadCommandBus.buildReplayResult), so the outcome must not depend on timing.
    */
   @Test
   @Timeout(60)
@@ -605,28 +591,23 @@ class PostgresEventStoreAppendWithKeyTest {
     }
   }
 
-  /**
-   * Polls {@code pg_stat_activity} until at least one backend is actively waiting on a lock for a
-   * {@code command_inbox} INSERT — i.e. the loser's {@code ON CONFLICT DO NOTHING} claim is blocked
-   * on the winner's uncommitted duplicate row. Deterministic replacement for a fixed sleep.
-   */
-  private void awaitBlockedOnLock(Duration timeout) throws Exception {
-    long deadline = System.nanoTime() + timeout.toNanos();
-    String sql =
-        "SELECT count(*) FROM pg_stat_activity"
-            + " WHERE wait_event_type = 'Lock' AND state = 'active'"
-            + " AND query ILIKE '%command_inbox%'";
-    while (System.nanoTime() < deadline) {
-      try (var conn = dataSource.getConnection();
-          var ps = conn.prepareStatement(sql);
-          var rs = ps.executeQuery()) {
-        rs.next();
-        if (rs.getLong(1) >= 1) {
-          return;
-        }
-      }
-      Thread.sleep(25);
+  /** What a keyed append holds before its commit: the key's lock and the inbox row. */
+  private static void claimUncommitted(Connection conn, IdempotencyKey key, StreamId streamId)
+      throws SQLException {
+    try (var lock = conn.prepareStatement("SELECT pg_advisory_xact_lock(?, ?)")) {
+      lock.setInt(1, SagaFenceLock.INBOX_CLASS_ID);
+      lock.setInt(2, SagaFenceLock.objectId(key));
+      lock.execute();
     }
-    fail("timed out waiting for the loser's claim INSERT to block on the winner's uncommitted row");
+    try (var claim =
+        conn.prepareStatement(
+            "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type,"
+                + " aggregate_id, final_version, event_count) VALUES (?, 'TestCommand', ?, ?, 1,"
+                + " 1)")) {
+      claim.setString(1, key.value());
+      claim.setString(2, streamId.aggregateType().value());
+      claim.setString(3, streamId.aggregateId().value());
+      claim.executeUpdate();
+    }
   }
 }

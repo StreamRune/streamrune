@@ -3,8 +3,6 @@ package org.streamrune.postgres;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -13,7 +11,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -48,6 +48,7 @@ import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.core.upcasting.UpcasterChain;
 import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.crypto.EncryptedTypeGuard;
+import org.streamrune.runtime.GuardedMetrics;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
@@ -71,11 +72,10 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * back — so a second append, <em>even to a completely unrelated stream</em>, cannot reserve its
  * offsets until the first append fully commits. Every append's commit path (reserve → events →
  * outbox → audit → commit/fsync) is therefore globally serialized: this is the deliberate price of
- * a gap-free global offset, not a lock-free fast path. {@link #append} sends its whole transaction,
- * the {@code COMMIT} included, as one batch ({@link AppendFlight}), so no client round trip happens
- * while it holds the counter row (a client that stalls in the middle of the batch is bounded, see
- * below); a keyed append makes its statements one by one (see {@link #insertEvents}). Consequences
- * operators must size for:
+ * a gap-free global offset, not a lock-free fast path. {@link #append} and {@link #appendWithKey}
+ * send their whole transaction, the {@code COMMIT} included, as one batch ({@link AppendFlight}),
+ * so no client round trip happens while it holds the counter row (a client that stalls in the
+ * middle of the batch is bounded, see below). Consequences operators must size for:
  *
  * <ul>
  *   <li><b>Single-writer throughput ceiling.</b> Sustained global write throughput is bounded by
@@ -95,24 +95,36 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * </ul>
  *
  * <p><b>Isolation: the append transaction runs at READ COMMITTED.</b> The gapless counter and the
- * {@code 23505} conflict mapping depend on READ COMMITTED semantics — a blocked {@code
- * RESERVE_OFFSETS} UPDATE must re-read the just-committed counter row and proceed when the holder
- * commits. Under REPEATABLE READ or SERIALIZABLE that same unblock instead aborts with {@code
+ * {@code 23505} conflict mapping depend on READ COMMITTED semantics — a blocked counter {@code
+ * UPDATE} must re-read the just-committed counter row and proceed when the holder commits. Under
+ * REPEATABLE READ or SERIALIZABLE that same unblock instead aborts with {@code
  * serialization_failure} (SQLState {@code 40001}). {@link #append} and {@link #appendWithKey}
  * therefore pin READ COMMITTED with a transaction-scoped {@code SET TRANSACTION ISOLATION LEVEL}
- * issued as the first statement inside the transaction (see {@link AppendFlight} and {@link
- * #beginAppendTransaction}), so the design is independent of the connection/server default (e.g. a
- * server with {@code default_transaction_isolation='repeatable read'} or a pool that sets it). As
- * defense-in-depth a {@code 40001} is additionally mapped to a retryable {@link
- * OptimisticLockException} (see {@link #isRetryableConflict}) rather than a dead-lettering {@link
- * EventStoreException}.
+ * issued as the first statement inside the transaction (see {@link AppendFlight}), so the design is
+ * independent of the connection/server default (e.g. a server with {@code
+ * default_transaction_isolation='repeatable read'} or a pool that sets it). As defense-in-depth a
+ * {@code 40001} is additionally mapped to a retryable {@link OptimisticLockException} (see {@link
+ * #isRetryableConflict}) rather than a dead-lettering {@link EventStoreException}.
  *
- * <p><b>Permits.</b> At most {@link Builder#maxConcurrentAppends(int)} (4 by default) {@link
- * #append} calls of one store are in the database at a time; a further one waits for a permit
+ * <p><b>Permits.</b> At most {@link Builder#maxConcurrentAppends(int)} (4 by default) appends of
+ * one store, plain and keyed, are in the database at a time; a further one waits for a permit
  * before it borrows a connection, after its events are serialized, and gives it back once its
  * outcome is known and its connection is returned. The wait is limited by the statement bound
  * (below) and fails with an {@link EventStoreException} when it runs out or the thread is
- * interrupted. A keyed append takes no permit.
+ * interrupted.
+ *
+ * <p><b>Waiting for a key or a saga.</b> A keyed append takes its idempotency key's lock, and a
+ * fenced one its saga's fence lock (below), only when it is free. Otherwise the server refuses the
+ * flight, nothing of it is stored, and the append pauses — 1 ms, doubling to 50 ms, with jitter —
+ * before it sends the whole flight again. During a pause it holds neither a permit nor a connection
+ * nor a lock, so however many appends wait for one key or one saga, they stop no other append. Each
+ * repetition is counted ({@code streamrune.events.append.retries}). One deadline covers all waits
+ * of an append, for permits and pauses: the statement bound, from the start of its first wait. No
+ * flight starts after it; one in progress keeps its own bound, so an append can take about twice
+ * the statement timeout. At the deadline the append fails with an {@link EventStoreException} that
+ * names what it waited for. Without a statement timeout there is no deadline. An interrupt ends a
+ * pause the same way and stays set; a thread that is interrupted already sends its flight once and
+ * does not pause. A claimed key is answered from the recorded result.
  *
  * <p>The reservation runs after every event has already been serialized by {@link #serializeRows} —
  * which runs BEFORE the JDBC connection is even acquired, so neither the counter's row lock nor the
@@ -158,25 +170,22 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * {@code statement_timeout} is back in force for the next borrower. A statement that runs past the
  * bound fails with SQLState {@code 57014}, surfaced as an {@link EventStoreException}.
  *
- * <p>An append transaction is also bounded while the server waits for the client, so that a client
- * that goes silent inside it — a process paused, or cut off from the database — has its session
- * ended by the server, which releases what the transaction holds. {@link #append} bounds its whole
- * transaction: {@code SET LOCAL transaction_timeout}, one second above the statement bound
- * (SQLState {@code 25P04}), which also ends a transaction whose client stopped in the middle of a
- * batch. A keyed append bounds its pauses: {@code SET LOCAL idle_in_transaction_session_timeout},
- * the same number of milliseconds (SQLState {@code 25P03}); that releases the command's inbox key,
- * a saga's shared fence lock and the global offset counter, so a saga-row write waiting behind a
- * silent append waits for at most one statement timeout.
+ * <p>An append transaction is also bounded as a whole: {@code SET LOCAL transaction_timeout}, one
+ * second above the statement bound (SQLState {@code 25P04}). So a client that goes silent in the
+ * middle of the batch — a process paused, or cut off from the database — has its session ended by
+ * the server, which releases what the transaction holds: the global offset counter, the command's
+ * key and a saga's shared fence lock. A saga-row write waiting behind a silent append waits for at
+ * most one statement timeout and one second.
  *
- * <p><b>An unknown outcome.</b> A refused {@link #append}, and one that failed with a server error
- * that leaves its session alive, stored nothing. A lost connection proves nothing: the server may
- * commit the append after its client stopped listening. The same holds for the driver's {@code
+ * <p><b>An unknown outcome.</b> A refused append, and one that failed with a server error that
+ * leaves its session alive, stored nothing. A lost connection proves nothing: the server may commit
+ * the append after its client stopped listening. The same holds for the driver's {@code
  * socketTimeout} when it is shorter than the statement bound plus the second the transaction gets
  * on top: it cuts the client off while the server still waits for the counter row and then commits.
- * Such an append fails with an {@link EventStoreException}, never as a version conflict, and
- * repeating it with the same expected version is refused if it was stored. An interrupt does not
- * cut a sent append off: it is held back while the append is in the database and set again
- * afterwards.
+ * Such an append fails with an {@link EventStoreException}, never as a version conflict, and is not
+ * sent again by the store. Repeated with the same expected version it is refused if it was stored;
+ * repeated with its key it is answered from the recorded result. An interrupt does not cut a sent
+ * append off: it is held back while the append is in the database and set again afterwards.
  *
  * <p><b>NOTIFY.</b> Once an append committed and its connection is back with the pool, the store
  * wakes the listeners of the {@code streamrune_events} channel: at most one {@code pg_notify} every
@@ -200,18 +209,24 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  *
  * <p><b>The saga forward fence.</b> {@link #appendWithKey(StreamId, List, Version, IdempotencyKey,
  * String, SagaOrigin)} with a saga origin takes the saga's shared fence lock in the append
- * transaction — right after the inbox claim, before the offset reservation — then reads the saga's
+ * transaction — right after the inbox claim, before the offset counter — then reads the saga's
  * {@code saga_state} row, and refuses the append ({@link SagaForwardFencedException}, transaction
  * rolled back) when the row carries an episode stamp, is terminal, or is absent. Every write of
  * {@code PostgresSagaStore} that can bring a row to one of those states takes the exclusive form of
  * the lock before its statement, in its transaction ({@link SagaFenceLock}); the lock is held to
- * commit on both sides, so the append commits wholly before such a write, or waits behind it, reads
- * the written row and is refused. The read is a statement of its own, after the lock is granted, so
- * READ COMMITTED gives it a snapshot that contains every write the lock waited for. The lock order
- * of a fenced append is inbox key → saga fence lock (shared) → offset counter → commit, so no
- * append waits for a saga while it holds the system-wide counter; a fence-changing write takes the
- * saga fence lock (exclusive) and then the row. The rows are those of a {@code PostgresSagaStore}
- * built over the same {@link DataSource} ({@link #sagaFenceStorageIdentity()}).
+ * commit on both sides. So the append commits wholly before such a write, which waits for it; or it
+ * is not granted the lock while the write holds it or waits for it, and is sent again (above) until
+ * it reads the written row and is refused. The read is a statement of its own, after the lock is
+ * granted, so READ COMMITTED gives it a snapshot that contains every write the lock excluded. The
+ * rows are those of a {@code PostgresSagaStore} built over the same {@link DataSource} ({@link
+ * #sagaFenceStorageIdentity()}).
+ *
+ * <p><b>Lock order.</b> An append takes its idempotency key's lock → its inbox row → its saga's
+ * fence lock (shared) → the offset counter, and holds them to its commit. It waits for the counter
+ * only: the two advisory locks are taken when they are free or not at all, and the key's lock keeps
+ * every other append off its inbox row. So no append waits for a key or a saga while it holds the
+ * system-wide counter. A fence-changing write takes the saga fence lock (exclusive) and then the
+ * row, and takes neither a key nor the counter.
  */
 public final class PostgresEventStore implements EventStore {
 
@@ -240,45 +255,6 @@ public final class PostgresEventStore implements EventStore {
       "SELECT global_offset, aggregate_type, aggregate_id, version, event_type, payload, metadata,"
           + " schema_version FROM event_stream"
           + " WHERE aggregate_type = ? AND aggregate_id = ? AND version > ? ORDER BY version";
-
-  private static final String INSERT_EVENT =
-      "INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version, event_type,"
-          + " payload, metadata, schema_version) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?)";
-
-  /**
-   * The keyed append transaction's isolation pin, issued as the FIRST statement inside the
-   * transaction so PostgreSQL scopes it to that transaction and reverts it at commit/rollback — see
-   * {@link #beginAppendTransaction}.
-   */
-  private static final String PIN_READ_COMMITTED = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
-
-  // Reserves N dense global offsets from the single-row application counter, inside the append
-  // transaction. The row lock this UPDATE takes serializes offset assignment across concurrent
-  // appenders and is held until commit/rollback: on commit the reserved block is durable and
-  // never reused; on rollback (a version conflict or any other abort) the reservation is undone
-  // by Postgres's normal MVCC rollback, so the SAME offsets are handed out to the next append —
-  // no permanent hole, unlike a sequence-backed default (consumed before the
-  // UNIQUE (aggregate_type, aggregate_id, version) check, so every conflict would burn an offset).
-  // The saga forward fence's read, run inside a forward command's append transaction after the
-  // saga's shared fence lock is granted (SagaFenceLock), as a statement of its own so its snapshot
-  // contains every fence-changing write the lock waited for. No row, or forward = false, refuses
-  // the append. A stamp is never cleared and a terminal status never left, so the predicate only
-  // ever turns from true to false (a row created later turns it from false to true, which admits
-  // nothing that was refused).
-  private static final String FENCE_SAGA_FORWARD =
-      "SELECT episode_version IS NULL AND status NOT IN ('COMPLETED', 'COMPENSATED', 'FAILED')"
-          + " AS forward FROM saga_state WHERE saga_id = ? AND saga_type = ?";
-
-  private static final String RESERVE_OFFSETS =
-      "UPDATE global_offset_sequence SET next_value = next_value + ? WHERE id = 1 "
-          + "RETURNING next_value";
-
-  // The strict optimistic-concurrency head check insertEvents performs
-  // right after RESERVE_OFFSETS. Uses the unique index event_stream_stream_version_key
-  // (aggregate_type, aggregate_id, version), V001, for an index-only MAX(version).
-  private static final String STREAM_HEAD_VERSION =
-      "SELECT COALESCE(MAX(version), 0) FROM event_stream"
-          + " WHERE aggregate_type = ? AND aggregate_id = ?";
 
   // Gapless global reads: event_stream.global_offset is assigned from a commit-ordered counter
   // (global_offset_sequence) whose row lock is held until the append commits, and rolled back on
@@ -322,6 +298,9 @@ public final class PostgresEventStore implements EventStore {
   private final StatementTimeout statementTimeout;
   private final AppendNotifier notifier;
   private final AppendPermits permits;
+
+  /** Counts the keyed appends sent again; guarded, so a defect in it fails no append. */
+  private final StreamRuneMetrics metrics;
 
   /** The flights of this instance's appends, one per shape. */
   private final Map<AppendFlight.Shape, AppendFlight> flights = new ConcurrentHashMap<>();
@@ -395,6 +374,7 @@ public final class PostgresEventStore implements EventStore {
     this.statementTimeout = builder.statementTimeout;
     this.notifier = new AppendNotifier(this.dataSource, this.statementTimeout);
     this.permits = new AppendPermits(builder.maxConcurrentAppends, metrics);
+    this.metrics = GuardedMetrics.of(metrics, PostgresEventStore.class.getName());
     this.tracing =
         GuardedTracing.of(Objects.requireNonNull(builder.tracing, "tracing is required"), metrics);
     this.traced = this.tracing.enabled(TracingArea.EVENT_STORE);
@@ -806,14 +786,40 @@ public final class PostgresEventStore implements EventStore {
 
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
 
+    AppendFlight.Input in =
+        prepare(streamId, events, expectedVersion, null, null, outboxEntries, shownStream, traced);
+    long last;
+    try {
+      last = fly(in, AppendDeadline.start(statementTimeout), shownStream).last().orElseThrow();
+    } catch (SQLException e) {
+      throw new EventStoreException("Failed to append events to stream: " + shownStream, e);
+    }
+    return new AppendResult(
+        blockEndingAt(last, events.size()), new Version(expectedVersion.value() + events.size()));
+  }
+
+  /**
+   * Everything an append does before it waits for a permit and borrows a connection: the check of
+   * the outbox entries, the serialization of the events (Jackson, including any {@code @Encrypted}
+   * field KMS/Vault calls) and the audit entries. So a slow crypto round trip never holds what
+   * another append could use, and the store refuses what it can refuse without the database.
+   *
+   * @param claim the claim of a keyed append, or {@code null}
+   * @param forwardOf the saga whose forward command this is, or {@code null}
+   */
+  private AppendFlight.Input prepare(
+      StreamId streamId,
+      List<EventEnvelope> events,
+      Version expectedVersion,
+      AppendFlight.Claim claim,
+      SagaOrigin forwardOf,
+      List<OutboxEntry> outboxEntries,
+      String shownStream,
+      boolean traced) {
     // The flight writes the entries without this check (PostgresOutboxStore.requireStrictStreams).
     if (!outboxEntries.isEmpty()) {
       outboxStore.requireStrictStreams(outboxEntries);
     }
-
-    // Serialize (Jackson, including any @Encrypted field KMS/Vault calls) BEFORE waiting for a
-    // permit and acquiring a pooled connection — see serializeRows — so a slow crypto round trip
-    // never holds what another append could use.
     List<EventRow> rows;
     try {
       rows =
@@ -822,7 +828,6 @@ public final class PostgresEventStore implements EventStore {
     } catch (JsonProcessingException e) {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
-
     // Stream id and versions of the audit entries are derived from the append parameters exactly
     // like those of the events — never trusted from the envelope — so audit rows always mirror what
     // is written to event_stream even when a direct caller passes envelopes whose streamId/version
@@ -831,21 +836,71 @@ public final class PostgresEventStore implements EventStore {
         eventAuditStore == null
             ? List.of()
             : EventAppendSupport.auditEntries(streamId, events, expectedVersion);
-
-    long last =
-        fly(
-            new AppendFlight.Input(
-                streamId, expectedVersion, rows, null, null, outboxEntries, audit),
-            shownStream);
-    return new AppendResult(
-        blockEndingAt(last, rows.size()), new Version(expectedVersion.value() + rows.size()));
+    return new AppendFlight.Input(
+        streamId, expectedVersion, rows, claim, forwardOf, outboxEntries, audit);
   }
 
   /**
-   * Sends one append with events: waits for a permit, borrows a connection, sends the flight, rolls
-   * back when it failed, gives the connection back and then the permit. A pending interrupt is held
-   * back from before the borrow until the connection is returned, and one that arrives while the
-   * flight is in the database as well ({@link AppendInterrupts}).
+   * What became of one flight that returned.
+   *
+   * @param last the global offset of the last event stored; empty for an append without events, and
+   *     for one that was refused
+   * @param refused the refusal of a keyed append that its caller acts on once nothing is held any
+   *     more; {@code null} when the append is stored
+   */
+  private record Flown(OptionalLong last, Refused refused) {
+
+    boolean stored() {
+      return refused == null;
+    }
+  }
+
+  /** The refusals a keyed append does not fail with. */
+  private enum Refused {
+
+    /** The key is claimed: the recorded result is the answer. */
+    KEY_CLAIMED(AppendFlight.KEY_CLAIMED, null, null),
+
+    /** The key's lock is held: the flight is sent again. */
+    KEY_BUSY(AppendFlight.KEY_BUSY, "key", "its idempotency key"),
+
+    /** The saga's fence lock is held: the flight is sent again. */
+    FENCE_BUSY(AppendFlight.FENCE_BUSY, "fence", "its saga's fence lock");
+
+    private final String sqlState;
+
+    /** The reason its retry is counted under. */
+    private final String reason;
+
+    /** What the append waits for, in a message. */
+    private final String waitingFor;
+
+    Refused(String sqlState, String reason, String waitingFor) {
+      this.sqlState = sqlState;
+      this.reason = reason;
+      this.waitingFor = waitingFor;
+    }
+
+    /**
+     * The refusal {@code e} reports, or {@code null}. A server error that {@link AppendFlight}
+     * raises proves that the server skipped the rest of the flight, its {@code COMMIT} included.
+     */
+    static Refused in(SQLException e) {
+      for (Refused refused : values()) {
+        if (PostgresAppendFailures.hasSqlState(e, refused.sqlState)) {
+          return refused;
+        }
+      }
+      return null;
+    }
+  }
+
+  /**
+   * Sends one append once: waits for a permit, borrows a connection, sends the flight, rolls back
+   * when it failed or was refused, gives the connection back and then the permit. Once this
+   * returned or threw, the append holds nothing. A pending interrupt is held back from before the
+   * borrow until the connection is returned, and one that arrives while the flight is in the
+   * database as well ({@link AppendInterrupts}).
    *
    * <p>Once the flight returned the events are durable, and a failure of the post-commit connection
    * cleanup (the autoCommit restore, the close, on a connection that died right after the commit)
@@ -855,29 +910,39 @@ public final class PostgresEventStore implements EventStore {
    * PostgresTransactions#restoreAutoCommitAfterCommit}), and so does the close of the connection,
    * which {@link PostgresTransactions#runAndClose} borrows and closes.
    *
-   * @return the global offset of the last event
+   * @param deadline the append's, shared by all its flights
+   * @throws SQLException if no connection could be borrowed, or the append failed in a way that is
+   *     no conflict and no refusal
    */
-  private long fly(AppendFlight.Input in, String shownStream) {
+  private Flown fly(AppendFlight.Input in, AppendDeadline deadline, String shownStream)
+      throws SQLException {
     AppendFlight flight =
         flights.computeIfAbsent(in.shape(), shape -> AppendFlight.of(shape, statementTimeout));
-    permits.acquire(AppendDeadline.start(statementTimeout), shownStream);
+    permits.acquire(deadline, shownStream);
     try {
       AppendInterrupts interrupts = new AppendInterrupts();
       try {
         return PostgresTransactions.runAndClose(
-            dataSource, log, "append", conn -> send(flight, conn, in, shownStream, interrupts));
+            dataSource,
+            log,
+            transactionOf(in),
+            conn -> send(flight, conn, in, shownStream, interrupts),
+            Flown::stored);
       } finally {
         interrupts.deliver();
       }
-    } catch (SQLException e) {
-      throw new EventStoreException("Failed to append events to stream: " + shownStream, e);
     } finally {
       permits.release();
     }
   }
 
+  /** What the append's transaction is called in a log record. */
+  private static String transactionOf(AppendFlight.Input in) {
+    return in.claim() == null ? "append" : "keyed append";
+  }
+
   /** The append's transaction on {@code conn}: one flight, and the rollback when it failed. */
-  private static long send(
+  private static Flown send(
       AppendFlight flight,
       Connection conn,
       AppendFlight.Input in,
@@ -887,44 +952,67 @@ public final class PostgresEventStore implements EventStore {
     conn.setAutoCommit(false);
     boolean committed = false;
     try {
-      long last = flight.send(conn, in, interrupts).orElseThrow();
+      OptionalLong last = flight.send(conn, in, interrupts);
       committed = true;
-      return last;
+      return new Flown(last, null);
     } catch (SQLException e) {
       // No rollback here — the finally below is the single rollback point (committed == false).
-      // Only an append not known to be committed reaches this catch. The shared mapping
-      // discriminates BEFORE the retryable mapping: a 23505 naming the global_offset PRIMARY KEY is
-      // a desynced counter, not a version conflict, and no retry can resolve it — see
-      // isGlobalOffsetCollision. Any other failure is rethrown for the plain wrap in fly. That
-      // includes the ones whose outcome is unknown (a lost connection, a session the server ended):
-      // they are never taken for a conflict, and repeating such an append is refused with a version
-      // conflict if it was committed.
-      RuntimeException mapped = PostgresAppendFailures.refusal(e, in.stream(), in.expected());
-      if (mapped == null) {
-        mapped =
-            EventAppendSupport.appendConflict(
-                e, PostgresAppendFailures.INSTANCE, shownStream, in.expected());
+      // Only an append not known to be committed reaches this catch.
+      Refused refused = in.claim() == null ? null : Refused.in(e);
+      if (refused != null) {
+        return new Flown(OptionalLong.empty(), refused);
       }
+      RuntimeException mapped = failure(e, in, shownStream);
       if (mapped != null) {
         throw mapped;
       }
       throw e;
     } finally {
-      // The SINGLE rollback point for every non-committed exit — SQLException, and any OTHER
-      // Throwable (an Error such as OutOfMemoryError, or an unwrapped RuntimeException) that leaves
-      // the flight, also while the server is in the middle of it. It must run BEFORE restoring
-      // autoCommit: pgjdbc's setAutoCommit(true) COMMITS an open transaction, so without this
-      // rollback a partial write could become durable while the caller sees a failure. A FAILED
-      // rollback must not be followed by that restore either, and the pool must not be left to
-      // commit it on return (Agroal resets autoCommit with no rollback first): the transaction may
-      // still be open, so the physical connection is aborted instead and autoCommit is left alone
-      // (PostgresTransactions). An Error from the rollback propagates after the abort.
+      // The SINGLE rollback point for every non-committed exit — a refusal, a SQLException, and any
+      // OTHER Throwable (an Error such as OutOfMemoryError, or an unwrapped RuntimeException) that
+      // leaves the flight, also while the server is in the middle of it. It must run BEFORE
+      // restoring autoCommit: pgjdbc's setAutoCommit(true) COMMITS an open transaction, so without
+      // this rollback a partial write could become durable while the caller sees a failure. It also
+      // releases what a refused flight holds: its key's lock, when the saga's fence refused it. A
+      // FAILED rollback must not be followed by that restore either, and the pool must not be left
+      // to commit it on return (Agroal resets autoCommit with no rollback first): the transaction
+      // may still be open, so the physical connection is aborted instead and autoCommit is left
+      // alone (PostgresTransactions). An Error from the rollback propagates after the abort.
+      String transaction = transactionOf(in);
       if (committed) {
-        PostgresTransactions.restoreAutoCommitAfterCommit(conn, true, log, "append");
-      } else if (PostgresTransactions.rollbackOrAbort(conn, "append")) {
+        PostgresTransactions.restoreAutoCommitAfterCommit(conn, true, log, transaction);
+      } else if (PostgresTransactions.rollbackOrAbort(conn, transaction)) {
         restoreAutoCommitQuietly(conn);
       }
     }
+  }
+
+  /**
+   * The exception of an append that {@code e} ended, or {@code null} for a failure the caller wraps
+   * as it is.
+   *
+   * <p>The shared mapping discriminates BEFORE the retryable mapping: a 23505 naming the
+   * global_offset PRIMARY KEY is a desynced counter, not a version conflict, and no retry can
+   * resolve it — see {@link #isGlobalOffsetCollision}. A keyed append reaches the same verdicts as
+   * a plain one, so the classification does not depend on whether the caller passed a key. What is
+   * left includes the failures whose outcome is unknown (a lost connection, a session the server
+   * ended): they are never taken for a conflict. Repeating such an append is refused with a version
+   * conflict if it was committed; a keyed one is answered from its inbox row.
+   */
+  private static RuntimeException failure(
+      SQLException e, AppendFlight.Input in, String shownStream) {
+    if (in.forwardOf() != null
+        && PostgresAppendFailures.hasSqlState(e, AppendFlight.SAGA_NOT_FORWARD)) {
+      return new SagaForwardFencedException(in.forwardOf());
+    }
+    RuntimeException refusal = PostgresAppendFailures.refusal(e, in.stream(), in.expected());
+    if (refusal != null) {
+      return refusal;
+    }
+    return in.claim() == null
+        ? EventAppendSupport.appendConflict(
+            e, PostgresAppendFailures.INSTANCE, shownStream, in.expected())
+        : EventAppendSupport.keyedAppendFailure(e, PostgresAppendFailures.INSTANCE, shownStream);
   }
 
   /** The {@code count} offsets of the dense block that ends at {@code last}, in order. */
@@ -987,15 +1075,16 @@ public final class PostgresEventStore implements EventStore {
    * {@inheritDoc}
    *
    * <p>Here the fence is the saga's shared fence lock and one primary-key read of its {@code
-   * saga_state} row, on the append's connection, right after the inbox claim and before the offset
-   * reservation (see the class javadoc). A claim the inbox loses is answered from the winner's row
+   * saga_state} row, in the append's flight, right after the inbox claim and before the offset
+   * counter (see the class javadoc). A claim the inbox loses is answered from the winner's row
    * without reading the fence: the winner committed before. A refusal rolls back the inbox claim
-   * with the rest of the transaction.
+   * with the rest of the transaction. While another transaction holds the key or the fence the
+   * append is sent again, until its deadline (see the class javadoc).
    *
    * <p>Implementation note: a claim conflict (another execution already holds this idempotency key)
-   * releases this append's pooled connection BEFORE the lookback read of the winning inbox row, so
-   * concurrent claim-losers never hold one connection while demanding a second — the pool cannot
-   * self-starve under a duplicate-key storm.
+   * releases this append's permit and pooled connection BEFORE the lookback read of the winning
+   * inbox row, so concurrent claim-losers never hold one connection while demanding a second — the
+   * pool cannot self-starve under a duplicate-key storm.
    */
   @Override
   public IdempotentAppendResult appendWithKey(
@@ -1069,7 +1158,6 @@ public final class PostgresEventStore implements EventStore {
     Version expectedVersion = append.expectedVersion();
     IdempotencyKey idempotencyKey = append.idempotencyKey();
     String commandType = append.commandType();
-    SagaOrigin forwardOf = append.forwardOf();
     EventAppendSupport.requireKeyedArguments(
         streamId, events, expectedVersion, idempotencyKey, commandType);
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
@@ -1077,212 +1165,93 @@ public final class PostgresEventStore implements EventStore {
         mappedOutboxEntries != null
             ? mappedOutboxEntries
             : EventAppendSupport.outboxEntriesOf(events, outboxStore != null, outboxEventMapper);
-    // Serialize (Jackson, including any @Encrypted field KMS/Vault calls) BEFORE acquiring a
-    // pooled connection — see serializeRows — so a slow crypto round trip never holds a connection
-    // the pool could otherwise hand to another caller.
-    List<EventRow> rows;
-    try {
-      rows =
-          support.serialize(
-              events.size(), traced, () -> serializeRows(streamId, events, expectedVersion));
-    } catch (JsonProcessingException e) {
-      throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
+    IdempotentAppendResult result =
+        appendOnce(
+            prepare(
+                streamId,
+                events,
+                expectedVersion,
+                new AppendFlight.Claim(idempotencyKey, commandType),
+                append.forwardOf(),
+                outboxEntries,
+                shownStream,
+                traced),
+            shownStream);
+    if (!result.alreadyApplied()) {
+      notifyListeners(result.globalOffsets());
     }
-
-    // The work returns null when tryClaim loses the race (b): the append connection is released —
-    // closed by runAndClose below — BEFORE the inbox lookback read runs, so a claim-loser never
-    // holds one pool connection while demanding a second one from the same pool. Without this,
-    // a retry storm of losers can each hold a connection while blocked waiting for another,
-    // starving the pool until every one of them times out — a spurious failure that the caller
-    // would otherwise mistake for a primary-command failure and wrongly compensate. A close that
-    // fails after a lost claim is logged as a close after a rollback (Objects::nonNull below).
-    //
-    // See fly: once conn.commit() returns the events are durable, so a post-commit connection
-    // cleanup failure (setAutoCommit / close) must not be reported as a failed append. Keyed
-    // appends are additionally reconciled by the inbox on replay, but reporting a committed append
-    // as failed would still trigger spurious caller compensation/retries — so we harden it
-    // identically.
-    IdempotentAppendResult result;
-    try {
-      result =
-          PostgresTransactions.runAndClose(
-              dataSource,
-              log,
-              "keyed append",
-              conn -> {
-                conn.setAutoCommit(false);
-                boolean committed = false;
-                try {
-                  // Pin READ COMMITTED for the append transaction. The gapless counter + 23505
-                  // conflict mapping assume READ COMMITTED semantics: when a blocked appender's
-                  // RESERVE_OFFSETS UPDATE unblocks after the holder commits, READ COMMITTED
-                  // re-reads the just-committed counter row and proceeds. Under REPEATABLE
-                  // READ/SERIALIZABLE (a legitimate server/pool default) that same unblock instead
-                  // aborts with serialization_failure (40001) — which, unpinned, would dead-letter
-                  // appends under ANY concurrency. The pin removes the ambient-default dependency
-                  // entirely, and being TRANSACTION-scoped it leaves nothing behind. The statement
-                  // bound rides on the same round trip and is transaction-scoped too.
-                  beginAppendTransaction(conn);
-                  long finalVersionLong = expectedVersion.value() + events.size();
-                  // (a) claim the key
-                  boolean claimed =
-                      commandInbox.tryClaim(
-                          idempotencyKey,
-                          commandType,
-                          streamId,
-                          new Version(finalVersionLong),
-                          events.size(),
-                          conn);
-                  if (!claimed) {
-                    // (b) concurrent winner already committed — ON CONFLICT DO NOTHING blocks on
-                    // the uncommitted row, then loses once it commits, so by the time tryClaim
-                    // returns false the winning row is durable and visible on a fresh connection.
-                    // The empty case is a should-not-happen guard (e.g. the row was pruned by
-                    // retention in the tiny window between claim and find); throwing
-                    // EventStoreException lets the caller retry safely. No rollback here —
-                    // committed stays false, so the finally below rolls back (its single rollback
-                    // point) before this connection is released for the fresh lookback read.
-                    return null;
-                  } else {
-                    // (c) fence a saga's forward command, then append events, outbox/audit,
-                    // commit. A refusal throws here with committed == false, so the finally below
-                    // rolls back the inbox claim.
-                    if (forwardOf != null) {
-                      requireSagaForward(conn, forwardOf);
-                    }
-                    List<GlobalOffset> globalOffsets =
-                        insertEvents(conn, streamId, rows, expectedVersion);
-                    if (!outboxEntries.isEmpty()) {
-                      outboxStore.saveAll(outboxEntries, conn);
-                    }
-                    writeAuditEntries(conn, streamId, events, expectedVersion);
-                    conn.commit();
-                    committed = true;
-                    return new IdempotentAppendResult(
-                        List.copyOf(globalOffsets), new Version(finalVersionLong), false);
-                  }
-                } catch (SQLException e) {
-                  // No rollback here — the finally below is the single rollback point (committed ==
-                  // false). Only a keyed append that did not commit reaches this catch. It reaches
-                  // the same verdict as send — one guard, both call sites, so the
-                  // classification cannot depend on whether the caller passed a key.
-                  throw EventAppendSupport.keyedAppendFailure(
-                      e, PostgresAppendFailures.INSTANCE, shownStream);
-                } finally {
-                  // The SINGLE rollback point for every non-committed exit — the claim-lost branch,
-                  // SQLException/EventStoreException aborts, and any OTHER Throwable (an Error, or
-                  // an unwrapped RuntimeException) escaping between the inbox claim and
-                  // conn.commit(). It must run BEFORE restoring autoCommit: pgjdbc's
-                  // setAutoCommit(true) would otherwise COMMIT that partial write (durable events +
-                  // inbox claim WITHOUT their outbox/audit rows). A failed rollback aborts the
-                  // connection instead of restoring autoCommit. See send's finally for the full
-                  // rationale.
-                  if (committed) {
-                    PostgresTransactions.restoreAutoCommitAfterCommit(
-                        conn, true, log, "keyed append");
-                  } else if (PostgresTransactions.rollbackOrAbort(conn, "keyed append")) {
-                    restoreAutoCommitQuietly(conn);
-                  }
-                }
-              },
-              Objects::nonNull);
-    } catch (SQLException e) {
-      throw new EventStoreException("Failed idempotent append to stream: " + shownStream, e);
-    }
-    if (result == null) {
-      // The append connection above is already closed/returned to the pool at this point — the
-      // inbox lookback opens its own connection without holding onto the append one. It fails
-      // closed unless the winning row was recorded by the SAME command on the SAME stream: without
-      // that the claim loser would be handed the winner's offsets and final version with
-      // alreadyApplied=true, a fabricated success for a command whose events were never appended.
-      // IllegalArgumentException (not EventStoreException) on purpose — the bus classifies it as
-      // deterministic, so a colliding key is not retried or dead-lettered forever.
-      return EventAppendSupport.replayLostClaim(
-          commandInbox, idempotencyKey, commandType, streamId);
-    }
-    notifyListeners(result.globalOffsets());
     return result;
   }
 
   /**
-   * The fence of {@link #appendWithKey(StreamId, List, Version, IdempotencyKey, String,
-   * SagaOrigin)}: takes the saga's shared fence lock in the append's transaction, held to its end,
-   * then reads the saga's row and throws {@link SagaForwardFencedException} unless it is in its
-   * forward phase.
+   * Sends a keyed append until it is stored, or answered by the append that claimed its key.
+   *
+   * <p>A flight does not wait for a lock. One whose key's lock or saga's fence lock another
+   * transaction holds is refused by the server, so nothing of it is stored; once its connection and
+   * its permit are back it pauses ({@link AppendBackOff}) and is sent again as a whole. All its
+   * waits share one deadline. Only these two refusals are sent again: any other failure is the
+   * caller's, also one whose outcome is unknown.
+   *
+   * <p>A claimed key belongs to a committed append: until then its appends hold the key's lock, and
+   * the claim's insert waits for any other uncommitted row. The recorded row is read once this
+   * append holds no connection and no permit, so claim losers never hold one connection while they
+   * demand a second one from the same pool.
    */
-  private static void requireSagaForward(Connection conn, SagaOrigin forwardOf)
-      throws SQLException {
-    SagaFenceLock.lockShared(conn, forwardOf.sagaType(), forwardOf.sagaId());
-    try (PreparedStatement ps = conn.prepareStatement(FENCE_SAGA_FORWARD)) {
-      ps.setString(1, forwardOf.sagaId().value());
-      ps.setString(2, forwardOf.sagaType().value());
-      try (ResultSet rs = ps.executeQuery()) {
-        if (!rs.next() || !rs.getBoolean(1)) {
-          throw new SagaForwardFencedException(forwardOf);
-        }
+  private IdempotentAppendResult appendOnce(AppendFlight.Input in, String shownStream) {
+    AppendDeadline deadline = AppendDeadline.start(statementTimeout);
+    AppendBackOff backOff =
+        new AppendBackOff(deadline, ThreadLocalRandom.current(), AppendBackOff::sleep);
+    while (true) {
+      Flown flown;
+      try {
+        flown = fly(in, deadline, shownStream);
+      } catch (SQLException e) {
+        throw new EventStoreException("Failed idempotent append to stream: " + shownStream, e);
       }
+      if (flown.stored()) {
+        int count = in.rows().size();
+        List<GlobalOffset> offsets =
+            count == 0 ? List.of() : blockEndingAt(flown.last().orElseThrow(), count);
+        return new IdempotentAppendResult(
+            offsets, new Version(in.expected().value() + count), false);
+      }
+      Refused refused = flown.refused();
+      if (refused == Refused.KEY_CLAIMED) {
+        return replay(in);
+      }
+      metrics.recordAppendRetry(refused.reason);
+      backOff.pause(refused.waitingFor, shownStream);
     }
   }
 
   /**
-   * Pins the CALLER'S OPEN TRANSACTION to READ COMMITTED with {@code SET TRANSACTION ISOLATION
-   * LEVEL}, which PostgreSQL scopes to that transaction and reverts automatically at commit or
-   * rollback. Must be the first statement of the transaction — {@code conn} is expected to have
-   * {@code autoCommit == false} and no statement executed yet, so pgjdbc emits the implicit {@code
-   * BEGIN} together with this statement.
+   * The answer of a keyed append whose key is claimed: the recorded row's. It fails closed unless
+   * the row was recorded by the SAME command on the SAME stream: without that the claim loser would
+   * be handed the winner's offsets and final version with {@code alreadyApplied=true}, a fabricated
+   * success for a command whose events were never appended. {@link IllegalArgumentException} (not
+   * {@link EventStoreException}) on purpose: the bus classifies it as deterministic, so a colliding
+   * key is not retried or dead-lettered forever.
    *
-   * <p><b>Why not {@code Connection.setTransactionIsolation}:</b> pgjdbc implements that JDBC call
-   * as {@code SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL ...}, a SESSION-scoped
-   * change that outlives both the transaction and the connection's return to the pool. Every later
-   * borrower of that physical connection would silently run at READ COMMITTED — non-repeatable
-   * reads inside application transactions written against a REPEATABLE READ default, intermittent
-   * and unattributable because only connections that once served an append are affected. The store
-   * restores {@code autoCommit} meticulously and could restore isolation the same way, but that
-   * requires reading the prior level back first ({@code getTransactionIsolation} is a {@code SHOW
-   * TRANSACTION ISOLATION LEVEL} round trip on pgjdbc) and adds a restore that can itself fail on a
-   * dying connection. Scoping the pin to the transaction removes the residue instead of cleaning it
-   * up: nothing to capture, nothing to restore, nothing left behind on any exit path — commit,
-   * rollback, or a connection that dies mid-append.
-   *
-   * <p>It is also the only form that works behind a transaction-pooling PgBouncer: a session-scoped
-   * {@code SET} issued while {@code autoCommit == true} runs in its own implicit transaction, so
-   * PgBouncer returns that server connection to its pool immediately and the append's real
-   * transaction may land on a different backend that was never pinned — while the pin itself leaks
-   * onto an unrelated client's session.
-   *
-   * <p>The statement bound is set the same way and in the same round trip: {@code SET LOCAL
-   * statement_timeout} lasts until this transaction commits or rolls back, bounds every statement
-   * in it — including the outbox, inbox and audit writes the other stores make on this connection —
-   * and leaves the session's own {@code statement_timeout} untouched.
-   *
-   * <p>So is the idle bound: {@code SET LOCAL idle_in_transaction_session_timeout}, the same number
-   * of milliseconds. A client that goes silent between two statements of the append — a process
-   * paused or cut off from the database while its transaction is open — would otherwise keep what
-   * the transaction holds for as long as its session lives: the command's inbox key, a saga's
-   * shared fence lock, and from the offset reservation on the global offset counter, which stops
-   * every append. The server ends such a session at the bound (SQLState {@code 25P03}) and releases
-   * all of it. Transaction-scoped too, so it works behind a transaction-pooling PgBouncer and
-   * leaves the session's own setting untouched. With the statement bound disabled neither is set.
+   * <p>A row that is gone (retention pruned it between the refused flight and this read) fails with
+   * {@link EventStoreException}; a repeated append claims the key anew. A pending interrupt is held
+   * back here as well, so that an append whose thread carries one is answered too.
    */
-  private void beginAppendTransaction(Connection conn) throws SQLException {
-    try (var st = conn.createStatement()) {
-      st.execute(
-          statementTimeout.enabled()
-              ? PIN_READ_COMMITTED
-                  + "; "
-                  + statementTimeout.setLocalSql()
-                  + "; "
-                  + statementTimeout.idleInTransactionSql()
-              : PIN_READ_COMMITTED);
+  private IdempotentAppendResult replay(AppendFlight.Input in) {
+    AppendInterrupts interrupts = new AppendInterrupts();
+    try {
+      return EventAppendSupport.replayLostClaim(
+          commandInbox, in.claim().key(), in.claim().commandType(), in.stream());
+    } finally {
+      interrupts.deliver();
     }
   }
 
   /**
    * Serializes {@code events} (Jackson, including any {@code @Encrypted} field KMS/Vault calls)
-   * into {@link EventRow}s ready for {@link AppendFlight} and {@link #insertEvents}. Touches no
-   * JDBC connection — callers invoke this BEFORE {@code dataSource.getConnection()} so a pooled
-   * connection is never held across potentially slow encryption round trips. Returns an empty list
-   * immediately if {@code events} is empty.
+   * into {@link EventRow}s ready for {@link AppendFlight}. Touches no JDBC connection — {@link
+   * #prepare} invokes this BEFORE {@code dataSource.getConnection()} so a pooled connection is
+   * never held across potentially slow encryption round trips. Returns an empty list immediately if
+   * {@code events} is empty.
    */
   private List<EventRow> serializeRows(
       StreamId streamId, List<EventEnvelope> events, Version expectedVersion)
@@ -1296,7 +1265,7 @@ public final class PostgresEventStore implements EventStore {
     long version = expectedVersion.value();
     for (EventEnvelope envelope : events) {
       version++;
-      // The schema version is asked before the event is serialized, as this store always did.
+      // The schema version is asked before the event is serialized.
       int schemaVersion = upcasterChain.currentVersion(envelope.eventType());
       rows.add(
           support.serializeRow(
@@ -1306,83 +1275,6 @@ public final class PostgresEventStore implements EventStore {
               (json, what) -> requireNoNulCharacter(json, what, shownStream)));
     }
     return rows;
-  }
-
-  /**
-   * Batch-inserts pre-serialized {@code rows} into {@code event_stream} with explicitly assigned,
-   * dense {@code global_offset} values and returns them in row order. Returns an empty list
-   * immediately if {@code rows} is empty.
-   *
-   * <p>The keyed append's; {@link #append} sends an {@link AppendFlight} instead. Callers must
-   * serialize events via {@link #serializeRows} BEFORE opening {@code conn} — this method only
-   * reserves offsets and batch-inserts, so the counter row's lock — which serializes offset
-   * assignment across concurrent appenders — and the connection itself are held only across fast DB
-   * work, never across Jackson/KMS serialization.
-   */
-  private List<GlobalOffset> insertEvents(
-      java.sql.Connection conn, StreamId streamId, List<EventRow> rows, Version expectedVersion)
-      throws SQLException {
-    if (rows.isEmpty()) {
-      // The documented zero-event no-op (see EventStore#append) carries no events to order
-      // against the stream, so it is deliberately NOT subject to the strict head check below —
-      // that contract is unchanged by this fix. A keyed zero-event claim's expectedVersion is
-      // caller-supplied bookkeeping only; see appendWithKey's javadoc.
-      return List.of();
-    }
-
-    // (1) Reserve N dense offsets (takes the counter row lock; released at tx end).
-    int n = rows.size();
-    long base;
-    try (var res = conn.prepareStatement(RESERVE_OFFSETS)) {
-      res.setInt(1, n);
-      try (var rs = res.executeQuery()) {
-        if (!rs.next()) {
-          throw new EventStoreException("global_offset_sequence row missing");
-        }
-        base = rs.getLong(1) - n; // reserved offsets are base+1 .. base+n
-      }
-    }
-
-    // (1.5) Strict optimistic-concurrency head check. RESERVE_OFFSETS
-    // above already took the counter row's exclusive lock, which every append — even to a
-    // DIFFERENT stream — serializes behind (see append()'s javadoc above); by this point no
-    // concurrent append anywhere can be mid-flight, so this read of the stream's actual head is
-    // race-free without a second lock, and a plain SELECT outside the transaction would not be
-    // (TOCTOU). Before this check, a conflict was only detected when a computed version already
-    // EXISTED (the UNIQUE (aggregate_type, aggregate_id, version) constraint below) — an
-    // expectedVersion BEYOND the
-    // current head passed silently and left a permanent version gap, so EventStore's contract said
-    // "throws on any mismatch" and "a future version succeeds" at once. This makes the "throws on
-    // any mismatch" half real. The 23505 mapping below stays as defense-in-depth (e.g. a direct SQL
-    // writer bypassing this store) — lock order is unchanged (offsets are still reserved first).
-    try (var head = conn.prepareStatement(STREAM_HEAD_VERSION)) {
-      StreamKeys.bind(head, 1, streamId);
-      try (var rs = head.executeQuery()) {
-        rs.next();
-        long actualHead = rs.getLong(1);
-        EventAppendSupport.requireExpectedHead(streamId, expectedVersion, actualHead);
-      }
-    }
-
-    // (2) Insert with explicit offsets.
-    List<GlobalOffset> globalOffsets = new ArrayList<>(n);
-    try (var ps = conn.prepareStatement(INSERT_EVENT)) {
-      for (int i = 0; i < n; i++) {
-        long offset = base + i + 1;
-        EventRow row = rows.get(i);
-        ps.setLong(1, offset);
-        StreamKeys.bind(ps, 2, streamId);
-        ps.setLong(4, row.version());
-        ps.setString(5, row.eventType());
-        ps.setString(6, row.payloadJson());
-        ps.setString(7, row.metadataJson());
-        ps.setInt(8, row.schemaVersion());
-        ps.addBatch();
-        globalOffsets.add(GlobalOffset.of(offset));
-      }
-      ps.executeBatch();
-    }
-    return globalOffsets;
   }
 
   /**
@@ -1469,22 +1361,6 @@ public final class PostgresEventStore implements EventStore {
         + " attempt reserves the same used offsets. Re-seed the counter with: UPDATE"
         + " global_offset_sequence SET next_value = (SELECT COALESCE(max(global_offset), 0) FROM"
         + " event_stream) WHERE id = 1";
-  }
-
-  /**
-   * Writes event audit entries in the caller's transaction. No-op if {@code eventAuditStore} is
-   * null or {@code events} is empty.
-   */
-  private void writeAuditEntries(
-      java.sql.Connection conn,
-      StreamId streamId,
-      List<EventEnvelope> events,
-      Version expectedVersion) {
-    if (eventAuditStore == null || events.isEmpty()) {
-      return;
-    }
-    eventAuditStore.saveAll(
-        EventAppendSupport.auditEntries(streamId, events, expectedVersion), conn);
   }
 
   /** Wakes the listeners for {@code appended}, whose connection is back with the pool. */
@@ -1835,9 +1711,9 @@ public final class PostgresEventStore implements EventStore {
 
     /**
      * Sets the metrics collector. The store records its appends' waits for a permit ({@link
-     * #maxConcurrentAppends(int)}), and its {@link CryptoShreddingModule} the crypto-redaction
-     * signals of the decrypt path (event replay / projection rebuild). Optional; defaults to {@link
-     * StreamRuneMetrics#NOOP}.
+     * #maxConcurrentAppends(int)}) and the keyed appends it sends again, and its {@link
+     * CryptoShreddingModule} the crypto-redaction signals of the decrypt path (event replay /
+     * projection rebuild). Optional; defaults to {@link StreamRuneMetrics#NOOP}.
      *
      * @param metrics the metrics; not {@code null}
      * @return this builder
@@ -1856,11 +1732,11 @@ public final class PostgresEventStore implements EventStore {
      * applies unchanged.
      *
      * <p>An append transaction carries the bound as {@code SET LOCAL statement_timeout}, which also
-     * covers the outbox, inbox and audit writes made in it; {@link PostgresEventStore#append}
-     * bounds that transaction as a whole one second above it, and its wait for a {@link
-     * #maxConcurrentAppends(int) permit} by it. Every other statement carries it as its JDBC query
-     * timeout. Neither outlives the operation, so the connection goes back to the application's
-     * pool exactly as it was borrowed.
+     * covers the outbox, inbox and audit writes made in it; the transaction as a whole is bounded
+     * one second above it, and an append's waits for a {@link #maxConcurrentAppends(int) permit},
+     * for its key and for its saga together by it. Every other statement carries it as its JDBC
+     * query timeout. Neither outlives the operation, so the connection goes back to the
+     * application's pool exactly as it was borrowed.
      *
      * <p>A positive value shorter than one millisecond is rejected: the bound is a whole number of
      * milliseconds, such a value truncates to {@code 0}, and {@code 0} is PostgreSQL's spelling of
@@ -1877,11 +1753,12 @@ public final class PostgresEventStore implements EventStore {
     }
 
     /**
-     * Sets how many {@code append} calls of this store may be in the database at a time. Default is
-     * 4. Every append needs the global offset counter, so more of them would queue there, each with
-     * a connection of the pool; further calls wait for a permit instead, in the order they came and
-     * before they borrow a connection, at most one {@link #statementTimeout(Duration) statement
-     * timeout}. Two stores, also over one pool, each have their own permits.
+     * Sets how many appends of this store, plain and keyed, may be in the database at a time.
+     * Default is 4. Every append needs the global offset counter, so more of them would queue
+     * there, each with a connection of the pool; further calls wait for a permit instead, in the
+     * order they came and before they borrow a connection, at most one {@link
+     * #statementTimeout(Duration) statement timeout}. Two stores, also over one pool, each have
+     * their own permits.
      *
      * @param permits the number of concurrent appends, at least 1
      * @return this builder

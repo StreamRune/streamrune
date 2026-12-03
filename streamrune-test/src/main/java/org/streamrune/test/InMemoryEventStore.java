@@ -66,12 +66,12 @@ import org.streamrune.runtime.GuardedTracing;
  * <ul>
  *   <li><b>Optimistic locking — strict</b>: an append succeeds only when {@code expectedVersion}
  *       equals the stream's actual current head exactly, checked under {@code appendLock}
- *       (mirroring {@code PostgresEventStore}'s post-lock head read — see its {@code insertEvents}
- *       javadoc). A stale (behind-head) or future (beyond-head) {@code expectedVersion} both fail
- *       identically with {@link OptimisticLockException} naming both the expected and the actual
- *       head. The exception message matches {@code PostgresEventStore}'s wording, so message
- *       assertions transfer to integration tests. A documented zero-event append (see {@link
- *       EventStore#append}) is exempt: it carries no events to order against the stream.
+ *       (mirroring {@code PostgresEventStore}'s head check). A stale (behind-head) or future
+ *       (beyond-head) {@code expectedVersion} both fail identically with {@link
+ *       OptimisticLockException} naming both the expected and the actual head. The exception
+ *       message matches {@code PostgresEventStore}'s wording, so message assertions transfer to
+ *       integration tests. A documented zero-event append (see {@link EventStore#append}) is
+ *       exempt: it carries no events to order against the stream.
  *   <li><b>Global ordering</b>: appends across all streams are serialized — Postgres serializes on
  *       the single-row {@code global_offset_sequence} counter's row lock, held from offset
  *       reservation until the append commits; this class uses a single in-process lock — and {@link
@@ -747,8 +747,7 @@ public final class InMemoryEventStore implements EventStore {
     var streamEvents = streams.computeIfAbsent(streamId, k -> new CopyOnWriteArrayList<>());
 
     if (!toAppend.isEmpty()) {
-      // Strict optimistic-concurrency head check, mirroring
-      // PostgresEventStore's post-lock head read (see its insertEvents javadoc) — appendLock
+      // Strict optimistic-concurrency head check, mirroring PostgresEventStore's — appendLock
       // (held by both callers of this method) already serializes ALL appends, to every stream, so
       // by the time we reach here no concurrent append can be mid-flight and this read is
       // race-free. Guarded on !toAppend.isEmpty() so the documented zero-event no-op (see

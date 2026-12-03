@@ -84,9 +84,13 @@ final class AppendFlight {
   private static final Logger log = LoggerFactory.getLogger(AppendFlight.class);
 
   /**
-   * The first statement: PostgreSQL refuses it after a query of the same transaction when it
-   * changes the isolation level. When it changes nothing it is accepted there, so it does not guard
-   * against a connection whose transaction is already open.
+   * Pins the isolation of this one transaction. {@code Connection.setTransactionIsolation} changes
+   * the session instead: the pool's next borrower would inherit it unless it is read before and
+   * restored after, and behind a transaction-pooling PgBouncer it may reach another server session.
+   *
+   * <p>It is the first statement: PostgreSQL refuses it after a query of the same transaction when
+   * it changes the isolation level. When it changes nothing it is accepted there, so it does not
+   * guard against a connection whose transaction is already open.
    */
   private static final String PIN_READ_COMMITTED = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 

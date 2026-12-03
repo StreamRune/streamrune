@@ -2,8 +2,6 @@ package org.streamrune.postgres;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Locale;
@@ -20,11 +18,16 @@ import org.streamrune.core.types.SagaType;
  * <em>shared</em> lock on the saga's key and then reads the saga's row; every {@code saga_state}
  * write that can stamp a compensation episode, end the saga or delete its row takes the
  * <em>exclusive</em> lock on the same key before its statement, in the same transaction ({@code
- * PostgresSagaStore}'s one fence-changing write path). Both are {@code pg_advisory_xact_lock}
- * locks: released at commit or rollback, so they hold no session state and work behind a
- * transaction-pooling PgBouncer. PostgreSQL queues advisory lock requests in arrival order: a
- * shared request that arrives after a waiting exclusive one waits behind it, so a stream of forward
- * appends cannot hold a claim off.
+ * PostgresSagaStore}'s one fence-changing write path). Both are transaction-scoped locks: released
+ * at commit or rollback, so they hold no session state and work behind a transaction-pooling
+ * PgBouncer.
+ *
+ * <p><b>Who waits.</b> The write waits for the appends that hold the lock. The append never waits:
+ * it tries the lock ({@link #TRY_LOCK_SHARED}), and when it is not granted its flight is refused
+ * and sent again after a pause in which it holds nothing. The try is refused behind an exclusive
+ * holder and also behind an exclusive request that waits, so a stream of forward appends cannot
+ * hold a claim off. In return a saga whose exclusive lock is taken again and again without a pause
+ * slows its own forward appends; a saga takes it a handful of times in its life.
  *
  * <p><b>The key.</b> The two-key form {@code (classid, objid)}: {@link #CLASS_ID} is reserved for
  * this lock, and {@code objid} is {@link #objectId(SagaType, SagaId)}, a CRC-32C of the saga type
@@ -36,17 +39,18 @@ import org.streamrune.core.types.SagaType;
  * <p><b>The two classes.</b> StreamRune takes two-key advisory locks of two classes and no other:
  * {@link #CLASS_ID}, the saga fence, and {@link #INBOX_CLASS_ID}, the idempotency keys. A keyed
  * {@link AppendFlight} tries the exclusive lock {@code (INBOX_CLASS_ID, objectId(key))} before it
- * claims its key, so of several flights under one key only one reaches the claim. The classes
- * differ, so a key and a saga never share a lock. A flight tries both locks and waits for neither:
- * one that is not granted refuses it. Two keys whose hashes collide refuse each other spuriously
- * while one of them is in flight; the inbox row decides what a key's answer is.
+ * claims its key and holds it to its end, so of several flights under one key only one reaches the
+ * claim. The classes differ, so a key and a saga never share a lock. A flight tries both locks, the
+ * key's first, and waits for neither: one that is not granted refuses it. Two keys whose hashes
+ * collide refuse each other spuriously while one of them is in flight; the inbox row decides what a
+ * key's answer is.
  *
  * <p><b>A collision is safe.</b> Two sagas whose keys collide (a 32-bit hash, so possible) share
- * one lock: a claim on one waits for an in-flight forward append of the other, and an append waits
- * behind the other's claim. That is a spurious wait of one transaction, never a wrong answer: the
- * fence's verdict comes from the saga's own row, read after the lock is granted, and the lock is
- * held by short transactions only (an append, one row write), none of which waits for another saga
- * lock while it holds one.
+ * one lock: a claim on one waits for an in-flight forward append of the other, and an append is
+ * refused, and sent again, while the other's claim is written. That is a spurious wait of one
+ * transaction, never a wrong answer: the fence's verdict comes from the saga's own row, read after
+ * the lock is granted, and the lock is held by short transactions only (an append, one row write),
+ * none of which waits for another saga lock while it holds one.
  *
  * <p>The hashes are part of the protocol between the event store and the saga store, and between
  * two event stores, also across two versions of an application during a rolling deployment; they
@@ -73,8 +77,6 @@ final class SagaFenceLock {
    */
   static final String TRY_LOCK_KEY = "pg_try_advisory_xact_lock(" + INBOX_CLASS_ID + ", ?)";
 
-  private static final String LOCK_SHARED = "SELECT pg_advisory_xact_lock_shared(?, ?)";
-
   /** The isolation pin; the first statement of a fence-changing write's transaction. */
   private static final String PIN_READ_COMMITTED = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 
@@ -97,21 +99,6 @@ final class SagaFenceLock {
     CRC32C crc = new CRC32C();
     crc.update(text.getBytes(StandardCharsets.UTF_8));
     return (int) crc.getValue();
-  }
-
-  /**
-   * Takes the shared lock in {@code conn}'s open transaction; waits behind an exclusive holder and
-   * behind an exclusive request queued before it.
-   */
-  static void lockShared(Connection conn, SagaType sagaType, SagaId sagaId) throws SQLException {
-    try (PreparedStatement ps = conn.prepareStatement(LOCK_SHARED)) {
-      ps.setInt(1, CLASS_ID);
-      ps.setInt(2, objectId(sagaType, sagaId));
-      // executeQuery: the lock function returns one (void) row
-      try (ResultSet rs = ps.executeQuery()) {
-        rs.next();
-      }
-    }
   }
 
   /**

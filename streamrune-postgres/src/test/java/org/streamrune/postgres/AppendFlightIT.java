@@ -166,11 +166,8 @@ class AppendFlightIT {
     assertThat(audit).hasSize(2);
 
     execute("TRUNCATE outbox_events, event_audit_log");
-    try (Connection conn = connect()) {
-      outboxStore.saveAll(in.outbox(), conn);
-      auditStore.saveAll(in.audit(), conn);
-      conn.commit();
-    }
+    in.outbox().forEach(outboxStore::save);
+    auditStore.saveAll(in.audit());
     assertEquals(outboxRows(), outbox);
     assertEquals(auditRows(), audit);
 
@@ -266,10 +263,7 @@ class AppendFlightIT {
             tuple("o-4", "test", "own", null, null));
 
     execute("TRUNCATE outbox_events");
-    try (Connection conn = connect()) {
-      outboxStore.saveAll(entries, conn);
-      conn.commit();
-    }
+    entries.forEach(outboxStore::save);
     assertEquals(outboxRows(), stored);
   }
 
@@ -553,7 +547,7 @@ class AppendFlightIT {
         Connection waiter = connect();
         Connection conn = connect();
         var pool = Executors.newSingleThreadExecutor()) {
-      SagaFenceLock.lockShared(sharedHolder, saga.sagaType(), saga.sagaId());
+      lockFenceShared(sharedHolder, saga);
       Future<?> exclusive =
           pool.submit(
               () -> {
@@ -583,7 +577,7 @@ class AppendFlightIT {
     runningSaga(in.forwardOf());
     try (Connection other = connect();
         Connection conn = connect()) {
-      SagaFenceLock.lockShared(other, in.forwardOf().sagaType(), in.forwardOf().sagaId());
+      lockFenceShared(other, in.forwardOf());
       assertEquals(OptionalLong.of(2), send(conn, in));
       other.rollback();
     }
@@ -1252,6 +1246,14 @@ class AppendFlightIT {
     try (var ps = conn.prepareStatement("SELECT pg_advisory_xact_lock(?, ?)")) {
       ps.setInt(1, SagaFenceLock.INBOX_CLASS_ID);
       ps.setInt(2, SagaFenceLock.objectId(key));
+      ps.execute();
+    }
+  }
+
+  private static void lockFenceShared(Connection conn, SagaOrigin saga) throws SQLException {
+    try (var ps = conn.prepareStatement("SELECT pg_advisory_xact_lock_shared(?, ?)")) {
+      ps.setInt(1, SagaFenceLock.CLASS_ID);
+      ps.setInt(2, SagaFenceLock.objectId(saga.sagaType(), saga.sagaId()));
       ps.execute();
     }
   }

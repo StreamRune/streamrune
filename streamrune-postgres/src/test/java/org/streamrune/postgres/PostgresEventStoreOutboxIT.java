@@ -358,9 +358,9 @@ class PostgresEventStoreOutboxIT {
   @Test
   void append_strictNullAggregateMapper_rollsBack_surfacesOrderingViolationUnwrapped()
       throws Exception {
-    // The mapper forgets aggregateId on a STRICT channel. saveAll throws before its try
-    // block, PostgresEventStore.append rolls back in its finally and rethrows the RuntimeException
-    // as is — the command fails with the named type, not an EventStoreException wrapping it, and
+    // The mapper forgets aggregateId on a STRICT channel. The append checks its entries before it
+    // borrows a connection and throws the RuntimeException as is — the command fails with the named
+    // type, not an EventStoreException wrapping it, and
     // neither the event nor the outbox row is persisted. A rerun fails identically (fail-closed).
     OutboxEventMapper forgetful =
         envelope ->

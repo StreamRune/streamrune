@@ -45,7 +45,6 @@ import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
-import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.RecordingStreamRuneMetrics;
@@ -227,21 +226,11 @@ class PostgresEventStorePlainAppendIT {
   }
 
   @Test
-  void aKeyedAppendAndAnEmptyAppendTakeNoPermit() {
+  void anEmptyAppendTakesNoPermit() {
     PostgresEventStore store =
-        builder(recorder)
-            .maxConcurrentAppends(1)
-            .statementTimeout(Duration.ofSeconds(1))
-            .commandInbox(new PostgresCommandInbox(recorder))
-            .build();
+        builder(recorder).maxConcurrentAppends(1).statementTimeout(Duration.ofSeconds(1)).build();
     store.appendPermits().acquire(AppendDeadline.start(StatementTimeout.DISABLED), "holder");
 
-    assertThat(
-            store
-                .appendWithKey(
-                    X, List.of(event(X, 1)), Version.initial(), IdempotencyKey.of("k"), "Cmd")
-                .finalVersion())
-        .isEqualTo(new Version(1));
     assertThat(store.append(X, List.of(), new Version(1)).finalVersion()).isEqualTo(new Version(1));
   }
 

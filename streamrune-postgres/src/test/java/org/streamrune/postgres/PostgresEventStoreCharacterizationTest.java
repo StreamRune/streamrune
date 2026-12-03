@@ -81,11 +81,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * <p>Every store borrows from a {@link RecordingDataSource} and bounds its statements at seven
  * seconds: a load reads in one connection's explicit transaction (autocommit off, fetch size 500,
  * committed, autocommit restored), the other reads run in autocommit with the driver's millisecond
- * timeout. A plain append is one text that pins READ COMMITTED, sets the transaction-local
- * timeouts, writes everything and ends with its own {@code COMMIT}; a keyed append opens its
- * transaction with one statement that pins and bounds it, and ends with its commit. An append holds
- * no NOTIFY on its connection ({@link AppendNotifier} sends it on another one, which the recorder
- * leaves out).
+ * timeout. An append, plain or keyed, is one text that pins READ COMMITTED, sets the
+ * transaction-local timeouts, writes everything and ends with its own {@code COMMIT}. An append
+ * holds no NOTIFY on its connection ({@link AppendNotifier} sends it on another one, which the
+ * recorder leaves out).
  */
 @Testcontainers
 class PostgresEventStoreCharacterizationTest {
@@ -112,25 +111,23 @@ class PostgresEventStoreCharacterizationTest {
       "SELECT global_offset, aggregate_type, aggregate_id, version, event_type, payload, metadata,"
           + " schema_version FROM event_stream"
           + " WHERE aggregate_type = ? AND aggregate_id = ? AND version > ? ORDER BY version";
-  private static final String BEGIN_APPEND =
-      "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout = 7000;"
-          + " SET LOCAL idle_in_transaction_session_timeout = 7000";
-  private static final String INSERT_EVENT =
-      "INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version, event_type,"
-          + " payload, metadata, schema_version) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?)";
-  private static final String RESERVE_OFFSETS =
-      "UPDATE global_offset_sequence SET next_value = next_value + ? WHERE id = 1"
-          + " RETURNING next_value";
-  private static final String STREAM_HEAD_VERSION =
-      "SELECT COALESCE(MAX(version), 0) FROM event_stream"
-          + " WHERE aggregate_type = ? AND aggregate_id = ?";
 
-  /** How the text of a plain append starts; the head check follows. */
+  /** How the text of every append starts. */
   private static final String FLIGHT_START =
       "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\n"
           + "SET LOCAL statement_timeout = 7000;\n"
           + "SET LOCAL transaction_timeout = 0;\n"
           + "SET LOCAL transaction_timeout = 8000;\n";
+
+  /** What a keyed append adds before the head check. */
+  private static final String FLIGHT_CLAIM =
+      "SELECT CASE WHEN pg_try_advisory_xact_lock(1397901643, ?) THEN true ELSE"
+          + " streamrune_raise('SR412', 'idempotency key busy', NULL) END AS locked;\n"
+          + "WITH cl AS (INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type,"
+          + " aggregate_id, final_version, event_count) VALUES (?, ?, ?, ?, ?, ?)"
+          + " ON CONFLICT (idempotency_key) DO NOTHING RETURNING 1)"
+          + " SELECT CASE WHEN EXISTS (SELECT 1 FROM cl) THEN true ELSE"
+          + " streamrune_raise('SR410', 'idempotency key already claimed', NULL) END AS claimed;\n";
 
   private static final String FLIGHT_EVENTS =
       "WITH head AS (SELECT COALESCE(MAX(version), 0) AS v FROM event_stream"
@@ -178,6 +175,13 @@ class PostgresEventStoreCharacterizationTest {
   private static final String FLIGHT_WIRED =
       FLIGHT_START + FLIGHT_EVENTS + FLIGHT_OUTBOX + FLIGHT_AUDIT + FLIGHT_END;
 
+  /** A keyed append with outbox and audit entries. */
+  private static final String FLIGHT_KEYED_WIRED =
+      FLIGHT_START + FLIGHT_CLAIM + FLIGHT_EVENTS + FLIGHT_OUTBOX + FLIGHT_AUDIT + FLIGHT_END;
+
+  /** A keyed append without events. */
+  private static final String FLIGHT_KEYED_EMPTY = FLIGHT_START + FLIGHT_CLAIM + "COMMIT";
+
   private static final String READ_GLOBAL =
       "SELECT global_offset, aggregate_type, aggregate_id, version, event_type, payload, metadata,"
           + " schema_version FROM event_stream WHERE global_offset > ?"
@@ -199,19 +203,6 @@ class PostgresEventStoreCharacterizationTest {
           + " snapshot_version = EXCLUDED.snapshot_version,"
           + " created_at = NOW()"
           + " WHERE snapshot_store.purge_generation = EXCLUDED.purge_generation";
-  private static final String OUTBOX_INSERT =
-      "INSERT INTO outbox_events (entry_id, payload, payload_type, aggregate_type, aggregate_id,"
-          + " trace_id, span_id, status, attempts, last_error, created_at, processed_at)"
-          + " VALUES (?, ?::jsonb, ?, ?, ?, ?, ?, 'PENDING', 0, NULL, NOW(), NULL)"
-          + " ON CONFLICT (entry_id) DO NOTHING";
-  private static final String AUDIT_INSERT =
-      "INSERT INTO event_audit_log (event_id, event_type, aggregate_type, aggregate_id, version,"
-          + " command_id, correlation_id, causation_id, user_id, occurred_at)"
-          + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-  private static final String INBOX_CLAIM =
-      "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type, aggregate_id,"
-          + " final_version, event_count) VALUES (?, ?, ?, ?, ?, ?)"
-          + " ON CONFLICT (idempotency_key) DO NOTHING";
   private static final String INBOX_FIND =
       "SELECT i.command_type, i.aggregate_type, i.aggregate_id, i.final_version, i.event_count,"
           + " i.processed_at,"
@@ -525,21 +516,16 @@ class PostgresEventStoreCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
-            "#1 execute " + BEGIN_APPEND,
-            "#1 prepare " + INBOX_CLAIM,
-            "#1 prepare " + RESERVE_OFFSETS,
-            "#1 prepare " + STREAM_HEAD_VERSION,
-            "#1 prepare " + INSERT_EVENT,
-            "#1 prepare " + OUTBOX_INSERT,
-            "#1 prepare " + AUDIT_INSERT,
+            "#1 prepare " + FLIGHT_KEYED_WIRED,
             "#1 commit",
             "#1 autoCommit=true",
             "#1 close");
   }
 
   /**
-   * A key recorded before: the claim finds it, the transaction is rolled back and its connection
-   * closed, and only then is the recorded row read, on a second connection.
+   * A key recorded before: the claim finds it, the server refuses the flight, the transaction is
+   * rolled back and its connection closed, and only then is the recorded row read, on a second
+   * connection.
    */
   @Test
   void transcript_appendWithARecordedKey() {
@@ -556,8 +542,8 @@ class PostgresEventStoreCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
-            "#1 execute " + BEGIN_APPEND,
-            "#1 prepare " + INBOX_CLAIM,
+            "#1 prepare " + FLIGHT_KEYED_WIRED,
+            "#1 commit",
             "#1 rollback",
             "#1 autoCommit=true",
             "#1 close",
@@ -582,8 +568,7 @@ class PostgresEventStoreCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
-            "#1 execute " + BEGIN_APPEND,
-            "#1 prepare " + INBOX_CLAIM,
+            "#1 prepare " + FLIGHT_KEYED_EMPTY,
             "#1 commit",
             "#1 autoCommit=true",
             "#1 close");
@@ -1460,24 +1445,27 @@ class PostgresEventStoreCharacterizationTest {
   }
 
   @Test
-  void failureMessages_keyedRetryableConflict() {
+  void failureMessages_keyedRetryableConflict() throws InterruptedException {
     PostgresEventStore store = wired();
     store.append(B, events(B, 2), Version.initial());
     recorder.clear();
-    recorder.beforePrepare(INSERT_EVENT, PostgresEventStoreCharacterizationTest::moveRowTwoToA);
+    Thread[] foreign = new Thread[1];
+    recorder.beforePrepare(FLIGHT_START, _ -> foreign[0] = overtakenByAnAppendToA());
 
     Throwable thrown =
         catchThrowable(
             () ->
                 store.appendWithKey(
                     A, events(A, 1), Version.initial(), IdempotencyKey.of("k"), COMMAND));
+    foreign[0].join();
 
     assertThat(thrown)
         .isExactlyInstanceOf(OptimisticLockException.class)
         .hasMessage("Concurrent modification of stream: order:A");
     assertThat(thrown.getSuppressed()).isEmpty();
-    assertThat(thrown.getCause()).isExactlyInstanceOf(java.sql.BatchUpdateException.class);
+    assertThat(thrown.getCause()).isExactlyInstanceOf(PSQLException.class);
     assertThat(recorder.transcript()).endsWith("#1 rollback", "#1 autoCommit=true", "#1 close");
+    assertThat(store.lastGlobalOffset()).as("the other append only").isEqualTo(GlobalOffset.of(3));
   }
 
   /** A row already at the reserved offset is the desynced counter, never a version conflict. */
@@ -1497,7 +1485,7 @@ class PostgresEventStoreCharacterizationTest {
   @Test
   void failureMessages_keyedGlobalOffsetCollision() {
     PostgresEventStore store = wired();
-    recorder.beforePrepare(INSERT_EVENT, conn -> insertOnSameConnection(conn, 1, "OTHER", 1));
+    recorder.beforePrepare(FLIGHT_START, conn -> insertOnSameConnection(conn, 1, "OTHER", 1));
 
     Throwable thrown =
         catchThrowable(
@@ -1508,7 +1496,7 @@ class PostgresEventStoreCharacterizationTest {
     assertThat(thrown)
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("global_offset collision while appending to stream 'order:A" + DESYNC_ADVICE);
-    assertThat(thrown.getCause()).isExactlyInstanceOf(java.sql.BatchUpdateException.class);
+    assertThat(thrown.getCause()).isExactlyInstanceOf(PSQLException.class);
   }
 
   /** Any other storage failure of an append, unkeyed and keyed. */
@@ -1517,7 +1505,8 @@ class PostgresEventStoreCharacterizationTest {
     PostgresEventStore store = wired();
     recorder.beforePrepare(FLIGHT_START, PostgresEventStoreCharacterizationTest::failInserts);
     Throwable unkeyed = catchThrowable(() -> store.append(A, events(A, 1), Version.initial()));
-    recorder.beforePrepare(INSERT_EVENT, PostgresEventStoreCharacterizationTest::failInserts);
+    // The failure the hook planted was rolled back with the first flight.
+    recorder.beforePrepare(FLIGHT_START, PostgresEventStoreCharacterizationTest::failInserts);
     Throwable keyed =
         catchThrowable(
             () ->
@@ -1532,7 +1521,7 @@ class PostgresEventStoreCharacterizationTest {
     assertThat(keyed)
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed idempotent append to stream: order:A");
-    assertThat(keyed.getCause()).isExactlyInstanceOf(java.sql.BatchUpdateException.class);
+    assertThat(keyed.getCause()).isExactlyInstanceOf(PSQLException.class);
     assertThat(keyed.getSuppressed()).isEmpty();
     assertThat(store.lastGlobalOffset()).isEqualTo(GlobalOffset.initial());
   }
@@ -2267,15 +2256,6 @@ class PostgresEventStoreCharacterizationTest {
             + "', "
             + version
             + ", 'ContractEvent', '{}', '{}', 1)");
-  }
-
-  /**
-   * Turns the stored row at offset 2 into version 1 of stream A, on the append's own connection
-   * after its head check: the insert then meets the unique {@code (stream, version)} constraint.
-   */
-  private static void moveRowTwoToA(Connection conn) throws SQLException {
-    execute(
-        conn, "UPDATE event_stream SET aggregate_id = 'A', version = 1 WHERE global_offset = 2");
   }
 
   /**

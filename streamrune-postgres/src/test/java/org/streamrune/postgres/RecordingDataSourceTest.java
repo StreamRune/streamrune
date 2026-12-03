@@ -170,6 +170,7 @@ class RecordingDataSourceTest {
     // One-shot: the next committed connection closes cleanly.
     try (Connection again = recorder.getConnection()) {
       again.setAutoCommit(false);
+      openTransaction(again);
       again.commit();
     }
 
@@ -211,6 +212,7 @@ class RecordingDataSourceTest {
       var failure = assertThrows(SQLException.class, conn::commit);
       assertEquals("injected commit failure", failure.getMessage());
       // One-shot: the next commit returns.
+      openTransaction(conn);
       conn.commit();
       conn.setAutoCommit(true);
     }
@@ -276,6 +278,7 @@ class RecordingDataSourceTest {
     }
     try (Connection conn = recorder.getConnection()) {
       conn.setAutoCommit(false);
+      openTransaction(conn);
       conn.commit();
       assertThat(conn.isClosed()).as("one-shot").isFalse();
     }

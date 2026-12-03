@@ -6,6 +6,7 @@ import static org.streamrune.postgres.SagaFenceNodes.TYPE;
 import static org.streamrune.postgres.SagaFenceNodes.onAnotherThread;
 import static org.streamrune.postgres.SagaFenceNodes.outcomeOf;
 
+import java.sql.Connection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -46,12 +47,6 @@ class SagaForwardFenceCrashPointIT {
   @Container
   static final PostgreSQLContainer PG =
       new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_fence_crash");
-
-  /** The first statement of an append after its fence read: the offset reservation. */
-  private static final String OFFSET_RESERVATION = "UPDATE global_offset_sequence";
-
-  /** The statement whose transaction is a command's append. */
-  private static final String EVENT_INSERT = "INSERT INTO event_stream";
 
   static PGSimpleDataSource direct;
 
@@ -122,10 +117,9 @@ class SagaForwardFenceCrashPointIT {
     Node reference = nodes.node("node-a", dataSource("node-a"));
     reference.deliver(nodes.append(new Opened("ref")));
 
-    PausingDataSource pausing = new PausingDataSource(dataSource("node-a"));
-    Node a = nodes.node("node-a", pausing);
+    Node a = nodes.node("node-a", dataSource("node-a"));
     EventEnvelope opened = nodes.append(new Opened("1"));
-    dieAfterTheFenceRead(pausing, a, opened);
+    dieAfterTheFenceRead(a, opened);
     assertThat(nodes.storedOrder("1")).as("nothing of the command").isEmpty();
     assertThat(nodes.inboxKeys("1")).as("its inbox key neither").isEmpty();
 
@@ -140,10 +134,9 @@ class SagaForwardFenceCrashPointIT {
     withAClaim.bus.runOnceBefore(Reserve.class, () -> nodes.timeOut(b));
     withAClaim.deliver(nodes.append(new Opened("ref-claimed")));
 
-    PausingDataSource pausingAgain = new PausingDataSource(dataSource("node-a"));
-    Node again = nodes.node("node-a", pausingAgain);
+    Node again = nodes.node("node-a", dataSource("node-a"));
     EventEnvelope claimed = nodes.append(new Opened("2"));
-    dieAfterTheFenceRead(pausingAgain, again, claimed);
+    dieAfterTheFenceRead(again, claimed);
     assertThat(nodes.storedOrder("2")).isEmpty();
     assertThat(nodes.inboxKeys("2")).isEmpty();
 
@@ -174,7 +167,7 @@ class SagaForwardFenceCrashPointIT {
     PausingDataSource losing = new PausingDataSource(dataSource("node-a"));
     Node a = nodes.node("node-a", losing);
     EventEnvelope opened = nodes.append(new Opened("1"));
-    losing.failCommitAfterDelegating(EVENT_INSERT);
+    losing.loseTheAnswerOfTheNextAppend();
     assertThatThrownBy(() -> a.deliver(opened)).as("the delivery fails: retry later").isNotNull();
     assertThat(nodes.storedOrder("1")).as("the command is stored").containsExactly("Reserved");
 
@@ -191,7 +184,7 @@ class SagaForwardFenceCrashPointIT {
     PausingDataSource losingAgain = new PausingDataSource(dataSource("node-a"));
     Node again = nodes.node("node-a", losingAgain);
     EventEnvelope claimed = nodes.append(new Opened("2"));
-    losingAgain.failCommitAfterDelegating(EVENT_INSERT);
+    losingAgain.loseTheAnswerOfTheNextAppend();
     assertThatThrownBy(() -> again.deliver(claimed)).isNotNull();
     Node claimer = nodes.node("node-b", dataSource("node-b"));
     claimer.refund.failure = () -> new IllegalStateException("connection reset");
@@ -215,14 +208,12 @@ class SagaForwardFenceCrashPointIT {
     referenceA.deliver(nodes.append(new Opened("ref")));
     nodes.timeOut(nodes.node("node-b", dataSource("node-b")));
 
-    PausingDataSource pausing = new PausingDataSource(dataSource("node-a"));
-    Node a = nodes.node("node-a", pausing);
+    Node a = nodes.node("node-a", dataSource("node-a"));
     Node b = nodes.node("node-b", dataSource("node-b"));
     EventEnvelope opened = nodes.append(new Opened("1"));
-    PausingDataSource.Pause pause = pausing.pauseBefore(OFFSET_RESERVATION);
+    Connection freezer = nodes.freezeAppends();
     CompletableFuture<Void> delivery = onAnotherThread(() -> a.deliver(opened));
-    pause.awaitPaused();
-    int appendPid = nodes.idleInTransaction("node-a");
+    int appendPid = nodes.awaitBlockedBy(SagaFenceNodes.backendPid(freezer), "node-a");
 
     CompletableFuture<Void> claim = onAnotherThread(() -> nodes.timeOut(b));
     int claimPid = nodes.awaitBlockedBy(appendPid, "node-b");
@@ -232,7 +223,7 @@ class SagaForwardFenceCrashPointIT {
     assertThat(outcomeOf(claim)).as("the poll logs the failed claim and ends").isNull();
     assertThat(nodes.row("1").orElseThrow().episodeVersion()).as("no claim").isNull();
 
-    pause.release();
+    freezer.close();
     assertThat(outcomeOf(delivery)).as("the append commits").isNull();
     assertThat(nodes.status("1")).isEqualTo(SagaStatus.RUNNING);
 
@@ -375,17 +366,18 @@ class SagaForwardFenceCrashPointIT {
   // ---------------------------------------------------------------------------------------------
 
   /**
-   * {@code a}'s append of the start event's command stops after its fence read; its backend dies.
+   * {@code a}'s append of the start event's command waits for the offset counter, after its fence
+   * read and holding the fence; its backend dies.
    */
-  private void dieAfterTheFenceRead(PausingDataSource pausing, Node a, EventEnvelope opened)
-      throws Exception {
-    PausingDataSource.Pause pause = pausing.pauseBefore(OFFSET_RESERVATION);
-    CompletableFuture<Void> delivery = onAnotherThread(() -> a.deliver(opened));
-    pause.awaitPaused();
-    int appendPid = nodes.idleInTransaction("node-a");
-    nodes.terminate(appendPid);
-    nodes.awaitGone(appendPid);
-    pause.release();
+  private void dieAfterTheFenceRead(Node a, EventEnvelope opened) throws Exception {
+    CompletableFuture<Void> delivery;
+    try (Connection freezer = nodes.freezeAppends()) {
+      delivery = onAnotherThread(() -> a.deliver(opened));
+      int appendPid = nodes.awaitBlockedBy(SagaFenceNodes.backendPid(freezer), "node-a");
+      assertThat(nodes.sharedFenceLocksOf(appendPid)).as("it holds the fence").isEqualTo(1);
+      nodes.terminate(appendPid);
+      nodes.awaitGone(appendPid);
+    }
     assertThat(outcomeOf(delivery)).as("the delivery fails: retry later").isNotNull();
   }
 

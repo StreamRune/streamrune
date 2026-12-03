@@ -5,10 +5,13 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.awaitility.Awaitility.await;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -182,7 +185,8 @@ class AppendInterruptsTest {
   @Test
   void aThreadThatCannotBeStarted_sendsNothing() throws Exception {
     RejectedExecutionException refused = new RejectedExecutionException("no carrier");
-    boolean[] sent = new boolean[1];
+    AtomicBoolean sent = new AtomicBoolean();
+    AtomicReference<Thread> kept = new AtomicReference<>();
 
     Throwable thrown =
         on(
@@ -191,13 +195,18 @@ class AppendInterruptsTest {
                 catchThrowable(
                     () ->
                         new AppendInterrupts(
-                                _ -> {
+                                thread -> {
+                                  kept.set(thread);
                                   throw refused;
                                 })
-                            .send(() -> sent[0] = true)));
+                            .send(() -> sent.getAndSet(true))));
 
     assertThat(thrown).isSameAs(refused);
-    assertThat(sent[0]).isFalse();
+    assertThat(sent).isFalse();
+    // The append was reported as failed, so a thread that runs after all sends nothing.
+    kept.get().start();
+    assertThat(kept.get().join(Duration.ofSeconds(10))).isTrue();
+    assertThat(sent).isFalse();
   }
 
   @Test

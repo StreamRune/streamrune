@@ -7,6 +7,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.concurrent.Callable;
+import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 import org.postgresql.core.BaseConnection;
 import org.postgresql.core.TransactionState;
@@ -103,6 +104,35 @@ final class Borrowing {
             (_, method, args) -> {
               if ("commit".equals(method.getName())) {
                 throw new SQLException("Attempting to commit while taking part in a transaction");
+              }
+              return invoke(real, method, args);
+            });
+  }
+
+  /** {@code real}; {@code closed} runs once it was closed. */
+  static Connection onClose(Connection real, Runnable closed) {
+    return (Connection)
+        Proxy.newProxyInstance(
+            Borrowing.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (_, method, args) -> {
+              Object result = invoke(real, method, args);
+              if ("close".equals(method.getName())) {
+                closed.run();
+              }
+              return result;
+            });
+  }
+
+  /** {@code real}, whose {@code rollback()} fails, not sent, whenever {@code refused} says so. */
+  static Connection refusingRollback(Connection real, BooleanSupplier refused) {
+    return (Connection)
+        Proxy.newProxyInstance(
+            Borrowing.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (_, method, args) -> {
+              if ("rollback".equals(method.getName()) && refused.getAsBoolean()) {
+                throw new SQLException("injected rollback failure");
               }
               return invoke(real, method, args);
             });

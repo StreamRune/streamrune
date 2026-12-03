@@ -249,8 +249,8 @@ class PostgresGaplessOffsetIT {
 
   @Test
   void rolledBackReservation_isReusedByNextAppend() throws Exception {
-    // Emulates a version-conflict rollback deterministically: manually reserve via
-    // RESERVE_OFFSETS-equivalent SQL on a raw connection, then ROLLBACK — the reservation must be
+    // Emulates a version-conflict rollback deterministically: manually reserve as an append does,
+    // on a raw connection, then ROLLBACK — the reservation must be
     // undone so the next real append reuses the same offset instead of leaving a hole.
     try (var conn = dataSource.getConnection()) {
       conn.setAutoCommit(false);

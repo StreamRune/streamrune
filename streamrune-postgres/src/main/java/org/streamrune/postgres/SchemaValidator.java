@@ -49,11 +49,11 @@ public final class SchemaValidator {
           Map.entry("subscription_checkpoint", Set.of("projection_name", "last_offset", "epoch")),
           Map.entry(
               "subscription_leases", Set.of("consumer_name", "holder_id", "epoch", "lease_until")),
-          // PostgresEventStore reserves every global offset from this single-row
-          // counter (RESERVE_OFFSETS), so a self-managed schema that lacks it (or a restore
-          // that missed the row) must fail validation, not fail 100% of appends at runtime. Table
-          // presence is checked here; the id=1 row is checked separately (present-but-empty also
-          // breaks appends).
+          // Every append takes its global offsets from this single-row counter, so a self-managed
+          // schema that lacks it (or a restore that missed the row) must fail validation here and
+          // not let 100% of appends fail at runtime. Table presence is checked here; the id=1 row
+          // is checked separately, because a table that is present but empty also breaks every
+          // append.
           Map.entry("global_offset_sequence", Set.of("id", "next_value")),
           Map.entry(
               "saga_state",
