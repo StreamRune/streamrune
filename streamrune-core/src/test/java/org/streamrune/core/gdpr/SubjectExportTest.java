@@ -68,6 +68,41 @@ class SubjectExportTest {
   }
 
   @Test
+  void theKeysInsideASectionKeepTheirOrder() {
+    Map<String, Object> inner = new LinkedHashMap<>();
+    for (String key : List.of("zeta", "alpha", "mid")) {
+      inner.put(key, 1);
+    }
+    Map<?, ?> profile = (Map<?, ?>) held(inner);
+    Map<?, ?> nested = (Map<?, ?>) ((List<?>) held(List.of(inner))).getFirst();
+
+    assertEquals(List.of("zeta", "alpha", "mid"), List.copyOf(profile.keySet()));
+    assertEquals(List.of("zeta", "alpha", "mid"), List.copyOf(nested.keySet()));
+  }
+
+  @Test
+  void rejectsANullSectionName() {
+    Map<String, Object> sections = new HashMap<>();
+    sections.put(null, "text");
+
+    assertThrows(NullPointerException.class, () -> export(sections));
+    assertThrows(NullPointerException.class, () -> SubjectExport.sectionValue(null, "text"));
+  }
+
+  /** The message of a refusal reaches the audit row and the logs. */
+  @Test
+  void aRefusalNamesTheSectionWithoutItsControlCharacters() {
+    for (Object refused : Arrays.asList(null, AT, Double.NaN, Map.of(1, "a"))) {
+      var ex =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> SubjectExport.sectionValue("or\nders", refused));
+      assertTrue(ex.getMessage().contains("orders"), ex.getMessage());
+      assertFalse(ex.getMessage().contains("\n"), ex.getMessage());
+    }
+  }
+
+  @Test
   void sectionsMapIsImmutable() {
     var sections = export(Map.of("profile", Map.of())).sections();
 

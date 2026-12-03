@@ -2,6 +2,7 @@ package org.streamrune.integration.tck;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -55,6 +56,16 @@ public final class SubjectExportSample {
       }
       """;
 
+  /**
+   * Parts of the body as text, which a comparison of parsed JSON does not see: the digits of a
+   * decimal, trailing zeros included, and the order of the keys of an object.
+   */
+  private static final List<String> VERBATIM =
+      List.of(
+          "\"total\":1234567890.12345678901234567890",
+          "\"total\":0.00",
+          "\"newsletter\":true,\"points\":9007199254740993,\"address\":{\"lines\":");
+
   private static final ObjectMapper EXACT =
       JsonMapper.builder()
           .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
@@ -77,7 +88,7 @@ public final class SubjectExportSample {
 
   /**
    * Fails unless {@code body} is the export: the subject's id, the time as an ISO-8601 text and the
-   * subject's data, no more and no less.
+   * subject's data, no more and no less, with the digits and the key order the collectors gave.
    *
    * @param body the response body a client read
    */
@@ -90,6 +101,9 @@ public final class SubjectExportSample {
     assertEquals(SUBJECT.value(), served.get("subjectId").textValue(), body);
     assertDoesNotThrow(() -> Instant.parse(served.get("requestedAt").textValue()), body);
     assertEquals(tree(SECTIONS), served.get("sections"), body);
+    for (String part : VERBATIM) {
+      assertTrue(body.contains(part), () -> part + " is not in " + body);
+    }
   }
 
   private static JsonNode tree(String json) {

@@ -60,7 +60,8 @@ public record SubjectExport(
   /**
    * Copies the sections (see the record's description).
    *
-   * @throws NullPointerException if {@code subjectId} or {@code requestedAt} is null
+   * @throws NullPointerException if {@code subjectId}, {@code requestedAt} or a section name is
+   *     null
    * @throws IllegalArgumentException if a section is null or is not a JSON value
    */
   public SubjectExport {
@@ -81,13 +82,15 @@ public record SubjectExport(
    * <p>The message of a refusal names the section and the type that is not JSON. It holds no value
    * and no object key, as either may be personal data.
    *
-   * @param section the section name, for the message
+   * @param section the section name, for the message; must not be null, as a JSON key is a string
    * @param value the payload
    * @return an unmodifiable deep copy of {@code value}
+   * @throws NullPointerException if {@code section} is null
    * @throws IllegalArgumentException if {@code value} is null, is or holds anything but the JSON
    *     values a section may hold, or nests deeper than {@link #MAX_DEPTH} levels
    */
   public static Object sectionValue(String section, Object value) {
+    Objects.requireNonNull(section, "section name must not be null");
     if (value == null) {
       throw new IllegalArgumentException(
           "sections must not contain null values (key: "
