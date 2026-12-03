@@ -288,7 +288,11 @@ aggregate type plus its id as two path segments; an invalid part answers `400`.
 
 - **What it emits** — one frame per domain event of that stream: `id` is the global offset, `data`
   the decrypted event as JSON (the event types must be serializable by the application's JSON
-  mapper — with Micronaut Serialization, `@Serdeable`). `: keepalive` comment frames are written
+  mapper — with Micronaut Serialization, `@Serdeable`). An event the mapper cannot write ends every
+  stream it was published to, other streams go on, and a WARN names the event type and the exception
+  class, never the event or the exception's message. A client that reconnects gets the events stored
+  from then on, so its stream ends again at the next event of that type, until the type is made
+  serializable. `: keepalive` comment frames are written
   every `streamrune.sse.keep-alive-interval` (default `30s`), and the server completes a stream
   after `streamrune.sse.timeout` (default `5m`); an `EventSource` reconnects on its own.
 - **Opening frame** — as soon as the client is subscribed the endpoint writes one `: keepalive`
@@ -508,6 +512,15 @@ controller whose body arrives after the request head runs on a Netty event loop,
 that blocks (a database call, `bus.execute`) blocks that event loop for its duration. Annotate
 controllers that block with `@ExecuteOn(TaskExecutors.BLOCKING)`, or set `full_content`, which
 keeps every plain controller on the filter's blocking thread.
+
+## Returning framework types
+
+Micronaut Serde writes only types it has a compile-time introspection of. The integration imports
+`SubjectExport`, `ForgetResult`, `ForgetResult.PurgeOutcome` and `SubjectId`, and no other type of
+the framework: import any other type with `@SerdeImport`, or map it to a type of your own, before a
+controller returns it. An object Serde cannot write answers `500`, and Micronaut logs the object's
+`toString()`. `EventEnvelope`, `AggregateHistory` and `CommandResult` render the application's own
+objects there.
 
 ## Validation
 
