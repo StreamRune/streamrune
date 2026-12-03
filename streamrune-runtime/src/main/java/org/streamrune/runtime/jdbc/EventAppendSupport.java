@@ -88,7 +88,20 @@ public final class EventAppendSupport {
    * @param schemaVersion the {@code schema_version} column
    */
   public record EventRow(
-      long version, String eventType, String payloadJson, String metadataJson, int schemaVersion) {}
+      long version, String eventType, String payloadJson, String metadataJson, int schemaVersion) {
+
+    /** The row without its JSON. */
+    @Override
+    public String toString() {
+      return "EventRow[version="
+          + version
+          + ", eventType="
+          + LogSanitizer.sanitizeForLog(eventType)
+          + ", schemaVersion="
+          + schemaVersion
+          + "]";
+    }
+  }
 
   /**
    * A snapshot state, validated and serialized, ready for the upsert.
@@ -96,7 +109,14 @@ public final class EventAppendSupport {
    * @param stateType the {@code state_type} column: the state class's simple name
    * @param stateJson the serialized state
    */
-  public record SnapshotPayload(String stateType, String stateJson) {}
+  public record SnapshotPayload(String stateType, String stateJson) {
+
+    /** The payload without its JSON. */
+    @Override
+    public String toString() {
+      return "SnapshotPayload[stateType=" + stateType + "]";
+    }
+  }
 
   /** A backend's check of serialized JSON before it is stored; it throws to refuse the JSON. */
   @FunctionalInterface

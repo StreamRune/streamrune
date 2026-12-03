@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;
 import java.util.Objects;
 import org.streamrune.core.tracing.SpanLink;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StoredLength;
 import org.streamrune.core.types.StreamId;
 
@@ -41,6 +42,9 @@ import org.streamrune.core.types.StreamId;
  * stays {@code NONE} when the command was not traced, and a store keeps only a link whose ids are
  * valid W3C ids ({@link SpanLink#isW3c()}): a stored link that is not one, or none at all, reads
  * back as {@code NONE}. In JSON the property is left out when it is {@code NONE}.
+ *
+ * <p>{@link #toString()} identifies the message and leaves out the payload and {@code lastError}: a
+ * payload holds personal data in the clear, and a transport's error can quote it.
  */
 public record OutboxEntry(
     OutboxEntryId id,
@@ -59,7 +63,8 @@ public record OutboxEntry(
   /**
    * The audit of an operator skip: all three are set together in one statement and are non-null iff
    * {@code status == SKIPPED}. {@code processedAt} keeps the time the entry reached {@code FAILED};
-   * {@code skippedAt} is the resolution time.
+   * {@code skippedAt} is the resolution time. {@link #toString()} shows {@code skippedAt} only: the
+   * other two name a person and are free text.
    */
   public record SkipRecord(Instant skippedAt, String skippedBy, String reason) {
     /**
@@ -73,6 +78,11 @@ public record OutboxEntry(
       Objects.requireNonNull(skippedAt, "skippedAt is required");
       OutboxStore.requireSkippedBy(skippedBy);
       Objects.requireNonNull(reason, "reason is required");
+    }
+
+    @Override
+    public String toString() {
+      return "SkipRecord[skippedAt=" + skippedAt + "]";
     }
   }
 
@@ -106,6 +116,32 @@ public record OutboxEntry(
           "skip record must be present iff status == SKIPPED (status=" + status + ")");
     }
     // streamId, lastError, processedAt and nextRetryAt are nullable
+  }
+
+  @Override
+  public String toString() {
+    return LogSanitizer.sanitizeFreeText(
+        "OutboxEntry[id="
+            + id
+            + ", payloadType="
+            + payloadType
+            + ", streamId="
+            + streamId
+            + ", status="
+            + status
+            + ", attempts="
+            + attempts
+            + ", createdAt="
+            + createdAt
+            + ", processedAt="
+            + processedAt
+            + ", nextRetryAt="
+            + nextRetryAt
+            + ", skip="
+            + skip
+            + ", traceLink="
+            + traceLink
+            + "]");
   }
 
   /**

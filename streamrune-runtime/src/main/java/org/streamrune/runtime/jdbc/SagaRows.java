@@ -79,6 +79,34 @@ public final class SagaRows {
       Long lastAppliedOffset,
       Long lastReplayedOffset) {
 
+    /** The row without the saga's state. */
+    @Override
+    public String toString() {
+      return "StoredRow[status="
+          + status
+          + ", version="
+          + version
+          + ", updatedAt="
+          + updatedAt
+          + ", episodeVersion="
+          + episodeVersion
+          + ", episodeClaimedAt="
+          + episodeClaimedAt
+          + ", episodeCause="
+          + episodeCause
+          + ", genesisApplied="
+          + genesisApplied
+          + ", preFaultStatus="
+          + preFaultStatus
+          + ", deadLetterPending="
+          + deadLetterPending
+          + ", lastAppliedOffset="
+          + lastAppliedOffset
+          + ", lastReplayedOffset="
+          + lastReplayedOffset
+          + "]";
+    }
+
     /**
      * Decodes the row {@code rs} is positioned on. It reads {@code state_json}, {@code status},
      * {@code version}, {@code updated_at} (required), {@code episode_version}, {@code
