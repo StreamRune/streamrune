@@ -6,7 +6,10 @@ import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.Callable;
 import javax.sql.DataSource;
+import org.postgresql.core.BaseConnection;
+import org.postgresql.core.TransactionState;
 
 /** Test data sources and connections that differ from the real ones in one call. */
 final class Borrowing {
@@ -49,6 +52,46 @@ final class Borrowing {
             new Class<?>[] {Connection.class},
             (_, method, args) ->
                 "close".equals(method.getName()) ? null : invoke(real, method, args));
+  }
+
+  /**
+   * A connection that is fetched at its first statement, on that statement's thread: until then
+   * {@code setAutoCommit} is remembered, and {@code commit}, {@code rollback} and {@code close} do
+   * nothing.
+   */
+  static Connection lazy(Callable<Connection> fetch) {
+    Connection[] target = new Connection[1];
+    boolean[] autoCommit = {true};
+    return (Connection)
+        Proxy.newProxyInstance(
+            Borrowing.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (_, method, args) -> {
+              if (target[0] == null) {
+                switch (method.getName()) {
+                  case "setAutoCommit" -> {
+                    autoCommit[0] = (boolean) args[0];
+                    return null;
+                  }
+                  case "getAutoCommit" -> {
+                    return autoCommit[0];
+                  }
+                  case "commit", "rollback", "close" -> {
+                    return null;
+                  }
+                  default -> {
+                    target[0] = fetch.call();
+                    target[0].setAutoCommit(autoCommit[0]);
+                  }
+                }
+              }
+              return invoke(target[0], method, args);
+            });
+  }
+
+  /** Whether {@code conn} has an open transaction, so that its {@code commit()} commits one. */
+  static boolean inTransaction(Connection conn) throws SQLException {
+    return conn.unwrap(BaseConnection.class).getTransactionState() != TransactionState.IDLE;
   }
 
   /** {@code real}, which refuses {@code commit()}, as a pool's in a JTA transaction does. */

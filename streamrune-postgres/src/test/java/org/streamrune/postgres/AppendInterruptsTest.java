@@ -8,6 +8,7 @@ import java.sql.SQLException;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -35,7 +36,7 @@ class AppendInterruptsTest {
                   .send(
                       () -> {
                         threads[1] = Thread.currentThread();
-                        return 7;
+                        return 7L;
                       });
             });
 
@@ -61,7 +62,7 @@ class AppendInterruptsTest {
                         sender[0] = Thread.currentThread();
                         inherited[0] = INHERITED.get();
                         loader[0] = Thread.currentThread().getContextClassLoader();
-                        return 7;
+                        return 7L;
                       });
             });
 
@@ -116,7 +117,7 @@ class AppendInterruptsTest {
           interrupts.send(
               () -> {
                 flags[0] = Thread.currentThread().isInterrupted();
-                return 1;
+                return 1L;
               });
           flags[1] = Thread.currentThread().isInterrupted();
           interrupts.deliver();
@@ -135,7 +136,7 @@ class AppendInterruptsTest {
             virtual,
             () -> {
               AppendInterrupts interrupts = new AppendInterrupts();
-              interrupts.send(() -> 1);
+              interrupts.send(() -> 1L);
               interrupts.deliver();
               return Thread.currentThread().isInterrupted();
             });
@@ -157,7 +158,7 @@ class AppendInterruptsTest {
                       () -> {
                         sending.countDown();
                         flags[0] = catchThrowable(answered::await) instanceof InterruptedException;
-                        return 7;
+                        return 7L;
                       });
               interrupts.deliver();
               flags[1] = Thread.currentThread().isInterrupted();
@@ -176,6 +177,44 @@ class AppendInterruptsTest {
     assertThat(append.get()).isEqualTo(7);
     assertThat(flags[0]).as("the interrupt reached the flight").isFalse();
     assertThat(flags[1]).as("the interrupt is kept").isTrue();
+  }
+
+  @Test
+  void aThreadThatCannotBeStarted_sendsNothing() throws Exception {
+    RejectedExecutionException refused = new RejectedExecutionException("no carrier");
+    boolean[] sent = new boolean[1];
+
+    Throwable thrown =
+        on(
+            true,
+            () ->
+                catchThrowable(
+                    () ->
+                        new AppendInterrupts(
+                                _ -> {
+                                  throw refused;
+                                })
+                            .send(() -> sent[0] = true)));
+
+    assertThat(thrown).isSameAs(refused);
+    assertThat(sent[0]).isFalse();
+  }
+
+  @Test
+  void aThreadThatRunsAlthoughItsStartFailed_sendsTheFlightAndIsWaitedFor() throws Exception {
+    long sent =
+        on(
+            true,
+            () ->
+                new AppendInterrupts(
+                        thread -> {
+                          thread.start();
+                          catchThrowable(thread::join);
+                          throw new OutOfMemoryError("injected");
+                        })
+                    .send(() -> 7L));
+
+    assertThat(sent).isEqualTo(7);
   }
 
   private static <T> T on(boolean virtual, Callable<T> work) throws Exception {

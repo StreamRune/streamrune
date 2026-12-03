@@ -49,11 +49,12 @@ import org.postgresql.jdbc.PgStatement;
  * has no fixed place among the events of the threads a test drives.
  *
  * <p>Three fault and race hooks: {@link #beforePrepare} runs caller code on the real connection
- * right before a matching statement is prepared, {@link #loseNextConnectionAfterCommit} closes the
+ * right before a matching statement is prepared (a text that ends with {@code COMMIT}: is executed,
+ * after the {@code commit()} in front of it), {@link #loseNextConnectionAfterCommit} closes the
  * real connection once its commit returned, and {@link #failNextCloseAfterCommit} makes a committed
- * connection's close fail after the real close. A commit is a {@code commit()} of a transaction in
- * which a statement was made, or the execution of a text that ends with {@code COMMIT}: a {@code
- * commit()} before any statement is recorded and commits nothing.
+ * connection's close fail after the real close. A commit is a {@code commit()} of an open
+ * transaction, or the execution of a text that ends with {@code COMMIT}: a {@code commit()} before
+ * any statement was executed is recorded and commits nothing.
  *
  * <p>Thread-safe: the transcript and the counters are guarded by this object.
  */
@@ -134,7 +135,9 @@ final class RecordingDataSource implements DataSource {
    * Runs {@code hook} once, on the real (unrecorded) connection the statement belongs to, right
    * before the first statement whose SQL starts with {@code sqlPrefix} is prepared. Every pending
    * hook that matches one statement runs, in registration order. Nothing a hook does is recorded;
-   * the {@code prepare} event follows the hooks.
+   * the {@code prepare} event follows the hooks. The hooks of a text that ends with {@code COMMIT}
+   * run right before it is executed, so that the {@code commit()} in front of it does not commit
+   * what they did.
    */
   synchronized void beforePrepare(String sqlPrefix, SqlHook hook) {
     if (sqlPrefix == null || hook == null) {
@@ -301,9 +304,6 @@ final class RecordingDataSource implements DataSource {
     private boolean committed;
     private boolean closed;
 
-    /** Whether a statement was made since the last {@code commit()} or {@code rollback()}. */
-    private boolean used;
-
     ConnectionHandler(Connection real, int n) {
       this.real = real;
       this.n = n;
@@ -322,8 +322,8 @@ final class RecordingDataSource implements DataSource {
                     + (args == null || args.length == 0 ? " rollback" : " rollback to savepoint"));
         case "prepareStatement", "prepareCall" -> {
           String sql = (String) args[0];
-          for (SqlHook hook : takeHooks(sql)) {
-            hook.run(real);
+          if (!sql.endsWith("COMMIT")) {
+            runHooks(sql);
           }
           record("#" + n + " prepare " + sql);
         }
@@ -343,14 +343,13 @@ final class RecordingDataSource implements DataSource {
           // delegated below
         }
       }
+      boolean commits = "commit".equals(name) && Borrowing.inTransaction(real);
       Object result = RecordingDataSource.invoke(real, method, args);
       switch (name) {
-        case "rollback" -> used = used && args != null && args.length > 0;
         case "commit" -> {
-          if (!used) {
+          if (!commits) {
             return result;
           }
-          used = false;
           committed = true;
           if (consumeConnectionLoss()) {
             real.close();
@@ -367,14 +366,9 @@ final class RecordingDataSource implements DataSource {
           }
         }
         case "createStatement", "prepareStatement", "prepareCall" -> {
-          used = true;
           String sql =
               args != null && args.length > 0 && args[0] instanceof String text ? text : "";
-          return wrapStatement(
-              (Statement) result,
-              (Connection) proxy,
-              method.getReturnType(),
-              sql.endsWith("COMMIT"));
+          return wrapStatement((Statement) result, (Connection) proxy, method.getReturnType(), sql);
         }
         default -> {
           // nothing to record
@@ -404,8 +398,14 @@ final class RecordingDataSource implements DataSource {
       return null;
     }
 
+    private void runHooks(String sql) throws SQLException {
+      for (SqlHook hook : takeHooks(sql)) {
+        hook.run(real);
+      }
+    }
+
     private Statement wrapStatement(
-        Statement statement, Connection connection, Class<?> type, boolean commits) {
+        Statement statement, Connection connection, Class<?> type, String sql) {
       Class<?> iface =
           CallableStatement.class.isAssignableFrom(type)
               ? CallableStatement.class
@@ -416,7 +416,7 @@ final class RecordingDataSource implements DataSource {
           Proxy.newProxyInstance(
               RecordingDataSource.class.getClassLoader(),
               new Class<?>[] {iface},
-              new StatementHandler(statement, connection, n, this, commits));
+              new StatementHandler(statement, connection, n, this, sql));
     }
   }
 
@@ -428,16 +428,20 @@ final class RecordingDataSource implements DataSource {
     private final int n;
     private final ConnectionHandler owner;
 
+    /** The prepared text; empty for a statement that is handed its text. */
+    private final String text;
+
     /** Whether the prepared text ends with {@code COMMIT}. */
     private final boolean commits;
 
     StatementHandler(
-        Statement real, Connection connection, int n, ConnectionHandler owner, boolean commits) {
+        Statement real, Connection connection, int n, ConnectionHandler owner, String text) {
       this.real = real;
       this.connection = connection;
       this.n = n;
       this.owner = owner;
-      this.commits = commits;
+      this.text = text;
+      this.commits = text.endsWith("COMMIT");
     }
 
     @Override
@@ -469,6 +473,9 @@ final class RecordingDataSource implements DataSource {
             record("#" + n + " execute " + sql);
           }
         }
+      }
+      if (commits && "execute".equals(name)) {
+        owner.runHooks(text);
       }
       Object result = RecordingDataSource.invoke(real, method, args);
       if (SQL_EXECUTES.contains(name) && inAutoCommit()) {

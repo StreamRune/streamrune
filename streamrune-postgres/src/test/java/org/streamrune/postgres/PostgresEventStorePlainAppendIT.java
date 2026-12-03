@@ -289,8 +289,8 @@ class PostgresEventStorePlainAppendIT {
   void aThreadThatIsInterruptedBeforeItsAppend(boolean virtual) throws Exception {
     PostgresEventStore store = wired(recorder);
 
-    InterruptedAppend append =
-        new InterruptedAppend(
+    AppendingThread append =
+        new AppendingThread(
             virtual,
             () -> {
               Thread.currentThread().interrupt();
@@ -306,8 +306,8 @@ class PostgresEventStorePlainAppendIT {
   void aThreadThatIsInterruptedBetweenItsLoadAndItsAppend(boolean virtual) throws Exception {
     PostgresEventStore store = wired(recorder);
 
-    InterruptedAppend append =
-        new InterruptedAppend(
+    AppendingThread append =
+        new AppendingThread(
             virtual,
             () -> {
               assertThat(store.load(X).version()).isEqualTo(Version.initial());
@@ -324,9 +324,9 @@ class PostgresEventStorePlainAppendIT {
   void aThreadThatIsInterruptedWhileItsAppendWaitsForTheCounter(boolean virtual) throws Exception {
     PostgresEventStore store = wired(recorder);
 
-    InterruptedAppend append;
+    AppendingThread append;
     try (Connection holder = counterHeld()) {
-      append = new InterruptedAppend(virtual, () -> append(store, X, 0));
+      append = new AppendingThread(virtual, () -> append(store, X, 0));
       await().until(() -> !rows("SELECT 1 FROM pg_locks WHERE NOT granted").isEmpty());
       for (int i = 0; i < 3; i++) {
         append.thread.interrupt();
@@ -343,8 +343,8 @@ class PostgresEventStorePlainAppendIT {
   void anInterruptedThreadWhoseAppendIsRefused(boolean virtual) throws Exception {
     PostgresEventStore store = wired(recorder);
 
-    InterruptedAppend append =
-        new InterruptedAppend(
+    AppendingThread append =
+        new AppendingThread(
             virtual,
             () -> {
               Thread.currentThread().interrupt();
@@ -360,14 +360,14 @@ class PostgresEventStorePlainAppendIT {
   }
 
   /** An append on a thread of its own, and the interrupt status it left there. */
-  private static final class InterruptedAppend {
+  private static final class AppendingThread {
 
     private final Thread thread;
     private AppendResult result;
     private Throwable thrown;
     private boolean flag;
 
-    InterruptedAppend(boolean virtual, Callable<AppendResult> append) {
+    AppendingThread(boolean virtual, Callable<AppendResult> append) {
       Thread.Builder builder = virtual ? Thread.ofVirtual() : Thread.ofPlatform();
       thread =
           builder.start(
@@ -410,9 +410,11 @@ class PostgresEventStorePlainAppendIT {
         for (int version = 0; version < 12; version++) {
           long syncs = proxy.syncs();
           int queries = proxy.queries().size();
+          long described = proxy.statementDescribes();
 
           append(store, X, version);
 
+          assertThat(proxy.statementDescribes() - described).isZero();
           assertThat(proxy.syncs() - syncs).isEqualTo(1);
           assertThat(proxy.queries().subList(queries, proxy.queries().size()))
               .containsExactly("BEGIN");
@@ -470,6 +472,37 @@ class PostgresEventStorePlainAppendIT {
         .isExactlyInstanceOf(OptimisticLockException.class)
         .hasMessage("Version conflict on stream 'test:x': expected version 3 but actual head is 1");
     assertThat(store.appendPermits().available()).isEqualTo(AppendPermits.DEFAULT);
+  }
+
+  /** Where the connection leads is decided by the thread that appends. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aConnectionFetchedAtItsFirstStatement_isTheCallers(boolean virtual) throws Exception {
+    execute("DROP SCHEMA IF EXISTS tenant CASCADE", "CREATE SCHEMA tenant");
+    PGSimpleDataSource tenant = new PGSimpleDataSource();
+    tenant.setUrl(PG.getJdbcUrl());
+    tenant.setUser(PG.getUsername());
+    tenant.setPassword(PG.getPassword());
+    tenant.setCurrentSchema("tenant");
+    new PostgresEventStoreFactory(tenant, TYPES).create();
+    ThreadLocal<DataSource> route = ThreadLocal.withInitial(() -> recorder);
+    PostgresEventStore store =
+        wired(
+            Borrowing.forAppends(recorder, _ -> Borrowing.lazy(() -> route.get().getConnection())));
+
+    AppendingThread append =
+        new AppendingThread(
+            virtual,
+            () -> {
+              route.set(tenant);
+              return append(store, X, 0);
+            });
+    append.join();
+
+    assertThat(append.thrown).isNull();
+    assertThat(rows("SELECT count(*) FROM tenant.event_stream")).containsExactly("1");
+    assertThat(rows("SELECT count(*) FROM tenant.outbox_events")).containsExactly("1");
+    assertStored(0, store);
   }
 
   // ---------------------------------------------------------------- refused: nothing is stored
@@ -611,6 +644,46 @@ class PostgresEventStorePlainAppendIT {
     assertStored(0, store);
   }
 
+  /** Asked before its first statement, such a connection refuses nothing. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aConnectionFetchedAtItsFirstStatement_inATransactionItsOwnerEnds(boolean virtual)
+      throws Exception {
+    execute("CREATE TABLE IF NOT EXISTS app_work (id INT)", "TRUNCATE app_work");
+    boolean[] enlisted = new boolean[1];
+    PostgresEventStore store =
+        wired(
+            Borrowing.forAppends(
+                recorder,
+                source ->
+                    enlisted[0]
+                        ? Borrowing.lazy(() -> Borrowing.refusingCommit(withAppWork(source)))
+                        : source.getConnection()));
+    enlisted[0] = true;
+
+    AppendingThread append = new AppendingThread(virtual, () -> append(store, X, 0));
+    append.join();
+
+    assertThat(append.thrown)
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Failed to append events to stream: test:x");
+    assertThat(append.thrown.getCause())
+        .hasMessage("Attempting to commit while taking part in a transaction");
+    assertThat(rows("SELECT id FROM app_work")).isEmpty();
+    enlisted[0] = false;
+    assertStored(0, store);
+  }
+
+  /** A connection of {@code source} with an open transaction that wrote to {@code app_work}. */
+  private static Connection withAppWork(DataSource source) throws SQLException {
+    Connection conn = source.getConnection();
+    conn.setAutoCommit(false);
+    try (var st = conn.createStatement()) {
+      st.execute("INSERT INTO app_work VALUES (1)");
+    }
+    return conn;
+  }
+
   /** The append's own writes would be committed together with what the owner did before it. */
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
@@ -622,17 +695,11 @@ class PostgresEventStorePlainAppendIT {
             Borrowing.forAppends(
                 recorder,
                 source -> {
-                  Connection conn = source.getConnection();
                   if (!enlisted[0]) {
-                    return conn;
+                    return source.getConnection();
                   }
-                  if (earlierWork) {
-                    conn.setAutoCommit(false);
-                    try (var st = conn.createStatement()) {
-                      st.execute("INSERT INTO app_work VALUES (1)");
-                    }
-                  }
-                  return Borrowing.refusingCommit(conn);
+                  return Borrowing.refusingCommit(
+                      earlierWork ? withAppWork(source) : source.getConnection());
                 }));
     enlisted[0] = true;
 
@@ -644,7 +711,6 @@ class PostgresEventStorePlainAppendIT {
     assertThat(thrown.getCause())
         .hasMessage("Attempting to commit while taking part in a transaction");
     assertThat(rows("SELECT id FROM app_work")).isEmpty();
-    assertThat(recorder.sql()).noneMatch(sql -> sql.contains("event_stream"));
     enlisted[0] = false;
     assertStored(0, store);
   }
@@ -660,7 +726,10 @@ class PostgresEventStorePlainAppendIT {
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed to save event audit entries")
         .hasCauseExactlyInstanceOf(ArithmeticException.class);
-    assertThat(recorder.transcript()).endsWith("#1 rollback", "#1 autoCommit=true", "#1 close");
+    assertThat(recorder.transcript())
+        .containsOnlyOnce("#1 rollback")
+        .doesNotContain("#1 commit")
+        .endsWith("#1 rollback", "#1 autoCommit=true", "#1 close");
     assertStored(0, store);
   }
 
@@ -769,7 +838,10 @@ class PostgresEventStorePlainAppendIT {
         .isExactlyInstanceOf(AssertionError.class)
         .hasMessage("injected array failure");
 
-    assertThat(recorder.transcript()).endsWith("#1 rollback", "#1 autoCommit=true", "#1 close");
+    assertThat(recorder.transcript())
+        .containsOnlyOnce("#1 rollback")
+        .doesNotContain("#1 commit")
+        .endsWith("#1 rollback", "#1 autoCommit=true", "#1 close");
     assertStored(0, store);
   }
 

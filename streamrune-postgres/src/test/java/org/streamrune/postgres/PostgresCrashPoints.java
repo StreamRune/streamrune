@@ -13,7 +13,6 @@ import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 import org.streamrune.test.EventStoreContract.CrashPoint;
@@ -123,9 +122,9 @@ final class PostgresCrashPoints {
   /**
    * Arms {@code point}: the next write over the database that reaches it dies there. A point after
    * the write is durable is taken by the next commit on a connection of {@link
-   * #connections(DataSource)}, of a write or of a read transaction (one before any statement is
-   * none), by the next text that ends with {@code COMMIT}, or by the next autocommit update; arm it
-   * right before the write.
+   * #connections(DataSource)}, of a write or of a read transaction (one before any statement was
+   * executed is none), by the next text that ends with {@code COMMIT}, or by the next autocommit
+   * update; arm it right before the write.
    */
   void arm(CrashPoint point) {
     if (AFTER_DURABLE.contains(point)) {
@@ -195,17 +194,13 @@ final class PostgresCrashPoints {
     }
 
     private Connection wrap(Connection conn) {
-      // Whether a statement was made since the last commit: a commit before any makes nothing
-      // durable.
-      AtomicBoolean used = new AtomicBoolean();
       InvocationHandler handler =
           (proxy, method, args) -> {
+            // A commit before any statement was executed makes nothing durable.
+            boolean ends = method.getName().equals("commit") && Borrowing.inTransaction(conn);
             Object result = invoke(conn, method, args);
-            if (method.getName().equals("commit") && used.getAndSet(false) && dieAfterDurable) {
+            if (dieAfterDurable && ends) {
               throw die(conn);
-            }
-            if (result instanceof Statement) {
-              used.set(true);
             }
             if (result instanceof Statement stmt
                 && !sendsNotify(args)

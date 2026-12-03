@@ -833,7 +833,8 @@ class AppendFlightIT {
 
       execute("TRUNCATE seen_settings");
       AppendFlight unbounded = AppendFlight.of(PLAIN, StatementTimeout.DISABLED);
-      unbounded.send(conn, plain(TestStreams.stream("unbounded"), 0, rows(0, 1)));
+      unbounded.send(
+          conn, plain(TestStreams.stream("unbounded"), 0, rows(0, 1)), new AppendInterrupts());
       assertEquals(
           Map.of(
               "transaction_isolation", "read committed",
@@ -875,7 +876,9 @@ class AppendFlightIT {
       AppendFlight flight =
           AppendFlight.of(doze.shape(), StatementTimeout.of(Duration.ofSeconds(3)));
       SQLException ended =
-          assertThrows(SQLException.class, () -> flight.send(conn, input(doze.shape())));
+          assertThrows(
+              SQLException.class,
+              () -> flight.send(conn, input(doze.shape()), new AppendInterrupts()));
       assertEquals("25P04", ended.getSQLState(), ended.getMessage());
       assertEquals(before, tables());
     }
@@ -985,7 +988,7 @@ class AppendFlightIT {
             long parsed = proxy.parses();
             long described = proxy.statementDescribes();
             proxy.holdAnswersUntilSync();
-            flight.send(conn, in);
+            flight.send(conn, in, new AppendInterrupts());
             String what = shape + ", send " + i;
             assertEquals(1, proxy.syncs() - syncs, what);
             // The driver's own BEGIN, sent in front of the text without waiting for its answer.
@@ -1053,13 +1056,13 @@ class AppendFlightIT {
                   "unwrap", forbidden(),
                   "isWrapperFor", forbidden(),
                   "getMetaData", forbidden(),
-                  "commit", forbidden(),
                   "rollback", forbidden(),
                   "ps.unwrap", forbidden(),
                   "ps.isWrapperFor", forbidden(),
                   "ps.getMetaData", forbidden(),
                   "ps.getParameterMetaData", forbidden()));
-      assertEquals(OptionalLong.of(2), AppendFlight.of(ALL, BOUND).send(hidden, in));
+      assertEquals(
+          OptionalLong.of(2), AppendFlight.of(ALL, BOUND).send(hidden, in, new AppendInterrupts()));
       assertIdle(conn);
     }
   }
@@ -1077,10 +1080,14 @@ class AppendFlightIT {
                     throw new SQLException("close failed");
                   }));
       AppendFlight flight = AppendFlight.of(PLAIN, BOUND);
-      assertEquals(OptionalLong.of(1), flight.send(broken, plain(stream, 0, rows(0, 1))));
+      assertEquals(
+          OptionalLong.of(1),
+          flight.send(broken, plain(stream, 0, rows(0, 1)), new AppendInterrupts()));
 
       SQLException refused =
-          assertThrows(SQLException.class, () -> flight.send(broken, plain(stream, 0, rows(0, 1))));
+          assertThrows(
+              SQLException.class,
+              () -> flight.send(broken, plain(stream, 0, rows(0, 1)), new AppendInterrupts()));
       assertEquals("SR409", refused.getSQLState());
       assertThat(refused.getSuppressed()).hasSize(1);
       conn.rollback();
@@ -1094,14 +1101,20 @@ class AppendFlightIT {
       assertThatThrownBy(
               () ->
                   AppendFlight.of(PLAIN, BOUND)
-                      .send(noCommitResult, plain(TestStreams.stream("cut"), 0, rows(0, 1))))
+                      .send(
+                          noCommitResult,
+                          plain(TestStreams.stream("cut"), 0, rows(0, 1)),
+                          new AppendInterrupts()))
           .isInstanceOf(SQLException.class)
           .hasMessageContaining("COMMIT");
       Connection noOffset = proxied(conn, Map.of("ps.getMoreResults", () -> false));
       assertThatThrownBy(
               () ->
                   AppendFlight.of(PLAIN, BOUND)
-                      .send(noOffset, plain(TestStreams.stream("cut-2"), 0, rows(0, 1))))
+                      .send(
+                          noOffset,
+                          plain(TestStreams.stream("cut-2"), 0, rows(0, 1)),
+                          new AppendInterrupts()))
           .isInstanceOf(SQLException.class)
           .hasMessageContaining("last offset");
     }
@@ -1129,7 +1142,7 @@ class AppendFlightIT {
     try (Connection conn = connect()) {
       assertThrows(
           IllegalArgumentException.class,
-          () -> AppendFlight.of(PLAIN, BOUND).send(conn, input(ALL)));
+          () -> AppendFlight.of(PLAIN, BOUND).send(conn, input(ALL), new AppendInterrupts()));
       assertIdle(conn);
     }
   }
@@ -1246,7 +1259,7 @@ class AppendFlightIT {
   // ---------------------------------------------------------------- sending
 
   private static OptionalLong send(Connection conn, Input in) throws SQLException {
-    return AppendFlight.of(in.shape(), BOUND).send(conn, in);
+    return AppendFlight.of(in.shape(), BOUND).send(conn, in, new AppendInterrupts());
   }
 
   private static String refused(Connection conn, Input in, String state) throws SQLException {
@@ -1260,7 +1273,8 @@ class AppendFlightIT {
   private static String refused(Connection conn, AppendFlight flight, Input in, String state)
       throws SQLException {
     Map<String, Object> before = tables();
-    SQLException refusal = assertThrows(SQLException.class, () -> flight.send(conn, in));
+    SQLException refusal =
+        assertThrows(SQLException.class, () -> flight.send(conn, in, new AppendInterrupts()));
     assertEquals(state, refusal.getSQLState(), refusal.getMessage());
     conn.rollback();
     assertIdle(conn);

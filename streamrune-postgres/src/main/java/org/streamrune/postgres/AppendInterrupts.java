@@ -4,6 +4,7 @@ import java.sql.SQLException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Holds the interrupts of an appending thread back while its append is in the database.
@@ -20,40 +21,54 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       reach its socket, so it sends the flight itself.
  * </ul>
  *
- * <p>An interrupt that arrives on a virtual thread while it borrows the connection fails the append
- * before anything is sent. One instance belongs to one append, on its thread.
+ * <p>Elsewhere an interrupt that arrives on a virtual thread acts as it does on any JDBC call.
+ * While the connection is borrowed it fails the append before anything is sent; during the rollback
+ * of a failed flight it aborts the connection. Nothing is stored in either case.
+ *
+ * <p>One instance belongs to one append, on its thread.
  */
 final class AppendInterrupts {
 
   /** The name of the thread that sends a virtual thread's flight. */
   static final String THREAD_NAME = "streamrune-append-flight";
 
-  /** Sends the flight and waits for its outcome. */
+  /** Sends a bound flight and waits for its outcome. */
   @FunctionalInterface
-  interface Flight {
-    long send() throws SQLException;
+  interface Flight<T> {
+    T send() throws SQLException;
   }
 
+  private final Consumer<Thread> start;
   private boolean held = Thread.interrupted();
+
+  AppendInterrupts() {
+    this(Thread::start);
+  }
+
+  /** As {@link #AppendInterrupts()}; a sending thread is started by {@code start}. */
+  AppendInterrupts(Consumer<Thread> start) {
+    this.start = start;
+  }
 
   /**
    * Sends {@code flight} and returns, or throws unchanged, what it does. The thread that sends a
    * virtual caller's flight inherits nothing from the caller (no thread locals, not its context
-   * class loader); everything else an append does with its connection stays on the caller's thread,
-   * which a transaction manager may know.
+   * class loader); everything else an append does with its connection, the making and binding of
+   * the statement included, stays on the caller's thread, which a transaction manager or a routing
+   * {@code DataSource} may know.
    */
-  long send(Flight flight) throws SQLException {
+  <T> T send(Flight<T> flight) throws SQLException {
     if (!Thread.currentThread().isVirtual()) {
       return flight.send();
     }
     AtomicBoolean taken = new AtomicBoolean();
-    FutureTask<Long> task =
-        new FutureTask<>(() -> taken.compareAndSet(false, true) ? flight.send() : 0L);
+    FutureTask<T> task =
+        new FutureTask<>(() -> taken.compareAndSet(false, true) ? flight.send() : null);
     Thread sender =
         Thread.ofVirtual().name(THREAD_NAME).inheritInheritableThreadLocals(false).unstarted(task);
     sender.setContextClassLoader(AppendInterrupts.class.getClassLoader());
     try {
-      sender.start();
+      start.accept(sender);
     } catch (RuntimeException | VirtualMachineError refused) {
       // The JVM may still run a thread whose start it reported as failed. The flight is the
       // sender's once the sender took it.
@@ -65,7 +80,7 @@ final class AppendInterrupts {
   }
 
   /** Waits for {@code task} through every interrupt. */
-  private long outcome(FutureTask<Long> task) throws SQLException {
+  private <T> T outcome(FutureTask<T> task) throws SQLException {
     while (true) {
       try {
         return task.get();

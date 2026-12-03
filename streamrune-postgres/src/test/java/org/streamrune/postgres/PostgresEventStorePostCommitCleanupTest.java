@@ -265,9 +265,6 @@ class PostgresEventStorePostCommitCleanupTest {
           new InvocationHandler() {
             private boolean committed;
 
-            /** Whether a statement was made: a commit before any commits nothing. */
-            private boolean used;
-
             @Override
             public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
               String name = method.getName();
@@ -292,6 +289,8 @@ class PostgresEventStorePostCommitCleanupTest {
                 throw new SQLException(
                     "injected post-commit close failure (connection died)", "08006");
               }
+              // A commit before any statement was executed commits nothing.
+              boolean commits = "commit".equals(name) && Borrowing.inTransaction(real);
               Object out;
               try {
                 out = method.invoke(real, args);
@@ -299,9 +298,8 @@ class PostgresEventStorePostCommitCleanupTest {
                 throw e.getCause();
               }
               if ("commit".equals(name)) {
-                committed = used;
+                committed = commits;
               }
-              used |= out instanceof java.sql.Statement;
               if ("prepareStatement".equals(name) && ((String) args[0]).endsWith("COMMIT")) {
                 return committing((PreparedStatement) out);
               }

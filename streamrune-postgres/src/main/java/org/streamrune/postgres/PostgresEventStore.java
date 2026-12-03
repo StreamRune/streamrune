@@ -175,7 +175,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * on top: it cuts the client off while the server still waits for the counter row and then commits.
  * Such an append fails with an {@link EventStoreException}, never as a version conflict, and
  * repeating it with the same expected version is refused if it was stored. An interrupt does not
- * cut an append off: it is held back while the append is in the database and set again afterwards.
+ * cut a sent append off: it is held back while the append is in the database and set again
+ * afterwards.
  *
  * <p><b>NOTIFY.</b> Once an append committed and its connection is back with the pool, the store
  * wakes the listeners of the {@code streamrune_events} channel: at most one {@code pg_notify} every
@@ -842,8 +843,9 @@ public final class PostgresEventStore implements EventStore {
 
   /**
    * Sends one append with events: waits for a permit, borrows a connection, sends the flight, rolls
-   * back when it failed, gives the connection back and then the permit. An interrupt is held back
-   * from before the borrow until the connection is returned ({@link AppendInterrupts}).
+   * back when it failed, gives the connection back and then the permit. A pending interrupt is held
+   * back from before the borrow until the connection is returned, and one that arrives while the
+   * flight is in the database as well ({@link AppendInterrupts}).
    *
    * <p>Once the flight returned the events are durable, and a failure of the post-commit connection
    * cleanup (the autoCommit restore, the close, on a connection that died right after the commit)
@@ -885,12 +887,7 @@ public final class PostgresEventStore implements EventStore {
     conn.setAutoCommit(false);
     boolean committed = false;
     try {
-      // The flight commits by its text, which no pool sees. A connection that takes part in a
-      // transaction its owner ends (a JTA transaction, XA) refuses commit(): asking it first
-      // refuses the append before the flight would commit the owner's work. On a connection with
-      // no open transaction the driver sends nothing for it.
-      conn.commit();
-      long last = interrupts.send(() -> flight.send(conn, in).orElseThrow());
+      long last = flight.send(conn, in, interrupts).orElseThrow();
       committed = true;
       return last;
     } catch (SQLException e) {

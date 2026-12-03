@@ -271,9 +271,15 @@ final class AppendFlight {
    * <p>Once that result was read the append is never reported as failed: a failure to close the
    * statement afterwards is logged.
    *
+   * <p>The statement is made and bound on the calling thread, where a connection that is fetched at
+   * its first statement finds what belongs to that thread. Only its execution goes through {@code
+   * interrupts}.
+   *
    * @param conn a connection with {@code autoCommit == false} and no open transaction. An open one
-   *     is not detected: its work would be committed, or rolled back, with the append
+   *     is not detected: unless the connection refuses {@code commit()}, its work is committed
+   *     before the flight is sent, whatever becomes of the append
    * @param in the append, of this flight's shape
+   * @param interrupts the append's
    * @return the global offset of the last event; empty for an append without events. The offsets
    *     are the block that ends there
    * @throws IllegalArgumentException if {@code in} has another shape; nothing was sent
@@ -283,7 +289,7 @@ final class AppendFlight {
    *     that nothing was committed. A lost connection, a session the server ended ({@code 25P04},
    *     {@code 57P01}) and a missing result do not: the append may be durable
    */
-  OptionalLong send(Connection conn, Input in) throws SQLException {
+  OptionalLong send(Connection conn, Input in, AppendInterrupts interrupts) throws SQLException {
     if (!in.shape().equals(shape)) {
       throw new IllegalArgumentException(
           "an append of " + in.shape() + " needs its own flight, not the one of " + shape);
@@ -295,7 +301,13 @@ final class AppendFlight {
     boolean committed = false;
     try (PreparedStatement ps = conn.prepareStatement(text)) {
       bind(ps, in);
-      last = execute(ps);
+      // The flight commits by its text, which no pool sees. A connection that takes part in a
+      // transaction its owner ends (a JTA transaction, XA) refuses commit(): asking it first
+      // refuses the append before the flight would commit the owner's work. The connection is asked
+      // once the statement is bound: one that is fetched at its first statement ignores a commit()
+      // before that. With no open transaction the driver sends nothing for it.
+      conn.commit();
+      last = interrupts.send(() -> execute(ps));
       committed = true;
     } catch (SQLException | RuntimeException failure) {
       if (!committed) {

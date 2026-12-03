@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.postgresql.PGConnection;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.postgresql.jdbc.PgConnection;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -156,7 +157,7 @@ class RecordingDataSourceTest {
 
     Connection committed = recorder.getConnection();
     committed.setAutoCommit(false);
-    committed.createStatement().close();
+    openTransaction(committed);
     committed.commit();
     PGConnection physical = committed.unwrap(PGConnection.class);
     var failure = assertThrows(SQLException.class, committed::close);
@@ -206,7 +207,7 @@ class RecordingDataSourceTest {
 
     try (Connection conn = recorder.getConnection()) {
       conn.setAutoCommit(false);
-      conn.createStatement().close();
+      openTransaction(conn);
       var failure = assertThrows(SQLException.class, conn::commit);
       assertEquals("injected commit failure", failure.getMessage());
       // One-shot: the next commit returns.
@@ -216,7 +217,7 @@ class RecordingDataSourceTest {
   }
 
   @Test
-  void aCommitBeforeAnyStatementIsRecordedAndCommitsNothing() throws Exception {
+  void aCommitBeforeAnyExecutionIsRecordedAndCommitsNothing() throws Exception {
     var recorder = new RecordingDataSource(dataSource);
     recorder.failNextCommitAfterItCommitted();
     recorder.loseNextConnectionAfterCommit();
@@ -225,7 +226,9 @@ class RecordingDataSourceTest {
     try (Connection conn = recorder.getConnection()) {
       conn.setAutoCommit(false);
       conn.commit();
-      conn.createStatement().close();
+      conn.prepareStatement("SELECT 1").close();
+      conn.commit();
+      openTransaction(conn);
       conn.rollback();
       conn.commit();
       assertThat(conn.isClosed()).isFalse();
@@ -233,7 +236,32 @@ class RecordingDataSourceTest {
 
     assertThat(recorder.transcript())
         .containsExactly(
-            "open #1", "#1 autoCommit=false", "#1 commit", "#1 rollback", "#1 commit", "#1 close");
+            "open #1",
+            "#1 autoCommit=false",
+            "#1 commit",
+            "#1 prepare SELECT 1",
+            "#1 commit",
+            "#1 rollback",
+            "#1 commit",
+            "#1 close");
+  }
+
+  /** What such a hook does belongs to the transaction the text commits. */
+  @Test
+  void theHookOfATextThatCommitsRunsBeforeItsExecution() throws Exception {
+    var recorder = new RecordingDataSource(dataSource);
+    var runs = new AtomicInteger();
+    recorder.beforePrepare("SELECT 1", _ -> runs.incrementAndGet());
+
+    try (Connection conn = recorder.getConnection()) {
+      conn.setAutoCommit(false);
+      try (var ps = conn.prepareStatement("SELECT 1;COMMIT")) {
+        conn.commit();
+        assertEquals(0, runs.get());
+        ps.execute();
+        assertEquals(1, runs.get());
+      }
+    }
   }
 
   @Test
@@ -242,7 +270,7 @@ class RecordingDataSourceTest {
     recorder.loseNextConnectionAfterCommit();
     try (Connection conn = recorder.getConnection()) {
       conn.setAutoCommit(false);
-      conn.createStatement().close();
+      openTransaction(conn);
       conn.commit();
       assertThat(conn.isClosed()).isTrue();
     }
@@ -287,7 +315,9 @@ class RecordingDataSourceTest {
 
     Connection conn = recorder.getConnection();
     conn.setAutoCommit(false);
-    conn.prepareStatement("SELECT 1").close();
+    try (var ps = conn.prepareStatement("SELECT 1")) {
+      ps.execute();
+    }
     assertEquals(1, runs.get(), "a hook registered before clear() still runs after it");
     conn.commit();
     var failure = assertThrows(SQLException.class, conn::close);
@@ -310,7 +340,7 @@ class RecordingDataSourceTest {
     // The refused commit did not count as committed: that close did not consume the arm.
     Connection committed = recorder.getConnection();
     committed.setAutoCommit(false);
-    committed.createStatement().close();
+    openTransaction(committed);
     committed.commit();
     assertThrows(SQLException.class, committed::close);
 
@@ -362,5 +392,12 @@ class RecordingDataSourceTest {
       conn.prepareStatement("UPDATE pg_class SET relname = relname WHERE false").close();
     }
     assertThat(runs).containsExactly("broad", "narrow", "other");
+  }
+
+  /** Opens a transaction on the real connection, unrecorded. */
+  private static void openTransaction(Connection conn) throws SQLException {
+    try (var st = conn.unwrap(PgConnection.class).createStatement()) {
+      st.execute("SELECT 1");
+    }
   }
 }
