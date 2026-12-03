@@ -511,6 +511,23 @@ class PostgresEventStorePlainAppendIT {
     assertStored(3, store);
   }
 
+  /** The head is checked before the counter is taken: a refused append never waits for it. */
+  @Test
+  void aVersionConflict_isRefusedWhileTheCounterIsHeld() throws SQLException {
+    PostgresEventStore store = wired(recorder, Duration.ofSeconds(3));
+    append(store, X, 0);
+    append(store, X, 1);
+    try (Connection holder = counterHeld()) {
+      assertThatThrownBy(() -> append(store, X, 1))
+          .isExactlyInstanceOf(OptimisticLockException.class)
+          .hasMessage(
+              "Version conflict on stream 'test:x': expected version 1 but actual head is 2")
+          .hasNoCause();
+    }
+
+    assertStored(2, store);
+  }
+
   @Test
   void aCounterBehindTheStoredOffsets() throws SQLException {
     PostgresEventStore store = wired(recorder);

@@ -200,7 +200,8 @@ class AppendIdleTransactionBoundIT {
     IdempotencyKey key = IdempotencyKey.of("saga:" + ID.value() + ":1:0");
 
     CompletableFuture<IdempotentAppendResult> silent =
-        CompletableFuture.supplyAsync(() -> fencedAppend(silentNode, key));
+        CompletableFuture.supplyAsync(
+            () -> fencedAppend(silentNode, key), Thread::startVirtualThread);
     proxy.cutOff().get(10, TimeUnit.SECONDS);
     awaitSilentSession(
         "holding the key and the fence"
@@ -223,7 +224,8 @@ class AppendIdleTransactionBoundIT {
               } catch (SQLException e) {
                 throw new IllegalStateException(e);
               }
-            });
+            },
+            Thread::startVirtualThread);
 
     IdempotentAppendResult second = fencedAppend(otherNode, key);
 

@@ -262,6 +262,27 @@ class PostgresEventStoreKeyedAppendIT {
     assertThat(append(store, 1, K).alreadyApplied()).isFalse();
   }
 
+  /** The head is checked before the counter is taken: a refused append never waits for it. */
+  @Test
+  void aVersionConflict_isRefusedWhileTheCounterIsHeld() throws SQLException {
+    PostgresEventStore store = wired(recorder, Duration.ofSeconds(3));
+    append(store, 0, IdempotencyKey.of("first"));
+    try (Connection holder = counterHeld()) {
+      assertThatThrownBy(() -> append(store, 3, K))
+          .isExactlyInstanceOf(OptimisticLockException.class)
+          .hasMessage(
+              "Version conflict on stream 'test:x': expected version 3 but actual head is 1")
+          .hasNoCause();
+      assertThatThrownBy(
+              () ->
+                  store.appendWithKey(
+                      X, List.of(event(4)), new Version(3), IdempotencyKey.of("unfenced"), "Cmd"))
+          .isExactlyInstanceOf(OptimisticLockException.class);
+    }
+
+    assertStored(1, store);
+  }
+
   @Test
   void theCounterRowIsMissing() throws SQLException {
     PostgresEventStore store = wired(recorder);

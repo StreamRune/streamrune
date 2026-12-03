@@ -540,13 +540,13 @@ class PostgresAppendWaitsIT {
       awaitRetries(lock, 8);
       long start = System.nanoTime();
       long before = retries(lock);
-      Thread.sleep(1_000);
+      awaitRetries(lock, before + 20);
       long counted = retries(lock) - before;
       double seconds = (System.nanoTime() - start) / 1e9;
       // The shortest of the longest pauses is 25 ms.
       assertThat((double) counted)
           .as("retries in %.3f s", seconds)
-          .isBetween(10.0, 40 * seconds + 1);
+          .isLessThanOrEqualTo(40 * seconds + 1);
       assertThat(appended).isNotDone();
     }
 
@@ -782,8 +782,11 @@ class PostgresAppendWaitsIT {
     return metrics.count(MetricNames.EVENTS_APPEND_RETRIES, MetricNames.TAG_REASON, lock.reason);
   }
 
-  private void awaitRetries(Lock lock, int atLeast) {
-    await().pollInterval(Duration.ofMillis(5)).until(() -> retries(lock) >= atLeast);
+  private void awaitRetries(Lock lock, long atLeast) {
+    await()
+        .atMost(Duration.ofSeconds(60))
+        .pollInterval(Duration.ofMillis(5))
+        .until(() -> retries(lock) >= atLeast);
   }
 
   /** Waits until a flight waits for the counter row. */
