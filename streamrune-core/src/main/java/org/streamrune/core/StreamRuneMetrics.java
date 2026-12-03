@@ -184,8 +184,8 @@ public interface StreamRuneMetrics {
   default void recordEventReplayed() {}
 
   /**
-   * Records the duration of one event-store append that carried events — the round trip a p99
-   * append-latency alert is written against. Emitted by the command bus around {@code
+   * Records the duration of one event-store append that carried events, its waits included — what a
+   * p99 append-latency alert is written against. Emitted by the command bus around {@code
    * EventStore.append}/{@code appendWithKey}, on both the success and the failure path (a slow
    * failing append is exactly the degradation such an alert must catch). A keyed ZERO-event append
    * writes only the inbox claim and is not sampled. See {@link

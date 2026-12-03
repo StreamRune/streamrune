@@ -417,8 +417,7 @@ public class StreamRuneAutoConfiguration {
             eventAuditStoreProvider.getIfAvailable(),
             // The store borrows from the application DataSource as given and bounds its own
             // statements per transaction or per statement; the bound and the limit of appends in
-            // flight are
-            // the two knobs it needs.
+            // flight are the two knobs it needs.
             properties.eventStore().statementTimeout(),
             properties.eventStore().maxConcurrentAppends());
     try {

@@ -30,25 +30,22 @@ upcaster-chain mechanism without a database, the low-noise signal to read first.
 `PostgresEventStore`), so appends to unrelated streams serialize and the append rate has a ceiling
 that more threads do not raise.
 
-The lock is held from the reserving `UPDATE` to the end of the `COMMIT`, across the client round
-trips of the statements between them:
+An append is one multi-statement batch that ends with its own `COMMIT`. The lock is held from the
+reserving `UPDATE` to the end of that `COMMIT`, with no client round trip between them: it spans the
+rest of one statement, which writes the events and the outbox and audit rows, and the commit's WAL
+flush. The inbox claim of a keyed append runs before it, outside the lock.
 
-| `appendWrites` | Round trips under the lock |
-| --- | --- |
-| `plain` | 3: the stream's head check, the batch insert, the commit |
-| `withKey` | 3: the same (the inbox claim runs before the reservation, outside the lock) |
-| `outbox` | 4: the outbox batch as well |
-| `audit` | 4: the audit batch as well |
-| `all` | 5 |
+The ceiling is about one append per (execution of that statement + the WAL flush, which
+`synchronous_commit=off` takes out of the lock). It moves with the server's CPU and disk, not with
+the network and not with the number of appending threads. One thread alone adds a round trip to
+every append, so its rate does depend on the network.
 
-The ceiling is about one append per (round trips under the lock × round-trip time + statement
-execution + the commit's WAL flush, which `synchronous_commit=off` takes out of the lock). It moves
-with the network between client and server and with the server's disk, not with the number of
-appending threads.
+The store admits four appends at a time, its default limit; with 16 and 32 threads the others wait
+for a permit, without a connection.
 
 Each operation appends to a new stream of its own thread (`writer-<thread>-<n>`), so no two threads
 touch the same stream and no append fails its optimistic-concurrency check: a loss of scaling is the
-appends queueing on the counter row for that time, not stream contention. The pool has one
+appends queueing on the counter row and for permits, not stream contention. The pool has one
 connection per thread, so it is never the bottleneck; the trial setup fails when the pool cannot
 open them all.
 
@@ -64,9 +61,9 @@ open them all.
 The probes run in the same results file as the appends, so every run records what its append
 numbers depend on: `probeSelectOne` is the round-trip time, and `probeCommit` with
 `synchronousCommit=on` minus `probeCommit` with `off` is the commit's WAL flush (none for the `off`
-rows). The round trips under the lock times `probeSelectOne`, plus that flush, predict how long an
-append holds the lock; what remains between that prediction and the measured ceiling is statement
-execution.
+rows). That flush is the floor of the time an append holds the lock; what remains between it and the
+measured ceiling is statement execution. `probeSelectOne` plus the flush is the floor of one append
+on one thread.
 
 | Parameter | Values | Meaning |
 | --- | --- | --- |

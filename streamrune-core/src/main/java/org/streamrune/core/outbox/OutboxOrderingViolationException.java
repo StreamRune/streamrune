@@ -6,8 +6,8 @@ import org.streamrune.core.types.LogSanitizer;
 /**
  * A {@code STRICT_PER_AGGREGATE} channel was asked to save an entry with a {@code null} {@code
  * streamId}. Thrown by {@code OutboxStore.save} and by an event append that writes the entry in its
- * transaction, before any insert, so the append stores nothing and the command fails with THIS
- * exception, unwrapped (the {@code OutboxEventMapper} contract: a thrown exception fails the
+ * transaction, before the entry is written; the append stores nothing and the command fails with
+ * THIS exception, unwrapped (the {@code OutboxEventMapper} contract: a thrown exception fails the
  * append). The message names the entry id (sanitized — it is user-derived) and the payload type,
  * never the payload.
  */

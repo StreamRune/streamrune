@@ -61,7 +61,7 @@ public interface OutboxStore {
    *
    * @throws OutboxOrderingViolationException if this store is {@link
    *     OutboxOrderingMode#STRICT_PER_AGGREGATE} and the entry's {@code streamId} is {@code null} —
-   *     thrown before any write, unwrapped, so an enclosing append fails and rolls back
+   *     thrown before any write, unwrapped
    */
   void save(OutboxEntry entry);
 

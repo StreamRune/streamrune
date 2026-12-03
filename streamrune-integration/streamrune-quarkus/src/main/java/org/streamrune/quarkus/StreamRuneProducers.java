@@ -359,8 +359,7 @@ public class StreamRuneProducers {
             eventAuditStoreInstance.isUnsatisfied() ? null : eventAuditStoreInstance.get(),
             // The store borrows from the Agroal DataSource as given and bounds its own statements
             // per transaction or per statement; the bound and the limit of appends in flight are
-            // the two
-            // knobs it needs.
+            // the two knobs it needs.
             properties.eventStore().statementTimeout(),
             properties.eventStore().maxConcurrentAppends());
     try {

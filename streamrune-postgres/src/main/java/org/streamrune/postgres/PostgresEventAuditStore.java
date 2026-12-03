@@ -21,9 +21,9 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * event_audit_log} table created by the event-store baseline migration ({@code
  * V001__streamrune_baseline.sql}).
  *
- * <p>Provides both public methods (acquire own connection) and a package-private variant that
- * accepts an existing {@link Connection} for same-transaction writes with {@link
- * PostgresEventStore}.
+ * <p>The public methods borrow a connection of their own. The entries of an append of {@link
+ * PostgresEventStore} are written in that append's transaction: this class gives {@link
+ * AppendFlight} the SQL fragment and binds its values.
  */
 public final class PostgresEventAuditStore implements EventAuditStore {
 

@@ -79,14 +79,15 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  *
  * <ul>
  *   <li><b>Single-writer throughput ceiling.</b> Sustained global write throughput is bounded by
- *       the serial single-append commit rate (roughly one critical section per fsync — a few
- *       hundred to low-thousands of append transactions/sec on healthy PostgreSQL with {@code
- *       synchronous_commit=on}), <em>not</em> by appender concurrency or aggregate count. Adding
- *       app instances or threads does not raise the append ceiling; provision for this serial rate.
+ *       the serial single-append commit rate (one critical section: the statement that writes the
+ *       append's rows and the commit's WAL flush), <em>not</em> by appender concurrency or
+ *       aggregate count. Adding app instances or threads does not raise the append ceiling; measure
+ *       it on your own server.
  *   <li><b>Aggressive {@code lock_timeout}/{@code statement_timeout} surfaces as command
  *       failures.</b> Under high append concurrency, appends queued on the contended counter row
- *       can hit such a timeout and fail with an {@link EventStoreException} — expected on a
- *       serialization point, so set these timeouts with the serial append path in mind.
+ *       can hit such a timeout, and appends waiting for a permit (below) the statement bound, and
+ *       fail with an {@link EventStoreException} — expected on a serialization point, so set these
+ *       timeouts with the serial append path in mind.
  *   <li><b>Unaffected: same-aggregate ordering and reads.</b> Per-stream ordering is enforced
  *       independently by the {@code UNIQUE (aggregate_type, aggregate_id, version)}
  *       optimistic-concurrency check, and all read/projection paths ({@link #readGlobalStream},
@@ -119,13 +120,13 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * before it sends the whole flight again. During a pause it holds neither a permit nor a connection
  * nor a lock, so appends that wait for one key or one saga do not stop the others. They are not
  * free: each waiting append costs one flight per pause, up to every 50 ms, under a permit like any
- * other, so very many of them slow every append of the store down. Each refusal is counted ({@code
- * streamrune.events.append.retries}), the one after which the append gives up included. One
- * deadline covers all waits of an append, for permits and pauses: the statement bound, from the
- * start of its first wait. No flight starts after it; one in progress keeps its own bound, so an
- * append can take about twice the statement timeout. At the deadline the append fails with an
- * {@link EventStoreException} that names what it waited for and is caused by SQLState {@code
- * 57014}, like a statement that ran into the bound. Without a statement timeout there is no
+ * other, so many of them leave fewer permits for the other appends of the store. Each refusal is
+ * counted ({@code streamrune.events.append.retries}), the one after which the append gives up
+ * included. One deadline covers all waits of an append, for permits and pauses: the statement
+ * bound, from the start of its first wait. No flight starts after it; one in progress keeps its own
+ * bound, so an append can take about twice the statement timeout. At the deadline the append fails
+ * with an {@link EventStoreException} that names what it waited for and is caused by SQLState
+ * {@code 57014}, like a statement that ran into the bound. Without a statement timeout there is no
  * deadline. An interrupt ends a pause the same way and stays set; a thread that is interrupted
  * already sends its flight once and does not pause. A claimed key is answered from the recorded
  * result.
@@ -164,15 +165,16 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * trip on the read side can never hold a pooled connection either.
  *
  * <p><b>Connections and the statement bound.</b> Every operation borrows one connection from the
- * {@link DataSource} it was built with and returns it when the operation ends, and the NOTIFY of
- * committed appends (below) borrows one for itself; the store keeps no connection and no pool of
- * its own, so the application's pool is the only one to size. Each statement the store runs is
- * bounded by {@link Builder#statementTimeout(Duration)} (30 seconds by default): an append
- * transaction starts with {@code SET LOCAL statement_timeout}, which covers the outbox, inbox and
- * audit writes made in that transaction and ends with it; every other statement carries the bound
- * as its JDBC query timeout. Neither changes the connection's session, so the application's own
- * {@code statement_timeout} is back in force for the next borrower. A statement that runs past the
- * bound fails with SQLState {@code 57014}, surfaced as an {@link EventStoreException}.
+ * {@link DataSource} it was built with and returns it when the operation ends (an append borrows
+ * one for each flight it sends), and the NOTIFY of committed appends (below) borrows one for
+ * itself; the store keeps no connection and no pool of its own, so the application's pool is the
+ * only one to size. Each statement the store runs is bounded by {@link
+ * Builder#statementTimeout(Duration)} (30 seconds by default): an append transaction starts with
+ * {@code SET LOCAL statement_timeout}, which covers the outbox, inbox and audit writes made in that
+ * transaction and ends with it; every other statement carries the bound as its JDBC query timeout.
+ * Neither changes the connection's session, so the application's own {@code statement_timeout} is
+ * back in force for the next borrower. A statement that runs past the bound fails with SQLState
+ * {@code 57014}, surfaced as an {@link EventStoreException}.
  *
  * <p>An append transaction is also bounded as a whole: {@code SET LOCAL transaction_timeout}, one
  * second above the statement bound (SQLState {@code 25P04}). So a client that goes silent in the
