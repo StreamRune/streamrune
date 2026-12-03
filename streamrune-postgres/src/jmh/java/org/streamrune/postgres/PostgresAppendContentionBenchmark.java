@@ -70,8 +70,8 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * same stream and no append fails its optimistic-concurrency check. The threads share nothing but
  * the store, the pool and the database; a loss of scaling between one thread and many is the
  * appends queueing on the counter row and for permits, not contention on a stream. The pool has one
- * connection per thread, and at least {@code maxConcurrentAppends} plus one ({@link
- * BenchmarkDatabase#open(int, String)}), so a thread never waits for a connection.
+ * connection per thread, and never fewer than {@code maxConcurrentAppends} plus one ({@link
+ * AppendState#poolSize(int, int)}), so a thread never waits for a connection.
  *
  * <p><b>Parameters.</b>
  *
@@ -89,9 +89,11 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  *       with the event audit, which also writes one {@code event_audit_log} row per event) and
  *       {@code all} (the three together, keyed).
  *   <li>{@code maxConcurrentAppends} (4): the store's limit on appends in flight at once, handed to
- *       the store through the event store options. With the thread counts above it, the surplus
- *       threads wait for a permit, so at 16 and 32 threads a result mostly shows that wait; a limit
- *       at or above the thread count never makes a thread wait.
+ *       the store through the event store options. With the default limit, 16 and 32 threads commit
+ *       at about the rate of four: the surplus threads queue for permits in the JVM instead of on
+ *       the counter row, and that wait shows in the time per append, which throughput mode does not
+ *       report. With a limit at or above the thread count no thread waits for a permit; all of them
+ *       queue on the counter row.
  * </ul>
  *
  * <p><b>The probes.</b> {@code probeSelectOne} is one {@code SELECT 1} on a pooled connection: the
@@ -250,9 +252,9 @@ public class PostgresAppendContentionBenchmark {
 
     /**
      * The pool for {@code writers} threads and a limit of {@code permits} appends at a time: one
-     * connection per thread, and never fewer than the permits plus one, so the permits are never
-     * limited by the pool. With one thread that is more than the thread uses: the thread has a
-     * connection to itself, and the others stay idle.
+     * connection per thread, and never fewer than the permits plus one: an admitted append holds
+     * one, and the {@code NOTIFY} of committed appends borrows one more (at most every 20 ms), so
+     * neither waits for the other. The rest of the pool stays idle.
      */
     static int poolSize(int writers, int permits) {
       return Math.max(writers, permits + 1);

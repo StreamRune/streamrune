@@ -37,7 +37,7 @@ flush. The inbox claim of a keyed append runs before it, outside the lock.
 
 | `appendWrites` | What runs under the lock |
 | --- | --- |
-| `plain` | the statement that writes the events, the commit |
+| `plain` | the rest of the statement that takes the lock (the events), the commit |
 | `withKey` | the same (the inbox claim is outside the lock) |
 | `outbox` | the same, with one `outbox_events` row per event |
 | `audit` | the same, with one `event_audit_log` row per event |
@@ -49,16 +49,19 @@ the network and not with the number of appending threads. One thread alone adds 
 every append, so its rate does depend on the network.
 
 The store admits `maxConcurrentAppends` appends at a time (4 by default); with more threads than
-that, the others wait for a permit, without a connection. At the default limit the 16- and
-32-thread rows therefore mostly measure that wait; a limit at or above the thread count never makes
-a thread wait.
+that, the others wait for a permit, without a connection. At the default limit, 16 and 32 threads
+therefore commit at about the rate of four: the surplus threads queue for permits in the JVM instead
+of on the counter row. That wait shows in the time per append, which throughput mode does not
+report. With a limit at or above the thread count no thread waits for a permit; all of them queue on
+the counter row.
 
 Each operation appends to a new stream of its own thread (`writer-<thread>-<n>`), so no two threads
 touch the same stream and no append fails its optimistic-concurrency check: a loss of scaling is the
 appends queueing on the counter row and for permits, not stream contention. The pool has one
-connection per thread and at least `maxConcurrentAppends` plus one, so it is never the bottleneck
-(with one thread that is more connections than the thread uses); the trial setup fails when the
-pool cannot open them all.
+connection per thread, and never fewer than `maxConcurrentAppends` plus one: an admitted append
+holds one, and the `NOTIFY` of committed appends borrows one more (at most every 20 ms), so neither
+waits for the other. The rest of the pool stays idle. The trial setup fails when the pool cannot
+open all its connections.
 
 | Benchmark | Threads | What one operation is |
 | --- | --- | --- |
@@ -81,7 +84,7 @@ on one thread.
 | `synchronousCommit` | `on`, `off` | `synchronous_commit` of every pooled connection (set with HikariCP's `connectionInitSql`), not of the server; appends and probes |
 | `batchSize` | 1, 10 | events per append; events per second are operations per second times the batch |
 | `appendWrites` | `plain`, `withKey`, `outbox`, `audit`, `all` | what the append writes in its transaction: the events only; `appendWithKey`, which also claims the idempotency key in `command_inbox`; a store with the transactional outbox (one `outbox_events` row per event); a store with the event audit (one `event_audit_log` row per event); the three together, keyed |
-| `maxConcurrentAppends` | `4` | the store's limit on appends in flight at once, passed to the store in the event store options; the pool is the larger of the thread count and the limit plus one |
+| `maxConcurrentAppends` | `4` | the store's limit on appends in flight at once, passed to the store in the event store options; the pool is the thread count, or the limit plus one when that is larger |
 
 The store is built through the PostgreSQL backend as an integration builds it: `PostgresBackend`
 opens the store bundle on the pool, its own inbox, outbox (default claim lease, per-aggregate
@@ -98,8 +101,9 @@ best at two round-trip times: the client on the database host (loopback) and on 
 On the database host, PostgreSQL runs installed on the host or in a container with host networking
 (`--network host`): a port published with `-p` goes through Docker's userland proxy there too.
 
-The server needs a connection per thread, 32 for `appendThreads32` (the connection that recreates
-the schema closes before the pool opens). PostgreSQL's default `max_connections` of 100 is enough;
+The server needs the pool's connections: the thread count, or the limit plus one when that is
+larger, so 32 for `appendThreads32` at the default limit and 5 for the smaller ones (the connection
+that recreates the schema closes before the pool opens). PostgreSQL's default `max_connections` of 100 is enough;
 a server or role with a lower limit fails the trial setup with a message saying so.
 
 ## The database
@@ -150,6 +154,15 @@ the contention benchmark, for example only its one- and sixteen-thread methods a
 ./gradlew :streamrune-postgres:jmh '-PjmhIncludes=PostgresAppendContentionBenchmark.(appendThreads(01|16)|probe)'
 ```
 
+`-PjmhIncludes` cannot set a parameter. The benchmark jar takes JMH's own options, so another
+limit is a `-p` away (here 8, for the one- and sixteen-thread methods):
+
+```bash
+./gradlew :streamrune-postgres:jmhJar
+java -jar streamrune-postgres/build/libs/streamrune-postgres-*-jmh.jar \
+  'PostgresAppendContentionBenchmark.appendThreads(01|16)' -p maxConcurrentAppends=8
+```
+
 `-PbenchCi`, the nightly settings and the results file are described in
 `streamrune-runtime/src/jmh/README.md`. Under `-PbenchCi` the contention benchmark reports average
 time per operation like every other benchmark (on N threads, the latency of one append while N
@@ -158,6 +171,7 @@ with `appendWrites` `plain` and `all` and `synchronousCommit=on`. The probes are
 framework code runs on their path, so the nightly would judge the runner's network and disk.
 `PostgresEventStoreBenchmarkSmokeTest` runs every method twice outside the harness in
 `jmhSmokeTest`, part of `check`, against a Testcontainers PostgreSQL;
-`PostgresAppendContentionBenchmarkSmokeTest` runs every `appendWrites` mode with four writer threads
-on the pool the benchmark opens for them there, checks the rows each mode writes, `fsync` and the pool size, checks that the `maxConcurrentAppends` parameter reaches the store as its permits, checks that
-each `appendThreadsNN` method runs on NN threads, and calls each probe.
+`PostgresAppendContentionBenchmarkSmokeTest` runs every `appendWrites` mode with four writer
+threads, on the pool the benchmark opens for four threads. It checks the rows each mode writes,
+`fsync` and the pool size, and that the `maxConcurrentAppends` parameter reaches the store as its
+permits. It also checks that each `appendThreadsNN` method runs on NN threads, and calls each probe.

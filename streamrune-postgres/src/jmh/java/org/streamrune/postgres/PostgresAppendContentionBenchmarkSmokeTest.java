@@ -43,7 +43,7 @@ class PostgresAppendContentionBenchmarkSmokeTest {
   private static final int WRITERS = 4;
   private static final int APPENDS_PER_WRITER = 2;
   private static final int BATCH_SIZE = 10;
-  private static final int DEFAULT_LIMIT = 4;
+  private static final int DEFAULT_LIMIT = AppendPermits.DEFAULT;
 
   private final PostgresAppendContentionBenchmark benchmark =
       new PostgresAppendContentionBenchmark();
