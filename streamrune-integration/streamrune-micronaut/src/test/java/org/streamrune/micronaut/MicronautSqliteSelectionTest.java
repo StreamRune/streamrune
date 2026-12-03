@@ -386,6 +386,22 @@ class MicronautSqliteSelectionTest {
   }
 
   @Test
+  void anExplicitDefaultMaxConcurrentAppendsStillWarnsOnce() {
+    ListAppender<ILoggingEvent> appender = capture();
+    try (var ctx =
+        ApplicationContext.run(
+            properties(SELECTION, "streamrune.event-store.max-concurrent-appends", "4"))) {
+      assertThat(ctx.getBean(EventStore.class)).isNotNull();
+    } finally {
+      release(appender);
+    }
+    List<String> warnings = appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+    assertThat(warnings.stream().filter(w -> w.contains("ignored on SQLite")).count()).isEqualTo(1);
+    assertThat(warnings)
+        .anyMatch(w -> w.startsWith("streamrune.event-store.max-concurrent-appends=4 is ignored"));
+  }
+
+  @Test
   void anUnsetMaxConcurrentAppendsWarnsNothing() {
     ListAppender<ILoggingEvent> appender = capture();
     try (var ctx = ApplicationContext.run(properties(SELECTION))) {

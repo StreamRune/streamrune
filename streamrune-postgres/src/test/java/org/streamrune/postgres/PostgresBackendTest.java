@@ -483,10 +483,11 @@ class PostgresBackendTest {
             IllegalArgumentException.class,
             () -> new PostgresEventStoreFactory(dataSource, REGISTRY).maxConcurrentAppends(0));
 
-    assertThatCode(() -> stores.eventStoreFactory(optionsWithMaxConcurrentAppends(8)))
-        .doesNotThrowAnyException();
-    assertThatCode(() -> stores.eventStoreFactory(optionsWithMaxConcurrentAppends(null)))
-        .doesNotThrowAnyException();
+    BackendStores reaching = open(dataSource);
+    assertThat(permitsOf(reaching.eventStoreFactory(optionsWithMaxConcurrentAppends(8))))
+        .isEqualTo(8);
+    assertThat(permitsOf(reaching.eventStoreFactory(optionsWithMaxConcurrentAppends(null))))
+        .isEqualTo(AppendPermits.DEFAULT);
     assertThatThrownBy(() -> stores.eventStoreFactory(optionsWithMaxConcurrentAppends(0)))
         .isExactlyInstanceOf(BackendOptionException.class)
         .hasMessage(original.getMessage())
@@ -496,6 +497,11 @@ class PostgresBackendTest {
                 assertThat(((BackendOptionException) e).option())
                     .isEqualTo("maxConcurrentAppends"));
     assertThat(counting.connections()).isZero();
+  }
+
+  /** The limit the event store the factory creates runs with. */
+  private static int permitsOf(EventStoreFactory factory) {
+    return ((PostgresEventStore) factory.create()).appendPermits().available();
   }
 
   @Test

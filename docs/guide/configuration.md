@@ -96,7 +96,7 @@ start. See [Read-model stores](read-model-stores.md).
 
 On `sqlite` the integrations open the backend's stores when the application starts: they verify
 the `DataSource` (a SQLite database with the required connection settings) and take the instance
-guard of the database file, so a second process on the same file fails the start. Three settings
+guard of the database file, so a second process on the same file fails the start. These settings
 behave differently there:
 
 - `streamrune.subscription.single-active-consumer.enabled` means `false` when it is not set, and

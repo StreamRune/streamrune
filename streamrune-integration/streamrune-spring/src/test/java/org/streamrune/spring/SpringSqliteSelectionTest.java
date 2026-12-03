@@ -298,6 +298,17 @@ class SpringSqliteSelectionTest {
   }
 
   @Test
+  void anExplicitDefaultMaxConcurrentAppendsStillWarnsOnce(CapturedOutput output) {
+    sqlite()
+        .withPropertyValues("streamrune.event-store.max-concurrent-appends=4")
+        .run(ctx -> assertThat(ctx).hasNotFailed());
+
+    assertThat(occurrences(output.getAll(), "ignored on SQLite")).isEqualTo(1);
+    assertThat(output.getAll())
+        .contains("streamrune.event-store.max-concurrent-appends=4 is ignored on SQLite");
+  }
+
+  @Test
   void anUnsetMaxConcurrentAppendsWarnsNothing(CapturedOutput output) {
     sqlite().run(ctx -> assertThat(ctx).hasNotFailed());
 

@@ -17,10 +17,11 @@ import org.streamrune.core.backend.StreamRuneBackend;
  *       BackendContext#migrateSchema()} as {@code autoInitializeSchema}, {@link
  *       BackendContext#validateSchema()} as {@code validateSchema}), its tracing (guarded and
  *       counted in its metrics), metrics and crypto engine, and the options' upcasters, snapshot
- *       migrations, statement timeout and outbox, inbox and audit stores. The factory is memoized
- *       per equal options, and every {@link PostgresEventStoreFactory#create() create()} on it
- *       builds a new {@link PostgresEventStore}, checking the server version and migrating and
- *       validating the schema again, as {@code PostgresEventStoreFactory} always did.
+ *       migrations, statement timeout, limit of appends in flight and outbox, inbox and audit
+ *       stores. The factory is memoized per equal options, and every {@link
+ *       PostgresEventStoreFactory#create() create()} on it builds a new {@link PostgresEventStore},
+ *       checking the server version and migrating and validating the schema again, as {@code
+ *       PostgresEventStoreFactory} always did.
  *   <li>{@link BackendStores#sagaStore() sagaStore} is a {@link PostgresSagaStore} whose mapper is
  *       {@link PostgresSagaStore#createObjectMapper(org.streamrune.core.crypto.CryptoEngine,
  *       org.streamrune.core.StreamRuneMetrics)}, and {@link BackendStores#defaultReadModelStore()

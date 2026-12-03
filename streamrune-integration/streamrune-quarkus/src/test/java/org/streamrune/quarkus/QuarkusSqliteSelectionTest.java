@@ -454,6 +454,22 @@ class QuarkusSqliteSelectionTest {
   }
 
   @Test
+  void anExplicitDefaultMaxConcurrentAppendsStillWarnsOnce() throws Exception {
+    Infrastructure.values =
+        Map.of(
+            "streamrune.backend", "sqlite", "streamrune.event-store.max-concurrent-appends", "4");
+    List<String> warnings = captureBackendStartupLog();
+    try (var arc = boot()) {
+      assertThat(arc.container().instance(EventStore.class).get()).isNotNull();
+    } finally {
+      releaseCapture();
+    }
+    assertThat(warnings.stream().filter(w -> w.contains("ignored on SQLite")).count()).isEqualTo(1);
+    assertThat(warnings)
+        .anyMatch(w -> w.startsWith("streamrune.event-store.max-concurrent-appends=4 is ignored"));
+  }
+
+  @Test
   void anUnsetMaxConcurrentAppendsWarnsNothing() throws Exception {
     List<String> warnings = captureBackendStartupLog();
     try (var arc = boot()) {

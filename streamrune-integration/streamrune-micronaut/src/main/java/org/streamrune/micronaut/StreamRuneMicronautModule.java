@@ -267,16 +267,16 @@ public class StreamRuneMicronautModule {
    * @param outboxStore optional outbox store for transactional outbox emit
    * @param commandInbox optional command inbox, the one the command bus takes
    * @return the backend's event store factory
+   * @param environment the environment the statement-timeout and max-concurrent-appends properties
+   *     are read from as configured (both exist on PostgreSQL only: on SQLite a value set there is
+   *     ignored with one WARN each); {@code null} reads nothing. {@code
+   *     streamrune.event-store.max-concurrent-appends} caps the appends in flight on one event
+   *     store of this instance (default 4, minimum 1; the connection pool needs at least that value
+   *     plus one connections)
    * @throws IllegalArgumentException when the outbox store (paired with a mapper), the command
    *     inbox or the event audit store is not the backend's own type
-   * @param environment the environment the statement-timeout property is read from as configured
-   *     (on SQLite, which has no statement timeout, a value set there is ignored with one WARN);
-   *     {@code null} reads nothing
    * @throws IllegalStateException when {@code streamrune.event-store.statement-timeout} or {@code
-   *     streamrune.event-store.max-concurrent-appends} is refused; the latter caps the appends in
-   *     flight on one event store of this instance (default 4, minimum 1; the connection pool needs
-   *     at least that value plus one connections) and exists on PostgreSQL only, so on SQLite a
-   *     value set is ignored with one WARN
+   *     streamrune.event-store.max-concurrent-appends} is refused
    */
   @Singleton
   @Requires(beans = DataSource.class)
@@ -334,8 +334,10 @@ public class StreamRuneMicronautModule {
             commandInbox,
             eventAuditStore,
             // The store borrows from the application DataSource as given and bounds its own
-            // statements per transaction or per statement; the bound is the one knob it needs from
-            // configuration. An explicit null keeps the factory's default.
+            // statements per transaction or per statement; the bound and the limit of appends in
+            // flight are
+            // the two knobs it needs from configuration. An explicit null keeps the factory's
+            // default.
             properties.eventStoreStatementTimeout(),
             properties.eventStoreMaxConcurrentAppends());
     try {

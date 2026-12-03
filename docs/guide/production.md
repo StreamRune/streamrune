@@ -123,7 +123,8 @@ are the points that matter in production:
   smaller pool at startup when they can read its size. See
   [Connection settings](sqlite.md#connection-settings) and [Pool size](sqlite.md#pool-size).
 - **No statement timeout, no leadership, polling only.** `streamrune.event-store.statement-timeout`
-  is ignored (one WARN at startup when set), single-active-consumer leadership is off and refused
+  and `streamrune.event-store.max-concurrent-appends` are ignored (one WARN each at startup when
+  set), single-active-consumer leadership is off and refused
   when set to `true`, and subscriptions poll.
 - **Native access.** Start the JVM with `--enable-native-access=ALL-UNNAMED`: the instance guard and
   the driver use native code. Native image support is registered, not yet verified end-to-end.
@@ -922,7 +923,6 @@ Defaults are written as the [configuration reference](configuration.md#how-defau
 |---|---|---|---|
 | `streamrune.lock-timeout` | `5s` | **Do not wait**: a single non-blocking attempt; a lock held elsewhere fails the command immediately (retryable `LockException`) | **Rejected at boot** on all three integrations (`IllegalStateException` from `StreamRuneConfigValidator`), and by both `AggregateLocker` implementations (`IllegalArgumentException`) if wired programmatically. A **positive value below `1ms`** is rejected the same way — see the millisecond floor above |
 | `streamrune.event-store.statement-timeout` | `30s` | **No bound of the store's own**: event-store statements run as long as the session's `statement_timeout` (your role, pool or server setting) allows | **Rejected at boot** on all three integrations (`IllegalStateException` naming the property). A **positive value below `1ms`** is rejected the same way — see the millisecond floor above — and so is a value above `2147483647ms` (about 24.8 days), the largest `statement_timeout` PostgreSQL accepts |
-| `streamrune.event-store.max-concurrent-appends` | `4` | Rejected: at least `1` appends must be allowed | **Rejected at boot** on all three integrations (`IllegalStateException` naming the property). PostgreSQL only; SQLite ignores the property with one WARN. Size the connection pool for at least this value plus one |
 | `streamrune.circuit-breaker-cooldown` | `30s` | Valid: an OPEN circuit probes on the very next command | Rejected — `CircuitBreakerCommandInterceptor` throws `IllegalArgumentException` at construction, so the app fails to start |
 | `streamrune.subscription.single-active-consumer.lease-ttl` | `15s` | Rejected — `LeaseBasedLeadership` requires a TTL of at least `1ms`, so the app fails to start (whenever leadership is actually wired: `single-active-consumer.enabled=true`, the default, with a `DataSource` present). A **positive value below `1ms`** is rejected the same way: it truncated to a lease that was already expired when written, so every replica took over on every poll | Rejected, same path |
 | `streamrune.saga.compensation-retry-interval` | `1m` | Rejected — `SagaCompensationRetrySweeper.build()` requires a positive interval (a zero period is a tight spin loop). Reached whenever sagas are enabled and a `SagaRunner` bean exists — the sweeper is built even with `streamrune.saga.compensation-retry-enabled=false` (sampling-only mode, so the saga backlog gauges stay live), and the value is validated either way. The one exception: with the knob off **and** no `StreamRuneMetrics` wired, no sweeper is built at all, so the value is never read | Rejected, same path |
