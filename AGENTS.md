@@ -120,9 +120,9 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
   three modules with `-PbenchCi` (average time per operation in microseconds, two forks of three
   warmup and five measurement iterations of a second) and records the results on the `gh-pages`
   branch; a judge job compares the newest point of each benchmark with the median of its previous
-  nine points and fails the run, with a warning and a job summary table, on a clear regression (over
-  2.5 times that baseline in the two newest points, or over 1.5 times it relative to its run in three of the last
-  four). Nothing is commented on a commit.
+  nine points and fails the run, with a warning and a job summary table, on a clear regression
+  (over 2.5 times that baseline in the two newest points, or over 1.5 times it relative to its run
+  in three of the last four). Nothing is commented on a commit.
   `streamrune-runtime/src/jmh/README.md` says how to read that history.
 - **Reused results.** The build cache and the configuration cache are on, so an unchanged test task
   reports `UP-TO-DATE` or `FROM-CACHE` without running. `--rerun` runs one task again:
