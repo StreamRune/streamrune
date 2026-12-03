@@ -667,11 +667,11 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
   and 18, and enforced at startup. The in-memory stores of `streamrune-test` need no database.
 - **SQLite 3.45.0 or newer** for `streamrune-sqlite` and `streamrune-sqlite-crypto`, enforced at
   startup. `streamrune-sqlite` brings `org.xerial:sqlite-jdbc` 3.54.1.0 (an `api` dependency), which
-  bundles SQLite 3.54.1, and Flyway 13.11.1 (`flyway-core`). Start the JVM with
+  bundles SQLite 3.54.1, and Flyway 13.13.0 (`flyway-core`). Start the JVM with
   `--enable-native-access=ALL-UNNAMED`. The database file must be on a local disk, not NFS or SMB.
   The instance guard supports Linux, macOS and Windows; the project's tests run on Linux and macOS.
 - **Jackson 2.19.2** (`jackson-databind` 2.19 or newer). `streamrune-core` depends on nothing else.
-- `streamrune-postgres` brings Flyway 13.11.1 (`flyway-core`, `flyway-database-postgresql`), HikariCP
+- `streamrune-postgres` brings Flyway 13.13.0 (`flyway-core`, `flyway-database-postgresql`), HikariCP
   6.2.1 (an `api` dependency, Maven `compile` scope: the module builds HikariCP pools for its
   dedicated LISTEN and lock pools, and the convenience
   `PgAdvisoryLocker.withDedicatedPool(url, user, password, max, MetricsTrackerFactory)` takes a
