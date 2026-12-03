@@ -59,6 +59,11 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * it is executed: a description is a round trip of its own, and it can make the driver wait for the
  * server in the middle of the text.
  *
+ * <p><b>The columns.</b> Every statement that returns rows returns the same two columns, a {@code
+ * bigint} and a {@code boolean}. A driver setting or a proxy may have the driver describe the text
+ * before it runs it; pgjdbc can then take the columns of one statement for another's, so statements
+ * of different width would make it send a {@code Bind} the server refuses ({@code 08P01}).
+ *
  * <p>An instance is immutable and serves every append of its shape.
  */
 final class AppendFlight {
@@ -95,7 +100,7 @@ final class AppendFlight {
   private static final String PIN_READ_COMMITTED = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 
   private static final String LOCK_KEY =
-      "SELECT CASE WHEN "
+      "SELECT NULL::bigint AS none, CASE WHEN "
           + SagaFenceLock.TRY_LOCK_KEY
           + " THEN true ELSE "
           + raise(KEY_BUSY, "idempotency key busy")
@@ -105,12 +110,12 @@ final class AppendFlight {
       "WITH cl AS (INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type,"
           + " aggregate_id, final_version, event_count) VALUES (?, ?, ?, ?, ?, ?)"
           + " ON CONFLICT (idempotency_key) DO NOTHING RETURNING 1)"
-          + " SELECT CASE WHEN EXISTS (SELECT 1 FROM cl) THEN true ELSE "
+          + " SELECT NULL::bigint AS none, CASE WHEN EXISTS (SELECT 1 FROM cl) THEN true ELSE "
           + raise(KEY_CLAIMED, "idempotency key already claimed")
           + " END AS claimed";
 
   private static final String LOCK_FENCE =
-      "SELECT CASE WHEN "
+      "SELECT NULL::bigint AS none, CASE WHEN "
           + SagaFenceLock.TRY_LOCK_SHARED
           + " THEN true ELSE "
           + raise(FENCE_BUSY, "saga fence busy")
@@ -120,7 +125,7 @@ final class AppendFlight {
   // cleared and a terminal status never left, so the predicate only ever turns from true to false
   // (a row created later turns it from false to true, which admits nothing that was refused).
   private static final String READ_FENCE =
-      "SELECT CASE WHEN (SELECT episode_version IS NULL"
+      "SELECT NULL::bigint AS none, CASE WHEN (SELECT episode_version IS NULL"
           + " AND status NOT IN ('COMPLETED', 'COMPENSATED', 'FAILED')"
           + " FROM saga_state WHERE saga_id = ? AND saga_type = ?) THEN true ELSE "
           + raise(SAGA_NOT_FORWARD, "saga not in its forward phase")

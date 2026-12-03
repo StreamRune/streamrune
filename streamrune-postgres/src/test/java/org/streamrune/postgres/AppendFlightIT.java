@@ -34,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.core.BaseConnection;
 import org.postgresql.core.TransactionState;
@@ -315,16 +316,24 @@ class AppendFlightIT {
     assertThat(stored.getFirst().get("occurred_at")).isEqualTo("1796206530123457");
   }
 
-  @ParameterizedTest
-  @ValueSource(
-      strings = {
+  /** Connection parameters the driver may be configured with; {@code -1} forces binary transfer. */
+  private static List<String> driverSettings() {
+    return List.of(
         "ApplicationName=default",
         "preferQueryMode=simple",
         "preferQueryMode=extendedForPrepared",
+        "preferQueryMode=extendedCacheEverything",
+        "prepareThreshold=0",
         "prepareThreshold=1",
+        "prepareThreshold=-1",
+        "autosave=always",
+        "autosave=conservative",
         "stringtype=unspecified",
-        "defaultRowFetchSize=1"
-      })
+        "defaultRowFetchSize=1");
+  }
+
+  @ParameterizedTest
+  @MethodSource("driverSettings")
   void textIsStoredVerbatim(String driverSetting) throws Exception {
     List<String> texts =
         List.of(
@@ -368,6 +377,146 @@ class AppendFlightIT {
     List<String> users = texts.stream().map(text -> text.isBlank() ? null : text).toList();
     assertEquals(users, column("SELECT user_id FROM event_audit_log ORDER BY id"));
     assertEquals(users, column("SELECT causation_id FROM event_audit_log ORDER BY id"));
+  }
+
+  /** Every shape, more often than the driver needs to switch to a named statement. */
+  @ParameterizedTest
+  @MethodSource("driverSettings")
+  void everyShapeUnderEveryDriverSetting(String driverSetting) throws SQLException {
+    try (Connection conn = connect(dataSource(PG.getJdbcUrl() + "&" + driverSetting))) {
+      everyShapeSevenTimes(conn, conn);
+      theGuardsRefuse(conn);
+    }
+  }
+
+  /** Tools and proxies ask a statement for its metadata before they execute it. */
+  @ParameterizedTest
+  @ValueSource(strings = {"getMetaData", "getParameterMetaData"})
+  void aStatementThatIsDescribedBeforeItIsExecuted(String description) throws Exception {
+    var describe = PreparedStatement.class.getMethod(description);
+    try (Connection conn = connect()) {
+      List<Object> described = new ArrayList<>();
+      everyShapeSevenTimes(conn, preparing(conn, ps -> described.add(describe.invoke(ps))));
+      assertThat(described).hasSize(7 * shapes().size());
+    }
+  }
+
+  /**
+   * A description takes a snapshot, after which the server refuses to change the isolation level:
+   * such a session needs READ COMMITTED as its default. Nothing is stored.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aDescribedAppendOfASessionWithAnotherDefaultIsolation(boolean described)
+      throws SQLException {
+    String url =
+        PG.getJdbcUrl()
+            + "&options=-c%20default_transaction_isolation=serializable"
+            + (described ? "&prepareThreshold=-1" : "");
+    for (Shape shape : List.of(PLAIN, ALL)) {
+      Input in = input(shape);
+      if (shape.fenced()) {
+        runningSaga(in.forwardOf());
+      }
+      try (Connection conn = connect(dataSource(url))) {
+        if (described) {
+          refused(conn, in, "25001");
+        } else {
+          send(conn, in);
+          assertIdle(conn);
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"always", "conservative"})
+  void theDriversAutosaveSendsNoSavepoint(String autosave) throws Exception {
+    try (var proxy = new SyncCountingProxy(PG.getHost(), PG.getMappedPort(5432))) {
+      var ds = dataSource(proxy.jdbcUrl(PG.getDatabaseName()) + "&autosave=" + autosave);
+      try (Connection conn = connect(ds)) {
+        Input first = input(ALL);
+        runningSaga(first.forwardOf());
+        send(conn, first);
+        long parses = proxy.parses();
+        for (int i = 0; i < 7; i++) {
+          Input in = input(ALL);
+          runningSaga(in.forwardOf());
+          send(conn, in);
+        }
+        assertThat(proxy.savepoints()).isZero();
+        assertThat(proxy.parses()).isGreaterThan(parses);
+
+        // The control: an ordinary statement of the same connection does get its savepoint.
+        try (var ps = conn.prepareStatement("SELECT 1")) {
+          for (int i = 0; i < 7; i++) {
+            ps.executeQuery().close();
+          }
+        }
+        conn.rollback();
+        assertThat(proxy.savepoints()).isPositive();
+      }
+    }
+  }
+
+  /** Sends each shape seven times through {@code through}, a view of {@code conn}. */
+  private static void everyShapeSevenTimes(Connection conn, Connection through)
+      throws SQLException {
+    long stored = 0;
+    for (Shape shape : shapes()) {
+      for (int i = 0; i < 7; i++) {
+        Input in = input(shape);
+        if (shape.fenced()) {
+          runningSaga(in.forwardOf());
+        }
+        OptionalLong last = send(through, in);
+        stored += in.rows().size();
+        assertEquals(
+            shape.events() ? OptionalLong.of(stored) : OptionalLong.empty(),
+            last,
+            shape.toString());
+        assertIdle(conn);
+      }
+    }
+    assertThat(column("SELECT count(*) FROM event_stream")).containsExactly(stored);
+    assertThat(column("SELECT count(*) FROM command_inbox"))
+        .containsExactly(7 * shapes().stream().filter(Shape::keyed).count());
+  }
+
+  private static void theGuardsRefuse(Connection conn) throws SQLException {
+    Input stored = input(ALL);
+    runningSaga(stored.forwardOf());
+    send(conn, stored);
+    refused(conn, stored, "SR410");
+    Input stale = input(ALL);
+    runningSaga(stale.forwardOf());
+    assertEquals(
+        "2",
+        refused(
+            conn,
+            new Input(
+                stored.stream(),
+                new Version(1),
+                stale.rows(),
+                stale.claim(),
+                stale.forwardOf(),
+                stale.outbox(),
+                stale.audit()),
+            "SR409"));
+    refused(conn, input(ALL), "SR411");
+    Input busy = input(ALL);
+    runningSaga(busy.forwardOf());
+    try (Connection holder = connect()) {
+      lockKey(holder, busy.claim().key());
+      refused(conn, busy, "SR412");
+      holder.rollback();
+      SagaOrigin saga = busy.forwardOf();
+      SagaFenceLock.lockExclusive(
+          holder, saga.sagaType(), saga.sagaId(), StatementTimeout.DISABLED);
+      refused(conn, busy, "SR413");
+      holder.rollback();
+    }
+    send(conn, busy);
   }
 
   @Test
@@ -1355,6 +1504,37 @@ class AppendFlightIT {
                 : result);
   }
 
+  private interface BeforeExecute {
+    void run(PreparedStatement ps) throws Exception;
+  }
+
+  /** A view of {@code target} that runs {@code before} on each statement about to be executed. */
+  private static Connection preparing(Connection target, BeforeExecute before) {
+    return proxy(
+        Connection.class,
+        target,
+        "",
+        Map.of(),
+        result -> result instanceof PreparedStatement ps ? executing(ps, before) : result);
+  }
+
+  private static PreparedStatement executing(PreparedStatement target, BeforeExecute before) {
+    return PreparedStatement.class.cast(
+        Proxy.newProxyInstance(
+            PreparedStatement.class.getClassLoader(),
+            new Class<?>[] {PreparedStatement.class},
+            (_, method, args) -> {
+              try {
+                if (method.getName().equals("execute")) {
+                  before.run(target);
+                }
+                return method.invoke(target, args);
+              } catch (InvocationTargetException e) {
+                throw e.getCause();
+              }
+            }));
+  }
+
   private static <T> T proxy(
       Class<T> type,
       T target,
@@ -1462,8 +1642,13 @@ class AppendFlightIT {
   }
 
   private static void execute(String... statements) throws SQLException {
-    try (Connection conn = dataSource.getConnection();
-        var st = conn.createStatement()) {
+    try (Connection conn = dataSource.getConnection()) {
+      execute(conn, statements);
+    }
+  }
+
+  private static void execute(Connection conn, String... statements) throws SQLException {
+    try (var st = conn.createStatement()) {
       for (String statement : statements) {
         st.execute(statement);
       }

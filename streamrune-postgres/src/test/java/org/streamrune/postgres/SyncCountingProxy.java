@@ -41,6 +41,7 @@ final class SyncCountingProxy implements AutoCloseable {
   private final List<String> queries = new CopyOnWriteArrayList<>();
   private final AtomicLong parses = new AtomicLong();
   private final AtomicLong describes = new AtomicLong();
+  private final AtomicLong savepoints = new AtomicLong();
   private final AtomicLong heldUntilSyncs = new AtomicLong();
   private final AtomicLong gaveWay = new AtomicLong();
 
@@ -78,6 +79,11 @@ final class SyncCountingProxy implements AutoCloseable {
   /** {@code Describe} messages that describe a statement, not a portal, forwarded so far. */
   long statementDescribes() {
     return describes.get();
+  }
+
+  /** {@code SAVEPOINT} statements forwarded so far, as a {@code Parse} or a {@code Query}. */
+  long savepoints() {
+    return savepoints.get();
   }
 
   /**
@@ -135,8 +141,14 @@ final class SyncCountingProxy implements AutoCloseable {
         byte[] body = copyBody(in, out);
         switch (type) {
           case 'S' -> syncs.incrementAndGet();
-          case 'Q' -> queries.add(new String(body, 0, body.length - 1, StandardCharsets.UTF_8));
-          case 'P' -> parses.incrementAndGet();
+          case 'Q' -> {
+            queries.add(new String(body, 0, body.length - 1, StandardCharsets.UTF_8));
+            countSavepoint(body);
+          }
+          case 'P' -> {
+            parses.incrementAndGet();
+            countSavepoint(body);
+          }
           case 'D' -> {
             if (body[0] == 'S') {
               describes.incrementAndGet();
@@ -152,6 +164,12 @@ final class SyncCountingProxy implements AutoCloseable {
       }
     } catch (IOException _) {
       // one side went away
+    }
+  }
+
+  private void countSavepoint(byte[] body) {
+    if (new String(body, StandardCharsets.UTF_8).contains("SAVEPOINT PGJDBC_AUTOSAVE")) {
+      savepoints.incrementAndGet();
     }
   }
 

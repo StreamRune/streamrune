@@ -121,12 +121,12 @@ class PostgresEventStoreCharacterizationTest {
 
   /** What a keyed append adds before the head check. */
   private static final String FLIGHT_CLAIM =
-      "SELECT CASE WHEN pg_try_advisory_xact_lock(1397901643, ?) THEN true ELSE"
+      "SELECT NULL::bigint AS none, CASE WHEN pg_try_advisory_xact_lock(1397901643, ?) THEN true ELSE"
           + " streamrune_raise('SR412', 'idempotency key busy', NULL) END AS locked;\n"
           + "WITH cl AS (INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type,"
           + " aggregate_id, final_version, event_count) VALUES (?, ?, ?, ?, ?, ?)"
           + " ON CONFLICT (idempotency_key) DO NOTHING RETURNING 1)"
-          + " SELECT CASE WHEN EXISTS (SELECT 1 FROM cl) THEN true ELSE"
+          + " SELECT NULL::bigint AS none, CASE WHEN EXISTS (SELECT 1 FROM cl) THEN true ELSE"
           + " streamrune_raise('SR410', 'idempotency key already claimed', NULL) END AS claimed;\n";
 
   private static final String FLIGHT_EVENTS =
