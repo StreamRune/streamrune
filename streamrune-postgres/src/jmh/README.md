@@ -102,9 +102,10 @@ On the database host, PostgreSQL runs installed on the host or in a container wi
 (`--network host`): a port published with `-p` goes through Docker's userland proxy there too.
 
 The server needs the pool's connections: the thread count, or the limit plus one when that is
-larger, so 32 for `appendThreads32` at the default limit and 5 for the smaller ones (the connection
-that recreates the schema closes before the pool opens). PostgreSQL's default `max_connections` of 100 is enough;
-a server or role with a lower limit fails the trial setup with a message saying so.
+larger: at the default limit 32 for `appendThreads32`, 16 for `appendThreads16` and 5 for
+`appendThreads04` and `appendThreads01` (the connection that recreates the schema closes before the
+pool opens). PostgreSQL's default `max_connections` of 100 is enough; a server or role with a lower
+limit fails the trial setup with a message saying so.
 
 ## The database
 
@@ -154,14 +155,8 @@ the contention benchmark, for example only its one- and sixteen-thread methods a
 ./gradlew :streamrune-postgres:jmh '-PjmhIncludes=PostgresAppendContentionBenchmark.(appendThreads(01|16)|probe)'
 ```
 
-`-PjmhIncludes` cannot set a parameter. The benchmark jar takes JMH's own options, so another
-limit is a `-p` away (here 8, for the one- and sixteen-thread methods):
-
-```bash
-./gradlew :streamrune-postgres:jmhJar
-java -jar streamrune-postgres/build/libs/streamrune-postgres-*-jmh.jar \
-  'PostgresAppendContentionBenchmark.appendThreads(01|16)' -p maxConcurrentAppends=8
-```
+`-PjmhIncludes` cannot set a parameter. For another limit, change the `@Param` of
+`maxConcurrentAppends` in `PostgresAppendContentionBenchmark` for that run.
 
 `-PbenchCi`, the nightly settings and the results file are described in
 `streamrune-runtime/src/jmh/README.md`. Under `-PbenchCi` the contention benchmark reports average
