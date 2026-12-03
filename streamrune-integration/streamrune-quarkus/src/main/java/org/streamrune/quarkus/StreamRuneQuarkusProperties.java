@@ -258,6 +258,16 @@ public interface StreamRuneQuarkusProperties {
     @WithConverter(StrictDurationConverter.class)
     Duration statementTimeout();
 
+    /**
+     * How many appends may be in flight at once on one event store of this instance, {@code
+     * streamrune.event-store.max-concurrent-appends}. Default 4, minimum 1; further appends wait
+     * for a free slot. The connection pool needs at least this value plus one connections.
+     * PostgreSQL only: SQLite ignores it, with one WARN at startup when the property is set. A
+     * value below 1 fails the boot.
+     */
+    @WithDefault("4")
+    int maxConcurrentAppends();
+
     /** Schema management section, {@code streamrune.event-store.schema.*}. */
     interface SchemaConfig {
 

@@ -105,6 +105,8 @@ behave differently there:
 - `streamrune.event-store.statement-timeout` is ignored, because SQLite has no statement timeout;
   setting it logs one WARN at startup asking to remove it. Waiting for the write lock is bounded by
   the connection's `busy_timeout`.
+- `streamrune.event-store.max-concurrent-appends` is ignored, because SQLite runs one write at a
+  time; setting it logs one WARN at startup asking to remove it.
 - `streamrune.crypto.sqlite.enabled` switches on the SQLite key-store engine, which needs
   `streamrune.backend=sqlite`; `streamrune.crypto.postgres.enabled` needs `postgres`. Enabling the
   key-store engine of the other backend fails the start.
@@ -136,6 +138,7 @@ The connection settings, the instance guard and everything else that differs are
 | `streamrune.event-store.schema.auto-initialize` | `true` | Whether the framework's Flyway migrations run at startup. |
 | `streamrune.read-model.schema.auto-initialize` | — | Whether the default read-model store applies the read-model migration series (`db/readmodel-migration` on `postgres`, `db/sqlite-readmodel-migration` on `sqlite`: `readmodel_checkpoint`, where projections committed with their read models keep their checkpoints) at startup; unset, it follows `streamrune.event-store.schema.auto-initialize`. |
 | `streamrune.event-store.statement-timeout` | `30s` | Bound on every statement of the event store; `0s` sets none of its own. Ignored on `sqlite`, which has no statement timeout: a value set there logs one WARN at startup. |
+| `streamrune.event-store.max-concurrent-appends` | `4` | How many appends may be in flight at once on one event store of this instance; at least `1`, a lower value fails the start. Size the connection pool for at least this value plus one. Ignored on `sqlite`, which runs one write at a time: a value set there logs one WARN at startup. |
 | `streamrune.polling-interval` | `5s` | Catch-up polling interval of the auto-configured projection subscriptions; at least `1ms`. |
 | `streamrune.polling-jitter` | `1s` | Random jitter added to that interval; `0s` disables it, a positive value below `1ms` fails the start. |
 | `streamrune.projections.auto-discovery.enabled` | `true` | Whether the integration builds and starts the runners of the `@ProjectionConfig` projections. |

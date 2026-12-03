@@ -364,6 +364,7 @@ class SqliteEndToEndIT {
                         SqliteEndToEndIT::toOutbox,
                         stores.commandInbox(),
                         null,
+                        null,
                         null))
                 .create();
         commandBus =

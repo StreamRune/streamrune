@@ -149,7 +149,12 @@ class PostgresBackendTest {
       org.streamrune.core.audit.EventAuditStore audit,
       Duration statementTimeout) {
     return new EventStoreOptions(
-        REGISTRY, List.of(), List.of(), outbox, mapper, inbox, audit, statementTimeout);
+        REGISTRY, List.of(), List.of(), outbox, mapper, inbox, audit, statementTimeout, null);
+  }
+
+  private static EventStoreOptions optionsWithMaxConcurrentAppends(Integer maxConcurrentAppends) {
+    return new EventStoreOptions(
+        REGISTRY, List.of(), List.of(), null, null, null, null, null, maxConcurrentAppends);
   }
 
   // ---------------------------------------------------------------- naming, opening
@@ -470,6 +475,30 @@ class PostgresBackendTest {
   }
 
   @Test
+  void maxConcurrentAppendsReachesTheFactoryAndZeroIsABackendOptionException() {
+    CountingDataSource counting = new CountingDataSource(dataSource);
+    BackendStores stores = open(counting);
+    IllegalArgumentException original =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new PostgresEventStoreFactory(dataSource, REGISTRY).maxConcurrentAppends(0));
+
+    assertThatCode(() -> stores.eventStoreFactory(optionsWithMaxConcurrentAppends(8)))
+        .doesNotThrowAnyException();
+    assertThatCode(() -> stores.eventStoreFactory(optionsWithMaxConcurrentAppends(null)))
+        .doesNotThrowAnyException();
+    assertThatThrownBy(() -> stores.eventStoreFactory(optionsWithMaxConcurrentAppends(0)))
+        .isExactlyInstanceOf(BackendOptionException.class)
+        .hasMessage(original.getMessage())
+        .hasCauseExactlyInstanceOf(IllegalArgumentException.class)
+        .satisfies(
+            e ->
+                assertThat(((BackendOptionException) e).option())
+                    .isEqualTo("maxConcurrentAppends"));
+    assertThat(counting.connections()).isZero();
+  }
+
+  @Test
   void aZeroStatementTimeoutIsAccepted() {
     BackendStores stores = open(dataSource);
     assertThatCode(() -> stores.eventStoreFactory(options(null, null, null, null, Duration.ZERO)))
@@ -555,6 +584,7 @@ class PostgresBackendTest {
             SimpleEventTypeRegistry.builder().registerEvent("Secret", Secret.class).build(),
             List.of(),
             List.of(),
+            null,
             null,
             null,
             null,

@@ -240,6 +240,7 @@ public class PostgresAppendContentionBenchmark {
               writes.outbox ? new OrderOutboxMapper() : null,
               writes.keyed ? stores.commandInbox() : null,
               writes.audit ? stores.eventAuditStore() : null,
+              null,
               null);
       store = stores.eventStoreFactory(options).create();
     }

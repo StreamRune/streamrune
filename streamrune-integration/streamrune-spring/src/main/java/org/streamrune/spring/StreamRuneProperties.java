@@ -250,9 +250,16 @@ public record StreamRuneProperties(
    *     of the store's own, so the session's {@code statement_timeout} applies. Applied per
    *     transaction or per statement, never on the pooled connection's session. A negative value or
    *     a positive one below {@code 1ms} fails the boot.
+   * @param maxConcurrentAppends how many appends may be in flight at once on one event store of
+   *     this instance (default {@code 4}, minimum {@code 1}); further appends wait for a free slot.
+   *     The connection pool needs at least this value plus one connections. PostgreSQL only: SQLite
+   *     ignores it, with one WARN at startup when the property is set. A value below 1 fails the
+   *     boot.
    */
   public record EventStore(
-      @DefaultValue Schema schema, @DefaultValue("30s") Duration statementTimeout) {}
+      @DefaultValue Schema schema,
+      @DefaultValue("30s") Duration statementTimeout,
+      @DefaultValue("4") int maxConcurrentAppends) {}
 
   /**
    * @param autoInitialize whether the event store auto-creates / migrates its schema on startup

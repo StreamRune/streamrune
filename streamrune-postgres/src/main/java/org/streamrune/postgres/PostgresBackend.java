@@ -48,7 +48,11 @@ import org.streamrune.core.backend.StreamRuneBackend;
  * millisecond, or longer than {@code statement_timeout} holds) is refused as a {@link
  * org.streamrune.core.backend.BackendOptionException} whose {@code option()} is {@code
  * "statementTimeout"}, with the message and cause {@link
- * PostgresEventStoreFactory#statementTimeout(java.time.Duration)} reports.
+ * PostgresEventStoreFactory#statementTimeout(java.time.Duration)} reports. A {@code
+ * maxConcurrentAppends} below 1 is refused the same way, with the option {@code
+ * "maxConcurrentAppends"} and the message {@link
+ * PostgresEventStoreFactory#maxConcurrentAppends(int)} reports; {@code null} keeps the factory's
+ * default.
  *
  * <p>Opening the bundle runs no SQL; only {@code defaultReadModelStore()} (which migrates and
  * validates the read-model series), the event store factory's {@code create()} and the stores' own

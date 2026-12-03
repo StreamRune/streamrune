@@ -301,12 +301,14 @@ public class StreamRuneProducers {
    *
    * <p>On SQLite, which has no statement timeout, a {@code
    * streamrune.event-store.statement-timeout} the application set is ignored and logged once as a
-   * WARN.
+   * WARN; so is a {@code streamrune.event-store.max-concurrent-appends}, which caps the appends in
+   * flight on one event store of this instance (default 4, minimum 1; the connection pool needs at
+   * least that value plus one connections) and exists on PostgreSQL only.
    *
    * @throws IllegalArgumentException if one of those store beans is not the backend's own type: the
    *     store could not share the event store's transaction
-   * @throws IllegalStateException if {@code streamrune.event-store.statement-timeout} is a value
-   *     the backend cannot honour
+   * @throws IllegalStateException if {@code streamrune.event-store.statement-timeout} or {@code
+   *     streamrune.event-store.max-concurrent-appends} is a value the backend cannot honour
    */
   @Produces
   @Singleton
@@ -327,6 +329,11 @@ public class StreamRuneProducers {
         stores.backendName(),
         explicitlyConfigured(
             config, org.streamrune.integration.BackendStartup.STATEMENT_TIMEOUT_PROPERTY));
+    // SQLite writes one at a time and has no limit of appends in flight: a set value is ignored.
+    org.streamrune.integration.BackendStartup.maxConcurrentAppendsIgnored(
+        stores.backendName(),
+        explicitlyConfigured(
+            config, org.streamrune.integration.BackendStartup.MAX_CONCURRENT_APPENDS_PROPERTY));
     boolean hasMapper = !outboxEventMapperInstance.isUnsatisfied();
     boolean hasStore = !outboxStoreInstance.isUnsatisfied();
     if (hasMapper != hasStore) {
@@ -352,17 +359,24 @@ public class StreamRuneProducers {
             eventAuditStoreInstance.isUnsatisfied() ? null : eventAuditStoreInstance.get(),
             // The store borrows from the Agroal DataSource as given and bounds its own statements
             // per transaction or per statement; the bound is the one knob it needs.
-            properties.eventStore().statementTimeout());
+            properties.eventStore().statementTimeout(),
+            properties.eventStore().maxConcurrentAppends());
     try {
       return stores.eventStoreFactory(options);
     } catch (BackendOptionException e) {
-      if (!"statementTimeout".equals(e.option())) {
-        throw e;
+      if ("statementTimeout".equals(e.option())) {
+        throw new IllegalStateException(
+            "streamrune.event-store.statement-timeout: "
+                + LogSanitizer.sanitizeFreeText(e.getMessage()),
+            e);
       }
-      throw new IllegalStateException(
-          "streamrune.event-store.statement-timeout: "
-              + LogSanitizer.sanitizeFreeText(e.getMessage()),
-          e);
+      if ("maxConcurrentAppends".equals(e.option())) {
+        throw new IllegalStateException(
+            "streamrune.event-store.max-concurrent-appends: "
+                + LogSanitizer.sanitizeFreeText(e.getMessage()),
+            e);
+      }
+      throw e;
     }
   }
 

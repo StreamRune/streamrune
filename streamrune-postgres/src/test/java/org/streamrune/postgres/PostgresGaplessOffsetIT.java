@@ -280,7 +280,7 @@ class PostgresGaplessOffsetIT {
     // Real aggregates emit 2+ events. A version conflict of several events must map to
     // OptimisticLockException (retryable — the bus retries it) NOT EventStoreException (which the
     // bus dead-letters, and an unkeyed DLQ replay then re-appends DUPLICATE domain events), and it
-    // gives back the whole block of offsets.
+    // takes no offset at all: the head check refuses the batch before the counter is updated.
     StreamId s = TestStreams.stream("multi-conflict-append");
     // Seed the stream to version 1 (offset 1).
     store.append(s, List.of(envelope(s, "v1")), Version.initial());
@@ -295,7 +295,8 @@ class PostgresGaplessOffsetIT {
                 Version.initial()),
         "a multi-event batch conflict must map to OptimisticLockException, not EventStoreException");
 
-    // The failed batch reserved 3 offsets then rolled back — they must be REUSED, no hole burned.
+    // The head check refused the batch before the counter was updated, so nothing was reserved —
+    // no hole is burned.
     // A fresh append to another stream must get offset 2, and the global stream is dense 1,2.
     StreamId other = TestStreams.stream("multi-conflict-other");
     AppendResult next = store.append(other, List.of(envelope(other, "v1")), Version.initial());

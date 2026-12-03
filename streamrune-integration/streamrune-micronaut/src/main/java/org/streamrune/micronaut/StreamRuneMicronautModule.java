@@ -272,7 +272,11 @@ public class StreamRuneMicronautModule {
    * @param environment the environment the statement-timeout property is read from as configured
    *     (on SQLite, which has no statement timeout, a value set there is ignored with one WARN);
    *     {@code null} reads nothing
-   * @throws IllegalStateException when {@code streamrune.event-store.statement-timeout} is refused
+   * @throws IllegalStateException when {@code streamrune.event-store.statement-timeout} or {@code
+   *     streamrune.event-store.max-concurrent-appends} is refused; the latter caps the appends in
+   *     flight on one event store of this instance (default 4, minimum 1; the connection pool needs
+   *     at least that value plus one connections) and exists on PostgreSQL only, so on SQLite a
+   *     value set is ignored with one WARN
    */
   @Singleton
   @Requires(beans = DataSource.class)
@@ -300,6 +304,16 @@ public class StreamRuneMicronautModule {
                     org.streamrune.integration.BackendStartup.STATEMENT_TIMEOUT_PROPERTY,
                     String.class)
                 .orElse(null));
+    // SQLite writes one at a time and has no limit of appends in flight: a set value is ignored.
+    org.streamrune.integration.BackendStartup.maxConcurrentAppendsIgnored(
+        stores.backendName(),
+        environment == null
+            ? null
+            : environment
+                .getProperty(
+                    org.streamrune.integration.BackendStartup.MAX_CONCURRENT_APPENDS_PROPERTY,
+                    String.class)
+                .orElse(null));
     boolean outboxPaired = outboxEventMapper != null && outboxStore != null;
     if (!outboxPaired && (outboxEventMapper != null || outboxStore != null)) {
       LOG.warn(
@@ -322,17 +336,24 @@ public class StreamRuneMicronautModule {
             // The store borrows from the application DataSource as given and bounds its own
             // statements per transaction or per statement; the bound is the one knob it needs from
             // configuration. An explicit null keeps the factory's default.
-            properties.eventStoreStatementTimeout());
+            properties.eventStoreStatementTimeout(),
+            properties.eventStoreMaxConcurrentAppends());
     try {
       return stores.eventStoreFactory(options);
     } catch (BackendOptionException e) {
-      if (!"statementTimeout".equals(e.option())) {
-        throw e;
+      if ("statementTimeout".equals(e.option())) {
+        throw new IllegalStateException(
+            "streamrune.event-store.statement-timeout: "
+                + LogSanitizer.sanitizeFreeText(e.getMessage()),
+            e);
       }
-      throw new IllegalStateException(
-          "streamrune.event-store.statement-timeout: "
-              + LogSanitizer.sanitizeFreeText(e.getMessage()),
-          e);
+      if ("maxConcurrentAppends".equals(e.option())) {
+        throw new IllegalStateException(
+            "streamrune.event-store.max-concurrent-appends: "
+                + LogSanitizer.sanitizeFreeText(e.getMessage()),
+            e);
+      }
+      throw e;
     }
   }
 

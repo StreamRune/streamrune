@@ -797,7 +797,8 @@ class StreamRuneContextFilterTest {
         true,
         null,
         "4",
-        "postgres");
+        "postgres",
+        4);
   }
 
   @Test

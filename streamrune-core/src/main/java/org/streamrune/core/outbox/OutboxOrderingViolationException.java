@@ -5,10 +5,10 @@ import org.streamrune.core.types.LogSanitizer;
 
 /**
  * A {@code STRICT_PER_AGGREGATE} channel was asked to save an entry with a {@code null} {@code
- * streamId}. Thrown by {@code OutboxStore.save}/{@code saveAll} before any insert, so {@code
- * EventStore.append} stores nothing and the command fails with THIS exception, unwrapped (the
- * {@code OutboxEventMapper} contract: a thrown exception fails the append). The message names the
- * entry id (sanitized — it is user-derived) and the payload type, never the payload.
+ * streamId}. Thrown by {@code OutboxStore.save} before any insert, so {@code EventStore.append}
+ * stores nothing and the command fails with THIS exception, unwrapped (the {@code
+ * OutboxEventMapper} contract: a thrown exception fails the append). The message names the entry id
+ * (sanitized — it is user-derived) and the payload type, never the payload.
  */
 public final class OutboxOrderingViolationException extends IllegalArgumentException {
 

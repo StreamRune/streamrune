@@ -181,7 +181,8 @@ class StreamRuneMicronautPropertiesTest {
             true,
             null,
             "4",
-            "postgres");
+            "postgres",
+            4);
     assertEquals(10, p.snapshotEveryNEvents());
     assertEquals(1, p.retryMaxAttempts());
     assertEquals(Duration.ofMillis(1), p.retryInitialDelay());
@@ -310,6 +311,21 @@ class StreamRuneMicronautPropertiesTest {
       assertEquals(
           Duration.ZERO,
           ctx.getBean(StreamRuneMicronautProperties.class).eventStoreStatementTimeout());
+    }
+  }
+
+  @Test
+  void eventStoreMaxConcurrentAppendsDefaultsToFourAndBindsTheDocumentedKey() {
+    assertEquals(4, StreamRuneMicronautProperties.withDefaults().eventStoreMaxConcurrentAppends());
+    try (var ctx = io.micronaut.context.ApplicationContext.run()) {
+      assertEquals(
+          4, ctx.getBean(StreamRuneMicronautProperties.class).eventStoreMaxConcurrentAppends());
+    }
+    try (var ctx =
+        io.micronaut.context.ApplicationContext.run(
+            java.util.Map.of("streamrune.event-store.max-concurrent-appends", "8"))) {
+      assertEquals(
+          8, ctx.getBean(StreamRuneMicronautProperties.class).eventStoreMaxConcurrentAppends());
     }
   }
 
