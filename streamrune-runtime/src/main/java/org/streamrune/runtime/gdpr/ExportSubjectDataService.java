@@ -1,6 +1,5 @@
 package org.streamrune.runtime.gdpr;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -22,9 +21,10 @@ import org.streamrune.core.types.UserId;
  * SubjectDataCollector} beans sequentially in registration order and merging their output into a
  * single {@link SubjectExport}.
  *
- * <p>Collectors returning {@code null} have their section omitted. If any collector throws, a
- * {@link GdprExportException} is raised carrying the partial sections collected before the failure.
- * An {@link Error} from a collector is audited as FAILURE the same way, then rethrown unchanged.
+ * <p>Collectors returning {@code null} have their section omitted. If any collector throws, or
+ * returns a payload that is not the JSON value a {@link SubjectExport} holds, a {@link
+ * GdprExportException} is raised carrying the partial sections collected before the failure. An
+ * {@link Error} from a collector is audited as FAILURE the same way, then rethrown unchanged.
  *
  * <p><b>Section names are fixed when the service is built.</b> {@link Builder#build()} reads every
  * collector's {@link SubjectDataCollector#name()} once, and every export keys that collector's
@@ -81,9 +81,9 @@ public final class ExportSubjectDataService {
    * @return immutable {@link SubjectExport} with sections in registration order
    * @throws NullPointerException if {@code subjectId} is null
    * @throws IllegalStateException if no collectors were registered (Quarkus path)
-   * @throws GdprExportException if any collector throws; carries partial sections plus failed
-   *     collector name. An {@link Error} from a collector is audited as FAILURE and rethrown
-   *     unchanged instead of wrapped.
+   * @throws GdprExportException if any collector throws or returns a payload that is not a JSON
+   *     value; carries partial sections plus failed collector name. An {@link Error} from a
+   *     collector is audited as FAILURE and rethrown unchanged instead of wrapped.
    */
   public SubjectExport export(SubjectId subjectId, UserId requesterUserId) {
     Objects.requireNonNull(subjectId, "subjectId must not be null");
@@ -92,15 +92,16 @@ public final class ExportSubjectDataService {
     }
 
     Instant requestedAt = Instant.now();
-    Map<String, JsonNode> sections = new LinkedHashMap<>();
+    Map<String, Object> sections = new LinkedHashMap<>();
 
     for (NamedCollector entry : collectors) {
       String name = entry.name();
       try {
-        JsonNode node = entry.collector().collect(subjectId);
-        if (node != null) {
+        Object value = entry.collector().collect(subjectId);
+        if (value != null) {
+          // Checked here, so that a payload that is not JSON fails as this collector's failure.
           // Names are unique (refused at build), so no section replaces another here.
-          sections.put(name, node);
+          sections.put(name, SubjectExport.sectionValue(name, value));
         }
       } catch (Throwable t) {
         String msg =

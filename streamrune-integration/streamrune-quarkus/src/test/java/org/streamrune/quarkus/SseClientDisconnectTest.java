@@ -3,6 +3,7 @@ package org.streamrune.quarkus;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.vertx.core.VertxException;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -29,12 +30,12 @@ import org.streamrune.runtime.SseEventPublisher;
  *
  * <p>Quarkus REST writes each frame of a stream asynchronously and logs a frame that cannot be
  * written once the response has started at {@code ERROR}, from its publisher response handler. A
- * frame that meets a connection the client has closed fails with a {@link ClosedChannelException},
- * which is the client going away, not a fault. Here each client reads the opening frame and resets
- * its connection, and events are published to the stream, one every two milliseconds beside the
- * keepalive, until the stream is torn down. The records counted are those of a closed connection: a
- * stream that outran a slow-client bound would end with an {@code ERROR} of its own, which this
- * test does not provoke.
+ * frame that meets a connection the client has closed fails with a {@link ClosedChannelException}
+ * or a {@link VertxException}, which is the client going away, not a fault. Here each client reads
+ * the opening frame and resets its connection, and events are published to the stream, one every
+ * two milliseconds beside the keepalive, until the stream is torn down. The records counted are
+ * those of a closed connection: a stream that outran a slow-client bound would end with an {@code
+ * ERROR} of its own, which this test does not provoke.
  */
 class SseClientDisconnectTest {
 
@@ -121,7 +122,7 @@ class SseClientDisconnectTest {
 
   private static boolean causedByAClosedConnection(Throwable thrown) {
     for (Throwable c = thrown; c != null; c = c.getCause() == c ? null : c.getCause()) {
-      if (c instanceof ClosedChannelException) {
+      if (c instanceof ClosedChannelException || c instanceof VertxException) {
         return true;
       }
     }

@@ -5,8 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micronaut.context.ApplicationContext;
 import java.util.List;
 import java.util.Map;
@@ -226,16 +224,14 @@ class MicronautGdprFactoryTest {
   record CustomerRowQuery(String customerId) implements Query<String> {}
 
   static class ProfileCollector implements SubjectDataCollector {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-
     @Override
     public String name() {
       return "profile";
     }
 
     @Override
-    public JsonNode collect(SubjectId subjectId) {
-      return MAPPER.createObjectNode();
+    public Object collect(SubjectId subjectId) {
+      return Map.of();
     }
   }
 

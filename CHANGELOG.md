@@ -34,7 +34,8 @@ jars. In brief:
   that it keeps none. A field whose key is gone reads `[REDACTED]`, so replays and rebuilds keep
   working. The PostgreSQL, filesystem and AWS KMS engines verify every encryption before they
   return it, so a wrong cipher result is never stored, and retry a decryption that fails its
-  authentication tag once. `ExportSubjectDataService` collects a subject's data for an access request.
+  authentication tag once. `ExportSubjectDataService` collects a subject's data for an access request
+  into a `SubjectExport`, which Spring Boot, Quarkus and Micronaut write as plain JSON.
 - **Sagas with subscription leadership.** `SagaRunner` drives a saga from any subscription: every
   command it dispatches is keyed for the command inbox, a failed step opens a compensation episode,
   and the event store's forward fence (on by default) refuses a forward command once that episode
@@ -716,7 +717,7 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
   bundles SQLite 3.54.1, and Flyway 13.13.0 (`flyway-core`). Start the JVM with
   `--enable-native-access=ALL-UNNAMED`. The database file must be on a local disk, not NFS or SMB.
   The instance guard supports Linux, macOS and Windows; the project's tests run on Linux and macOS.
-- **Jackson 2.19.2** (`jackson-databind` 2.19 or newer). `streamrune-core` depends on nothing else.
+- **Jackson 2.19.2** (`jackson-databind` 2.19 or newer). `streamrune-core` depends on `jackson-annotations` only; `streamrune-runtime`, `streamrune-postgres`, `streamrune-sqlite` and `streamrune-crypto-api` bring `jackson-databind` (an `api` dependency, because their public signatures name `ObjectMapper`).
 - `streamrune-postgres` brings Flyway 13.13.0 (`flyway-core`, `flyway-database-postgresql`), HikariCP
   6.2.1 (an `api` dependency, Maven `compile` scope: the module builds HikariCP pools for its
   dedicated LISTEN and lock pools, and the convenience

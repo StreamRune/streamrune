@@ -868,7 +868,7 @@ public enum org.streamrune.core.gdpr.GdprAction
 public interface org.streamrune.core.gdpr.SnapshotPurger extends org.streamrune.core.gdpr.SubjectDataPurger
 
 public interface org.streamrune.core.gdpr.SubjectDataCollector
-  public abstract com.fasterxml.jackson.databind.JsonNode collect(org.streamrune.core.types.SubjectId)
+  public abstract java.lang.Object collect(org.streamrune.core.types.SubjectId)
   public abstract java.lang.String name()
 
 public interface org.streamrune.core.gdpr.SubjectDataPurger
@@ -876,13 +876,15 @@ public interface org.streamrune.core.gdpr.SubjectDataPurger
   public abstract void purge(org.streamrune.core.types.SubjectId)
 
 public final record org.streamrune.core.gdpr.SubjectExport
-  public <init>(org.streamrune.core.types.SubjectId, java.time.Instant, java.util.Map<java.lang.String, com.fasterxml.jackson.databind.JsonNode>)
+  public <init>(org.streamrune.core.types.SubjectId, java.time.Instant, java.util.Map<java.lang.String, java.lang.Object>)
   public final boolean equals(java.lang.Object)
   public final int hashCode()
-  public final java.lang.String toString()
+  public java.lang.String toString()
   public java.time.Instant requestedAt()
-  public java.util.Map<java.lang.String, com.fasterxml.jackson.databind.JsonNode> sections()
+  public java.util.Map<java.lang.String, java.lang.Object> sections()
   public org.streamrune.core.types.SubjectId subjectId()
+  public static final int MAX_DEPTH = 256
+  public static java.lang.Object sectionValue(java.lang.String, java.lang.Object)
 
 public final class org.streamrune.core.metrics.MetricNames
   public static final java.lang.String COMMANDS_ASYNC_REJECTED = "streamrune.commands.async.rejected"
