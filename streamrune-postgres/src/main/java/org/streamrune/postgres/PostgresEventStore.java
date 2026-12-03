@@ -72,9 +72,10 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * offsets until the first append fully commits. Every append's commit path (reserve → events →
  * outbox → audit → commit/fsync) is therefore globally serialized: this is the deliberate price of
  * a gap-free global offset, not a lock-free fast path. {@link #append} sends its whole transaction,
- * the {@code COMMIT} included, as one batch ({@link AppendFlight}), so the server never waits for
- * the client while it holds the counter row; a keyed append makes its statements one by one (see
- * {@link #insertEvents}). Consequences operators must size for:
+ * the {@code COMMIT} included, as one batch ({@link AppendFlight}), so no client round trip happens
+ * while it holds the counter row (a client that stalls in the middle of the batch is bounded, see
+ * below); a keyed append makes its statements one by one (see {@link #insertEvents}). Consequences
+ * operators must size for:
  *
  * <ul>
  *   <li><b>Single-writer throughput ceiling.</b> Sustained global write throughput is bounded by
@@ -166,6 +167,15 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * the same number of milliseconds (SQLState {@code 25P03}); that releases the command's inbox key,
  * a saga's shared fence lock and the global offset counter, so a saga-row write waiting behind a
  * silent append waits for at most one statement timeout.
+ *
+ * <p><b>An unknown outcome.</b> A refused {@link #append}, and one that failed with a server error
+ * that leaves its session alive, stored nothing. A lost connection proves nothing: the server may
+ * commit the append after its client stopped listening. The same holds for the driver's {@code
+ * socketTimeout} when it is shorter than the statement bound plus the second the transaction gets
+ * on top: it cuts the client off while the server still waits for the counter row and then commits.
+ * Such an append fails with an {@link EventStoreException}, never as a version conflict, and
+ * repeating it with the same expected version is refused if it was stored. An interrupt does not
+ * cut an append off: it is held back while the append is in the database and set again afterwards.
  *
  * <p><b>NOTIFY.</b> Once an append committed and its connection is back with the pool, the store
  * wakes the listeners of the {@code streamrune_events} channel: at most one {@code pg_notify} every
@@ -707,12 +717,11 @@ public final class PostgresEventStore implements EventStore {
    * org.streamrune.core.outbox.OutboxStore#save(org.streamrune.core.outbox.OutboxEntry)
    * OutboxStore.save(entry)}, one entry per call. That is a <em>standalone</em> write: the SPI has
    * no connection-accepting overload, and {@link PostgresOutboxStore#save} commits on its own
-   * pooled connection, so such an entry co-commits with nothing (the batch write this method uses
-   * to co-commit with the events, {@code PostgresOutboxStore.saveAll(List, Connection)}, is
-   * deliberately package-private — enlisting an outbox write in a caller-supplied transaction is
-   * not part of the SPI). Silently persisting the entries here in a private transaction would hand
-   * the caller exactly that weaker guarantee under a method that promises co-commit, with no way to
-   * tell the difference.
+   * pooled connection, so such an entry co-commits with nothing (the write this method co-commits
+   * with the events is part of the append's own statement, and enlisting an outbox write in a
+   * caller-supplied transaction is not part of the SPI). Silently persisting the entries here in a
+   * private transaction would hand the caller exactly that weaker guarantee under a method that
+   * promises co-commit, with no way to tell the difference.
    *
    * <p><b>Trace link.</b> Every entry's {@link OutboxEntry#traceLink() traceLink} is the link of
    * the first event's metadata, its {@code spanContext}, via {@link SpanLink#of}: the events of one
@@ -833,7 +842,8 @@ public final class PostgresEventStore implements EventStore {
 
   /**
    * Sends one append with events: waits for a permit, borrows a connection, sends the flight, rolls
-   * back when it failed, gives the connection back and then the permit.
+   * back when it failed, gives the connection back and then the permit. An interrupt is held back
+   * from before the borrow until the connection is returned ({@link AppendInterrupts}).
    *
    * <p>Once the flight returned the events are durable, and a failure of the post-commit connection
    * cleanup (the autoCommit restore, the close, on a connection that died right after the commit)
@@ -850,8 +860,13 @@ public final class PostgresEventStore implements EventStore {
         flights.computeIfAbsent(in.shape(), shape -> AppendFlight.of(shape, statementTimeout));
     permits.acquire(AppendDeadline.start(statementTimeout), shownStream);
     try {
-      return PostgresTransactions.runAndClose(
-          dataSource, log, "append", conn -> send(flight, conn, in, shownStream));
+      AppendInterrupts interrupts = new AppendInterrupts();
+      try {
+        return PostgresTransactions.runAndClose(
+            dataSource, log, "append", conn -> send(flight, conn, in, shownStream, interrupts));
+      } finally {
+        interrupts.deliver();
+      }
     } catch (SQLException e) {
       throw new EventStoreException("Failed to append events to stream: " + shownStream, e);
     } finally {
@@ -861,12 +876,21 @@ public final class PostgresEventStore implements EventStore {
 
   /** The append's transaction on {@code conn}: one flight, and the rollback when it failed. */
   private static long send(
-      AppendFlight flight, Connection conn, AppendFlight.Input in, String shownStream)
+      AppendFlight flight,
+      Connection conn,
+      AppendFlight.Input in,
+      String shownStream,
+      AppendInterrupts interrupts)
       throws SQLException {
     conn.setAutoCommit(false);
     boolean committed = false;
     try {
-      long last = flight.send(conn, in).orElseThrow();
+      // The flight commits by its text, which no pool sees. A connection that takes part in a
+      // transaction its owner ends (a JTA transaction, XA) refuses commit(): asking it first
+      // refuses the append before the flight would commit the owner's work. On a connection with
+      // no open transaction the driver sends nothing for it.
+      conn.commit();
+      long last = interrupts.send(() -> flight.send(conn, in).orElseThrow());
       committed = true;
       return last;
     } catch (SQLException e) {
@@ -1396,7 +1420,8 @@ public final class PostgresEventStore implements EventStore {
       return false;
     }
     String constraint = PostgresAppendFailures.constraintOf(e);
-    return constraint == null || PostgresAppendFailures.STREAM_VERSION_KEY.equals(constraint);
+    return constraint == null
+        || PostgresAppendFailures.names(constraint, PostgresAppendFailures.STREAM_VERSION_KEY);
   }
 
   /**
@@ -1420,7 +1445,9 @@ public final class PostgresEventStore implements EventStore {
    * an unkeyed DLQ replay of that would re-append duplicate domain events.
    */
   static boolean isGlobalOffsetCollision(SQLException e) {
-    return PostgresAppendFailures.GLOBAL_OFFSET_KEY.equals(PostgresAppendFailures.constraintOf(e));
+    String constraint = PostgresAppendFailures.constraintOf(e);
+    return constraint != null
+        && PostgresAppendFailures.names(constraint, PostgresAppendFailures.GLOBAL_OFFSET_KEY);
   }
 
   /**
@@ -1810,9 +1837,10 @@ public final class PostgresEventStore implements EventStore {
     }
 
     /**
-     * Sets the metrics collector threaded into {@link CryptoShreddingModule} so the
-     * crypto-redaction signals fire on this store's decrypt path (event replay / projection
-     * rebuild). Optional; defaults to {@link StreamRuneMetrics#NOOP}.
+     * Sets the metrics collector. The store records its appends' waits for a permit ({@link
+     * #maxConcurrentAppends(int)}), and its {@link CryptoShreddingModule} the crypto-redaction
+     * signals of the decrypt path (event replay / projection rebuild). Optional; defaults to {@link
+     * StreamRuneMetrics#NOOP}.
      *
      * @param metrics the metrics; not {@code null}
      * @return this builder

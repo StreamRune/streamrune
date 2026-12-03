@@ -51,8 +51,9 @@ import org.postgresql.jdbc.PgStatement;
  * <p>Three fault and race hooks: {@link #beforePrepare} runs caller code on the real connection
  * right before a matching statement is prepared, {@link #loseNextConnectionAfterCommit} closes the
  * real connection once its commit returned, and {@link #failNextCloseAfterCommit} makes a committed
- * connection's close fail after the real close. A commit is a {@code commit()} or the execution of
- * a text that ends with {@code COMMIT}.
+ * connection's close fail after the real close. A commit is a {@code commit()} of a transaction in
+ * which a statement was made, or the execution of a text that ends with {@code COMMIT}: a {@code
+ * commit()} before any statement is recorded and commits nothing.
  *
  * <p>Thread-safe: the transcript and the counters are guarded by this object.
  */
@@ -300,6 +301,9 @@ final class RecordingDataSource implements DataSource {
     private boolean committed;
     private boolean closed;
 
+    /** Whether a statement was made since the last {@code commit()} or {@code rollback()}. */
+    private boolean used;
+
     ConnectionHandler(Connection real, int n) {
       this.real = real;
       this.n = n;
@@ -341,7 +345,12 @@ final class RecordingDataSource implements DataSource {
       }
       Object result = RecordingDataSource.invoke(real, method, args);
       switch (name) {
+        case "rollback" -> used = used && args != null && args.length > 0;
         case "commit" -> {
+          if (!used) {
+            return result;
+          }
+          used = false;
           committed = true;
           if (consumeConnectionLoss()) {
             real.close();
@@ -358,6 +367,7 @@ final class RecordingDataSource implements DataSource {
           }
         }
         case "createStatement", "prepareStatement", "prepareCall" -> {
+          used = true;
           String sql =
               args != null && args.length > 0 && args[0] instanceof String text ? text : "";
           return wrapStatement(

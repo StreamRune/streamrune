@@ -159,10 +159,18 @@ public final class PostgresEventAuditStore implements EventAuditStore {
     return index + 1;
   }
 
-  /** {@code instant} in the microseconds a {@code TIMESTAMPTZ} keeps, rounded half up. */
+  /**
+   * {@code instant} in the microseconds a {@code TIMESTAMPTZ} keeps, rounded half up.
+   *
+   * @throws EventStoreException if it is too far from the epoch
+   */
   private static long epochMicros(Instant instant) {
-    return Math.addExact(
-        Math.multiplyExact(instant.getEpochSecond(), 1_000_000L),
-        (instant.getNano() + 500) / 1_000);
+    try {
+      return Math.addExact(
+          Math.multiplyExact(instant.getEpochSecond(), 1_000_000L),
+          (instant.getNano() + 500) / 1_000);
+    } catch (ArithmeticException e) {
+      throw new EventStoreException("Failed to save event audit entries", e);
+    }
   }
 }

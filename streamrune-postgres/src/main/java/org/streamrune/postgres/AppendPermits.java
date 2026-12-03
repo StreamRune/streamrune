@@ -15,6 +15,11 @@ import org.streamrune.runtime.GuardedMetrics;
  * <p>The permit is taken before a connection is borrowed and given back when the append's outcome
  * is known and its connection is returned: it covers no serialization and no NOTIFY. Waiting
  * appends get a permit in the order they came.
+ *
+ * <p>The wait is recorded while the permit is held, before anything is sent: a fatal error of the
+ * collector then fails an append that stored nothing. A slow collector therefore shortens the
+ * permits' throughput, and an append made from inside the collector's callback can wait for its own
+ * thread's permit until the deadline.
  */
 final class AppendPermits {
 

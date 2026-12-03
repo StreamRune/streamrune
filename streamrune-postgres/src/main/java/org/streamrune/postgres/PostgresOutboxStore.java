@@ -60,12 +60,13 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * successors) or skips it ({@link #skipFailed} — audited {@code SKIPPED}, releases the aggregate).
  * On a strict channel every entry must carry a {@code streamId}; {@link #save} and {@code saveAll}
  * refuse a {@code null} one with {@link OutboxOrderingViolationException} before any write,
- * unwrapped, so an enclosing append rolls back. Under {@link OutboxOrderingMode#AVAILABILITY_FIRST}
- * the head set is {@code PENDING} only (the original statement): a {@code FAILED} row is not a
- * head, the next {@code PENDING} row of its aggregate is delivered past it (a permanent gap, and a
- * later replay arrives after its already-delivered successors), and a {@code null} aggregate is
- * accepted. In both modes {@link #delete} refuses a {@code FAILED} row and no retention sweep ever
- * removes one ({@link #deleteSkipped} prunes only {@code SKIPPED}). See {@link
+ * unwrapped: a keyed append rolls back, a plain one is refused before it borrows a connection.
+ * Under {@link OutboxOrderingMode#AVAILABILITY_FIRST} the head set is {@code PENDING} only (the
+ * original statement): a {@code FAILED} row is not a head, the next {@code PENDING} row of its
+ * aggregate is delivered past it (a permanent gap, and a later replay arrives after its
+ * already-delivered successors), and a {@code null} aggregate is accepted. In both modes {@link
+ * #delete} refuses a {@code FAILED} row and no retention sweep ever removes one ({@link
+ * #deleteSkipped} prunes only {@code SKIPPED}). See {@link
  * org.streamrune.core.outbox.OutboxStore#loadPending}.
  *
  * <p>Lease reclaim: a relay that crashes after claiming leaves rows stuck in {@code IN_PROGRESS}.
@@ -497,9 +498,9 @@ public final class PostgresOutboxStore implements OutboxStore {
 
   /**
    * Saves outbox entries on the caller's connection, participating in the caller's transaction.
-   * Neither commits nor rolls back — the caller owns the transaction boundary. This is what {@code
-   * PostgresEventStore.append(..., outboxEntries)} uses to make the domain-event write and the
-   * outbox write atomic (the transactional outbox pattern).
+   * Neither commits nor rolls back — the caller owns the transaction boundary. This is what a keyed
+   * append uses to make the domain-event write and the outbox write atomic (the transactional
+   * outbox pattern); a plain append writes its entries with {@link #flightFragment()}.
    *
    * @param entries entries to save (required; may be empty, which is a no-op)
    * @param conn an open connection with an active transaction (required)

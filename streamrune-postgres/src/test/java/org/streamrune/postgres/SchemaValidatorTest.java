@@ -379,6 +379,35 @@ class SchemaValidatorTest {
   }
 
   @Test
+  void aCounterWithoutItsCheck_isReported() throws Exception {
+    var ds = migratedSchema("\"Counter-Check\"", "Counter-Check");
+    assertTrue(SchemaValidator.validate(ds).isValid());
+    String drop =
+        "ALTER TABLE global_offset_sequence DROP CONSTRAINT global_offset_sequence_next_value_check";
+    executeSql(ds, drop);
+
+    var issue = onlyIssue(ds);
+    assertEquals(SchemaIssue.Severity.ERROR, issue.severity());
+    assertEquals("global_offset_sequence", issue.table());
+    String add = "ALTER TABLE \"Counter-Check\".global_offset_sequence ADD CHECK (next_value >= 0)";
+    assertTrue(issue.message().endsWith(add), issue::message);
+
+    executeSql(ds, "ALTER TABLE global_offset_sequence ADD CHECK (next_value >= -5)");
+    onlyIssue(ds);
+    executeSql(ds, drop, add);
+    assertTrue(SchemaValidator.validate(ds).isValid());
+    // Not valid: rows written before it are unchecked, every new value is checked.
+    executeSql(ds, drop, add + " NOT VALID");
+    assertTrue(SchemaValidator.validate(ds).isValid());
+  }
+
+  private static SchemaIssue onlyIssue(PGSimpleDataSource ds) {
+    var issues = SchemaValidator.validate(ds).issues();
+    assertEquals(1, issues.size(), issues::toString);
+    return issues.getFirst();
+  }
+
+  @Test
   void missingRaiseFunction_isReported() throws Exception {
     // The function is looked up in the connection's current schema only. The decoy sits in a
     // second schema that IS on the search path, so a path-based lookup would find it.

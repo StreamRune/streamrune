@@ -4,8 +4,9 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * The one deadline of an append: the statement bound, counted from the start of its first wait for
- * a permit. It limits the waits of an append outside the database; no flight is sent after it. A
- * flight in progress keeps its own bound. With the statement bound disabled there is no deadline.
+ * a permit. It limits the store's own waits: no wait starts after it. The borrow of the connection
+ * is bounded by the pool's own timeout, so a slow one can send the flight later, and a flight keeps
+ * its own bound. With the statement bound disabled there is no deadline.
  */
 final class AppendDeadline {
 

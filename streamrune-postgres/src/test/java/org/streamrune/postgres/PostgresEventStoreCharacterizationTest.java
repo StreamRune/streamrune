@@ -504,6 +504,7 @@ class PostgresEventStoreCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
+            "#1 commit",
             "#1 prepare " + FLIGHT_WIRED,
             "#1 autoCommit=true",
             "#1 close");
@@ -619,6 +620,7 @@ class PostgresEventStoreCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
+            "#1 commit",
             "#1 prepare " + FLIGHT,
             "#1 rollback",
             "#1 autoCommit=true",
@@ -1271,6 +1273,7 @@ class PostgresEventStoreCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
+            "#1 commit",
             "#1 prepare " + FLIGHT_WIRED,
             "#1 autoCommit=true",
             "#1 close");
@@ -1425,6 +1428,7 @@ class PostgresEventStoreCharacterizationTest {
         .containsExactly(
             "open #1",
             "#1 autoCommit=false",
+            "#1 commit",
             "#1 prepare " + FLIGHT,
             "#1 autoCommit=true",
             "#1 close");

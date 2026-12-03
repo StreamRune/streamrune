@@ -11,8 +11,8 @@ import javax.sql.DataSource;
 
 /**
  * Validates that the database schema matches the expected StreamRune schema. Checks required
- * tables, critical columns, the {@code streamrune_raise} function and its EXECUTE privilege, and
- * Flyway migration version.
+ * tables, critical columns, the {@code CHECK} of the offset counter, the {@code streamrune_raise}
+ * function and its EXECUTE privilege, and Flyway migration version.
  */
 public final class SchemaValidator {
 
@@ -299,6 +299,7 @@ public final class SchemaValidator {
       // .global_offset), which fails every append just as totally and far less legibly.
       if (tableExists(meta, schema, "global_offset_sequence")) {
         checkGlobalOffsetSequenceRow(conn, tableExists(meta, schema, "event_stream"), issues);
+        checkGlobalOffsetSequenceCheck(conn, schema, issues);
       }
 
       // The append raises its failed checks through streamrune_raise. It is looked up by its exact
@@ -602,6 +603,37 @@ public final class SchemaValidator {
         + alter
         + " (the full key-table DDL, and the same caveat, are in"
         + " streamrune-postgres-crypto/README.md)";
+  }
+
+  /**
+   * Checks that the counter carries its {@code CHECK (next_value >= 0)}: without it an append from
+   * a counter below zero commits offsets that cannot be read back.
+   */
+  private static void checkGlobalOffsetSequenceCheck(
+      java.sql.Connection conn, String schema, List<SchemaIssue> issues) throws SQLException {
+    try (var stmt =
+        conn.prepareStatement(
+            "SELECT quote_ident(?) || '.global_offset_sequence' WHERE NOT EXISTS ("
+                + "SELECT 1 FROM pg_constraint k"
+                + " WHERE k.conrelid = to_regclass(quote_ident(?) || '.global_offset_sequence')"
+                + " AND k.contype = 'c'"
+                + " AND pg_get_constraintdef(k.oid) LIKE 'CHECK ((next_value >= 0))%'"
+                + " AND pg_get_constraintdef(k.oid) NOT LIKE '%NOT ENFORCED%')")) {
+      stmt.setString(1, schema);
+      stmt.setString(2, schema);
+      try (ResultSet rs = stmt.executeQuery()) {
+        if (rs.next()) {
+          issues.add(
+              new SchemaIssue(
+                  SchemaIssue.Severity.ERROR,
+                  "global_offset_sequence",
+                  "Missing CHECK (next_value >= 0) — a counter below zero would commit events at"
+                      + " offsets that cannot be read back; add it: ALTER TABLE "
+                      + rs.getString(1)
+                      + " ADD CHECK (next_value >= 0)"));
+        }
+      }
+    }
   }
 
   /**

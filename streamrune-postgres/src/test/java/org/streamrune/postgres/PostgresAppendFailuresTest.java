@@ -181,6 +181,51 @@ class PostgresAppendFailuresTest {
     assertThat(CLASSIFIER.isRetryableConflict(e)).isFalse();
   }
 
+  /** What a {@code REINDEX INDEX CONCURRENTLY} leaves behind keeps refusing rows. */
+  @ParameterizedTest
+  @ValueSource(strings = {"_ccold", "_ccnew", "_ccold1", "_ccnew12"})
+  void anIndexThatIsReplaced_isItsKey(String suffix) throws SQLException {
+    renameIndexes("", suffix);
+    try {
+      SQLException version = insertFailure(2, 1);
+      SQLException offset = insertFailure(1, 2);
+
+      assertThat(PostgresAppendFailures.constraintOf(offset))
+          .isEqualTo("event_stream_pkey" + suffix);
+      assertThat(CLASSIFIER.isGlobalOffsetCollision(offset)).isTrue();
+      assertThat(CLASSIFIER.isRetryableConflict(offset)).isFalse();
+      assertThat(PostgresAppendFailures.constraintOf(version))
+          .isEqualTo("event_stream_stream_version_key" + suffix);
+      assertThat(CLASSIFIER.isRetryableConflict(version)).isTrue();
+      assertThat(CLASSIFIER.isGlobalOffsetCollision(version)).isFalse();
+    } finally {
+      renameIndexes(suffix, "");
+    }
+  }
+
+  private static void renameIndexes(String from, String to) throws SQLException {
+    try (Connection conn = dataSource.getConnection();
+        var st = conn.createStatement()) {
+      for (String key : List.of("event_stream_pkey", "event_stream_stream_version_key")) {
+        st.execute("ALTER INDEX " + key + from + " RENAME TO " + key + to);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "event_stream_pkey_cc",
+        "event_stream_pkey_ccolder",
+        "event_stream_pkey_ccold_x",
+        "event_stream_pkey2",
+        "xevent_stream_pkey",
+        "event_stream_stream_version_key_backup"
+      })
+  void aNameThatOnlyLooksLikeAKey_isNeither(String constraint) {
+    assertPlain(new SQLException("violates unique constraint \"" + constraint + "\"", "23505"));
+  }
+
   @Test
   void aUniqueViolationOfAnotherNamedConstraint_isNeither() throws SQLException {
     SQLException e = auditFailure();

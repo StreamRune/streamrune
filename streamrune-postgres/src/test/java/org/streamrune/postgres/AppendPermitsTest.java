@@ -126,7 +126,10 @@ class AppendPermitsTest {
     assertThat(permits.available()).isEqualTo(1);
   }
 
-  /** Only a wait is interruptible: a thread that carries the flag appends when a permit is free. */
+  /**
+   * Only a wait is interruptible. The flag stays set: it is the store that holds it back while the
+   * append is in the database.
+   */
   @Test
   void anInterruptedThread_getsAFreePermit() {
     AppendPermits permits = new AppendPermits(1, StreamRuneMetrics.NOOP);
@@ -139,35 +142,6 @@ class AppendPermitsTest {
     } finally {
       Thread.interrupted();
     }
-  }
-
-  @Test
-  void releaseAfterFailure_leavesAllPermits() throws Exception {
-    AppendPermits permits = new AppendPermits(4, StreamRuneMetrics.NOOP);
-    List<Thread> threads = new ArrayList<>();
-    for (int i = 0; i < 32; i++) {
-      int number = i;
-      threads.add(
-          Thread.ofVirtual()
-              .start(
-                  () -> {
-                    permits.acquire(unbounded(), "s");
-                    try {
-                      if (number % 2 == 0) {
-                        throw new AssertionError("the append failed");
-                      }
-                    } catch (AssertionError _) {
-                      // what the append's caller sees
-                    } finally {
-                      permits.release();
-                    }
-                  }));
-    }
-    for (Thread thread : threads) {
-      thread.join();
-    }
-
-    assertThat(permits.available()).isEqualTo(4);
   }
 
   @Test

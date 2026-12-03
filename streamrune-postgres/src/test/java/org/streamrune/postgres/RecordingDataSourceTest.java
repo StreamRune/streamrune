@@ -156,6 +156,7 @@ class RecordingDataSourceTest {
 
     Connection committed = recorder.getConnection();
     committed.setAutoCommit(false);
+    committed.createStatement().close();
     committed.commit();
     PGConnection physical = committed.unwrap(PGConnection.class);
     var failure = assertThrows(SQLException.class, committed::close);
@@ -205,6 +206,7 @@ class RecordingDataSourceTest {
 
     try (Connection conn = recorder.getConnection()) {
       conn.setAutoCommit(false);
+      conn.createStatement().close();
       var failure = assertThrows(SQLException.class, conn::commit);
       assertEquals("injected commit failure", failure.getMessage());
       // One-shot: the next commit returns.
@@ -214,11 +216,33 @@ class RecordingDataSourceTest {
   }
 
   @Test
+  void aCommitBeforeAnyStatementIsRecordedAndCommitsNothing() throws Exception {
+    var recorder = new RecordingDataSource(dataSource);
+    recorder.failNextCommitAfterItCommitted();
+    recorder.loseNextConnectionAfterCommit();
+    recorder.failNextCloseAfterCommit();
+
+    try (Connection conn = recorder.getConnection()) {
+      conn.setAutoCommit(false);
+      conn.commit();
+      conn.createStatement().close();
+      conn.rollback();
+      conn.commit();
+      assertThat(conn.isClosed()).isFalse();
+    }
+
+    assertThat(recorder.transcript())
+        .containsExactly(
+            "open #1", "#1 autoCommit=false", "#1 commit", "#1 rollback", "#1 commit", "#1 close");
+  }
+
+  @Test
   void anArmedConnectionLossClosesTheRealConnectionAfterItsCommit() throws Exception {
     var recorder = new RecordingDataSource(dataSource);
     recorder.loseNextConnectionAfterCommit();
     try (Connection conn = recorder.getConnection()) {
       conn.setAutoCommit(false);
+      conn.createStatement().close();
       conn.commit();
       assertThat(conn.isClosed()).isTrue();
     }
@@ -286,6 +310,7 @@ class RecordingDataSourceTest {
     // The refused commit did not count as committed: that close did not consume the arm.
     Connection committed = recorder.getConnection();
     committed.setAutoCommit(false);
+    committed.createStatement().close();
     committed.commit();
     assertThrows(SQLException.class, committed::close);
 

@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -202,6 +203,30 @@ class PostgresEventStorePlainAppendIT {
   }
 
   @Test
+  void refusedAppendsGiveTheirPermitsBack() throws Exception {
+    PostgresEventStore store = wired(recorder);
+    int threads = 32;
+    List<Future<Throwable>> outcomes = new ArrayList<>();
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      for (int i = 0; i < threads; i++) {
+        StreamId stream = TestStreams.stream("s" + i);
+        long expected = i % 2 == 0 ? 0 : 5;
+        outcomes.add(pool.submit(() -> catchThrowable(() -> append(store, stream, expected))));
+      }
+      for (int i = 0; i < threads; i++) {
+        Throwable thrown = outcomes.get(i).get(30, TimeUnit.SECONDS);
+        if (i % 2 == 0) {
+          assertThat(thrown).isNull();
+        } else {
+          assertThat(thrown).isExactlyInstanceOf(OptimisticLockException.class);
+        }
+      }
+    }
+
+    assertStored(threads / 2, store);
+  }
+
+  @Test
   void aKeyedAppendAndAnEmptyAppendTakeNoPermit() {
     PostgresEventStore store =
         builder(recorder)
@@ -257,7 +282,144 @@ class PostgresEventStorePlainAppendIT {
     assertThat(untouched.appendPermits().available()).isEqualTo(AppendPermits.DEFAULT);
   }
 
+  // ---------------------------------------------------------------- interrupts
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aThreadThatIsInterruptedBeforeItsAppend(boolean virtual) throws Exception {
+    PostgresEventStore store = wired(recorder);
+
+    InterruptedAppend append =
+        new InterruptedAppend(
+            virtual,
+            () -> {
+              Thread.currentThread().interrupt();
+              return append(store, X, 0);
+            });
+    append.join();
+
+    append.assertStored(store);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aThreadThatIsInterruptedBetweenItsLoadAndItsAppend(boolean virtual) throws Exception {
+    PostgresEventStore store = wired(recorder);
+
+    InterruptedAppend append =
+        new InterruptedAppend(
+            virtual,
+            () -> {
+              assertThat(store.load(X).version()).isEqualTo(Version.initial());
+              Thread.currentThread().interrupt();
+              return append(store, X, 0);
+            });
+    append.join();
+
+    append.assertStored(store);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aThreadThatIsInterruptedWhileItsAppendWaitsForTheCounter(boolean virtual) throws Exception {
+    PostgresEventStore store = wired(recorder);
+
+    InterruptedAppend append;
+    try (Connection holder = counterHeld()) {
+      append = new InterruptedAppend(virtual, () -> append(store, X, 0));
+      await().until(() -> !rows("SELECT 1 FROM pg_locks WHERE NOT granted").isEmpty());
+      for (int i = 0; i < 3; i++) {
+        append.thread.interrupt();
+        assertThat(append.thread.join(Duration.ofMillis(50))).as("ended").isFalse();
+      }
+    }
+    append.join();
+
+    append.assertStored(store);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void anInterruptedThreadWhoseAppendIsRefused(boolean virtual) throws Exception {
+    PostgresEventStore store = wired(recorder);
+
+    InterruptedAppend append =
+        new InterruptedAppend(
+            virtual,
+            () -> {
+              Thread.currentThread().interrupt();
+              return append(store, X, 4);
+            });
+    append.join();
+
+    assertThat(append.thrown)
+        .isExactlyInstanceOf(OptimisticLockException.class)
+        .hasMessage("Version conflict on stream 'test:x': expected version 4 but actual head is 0");
+    assertThat(append.flag).as("the interrupt is kept").isTrue();
+    assertStored(0, store);
+  }
+
+  /** An append on a thread of its own, and the interrupt status it left there. */
+  private static final class InterruptedAppend {
+
+    private final Thread thread;
+    private AppendResult result;
+    private Throwable thrown;
+    private boolean flag;
+
+    InterruptedAppend(boolean virtual, Callable<AppendResult> append) {
+      Thread.Builder builder = virtual ? Thread.ofVirtual() : Thread.ofPlatform();
+      thread =
+          builder.start(
+              () -> {
+                thrown = catchThrowable(() -> result = append.call());
+                flag = Thread.currentThread().isInterrupted();
+              });
+    }
+
+    void join() throws InterruptedException {
+      assertThat(thread.join(Duration.ofSeconds(30))).isTrue();
+    }
+
+    void assertStored(PostgresEventStore store) throws SQLException {
+      assertThat(thrown).isNull();
+      assertThat(result.finalVersion()).isEqualTo(new Version(1));
+      assertThat(flag).as("the interrupt is kept").isTrue();
+      PostgresEventStorePlainAppendIT.assertStored(1, store);
+    }
+  }
+
   // ---------------------------------------------------------------- pools and proxies
+
+  /** Asking the connection first whether it may commit costs no round trip. */
+  @Test
+  void oneSyncPerAppend() throws Exception {
+    try (var proxy = new SyncCountingProxy(PG.getHost(), PG.getMappedPort(5432))) {
+      PGSimpleDataSource counted = new PGSimpleDataSource();
+      counted.setUrl(proxy.jdbcUrl(PG.getDatabaseName()));
+      counted.setUser(PG.getUsername());
+      counted.setPassword(PG.getPassword());
+      try (Connection conn = counted.getConnection()) {
+        boolean[] started = new boolean[1];
+        PostgresEventStore store =
+            wired(
+                Borrowing.forAppends(
+                    recorder,
+                    source -> started[0] ? Borrowing.keptOpen(conn) : source.getConnection()));
+        started[0] = true;
+        for (int version = 0; version < 12; version++) {
+          long syncs = proxy.syncs();
+          int queries = proxy.queries().size();
+
+          append(store, X, version);
+
+          assertThat(proxy.syncs() - syncs).isEqualTo(1);
+          assertThat(proxy.queries().subList(queries, proxy.queries().size()))
+              .containsExactly("BEGIN");
+        }
+      }
+    }
+  }
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
@@ -449,6 +611,59 @@ class PostgresEventStorePlainAppendIT {
     assertStored(0, store);
   }
 
+  /** The append's own writes would be committed together with what the owner did before it. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aConnectionInATransactionItsOwnerEnds(boolean earlierWork) throws SQLException {
+    execute("CREATE TABLE IF NOT EXISTS app_work (id INT)", "TRUNCATE app_work");
+    boolean[] enlisted = new boolean[1];
+    PostgresEventStore store =
+        wired(
+            Borrowing.forAppends(
+                recorder,
+                source -> {
+                  Connection conn = source.getConnection();
+                  if (!enlisted[0]) {
+                    return conn;
+                  }
+                  if (earlierWork) {
+                    conn.setAutoCommit(false);
+                    try (var st = conn.createStatement()) {
+                      st.execute("INSERT INTO app_work VALUES (1)");
+                    }
+                  }
+                  return Borrowing.refusingCommit(conn);
+                }));
+    enlisted[0] = true;
+
+    Throwable thrown = catchThrowable(() -> append(store, X, 0));
+
+    assertThat(thrown)
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Failed to append events to stream: test:x");
+    assertThat(thrown.getCause())
+        .hasMessage("Attempting to commit while taking part in a transaction");
+    assertThat(rows("SELECT id FROM app_work")).isEmpty();
+    assertThat(recorder.sql()).noneMatch(sql -> sql.contains("event_stream"));
+    enlisted[0] = false;
+    assertStored(0, store);
+  }
+
+  @Test
+  void anAuditTimeThatCannotBeStored() throws SQLException {
+    PostgresEventStore store = wired(recorder);
+    EventEnvelope event = event(X, 1, new TestEvent("v1"), Instant.MAX);
+
+    Throwable thrown = catchThrowable(() -> store.append(X, List.of(event), Version.initial()));
+
+    assertThat(thrown)
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Failed to save event audit entries")
+        .hasCauseExactlyInstanceOf(ArithmeticException.class);
+    assertThat(recorder.transcript()).endsWith("#1 rollback", "#1 autoCommit=true", "#1 close");
+    assertStored(0, store);
+  }
+
   /** The failed close is suppressed under the append's own failure. */
   @Test
   void aRefusedAppendWhoseConnectionFailsToClose() throws SQLException {
@@ -521,13 +736,13 @@ class PostgresEventStorePlainAppendIT {
   void aTransactionThatRunsIntoItsBound_isNoConflict() throws Exception {
     execute(
         "CREATE FUNCTION doze() RETURNS trigger LANGUAGE plpgsql AS"
-            + " 'BEGIN PERFORM pg_sleep(1.8); RETURN NEW; END'",
+            + " 'BEGIN PERFORM pg_sleep(2.2); RETURN NEW; END'",
         "CREATE TRIGGER doze BEFORE INSERT ON event_stream"
             + " FOR EACH STATEMENT EXECUTE FUNCTION doze()",
         "CREATE CONSTRAINT TRIGGER doze_commit AFTER INSERT ON event_stream"
             + " DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION doze()");
     try (HikariDataSource pool = hikari("bounded-append")) {
-      PostgresEventStore store = wired(pool, Duration.ofSeconds(2));
+      PostgresEventStore store = wired(pool, Duration.ofSeconds(3));
       Throwable thrown = catchThrowable(() -> append(store, X, 0));
 
       assertThat(thrown)
@@ -633,6 +848,11 @@ class PostgresEventStorePlainAppendIT {
   }
 
   private static EventEnvelope event(StreamId stream, long version, DomainEvent event) {
+    return event(stream, version, event, Instant.now());
+  }
+
+  private static EventEnvelope event(
+      StreamId stream, long version, DomainEvent event, Instant occurredAt) {
     return new EventEnvelope(
         GlobalOffset.initial(),
         stream,
@@ -646,7 +866,7 @@ class PostgresEventStorePlainAppendIT {
             CorrelationId.of("corr-1"),
             null,
             null,
-            Instant.now()));
+            occurredAt));
   }
 
   /** A connection whose open transaction holds the counter row, until it is closed. */

@@ -42,6 +42,9 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
   /** The constraint in the (untranslated) message of a unique violation. */
   private static final Pattern NAMED_CONSTRAINT = Pattern.compile("unique constraint \"([^\"]+)\"");
 
+  /** What {@code REINDEX INDEX CONCURRENTLY} adds to an index's name, or nothing. */
+  private static final Pattern REINDEX_SUFFIX = Pattern.compile("(_cc(new|old)\\d*)?");
+
   private PostgresAppendFailures() {}
 
   /**
@@ -72,6 +75,16 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
                 UNIQUE_VIOLATION.equals(link.getSQLState())
                     && constraintIn(link.getMessage()) != null);
     return named == null ? null : constraintIn(named.getMessage());
+  }
+
+  /**
+   * Whether {@code constraint} is the key {@code key}. {@code REINDEX INDEX CONCURRENTLY} builds
+   * the new index under the name with {@code _ccnew} and renames the replaced one to {@code
+   * _ccold}, with a number when that name is taken; until it is dropped, either refuses rows.
+   */
+  static boolean names(String constraint, String key) {
+    return constraint.startsWith(key)
+        && REINDEX_SUFFIX.matcher(constraint.substring(key.length())).matches();
   }
 
   private static String constraintIn(String message) {

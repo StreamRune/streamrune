@@ -98,7 +98,7 @@ class PostgresEventStoreOffsetReservationIT {
         .hasMessageContaining("global_offset_sequence row missing");
 
     assertNothingStored();
-    assertThat(recorder.transcript()).containsOnlyOnce("#1 rollback").doesNotContain("#1 commit");
+    assertThat(recorder.transcript()).containsOnlyOnce("#1 rollback");
     assertThat(store.appendPermits().available()).isEqualTo(4);
   }
 
@@ -123,7 +123,12 @@ class PostgresEventStoreOffsetReservationIT {
     assertThat(recorder.transcript())
         .filteredOn(event -> !event.startsWith("#1 prepare "))
         .containsExactly(
-            "open #1", "#1 autoCommit=false", "#1 rollback", "#1 autoCommit=true", "#1 close");
+            "open #1",
+            "#1 autoCommit=false",
+            "#1 commit",
+            "#1 rollback",
+            "#1 autoCommit=true",
+            "#1 close");
   }
 
   @Test

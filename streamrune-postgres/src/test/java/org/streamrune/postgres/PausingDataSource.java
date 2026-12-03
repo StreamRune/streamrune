@@ -22,9 +22,10 @@ import javax.sql.DataSource;
  *       connections whose SQL starts with the prefix parks its calling thread before the driver
  *       sees the statement, until {@link Pause#release()}. The transaction's backend is then
  *       <em>idle in transaction</em>, holding everything its earlier statements took.
- *   <li>{@link #pauseBeforeCommit()}: the next {@code commit()} on any of the wrapper's connections
- *       parks its calling thread before the driver sends it, until {@link Pause#release()}; the
- *       transaction's backend is then idle in transaction, holding what its statements took.
+ *   <li>{@link #pauseBeforeCommit()}: the next {@code commit()} of a transaction that prepared a
+ *       statement, on any of the wrapper's connections, parks its calling thread before the driver
+ *       sends it, until {@link Pause#release()}; the transaction's backend is then idle in
+ *       transaction, holding what its statements took.
  *   <li>{@link #failCommitAfterDelegating(String)}: the first {@code commit()} of a transaction
  *       that prepared a statement starting with the prefix is delegated — the transaction commits —
  *       and then throws a {@link SQLException} with SQLState {@code 08006}, as a connection lost
@@ -150,7 +151,8 @@ final class PausingDataSource implements DataSource {
         transactionSql.setLength(0);
       }
       if ("commit".equals(name)) {
-        Pause commitPause = armedCommitPause.getAndSet(null);
+        // A commit before any statement sends nothing.
+        Pause commitPause = transactionSql.isEmpty() ? null : armedCommitPause.getAndSet(null);
         if (commitPause != null) {
           commitPause.park();
         }

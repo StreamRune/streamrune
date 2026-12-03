@@ -51,6 +51,20 @@ final class Borrowing {
                 "close".equals(method.getName()) ? null : invoke(real, method, args));
   }
 
+  /** {@code real}, which refuses {@code commit()}, as a pool's in a JTA transaction does. */
+  static Connection refusingCommit(Connection real) {
+    return (Connection)
+        Proxy.newProxyInstance(
+            Borrowing.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (_, method, args) -> {
+              if ("commit".equals(method.getName())) {
+                throw new SQLException("Attempting to commit while taking part in a transaction");
+              }
+              return invoke(real, method, args);
+            });
+  }
+
   /** {@code real}; neither it nor its statements can be unwrapped. */
   static Connection refusingUnwrap(Connection real) {
     return refusingUnwrap(Connection.class, real);
