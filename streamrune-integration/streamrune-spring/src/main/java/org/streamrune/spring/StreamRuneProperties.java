@@ -252,9 +252,9 @@ public record StreamRuneProperties(
    *     a positive one below {@code 1ms} fails the boot.
    * @param maxConcurrentAppends how many appends may be in flight at once on one event store of
    *     this instance (default {@code 4}, minimum {@code 1}); further appends wait for a free slot.
-   *     The connection pool needs at least this value plus one connections. PostgreSQL only: SQLite
-   *     ignores it, with one WARN at startup when the property is set. A value below 1 fails the
-   *     boot.
+   *     The connection pool should have at least this value plus one connections. PostgreSQL only:
+   *     SQLite ignores it, with one WARN at startup when the property is set. A value below 1 fails
+   *     the boot.
    */
   public record EventStore(
       @DefaultValue Schema schema,

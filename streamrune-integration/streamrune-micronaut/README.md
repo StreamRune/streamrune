@@ -59,8 +59,8 @@ streamrune:
     # bound on every event-store statement, per transaction or statement (never on the pooled
     # session); 0s sets none
     statement-timeout: 30s
-    # appends in flight at once on one event store (PostgreSQL only); the pool needs at least this
-    # value plus one connections
+    # appends in flight at once on one event store (PostgreSQL only); the pool should have at least
+    # this value plus one connections
     max-concurrent-appends: 4
   read-model:
     schema:

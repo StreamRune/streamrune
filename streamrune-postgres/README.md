@@ -109,7 +109,11 @@ refused by the server and sent again after a pause, in which it holds neither pe
 All waits of one append together take at most one statement timeout, then it fails with an
 `EventStoreException` caused by SQLState `57014`; nothing is stored. The [production
 guide](../docs/guide/production.md#write-capacity-one-global-write-lane) has the sizing, the
-failures and the driver settings (`socketTimeout`, `preferQueryMode`, `log_min_error_statement`).
+failures and the driver and server settings (`socketTimeout`, `preferQueryMode`,
+`log_min_error_statement`). Where the server logs slow statements or runs `auto_explain`, set
+`log_parameter_max_length = 0` and `auto_explain.log_parameter_max_length = 0` for the application's
+role, or the log holds the payloads of appends that waited for the counter; leave
+`log_parameter_max_length_on_error` at `0`. One append must stay below 1 GB.
 
 ## JSONB Event Format
 
@@ -155,9 +159,9 @@ up to 271 characters; every other event holds the caller's own, which the reques
 
 ## Best Practices
 
-- **Size the pools** — the store borrows from the pool you give it (see Usage): at least
-  `maxConcurrentAppends` plus one connections for appends and their `NOTIFY`, plus what everything
-  else uses. `PgAdvisoryLocker` holds a lock connection for the whole command while the store
+- **Size the pools** — the store borrows from the pool you give it (see Usage), which should have at
+  least `maxConcurrentAppends` plus one connections for appends and their `NOTIFY`, plus what
+  everything else uses. `PgAdvisoryLocker` holds a lock connection for the whole command while the store
   borrows another, so prefer `PgAdvisoryLocker.withDedicatedPool(jdbcUrl, username, password,
   maxPoolSize)` over sharing the event-store pool; `withDedicatedPool(jdbcUrl, username, password,
   maxPoolSize, metricsTrackerFactory)` lets you observe that pool, named `streamrune-advisory-lock`

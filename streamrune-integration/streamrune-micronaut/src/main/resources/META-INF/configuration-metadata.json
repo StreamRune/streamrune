@@ -93,7 +93,7 @@
     {
       "name": "streamrune.event-store.max-concurrent-appends",
       "type": "java.lang.Integer",
-      "description": "How many appends may be in flight at once on one event store of this instance (minimum 1); the connection pool needs at least this value plus one connections; PostgreSQL only, SQLite ignores it",
+      "description": "How many appends may be in flight at once on one event store of this instance (minimum 1); the connection pool should have at least this value plus one connections; PostgreSQL only, SQLite ignores it",
       "defaultValue": 4
     },
     {

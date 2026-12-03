@@ -206,6 +206,9 @@ Unreleased changes to the PostgreSQL append:
 - **Waits outside the database.** An append whose idempotency key or saga fence lock another
   transaction holds is refused and sent again after a pause (1 ms doubling to 50 ms) that holds no
   permit, connection or lock.
+- **Size of one append.** All values of an append's events, outbox and audit entries together must
+  stay below 1 GB, the server's limit of one `Bind` message; a larger append fails with SQLState
+  `22023` and stores nothing.
 - **Giving up.** All waits of one append share one deadline, the statement timeout. Past it, or
   interrupted in a wait, the append fails with an `EventStoreException` that names what it waited
   for (an append permit, its idempotency key, its saga's fence lock), caused by an
@@ -220,6 +223,10 @@ Unreleased changes to the PostgreSQL append:
 - **Server log.** A refused append is a server error (`SR409` to `SR414`), which PostgreSQL logs
   with its statement text. `ALTER ROLE <app> SET log_min_error_statement = 'fatal'` keeps the text
   out of the log; with `preferQueryMode=simple`, where the text holds the values, it is required.
+  The statement that waits for the counter carries the events' data as its parameters, so a server
+  that logs slow statements or runs `auto_explain` logs them too: set `log_parameter_max_length = 0`
+  and `auto_explain.log_parameter_max_length = 0` for the role, and leave
+  `log_parameter_max_length_on_error` at `0`.
 
 Unreleased changes to how the integrations open their stores (Changed):
 

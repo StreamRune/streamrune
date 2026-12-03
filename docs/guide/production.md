@@ -11,7 +11,7 @@ StreamRune requires **PostgreSQL 17 or newer**. Every PostgreSQL-backed test sui
 
 The runtime enforces it: `PostgresEventStoreFactory.create()` — the entry point the Spring, Quarkus and Micronaut integrations all build their event store through — reads the server version before it migrates anything and throws `UnsupportedServerVersionException` below 17 (`StreamRune requires PostgreSQL 17 or newer`), and so do the plain-Java entry points the QUICKSTART uses: `PostgresEventStoreFactory.initializeSchema()` before its first migration and the static `PostgresEventStore.create(...)` before it builds the store. An unsupported server is therefore never written to through any of them. `autoInitializeSchema(false)` and `validateSchema(false)` do not switch the check off; they govern the schema, not the product. If you build stores straight from a `DataSource` any other way (`PostgresEventStore.builder()`, the saga store, the projection repository), call `PostgresServerVersion.requireSupported(dataSource)` once at startup.
 
-**One pool: your application's.** The event store and every other StreamRune store borrow their connections from the application's `DataSource` exactly as it is given — the Spring Boot HikariCP pool, the Quarkus Agroal pool, the Micronaut pool, or the one you pass to `PostgresEventStoreFactory` yourself. StreamRune builds no pool of its own around it and changes none of its settings (auto-commit, prepared-statement threshold, timeouts), so the size you configure below is the whole budget for commands, projections, the outbox relay, saga sweepers and leadership renewals alike. Appends use at most `streamrune.event-store.max-concurrent-appends` of its connections at a time (default `4`) and the `NOTIFY` after them one more, per event store: count that number plus one, plus what everything else needs. A pool below it works, with fewer appends in flight. The only connections opened outside that pool are the dedicated `LISTEN` connections described under [Subscription resilience configuration](#subscription-resilience-configuration), the single-connection `LISTEN` pool of the crypto-shredding forget signal (`PostgresCryptoForgetSignal`) when you use it, and `PgAdvisoryLocker.withDedicatedPool(...)` when you opt into it. A subscription opens its own `LISTEN` connection only when the pool is a `HikariDataSource`; on any other pool — Agroal on Quarkus, or a proxy around a HikariCP pool — each push subscription keeps one of the pool's own connections for its `LISTEN` for as long as it runs, so add one connection per subscription to the pool size. Hand the factory a pooling `DataSource`: a plain `PGSimpleDataSource` works but opens a new physical connection for every operation.
+**One pool: your application's.** The event store and every other StreamRune store borrow their connections from the application's `DataSource` exactly as it is given — the Spring Boot HikariCP pool, the Quarkus Agroal pool, the Micronaut pool, or the one you pass to `PostgresEventStoreFactory` yourself. StreamRune builds no pool of its own around it and changes none of its settings (auto-commit, prepared-statement threshold, timeouts), so the size you configure below is the whole budget for commands, projections, the outbox relay, saga sweepers and leadership renewals alike. Appends use at most `streamrune.event-store.max-concurrent-appends` of its connections at a time (default `4`) and the `NOTIFY` after them one more, per event store; an append whose idempotency key is already claimed also reads the recorded result, on a connection outside that limit and after it has given its own back. The pool should have that number plus one, plus what everything else needs, the replays of repeated commands included. A smaller pool works, with fewer appends in flight. The only connections opened outside that pool are the dedicated `LISTEN` connections described under [Subscription resilience configuration](#subscription-resilience-configuration), the single-connection `LISTEN` pool of the crypto-shredding forget signal (`PostgresCryptoForgetSignal`) when you use it, and `PgAdvisoryLocker.withDedicatedPool(...)` when you opt into it. A subscription opens its own `LISTEN` connection only when the pool is a `HikariDataSource`; on any other pool — Agroal on Quarkus, or a proxy around a HikariCP pool — each push subscription keeps one of the pool's own connections for its `LISTEN` for as long as it runs, so add one connection per subscription to the pool size. Hand the factory a pooling `DataSource`: a plain `PGSimpleDataSource` works but opens a new physical connection for every operation.
 
 **The event store bounds its own statements.** `streamrune.event-store.statement-timeout` (default `30s`; `PostgresEventStoreFactory.statementTimeout(...)` without an integration) cancels any event-store statement that runs longer — a load, a read, a snapshot write, or an append queued on the global-offset counter (see [Write capacity](#write-capacity-one-global-write-lane)) — and the operation fails with an `EventStoreException` caused by SQLState `57014`. An append transaction carries the bound as `SET LOCAL statement_timeout`, which also covers the outbox, inbox and audit rows written in the same transaction and ends with it, and the transaction as a whole is bounded one second above it (`SET LOCAL transaction_timeout`, SQLState `25P04`): a client that goes silent in the middle of an append loses its session there, and the server releases the counter, the key and the saga's fence lock. The same bound limits the time an append waits in the application before it is sent (see [Write capacity](#write-capacity-one-global-write-lane)); every other statement carries it as its JDBC query timeout. A load reads a stream in pages of 500 events, and the driver applies the query timeout to the first page only: the later pages of a longer stream are fetched under your session's own `statement_timeout`. Neither is a session setting, so the connection goes back to your pool exactly as it was borrowed and your own `statement_timeout` (a role setting, `connection-init-sql`, `new-connection-sql`) still governs everything else, including the other StreamRune stores. `0` leaves event-store statements to that session setting too, and sets neither a transaction bound nor a limit on an append's waits. An enabled bound replaces a session `statement_timeout` or `transaction_timeout`, also a shorter one, for the append's transaction.
 
@@ -1601,15 +1601,25 @@ Capacity implications an operator **must** plan for:
   database at a time** (default `4`; `maxConcurrentAppends` on the factory). The others wait for a
   permit in the order they came, without a connection, so a burst does not take the pool. Keep it
   small: more appends in the database only queue on the counter row, each with a connection. Size
-  the pool for at least this number plus one (the `NOTIFY`), plus what everything else uses. Each
-  application instance has permits of its own.
-- **A keyed append, or a saga's forward command, never waits in the database for its key or its
-  saga.** When another transaction holds the idempotency key's lock or the saga's fence lock, the
+  the pool for at least this number plus one (the `NOTIFY`), plus what everything else uses: the
+  read that answers an append whose key is already claimed is not under a permit. A smaller pool
+  works, with fewer appends in flight. Each application instance has permits of its own.
+- **A keyed append, or a saga's forward command, waits for no other append's key and for no saga's
+  fence lock in the database.** When another transaction holds the idempotency key's lock or the saga's fence lock, the
   append is refused, pauses (1 ms doubling to 50 ms, with jitter) and sends its whole flight again.
   During a pause it holds no permit, no connection and no lock, so it stops no other append. Waiting
   is not free: each waiting append spends one flight per pause, under a permit like any other, so the
-  more appends wait for held locks, the fewer permits are left for the rest. A saga whose fence lock is taken again and again
-  without a pause slows its own forward commands; a saga takes it a handful of times in its life.
+  more appends wait for held locks, the fewer permits are left for the rest. A saga whose fence lock
+  is taken again and again without a pause slows its own forward commands; a saga takes it a handful
+  of times in its life. One wait for the key does happen in the database, under a permit but without
+  the counter: the claim waits for a transaction that is no append and has an uncommitted write of
+  the same inbox row, which in StreamRune is the retention's delete of an expired row, until that
+  commits or the statement timeout ends the append.
+- **One append must stay below 1 GB.** The server takes a `Bind` message of at most 1 GB, and the
+  values of the statement that writes the events (payloads, metadata, outbox and audit entries of
+  the whole append) travel in one. The driver refuses a larger one before it sends it: an
+  `EventStoreException` caused by SQLState `22023` (`Unable to bind parameter values for
+  statement.`), and nothing is stored. Split such an append.
 - **Contention surfaces as command failures, not just latency.** Size `lock_timeout` /
   `statement_timeout` with the serial append path in mind: under sustained write load appends queue
   on the counter row and for permits, and once one exceeds `lock_timeout` in the database or the
@@ -1663,11 +1673,30 @@ stored, and one with its key is answered from the recorded result.
   not data. `ALTER ROLE <app> SET log_min_error_statement = 'fatal'` (a
   superuser, or a role granted `SET` on the parameter) keeps the statement texts of that role's
   errors out of the log; the one-line errors stay.
-- **`preferQueryMode=simple`** sends one query per statement: appends stay correct and lose the
-  single round trip, so the counter is held across client round trips. The driver writes the values
-  into the text in this mode, so the server would log payloads and keys with a failed statement:
-  there the `log_min_error_statement` setting above is required.
-- **`autosave=always`** sends no savepoint for the batch; appends behave as without it.
+- **`log_parameter_max_length`** (privacy). The statement that writes the events is also the one that
+  waits for the counter, and its parameters are the payloads, the metadata with the user id, and the
+  outbox and audit entries. So where the server logs slow statements (`log_min_duration_statement`,
+  `log_min_duration_sample`), it logs the data of every append that waited past the threshold: at
+  the default `-1` each such line carries all parameters in full. `log_statement = 'all'` logs those
+  of every append. `ALTER ROLE <app> SET log_parameter_max_length = 0` (same privilege as above)
+  leaves them out. `auto_explain` has a setting of its own: with it, also
+  `ALTER ROLE <app> SET auto_explain.log_parameter_max_length = 0`, and leave
+  `auto_explain.log_verbose` off; a logged plan still shows constants such as the aggregate id, and
+  with `log_verbose` the payloads. Leave `log_parameter_max_length_on_error` at its default `0`:
+  any other value logs the parameters of every refused append, whatever `log_min_error_statement`
+  says. `@Encrypted` fields are ciphertext in all of these.
+- **`preferQueryMode=simple`** sends one query per statement. An append is one round trip there too,
+  a little slower (10 to 12 % in a local measurement), and a refused keyed one leaves extra
+  error lines in the server log (`25P02`, one for each statement after the refusal). The driver writes the values into
+  the text in this mode, so the server would log payloads and keys with a failed statement: there the
+  `log_min_error_statement` setting above is required. `log_parameter_max_length` does not help
+  there: a logged slow statement holds the values in its text.
+- **`autosave=always`** and `autosave=conservative` send no savepoint for the batch; appends behave
+  as without it.
+- **A driver or proxy that describes the statement first** (`prepareThreshold=-1`, a tool that asks
+  for the statement's metadata) works, at the price of a round trip before the batch, which holds
+  no counter. The session's `default_transaction_isolation` must then be `read committed`, the
+  server's default: with another one such an append fails with SQLState `25001` and stores nothing.
 - **A transaction pooler** needs prepared-statement tracking or `prepareThreshold=0`, as for every
   other statement (see the note on prepared statements above).
 

@@ -980,8 +980,7 @@ public final class PostgresEventStore implements EventStore {
       // OTHER Throwable (an Error such as OutOfMemoryError, or an unwrapped RuntimeException) that
       // leaves the flight, also while the server is in the middle of it. It must run BEFORE
       // restoring autoCommit: pgjdbc's setAutoCommit(true) COMMITS an open transaction, so without
-      // this rollback a partial write could become durable while the caller sees a failure. It also
-      // releases what a refused flight holds: its key's lock, when the saga's fence refused it. A
+      // this rollback a partial write could become durable while the caller sees a failure. A
       // FAILED rollback must not be followed by that restore either, and the pool must not be left
       // to commit it on return (Agroal resets autoCommit with no rollback first): the transaction
       // may still be open, so the physical connection is aborted instead and autoCommit is left

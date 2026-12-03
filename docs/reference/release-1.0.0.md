@@ -71,8 +71,9 @@ license.
   `events.append.permit.wait` and `events.append.retries{reason}`.
 - **The application's `DataSource` is used as given.** The factory builds no connection pool of its
   own, changes no setting of the `DataSource` and owns nothing that needs closing; the store borrows
-  one connection per operation, and the append's `NOTIFY` one more. Hand it a pooled `DataSource`
-  of at least `maxConcurrentAppends` plus one connections, plus what the application uses.
+  one connection per operation, and the append's `NOTIFY` one more. Hand it a pooled `DataSource`,
+  which should have at least `maxConcurrentAppends` plus one connections, plus what the application
+  uses.
 - **Statement bound.** Every statement the store runs is bounded — `statementTimeout(Duration)`,
   `streamrune.event-store.statement-timeout`, 30 seconds by default, `0s` for none — per transaction
   (`SET LOCAL statement_timeout`) or per statement (the JDBC query timeout), never on the pooled

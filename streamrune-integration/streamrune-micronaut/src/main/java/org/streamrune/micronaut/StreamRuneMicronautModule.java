@@ -271,8 +271,8 @@ public class StreamRuneMicronautModule {
    *     are read from as configured (both exist on PostgreSQL only: on SQLite a value set there is
    *     ignored with one WARN each); {@code null} reads nothing. {@code
    *     streamrune.event-store.max-concurrent-appends} caps the appends in flight on one event
-   *     store of this instance (default 4, minimum 1; the connection pool needs at least that value
-   *     plus one connections)
+   *     store of this instance (default 4, minimum 1; the connection pool should have at least that
+   *     value plus one connections)
    * @throws IllegalArgumentException when the outbox store (paired with a mapper), the command
    *     inbox or the event audit store is not the backend's own type
    * @throws IllegalStateException when {@code streamrune.event-store.statement-timeout} or {@code

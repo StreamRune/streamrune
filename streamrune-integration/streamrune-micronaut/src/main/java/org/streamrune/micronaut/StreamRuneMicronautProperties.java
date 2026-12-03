@@ -269,9 +269,9 @@ public record StreamRuneMicronautProperties(
     // event-store.max-concurrent-appends: matches Spring/Quarkus. How many appends may be in
     // flight at once on one event store of this instance; minimum 1, so a value below 1 fails the
     // start naming the property (PostgreSQL's rule, reported through the backend). Bound with its
-    // "4" default (not @Nullable, see subscriptionLeaseTtl). The connection pool needs at least
-    // this value plus one connections; SQLite ignores it. Appended at the end so the positional
-    // withDefaults() stays aligned.
+    // "4" default (not @Nullable, see subscriptionLeaseTtl). The connection pool should have
+    // at least this value plus one connections; SQLite ignores it. Appended at the end so the
+    // positional withDefaults() stays aligned.
     @Bindable(defaultValue = "4")
         @io.micronaut.context.annotation.Property(
             name = "streamrune.event-store.max-concurrent-appends")
