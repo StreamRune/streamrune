@@ -24,13 +24,18 @@ Java, and every place where it behaves differently from PostgreSQL.
 
 ## When to choose SQLite
 
-Choose SQLite for a small service that runs as **one instance**: hundreds to a few thousand events,
-one process, no database server to run. Everything StreamRune stores lives in one file next to the
-application.
+Choose SQLite for a service that runs as **one instance**, in one process, with no database server
+to run. Everything StreamRune stores lives in one file next to the application. On a developer's
+machine, which is only indicative, one file took about 2 000 appends a second with the command
+inbox, the outbox and the event audit on, and several thousand with them off (see
+[Performance](#performance)); appends queue behind one write lock, so more threads do not add to
+that. Measure on your own disk.
 
-Choose PostgreSQL when the service runs as more than one replica (SQLite has no subscription
-leadership and refuses a second process on the file), when writes must not queue behind each other
-(SQLite has one write lock per file), or when the database must be on a network file system.
+Choose PostgreSQL when the service runs as more than one instance or must stay available when one
+fails (SQLite has no subscription leadership and refuses a second process on the file), when other
+processes or hosts reach the database over the network (a network file system included), when
+writes must not queue behind each other, or when the data grows large: the file lives on one disk,
+and with a million events in it the appends above fell to about 1 400 a second.
 
 SQLite is not a test substitute for the in-memory stores of `streamrune-test`: use those in unit
 tests.
@@ -417,7 +422,25 @@ its interval. New events reach a projection within a few milliseconds (see
   signal through its runner. Give it to any other subscription the application builds:
   `.appendSignal(signal)`.
 - Every handle on one database file in the process shares one signal.
-- `StreamEventSubscription` (one stream) and the outbox relay poll on their interval alone.
+- The outbox relay is woken the same way: see [The outbox relay](#the-outbox-relay).
+- `StreamEventSubscription` (one stream) polls on its interval alone.
+
+#### The outbox relay
+
+The integrations hand the same signal to the outbox relay they build
+(`OutboxPoller.Builder.appendSignal`). A relay that delivered everything it could claim starts its
+next cycle when an append is signalled, at least 10 ms after the last one, instead of at the end of
+`streamrune.outbox.flush-interval`, which stays as the safety net: an entry that no signal
+announced, written with `OutboxStore.save` or returned to `PENDING` by a replay, waits for it.
+
+- A signal ends the idle wait only. It never shortens the backoff after a failed cycle, nor an
+  entry's retry delay (`next_retry_at`): a woken claim takes only what is due.
+- After a cycle that ended on a failure (a transport failure, an in-flight or interrupted hand-off, a
+  publish cut short by its deadline, a batch that delivered nothing, a retry due at once) the relay
+  waits whole intervals until a cycle delivers again, so appends never drive it against a failing
+  broker.
+- The pause after a cycle that used its drain budget of ten intervals is not shortened either.
+- The relay samples its gauges at most once per interval while appends keep waking it.
 
 ### No statement timeout
 
@@ -770,11 +793,9 @@ More threads do not append faster: the file has one write lock.
   that the decrypt fell back to `[REDACTED]`, and counts `streamrune.crypto.subject_redacted`. An
   application that lists read models of forgotten subjects logs one line per such field read; watch
   the metric, and lower the level of that logger if the lines are noise for you.
-- **Polling interval.** An append wakes the subscriptions (see
-  [Polling, woken by each append](#polling-woken-by-each-append)), so the default
-  `streamrune.polling-interval` needs no lowering. The outbox relay is not woken: an entry waits up
-  to `streamrune.outbox.flush-interval`, and polling a local file is cheap, so lower it when
-  messages must leave sooner.
+- **Polling interval.** An append wakes the subscriptions and the outbox relay (see
+  [Polling, woken by each append](#polling-woken-by-each-append)), so neither the default
+  `streamrune.polling-interval` nor `streamrune.outbox.flush-interval` needs lowering.
 - **Multi-replica guidance does not apply.** The aggregate lock across replicas, single-active
   consumer leadership and connection-pooling proxies in [Production](production.md) concern
   PostgreSQL. An aggregate's commands serialize on the in-process `LocalStripedLocker`, the

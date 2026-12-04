@@ -306,6 +306,12 @@ Added
   `.appendSignal(signal)` on `PollingEventSubscription`, `ContinuousProjectionRunner` and
   `MultiProjectionRunner`, and a constructor of `SseEventFeed`. PostgreSQL hands out
   `AppendSignal.NOOP`.
+- **Appends wake the outbox relay on SQLite.** `OutboxPoller.Builder.appendSignal(AppendSignal)`,
+  wired by the three integrations: a relay whose last cycle delivered everything it claimed starts
+  its next cycle when an append is signalled, at least 10 ms after the last one, instead of after
+  `streamrune.outbox.flush-interval`, which stays as the safety net. After a failed cycle, and after
+  one that used its drain budget, the relay waits the whole interval, and it stays on its interval
+  until a cycle delivers again; retry delays, backoff, leases and ordering are unchanged.
 - **Native image registration.** The three integrations register the two SQLite backend classes for
   reflection, the SQLite schema scripts as resources and the instance guard's foreign downcalls; a
   native image of a SQLite application has not been verified end-to-end. Pass

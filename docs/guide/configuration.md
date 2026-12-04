@@ -186,7 +186,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.outbox.enabled` | `false` | Whether the outbox relay runs. |
 | `streamrune.outbox.batch-size` | `100` | Entries the relay claims per batch, at most one per stream. A poll claims the next batch at once while they come back full or deliver entries of streams, whose next entries the following claim finds. |
-| `streamrune.outbox.flush-interval` | `5s` | Interval between two polls of the relay: the wait after a poll that ended on an empty batch, a partial batch of entries without a stream or of entries written since the batch before it, a batch that delivered nothing, claimed again an entry the batch before it failed, or hit a transport or in-flight failure, or its drain budget of ten intervals. A poll that failed waits the relay's backoff instead. |
+| `streamrune.outbox.flush-interval` | `5s` | Interval between two polls of the relay: the wait after a poll that ended on an empty batch, a partial batch of entries without a stream or of entries written since the batch before it, a batch that delivered nothing, claimed again an entry the batch before it failed, or hit a transport or in-flight failure, or its drain budget of ten intervals. A poll that failed waits the relay's backoff instead. On `sqlite` an append ends the wait after a poll that delivered everything it claimed. |
 | `streamrune.outbox.retry-max-attempts` | `10` | Delivery attempts a rejected entry may accrue before it is `FAILED`. |
 | `streamrune.outbox.retry-initial-delay` | `1s` | First retry delay; it grows by the multiplier, up to 60s. |
 | `streamrune.outbox.retry-backoff-multiplier` | `2.0` | Factor by which the retry delay grows with each attempt. |

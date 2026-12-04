@@ -583,8 +583,9 @@ license.
 - `AppendSignal` (`BackendStores.appendSignal()`): on SQLite each committed append wakes the polling
   subscriptions of the process that were built with it (`.appendSignal(signal)` on
   `PollingEventSubscription`, `ContinuousProjectionRunner` and `MultiProjectionRunner`, and the
-  four-argument `SseEventFeed` constructor); `NOOP` on PostgreSQL. The integrations expose it as a
-  bean and wire it.
+  four-argument `SseEventFeed` constructor), and the outbox relay (`OutboxPoller.Builder.appendSignal`)
+  after a cycle that delivered everything it claimed; `NOOP` on PostgreSQL. The integrations expose
+  it as a bean and wire it.
 - `SubscriptionConfig.DEFAULT` = LISTEN/NOTIFY on, 5 s polling interval, 1 s jitter;
   `SubscriptionConfig.pollingOnly(interval)` for transaction-pooling proxies.
 - `ResilientPollLoop`: a transient `RuntimeException` in the poll loop is logged and retried with

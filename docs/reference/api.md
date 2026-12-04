@@ -634,7 +634,8 @@ windows without losing position — the next `resume()` continues from the last 
 subscription from its idle wait (`ContinuousProjectionRunner` and `MultiProjectionRunner` take it
 too). `AppendSignal` (`org.streamrune.core.subscription`) is a value that every signalled append
 changes: the subscription takes `current()` before it reads and `awaitChange(seen, timeout)` after
-an empty read, so no append falls between the two.
+an empty read, so no append falls between the two. `OutboxPoller.Builder.appendSignal(AppendSignal)`
+wakes the outbox relay the same way, after a cycle that delivered everything it claimed.
 
 ### 4.7 Server-Sent Events: `SseEventPublisher` and `SseEventFeed`
 
