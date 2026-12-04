@@ -136,7 +136,7 @@ The connection settings, the instance guard and everything else that differs are
 | `streamrune.event-store.schema.auto-initialize` | `true` | Whether the framework's Flyway migrations run at startup. |
 | `streamrune.read-model.schema.auto-initialize` | — | Whether the default read-model store applies the read-model migration series (`db/readmodel-migration` on `postgres`, `db/sqlite-readmodel-migration` on `sqlite`: `readmodel_checkpoint`, where projections committed with their read models keep their checkpoints) at startup; unset, it follows `streamrune.event-store.schema.auto-initialize`. |
 | `streamrune.event-store.statement-timeout` | `30s` | Bound on every statement of the event store; `0s` sets none of its own. Ignored on `sqlite`, which has no statement timeout: a value set there logs one WARN at startup. |
-| `streamrune.polling-interval` | `5s` | Catch-up polling interval of the auto-configured projection subscriptions; at least `1ms`. |
+| `streamrune.polling-interval` | `5s` | Catch-up polling interval of the auto-configured projection subscriptions; at least `1ms`. On `sqlite` an append wakes them, and the interval is the safety net. |
 | `streamrune.polling-jitter` | `1s` | Random jitter added to that interval; `0s` disables it, a positive value below `1ms` fails the start. |
 | `streamrune.projections.auto-discovery.enabled` | `true` | Whether the integration builds and starts the runners of the `@ProjectionConfig` projections. |
 | `streamrune.projections.<name>.enabled` | `true` | Whether the projection of that name is discovered. |
@@ -200,7 +200,7 @@ bean fail the start.
 | `streamrune.sse.enabled` | `false` | Whether the Server-Sent Events endpoint and its feed exist. |
 | `streamrune.sse.timeout` | `5m` | How long a stream stays open; `0s` or negative sets no timeout. |
 | `streamrune.sse.keep-alive-interval` | `30s` | Interval of the keepalive comment frame; `0s` or negative writes none. |
-| `streamrune.sse.polling-interval` | `1s` | How often the feed reads the global stream; at least `1ms`. |
+| `streamrune.sse.polling-interval` | `1s` | How often the feed reads the global stream; at least `1ms`. On `sqlite` an append wakes it, and the interval is the safety net. |
 
 ## Metrics and startup
 

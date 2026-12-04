@@ -91,7 +91,9 @@ running command bus, a projection and a saga.
   order. See [One write lock for the whole file](../docs/guide/sqlite.md#one-write-lock-for-the-whole-file).
 - **The stores never join an application's transaction** on the same file. See
   [Application transactions are never joined](../docs/guide/sqlite.md#application-transactions-are-never-joined).
-- **No leadership, no `LISTEN`/`NOTIFY`, no statement timeout.** Projections and sagas poll.
+- **No leadership, no `LISTEN`/`NOTIFY`, no statement timeout.** Projections, sagas and the SSE feed
+  poll, and each committed append wakes them. See
+  [Polling, woken by each append](../docs/guide/sqlite.md#polling-woken-by-each-append).
 
 ## Related
 

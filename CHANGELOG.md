@@ -298,6 +298,14 @@ Added
 - **Single-instance defaults.** With `sqlite`, `streamrune.subscription.single-active-consumer.enabled`
   means `false` when it is not set and `true` fails the start; a set
   `streamrune.event-store.statement-timeout` is ignored with one WARN at startup.
+- **Appends wake the subscriptions on SQLite.** After its commit an append signals the
+  `AppendSignal` of its database file (`BackendStores.appendSignal()`, `SqliteDatabase.appendSignal()`),
+  and the polling subscriptions of the process read at once, on their own threads and at most every
+  10 ms, instead of at the end of `streamrune.polling-interval`, which stays as the safety net.
+  Projections, sagas and the SSE feed are wired by the integrations; elsewhere
+  `.appendSignal(signal)` on `PollingEventSubscription`, `ContinuousProjectionRunner` and
+  `MultiProjectionRunner`, and a constructor of `SseEventFeed`. PostgreSQL hands out
+  `AppendSignal.NOOP`.
 - **Native image registration.** The three integrations register the two SQLite backend classes for
   reflection, the SQLite schema scripts as resources and the instance guard's foreign downcalls; a
   native image of a SQLite application has not been verified end-to-end. Pass

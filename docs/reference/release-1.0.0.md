@@ -580,6 +580,11 @@ license.
   builds a one-connection `ListenDataSource` (`DataSource` and `AutoCloseable`, naming no pool
   library) for one listener, and the subscription or listener it is handed to closes it with
   itself. Closing a subscription never interrupts a delivery in progress.
+- `AppendSignal` (`BackendStores.appendSignal()`): on SQLite each committed append wakes the polling
+  subscriptions of the process that were built with it (`.appendSignal(signal)` on
+  `PollingEventSubscription`, `ContinuousProjectionRunner` and `MultiProjectionRunner`, and the
+  four-argument `SseEventFeed` constructor); `NOOP` on PostgreSQL. The integrations expose it as a
+  bean and wire it.
 - `SubscriptionConfig.DEFAULT` = LISTEN/NOTIFY on, 5 s polling interval, 1 s jitter;
   `SubscriptionConfig.pollingOnly(interval)` for transaction-pooling proxies.
 - `ResilientPollLoop`: a transient `RuntimeException` in the poll loop is logged and retried with
@@ -1257,7 +1262,7 @@ license.
   opens; `streamrune.sse.timeout` (default `5m`) ends every stream and is the bound on how long a revoked caller
   keeps reading. The integration feeds the endpoint itself: one
   `SseEventFeed` per application instance, a polling subscription (`streamrune.sse.polling-interval`,
-  default `1s`) that starts at the head of the global stream with the application, keeps no stored
+  default `1s`; on SQLite an append wakes it) that starts at the head of the global stream with the application, keeps no stored
   offset, never replays history, and stops with the application; open streams end with it:
   completed before the web server stops on Spring, and on Quarkus in an application built with
   `quarkus.shutdown.delay-enabled=true`; closed with the server on Micronaut and in a Quarkus

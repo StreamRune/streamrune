@@ -630,6 +630,12 @@ polling) and `HybridEventSubscription` (PostgreSQL LISTEN/NOTIFY + polling fallb
 `pause()` / `resume()` to temporarily halt event delivery during backpressure or maintenance
 windows without losing position — the next `resume()` continues from the last committed offset.
 
+`PollingEventSubscription.Builder.appendSignal(AppendSignal)` has an event store's appends wake the
+subscription from its idle wait (`ContinuousProjectionRunner` and `MultiProjectionRunner` take it
+too). `AppendSignal` (`org.streamrune.core.subscription`) is a value that every signalled append
+changes: the subscription takes `current()` before it reads and `awaitChange(seen, timeout)` after
+an empty read, so no append falls between the two.
+
 ### 4.7 Server-Sent Events: `SseEventPublisher` and `SseEventFeed`
 
 `GET /api/sse/{aggregateType}/{aggregateId}` (Spring, Quarkus, Micronaut; off unless
@@ -646,6 +652,8 @@ public class SseEventPublisher implements AutoCloseable {
 
 public final class SseEventFeed implements AutoCloseable {
     SseEventFeed(EventStore eventStore, SseEventPublisher publisher, Duration pollingInterval);
+    SseEventFeed(EventStore eventStore, SseEventPublisher publisher, Duration pollingInterval,
+        AppendSignal appendSignal);   // woken by the event store's appends (SQLite)
     void start();              // begins at EventStore.lastGlobalOffset(); replaces a subscription whose thread has died
     boolean isRunning();       // started, and the polling thread is alive
     boolean isStarted();       // between start() and close(), whatever became of the thread
@@ -685,8 +693,8 @@ public class BackgroundRelayHealthContributor {
 | Authorization | the `SseAuthorizer` bean — `boolean isAuthorized(StreamRuneContext.RequestContext caller, StreamId streamId)` — decides per caller and `StreamId` once, before a stream is opened, and is not asked again while it is open; `caller` is the request context the request filter built for the request (`userId()`: the caller, `null` when unauthenticated; `authority()`: the roles and permissions resolved at the request edge, `null` when none was captured), and a request without a request context of its caller is answered `403` without asking the authorizer; `streamrune.sse.timeout` ends the stream and so bounds how long a revoked caller keeps reading; without an authorizer every stream answers `403` |
 | Delivery | live, best-effort, at-most-once: only to clients connected at that moment, nothing is redelivered, `Last-Event-ID` is not honoured |
 | Order | version order within a stream |
-| Latency | normally within `streamrune.sse.polling-interval` (default `1s`, at least `1ms`) of the commit; longer while a failed read is retried with backoff |
-| Cost | an instance with no client connected reads the head of the global stream once per polling interval and no event; an instance with at least one client, on any stream, reads and decrypts every event of the global stream |
+| Latency | normally within `streamrune.sse.polling-interval` (default `1s`, at least `1ms`) of the commit, on SQLite within milliseconds (an append wakes the feed); longer while a failed read is retried with backoff |
+| Cost | an instance with no client connected reads the head of the global stream once per polling interval (on SQLite after an append too, at most every 10 ms) and no event; an instance with at least one client, on any stream, reads and decrypts every event of the global stream |
 | Health | the feed is the `sse-event-feed` component of the health indicator: `DOWN` when its polling thread has died, `DEGRADED` while its reads fail |
 | Properties | `streamrune.sse.enabled`, `.polling-interval`, `.timeout`, `.keep-alive-interval` |
 
@@ -704,7 +712,7 @@ backend without an integration module; the integrations use the same types.
 |---|---|
 | `StreamRuneBackend` | One storage technology: `name()` (`postgres` or `sqlite`, the value of `streamrune.backend`), `verify(dataSource)`, which fails fast on a database that is not the backend's, and `open(context)`. Implemented by `PostgresBackend` (`streamrune-postgres`) and `SqliteBackend` (`streamrune-sqlite`). |
 | `BackendContext` | What a bundle is opened with: the `DataSource`, the `CryptoEngine` (or `null`), the clock, metrics, tracing, and whether the stores migrate and validate their schema. |
-| `BackendStores` | The bundle of stores over one `DataSource`, one accessor per storage port: `eventStoreFactory(options)`, `offsetStore()`, `defaultReadModelStore()`, `sagaStore()`, `sagaDeadLetterStore()`, `outboxStore(options)`, `commandInbox()`, `deadLetterQueue()`, `projectionDeadLetterStore()`, the audit stores and queries, `snapshotPurger(streamsForSubject)` and `leadership(leaseTtl)`. `releaseConnections()` returns a connection the backend holds for its lifetime (SQLite: its write connection) as a shutdown step before the `DataSource` closes; the stores stay usable. `AutoCloseable`: the application closes it when it stops. |
+| `BackendStores` | The bundle of stores over one `DataSource`, one accessor per storage port: `eventStoreFactory(options)`, `offsetStore()`, `defaultReadModelStore()`, `sagaStore()`, `sagaDeadLetterStore()`, `outboxStore(options)`, `commandInbox()`, `deadLetterQueue()`, `projectionDeadLetterStore()`, the audit stores and queries, `snapshotPurger(streamsForSubject)` and `leadership(leaseTtl)`. `appendSignal()` is the signal that wakes the polling subscriptions over the bundle's event stores: the file's on SQLite, `AppendSignal.NOOP` on PostgreSQL. `releaseConnections()` returns a connection the backend holds for its lifetime (SQLite: its write connection) as a shutdown step before the `DataSource` closes; the stores stay usable. `AutoCloseable`: the application closes it when it stops. |
 | `EventStoreOptions`, `OutboxOptions` | What the two configurable stores are built with: the type registry, upcasters, the outbox and the command inbox written inside each append; the outbox claim lease and ordering mode. |
 | `BackendOptionException` | An option value a backend cannot honour, naming the option. |
 
