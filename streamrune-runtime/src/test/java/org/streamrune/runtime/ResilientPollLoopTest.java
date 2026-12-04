@@ -61,6 +61,44 @@ class ResilientPollLoopTest {
         () ->
             new ResilientPollLoop(
                 "n", running::get, () -> IDLE, INITIAL_BACKOFF, MAX_BACKOFF, null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new ResilientPollLoop(
+                "n", running::get, () -> IDLE, null, INITIAL_BACKOFF, MAX_BACKOFF, failures -> {}));
+  }
+
+  /** The idle wait is the owner's; the failure backoff is the loop's own sleep. */
+  @Test
+  void theIdleWaitFollowsAPollThatReturned_neverOneThatFailed() {
+    var running = new AtomicBoolean(true);
+    var polls = new AtomicInteger();
+    var waitedAfterPoll = new java.util.ArrayList<Integer>();
+    var loop =
+        new ResilientPollLoop(
+            "test-loop",
+            running::get,
+            () -> IDLE,
+            delay -> {
+              assertEquals(IDLE, delay);
+              waitedAfterPoll.add(polls.get());
+            },
+            INITIAL_BACKOFF,
+            MAX_BACKOFF,
+            failures -> {});
+
+    loop.run(
+        () -> {
+          int n = polls.incrementAndGet();
+          if (n == 2) {
+            throw new RuntimeException("transient");
+          }
+          if (n == 4) {
+            running.set(false);
+          }
+        });
+
+    assertEquals(java.util.List.of(1, 3), waitedAfterPoll);
   }
 
   // ==================== Loop behavior ====================

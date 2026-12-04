@@ -151,6 +151,7 @@ public final class org.streamrune.runtime.ContinuousProjectionRunner implements 
 public static final class org.streamrune.runtime.ContinuousProjectionRunner$Builder
   public <init>()
   public org.streamrune.runtime.ContinuousProjectionRunner build()
+  public org.streamrune.runtime.ContinuousProjectionRunner$Builder appendSignal(org.streamrune.core.subscription.AppendSignal)
   public org.streamrune.runtime.ContinuousProjectionRunner$Builder atomicProcessor(org.streamrune.core.projection.AtomicBatchProcessor)
   public org.streamrune.runtime.ContinuousProjectionRunner$Builder batchSize(int)
   public org.streamrune.runtime.ContinuousProjectionRunner$Builder classifier(org.streamrune.core.projection.ProjectionErrorClassifier)
@@ -295,6 +296,7 @@ public final class org.streamrune.runtime.MultiProjectionRunner implements java.
 public static final class org.streamrune.runtime.MultiProjectionRunner$Builder
   public <init>()
   public org.streamrune.runtime.MultiProjectionRunner build()
+  public org.streamrune.runtime.MultiProjectionRunner$Builder appendSignal(org.streamrune.core.subscription.AppendSignal)
   public org.streamrune.runtime.MultiProjectionRunner$Builder atomicProcessor(org.streamrune.core.projection.AtomicBatchProcessor)
   public org.streamrune.runtime.MultiProjectionRunner$Builder batchSize(int)
   public org.streamrune.runtime.MultiProjectionRunner$Builder classifier(org.streamrune.core.projection.ProjectionErrorClassifier)
@@ -391,6 +393,7 @@ public final class org.streamrune.runtime.PollingEventSubscription implements or
 public static final class org.streamrune.runtime.PollingEventSubscription$Builder
   public <init>()
   public org.streamrune.runtime.PollingEventSubscription build()
+  public org.streamrune.runtime.PollingEventSubscription$Builder appendSignal(org.streamrune.core.subscription.AppendSignal)
   public org.streamrune.runtime.PollingEventSubscription$Builder clock(java.time.Clock)
   public org.streamrune.runtime.PollingEventSubscription$Builder config(org.streamrune.core.subscription.SubscriptionConfig)
   public org.streamrune.runtime.PollingEventSubscription$Builder eventStore(org.streamrune.core.EventStore)
@@ -714,6 +717,7 @@ public final class org.streamrune.runtime.SimpleQueryBus implements org.streamru
 
 public final class org.streamrune.runtime.SseEventFeed implements java.lang.AutoCloseable
   public <init>(org.streamrune.core.EventStore, org.streamrune.runtime.SseEventPublisher, java.time.Duration)
+  public <init>(org.streamrune.core.EventStore, org.streamrune.runtime.SseEventPublisher, java.time.Duration, org.streamrune.core.subscription.AppendSignal)
   public boolean isRunning()
   public boolean isStarted()
   public int consecutiveFailures()

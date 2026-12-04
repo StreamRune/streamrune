@@ -1523,6 +1523,11 @@ public final class org.streamrune.core.saga.SagaUnstampedCompensationEpisodeExce
   public <init>(org.streamrune.core.saga.SagaId, java.lang.String)
   public org.streamrune.core.saga.SagaId sagaId()
 
+public interface org.streamrune.core.subscription.AppendSignal
+  public abstract boolean awaitChange(long, java.time.Duration) throws java.lang.InterruptedException
+  public abstract long current()
+  public static final org.streamrune.core.subscription.AppendSignal NOOP
+
 public interface org.streamrune.core.subscription.EventListener
   public abstract void onEvents(java.util.List<org.streamrune.core.EventEnvelope>)
 

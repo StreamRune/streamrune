@@ -8,12 +8,14 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.OffsetStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.LeaseRole;
 import org.streamrune.core.subscription.SubscriptionConfig;
@@ -30,6 +32,14 @@ import org.streamrune.core.types.SubscriptionName;
  * Subscription that polls the global event stream on a virtual thread. Supports configurable
  * interval with jitter to avoid thundering herd. This is the reliable baseline — works without
  * LISTEN/NOTIFY and serves as fallback.
+ *
+ * <p><b>Woken by an append.</b> Built with an {@link Builder#appendSignal}, the subscription polls
+ * when the event store signals a committed append instead of at the end of its interval, on its own
+ * polling thread: the appending thread only wakes it. The interval stays as the safety net. A
+ * signal ends nothing but the idle wait: it does not shorten the backoff after a failed poll, and a
+ * subscription that is paused, closed or standing by for its lease is not woken. Two polls are at
+ * least {@value #MIN_IDLE_MS} ms apart however many appends are signalled, so a steady stream of
+ * appends is read, and its checkpoint saved, in batches.
  *
  * <p>Implements {@link SubscriptionLifecycle}: supports {@link #pause()} and {@link #resume()}.
  * Position is stored via {@link OffsetStore} on every batch, so resume continues from the last
@@ -56,6 +66,14 @@ public final class PollingEventSubscription
   private static final Logger logger = LoggerFactory.getLogger(PollingEventSubscription.class);
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
   private static final long CLOSE_JOIN_TIMEOUT_MS = 30_000;
+
+  /**
+   * The shortest idle wait a signal leaves, in milliseconds (the polling interval where that is
+   * shorter). Every delivered page is a write of its own (a projection batch, a saga step, the
+   * checkpoint), and the event store whose appends wake this subscription may have one writer: a
+   * poll per append would spend that writer on one-event pages.
+   */
+  static final long MIN_IDLE_MS = 10;
 
   private final SubscriptionName subscriptionName;
   private final EventStore eventStore;
@@ -99,6 +117,15 @@ public final class PollingEventSubscription
 
   /** The runner of {@link Builder#sagaRunner}, until close() releases its bind; else null. */
   private final AtomicReference<SagaRunner<?>> boundSagaRunner = new AtomicReference<>();
+
+  // The signal the idle wait ends on: the builder's, else the one of its saga runner (read on
+  // every use: an integration supplies it to the runner after this subscription may have started).
+  private final Supplier<AppendSignal> appendSignal;
+
+  // The signal's value before the last read that found the stream's end; written under pollLock,
+  // read by the poll thread when it goes idle. An append committed after that read was taken
+  // changes the signal's value later than this, so the idle wait returns at once.
+  private volatile long servedSignal;
 
   // Times each delivery for the latency metric: the builder's clock, or System.nanoTime().
   private final TimeSource time;
@@ -144,6 +171,12 @@ public final class PollingEventSubscription
     this.lease = resolvedLease;
     this.healthContributor =
         Objects.requireNonNull(builder.healthContributor, "healthContributor is required");
+    AppendSignal named = builder.appendSignal;
+    SagaRunner<?> signalled = builder.sagaRunner;
+    this.appendSignal =
+        named == null && signalled != null
+            ? signalled::appendSignal
+            : () -> named == null ? AppendSignal.NOOP : named;
     this.time = TimeSource.of(builder.clock);
     this.subscriptionName = builder.subscriptionName;
     this.eventStore = builder.eventStore;
@@ -173,9 +206,11 @@ public final class PollingEventSubscription
         new ResilientPollLoop(
             "subscription '" + this.subscriptionName.value() + "'",
             () -> lifecycleState.get() == SubscriptionLifecycleState.RUNNING,
-            this::sleepWithJitter,
+            this::intervalWithJitter,
+            this::awaitNextPoll,
             this.config.pollingInterval(),
-            maxBackoff);
+            maxBackoff,
+            failures -> {});
   }
 
   @Override
@@ -479,6 +514,8 @@ public final class PollingEventSubscription
     ProjectionName name = ProjectionName.of(subscriptionName.value());
     int drained = 0;
     while (true) {
+      // Before the read: an append the read does not see changes the signal after this.
+      long signalled = appendSignal.get().current();
       GlobalOffset lastOffset = offsetStore.getLastOffset(name);
       List<EventEnvelope> events;
       try {
@@ -494,6 +531,7 @@ public final class PollingEventSubscription
       // A successful read clears any read-poison streak.
       resetReadPoison();
       if (events.isEmpty()) {
+        servedSignal = signalled;
         return drained;
       }
 
@@ -519,6 +557,11 @@ public final class PollingEventSubscription
   @Override
   public LeaseRole leaseRole() {
     return lease.role();
+  }
+
+  /** The polling thread of the latest start or resume; for tests. */
+  Thread pollingThread() {
+    return pollThread.thread();
   }
 
   /** The lease this subscription delivers under; for tests. */
@@ -678,7 +721,32 @@ public final class PollingEventSubscription
     }
   }
 
-  private Duration sleepWithJitter() {
+  /**
+   * The idle wait: {@code interval}, or until an append is signalled after the last read that found
+   * the stream's end, but at least {@link #MIN_IDLE_MS}. A standby waits the whole interval: its
+   * poll reads nothing, so a signal has nothing to bring forward.
+   */
+  private void awaitNextPoll(Duration interval) throws InterruptedException {
+    AppendSignal signal = appendSignal.get();
+    if (signal == AppendSignal.NOOP || !mayDeliver()) {
+      Thread.sleep(interval);
+      return;
+    }
+    Duration floor = Duration.ofMillis(Math.min(MIN_IDLE_MS, interval.toMillis()));
+    Thread.sleep(floor);
+    signal.awaitChange(servedSignal, interval.minus(floor));
+  }
+
+  /** Whether a poll would read: without a lease always, with one while this process holds it. */
+  private boolean mayDeliver() {
+    if (!lease.isGated()) {
+      return true;
+    }
+    SubscriptionLease.Anchor anchor = currentAnchor();
+    return anchor != null && anchor.stillLeads();
+  }
+
+  private Duration intervalWithJitter() {
     long baseMs = config.pollingInterval().toMillis();
     long jitterMs = config.pollingJitter().toMillis();
     long jitter = jitterMs > 0 ? ThreadLocalRandom.current().nextLong(jitterMs) : 0;
@@ -704,6 +772,7 @@ public final class PollingEventSubscription
     private SagaRunner<?> sagaRunner;
     private SubscriptionHealthContributor healthContributor = SubscriptionHealthContributor.NOOP;
     private Clock clock;
+    private AppendSignal appendSignal;
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
 
     /** Sets the unique subscription name (required). */
@@ -833,6 +902,22 @@ public final class PollingEventSubscription
      */
     public Builder healthContributor(SubscriptionHealthContributor contributor) {
       this.healthContributor = Objects.requireNonNull(contributor, "healthContributor is required");
+      return this;
+    }
+
+    /**
+     * The signal of the event store's appends: the subscription then polls when an append is
+     * signalled, on its own polling thread, and on its interval as before (see the class javadoc).
+     * Pass the signal of the store given to {@link #eventStore}: {@code
+     * BackendStores.appendSignal()} of the backend that built it. Optional; without one a
+     * subscription built with {@link #sagaRunner} takes the signal an integration supplied to the
+     * runner, and any other polls on its interval alone, as with {@link AppendSignal#NOOP}.
+     *
+     * @param appendSignal the signal; not {@code null}
+     * @return this builder
+     */
+    public Builder appendSignal(AppendSignal appendSignal) {
+      this.appendSignal = Objects.requireNonNull(appendSignal, "appendSignal is required");
       return this;
     }
 
