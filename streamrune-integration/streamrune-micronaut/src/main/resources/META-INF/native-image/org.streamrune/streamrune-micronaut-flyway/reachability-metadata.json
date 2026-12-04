@@ -6,14 +6,21 @@
     "the Flyway on the class path.",
     "reflection, a type with allDeclaredFields: a configuration extension Flyway copies with",
     "getDeclaredConstructor().newInstance() and a field-by-field copy (MergeUtils.copyModel).",
+    "With Jackson 3 on the class path Flyway copies it through JSON instead, which takes the",
+    "getters and setters listed, TransactionalModel's too.",
+    "reflection, ConfigurationExtension and Plugin: the interfaces that mark with @JsonIgnore the",
+    "methods Jackson must leave out; registered so that it can list their methods.",
     "reflection, Slf4jLogCreator: StreamRune tells Flyway to log through SLF4J, and Flyway",
     "instantiates the log creator from its class name."
   ],
   "reflection": [
-    { "type": "org.flywaydb.core.api.migration.baseline.BaselineMigrationConfigurationExtension", "allDeclaredFields": true, "methods": [{ "name": "<init>", "parameterTypes": [] }] },
+    { "type": "org.flywaydb.core.api.migration.baseline.BaselineMigrationConfigurationExtension", "allDeclaredFields": true, "methods": [{ "name": "<init>", "parameterTypes": [] }, { "name": "getBaselineMigrationPrefix", "parameterTypes": [] }, { "name": "setBaselineMigrationPrefix", "parameterTypes": ["java.lang.String"] }] },
     { "type": "org.flywaydb.core.internal.proprietaryStubs.CherryPickConfigurationExtensionStub", "allDeclaredFields": true, "methods": [{ "name": "<init>", "parameterTypes": [] }] },
     { "type": "org.flywaydb.core.internal.proprietaryStubs.DryRunConfigurationExtensionStub", "allDeclaredFields": true, "methods": [{ "name": "<init>", "parameterTypes": [] }] },
-    { "type": "org.flywaydb.database.postgresql.PostgreSQLConfigurationExtension", "allDeclaredFields": true, "methods": [{ "name": "<init>", "parameterTypes": [] }] },
+    { "type": "org.flywaydb.database.postgresql.PostgreSQLConfigurationExtension", "allDeclaredFields": true, "methods": [{ "name": "<init>", "parameterTypes": [] }, { "name": "getTransactional", "parameterTypes": [] }, { "name": "setTransactional", "parameterTypes": ["org.flywaydb.database.postgresql.TransactionalModel"] }, { "name": "isTransactionalLock", "parameterTypes": [] }, { "name": "setTransactionalLock", "parameterTypes": ["boolean"] }] },
+    { "type": "org.flywaydb.database.postgresql.TransactionalModel", "methods": [{ "name": "<init>", "parameterTypes": [] }, { "name": "getLock", "parameterTypes": [] }, { "name": "setLock", "parameterTypes": ["java.lang.Boolean"] }] },
+    { "type": "org.flywaydb.core.extensibility.ConfigurationExtension" },
+    { "type": "org.flywaydb.core.extensibility.Plugin" },
     { "type": "org.flywaydb.core.internal.logging.slf4j.Slf4jLogCreator", "methods": [{ "name": "<init>", "parameterTypes": [] }] }
   ]
 }

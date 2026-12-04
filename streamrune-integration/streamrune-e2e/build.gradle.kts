@@ -94,7 +94,7 @@ tasks.named<Test>("test") {
     }
 }
 
-val brokerTest by tasks.registering(Test::class) {
+val brokerTest = tasks.register<Test>("brokerTest") {
     description = "Runs the @Tag(\"broker\") outbox→broker E2E tests (Kafka + RabbitMQ). " +
         "Not wired into `check` — these brokers are flaky to boot under parallel container " +
         "startup — but IS run by .github/workflows/broker-e2e-test.yml (nightly, dispatch, v* tag)."
