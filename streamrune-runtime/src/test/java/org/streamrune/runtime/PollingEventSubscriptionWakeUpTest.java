@@ -178,8 +178,7 @@ class PollingEventSubscriptionWakeUpTest {
     }
     for (int i = 1; i < 6; i++) {
       assertThat(pollStarts.get(i) - pollStarts.get(i - 1))
-          .isGreaterThanOrEqualTo(
-              TimeUnit.MILLISECONDS.toNanos(PollingEventSubscription.MIN_IDLE_MS));
+          .isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(AppendWait.MIN_IDLE_MS));
     }
   }
 

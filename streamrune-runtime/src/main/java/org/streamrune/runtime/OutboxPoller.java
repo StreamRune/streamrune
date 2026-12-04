@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
@@ -26,6 +27,7 @@ import org.streamrune.core.outbox.OutboxOrderingMode;
 import org.streamrune.core.outbox.OutboxPublisher;
 import org.streamrune.core.outbox.OutboxStatus;
 import org.streamrune.core.outbox.OutboxStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.tracing.SpanAttributes;
 import org.streamrune.core.tracing.SpanBaggage;
 import org.streamrune.core.tracing.SpanKind;
@@ -87,6 +89,18 @@ import org.streamrune.core.types.StreamId;
  * outbox/relay} span, and no claim is held from one batch to the next; the gauges are sampled once
  * per cycle. A cycle that claimed something logs at DEBUG how many batches and entries it claimed
  * and why it ended.
+ *
+ * <p><b>Woken by an append.</b> Built with an {@link Builder#appendSignal}, a relay that delivered
+ * everything it could claim starts its next cycle when the event store signals a committed append
+ * instead of at the end of {@code pollInterval}, at least {@value AppendWait#MIN_IDLE_MS} ms after
+ * the last one ended and on its own thread: the appending thread only wakes it. The interval stays
+ * as the safety net. A signal ends nothing but that idle wait: it does not shorten the backoff
+ * after a failed cycle, a retry delay of an entry, or the pause after a cycle that used its drain
+ * budget. After a cycle that ended on a failure (a transport failure, an in-flight or interrupted
+ * hand-off, a publish cut short by its deadline, a batch that delivered nothing, a retry due at
+ * once) the relay waits whole intervals until a cycle delivers again, so appends never drive it
+ * against a failing transport. The gauges of a woken relay are sampled at most once per {@code
+ * pollInterval}.
  *
  * <p><b>Testing:</b> {@link #pollCycle()} is package-private to allow tests to invoke one poll
  * cycle synchronously without starting a background thread.
@@ -225,6 +239,8 @@ public final class OutboxPoller implements AutoCloseable {
   private final RetryPolicy retryPolicy;
   private final int batchSize;
   private final Duration pollInterval;
+  // pollInterval in nanoseconds, saturated at Long.MAX_VALUE.
+  private final long pollIntervalNanos;
   // DRAIN_BUDGET_POLL_INTERVALS poll intervals in nanoseconds, saturated at Long.MAX_VALUE.
   private final long drainBudgetNanos;
   // The monotonic time the drain budget is measured on: System::nanoTime, or a test's ticker.
@@ -233,6 +249,21 @@ public final class OutboxPoller implements AutoCloseable {
   // Atomic for the same self-close race as transportStreak.
   private final AtomicInteger budgetYieldStreak = new AtomicInteger();
   private final StreamRuneMetrics metrics;
+  // What ends the idle wait early; NOOP when the event store signals nothing.
+  private final AppendSignal appendSignal;
+  // The signal's value before the claim that found the backlog delivered: an append that claim did
+  // not see changes the value later, so the idle wait ends at once. This state of the idle wait is
+  // written and read on the poll thread; volatile for the same self-close race as transportStreak,
+  // where a lost update costs one empty claim or one poll interval.
+  private volatile long servedSignal;
+  // Whether an append may end the next idle wait (see settle).
+  private volatile boolean wakeable = true;
+  // Whether the last cycle that claimed something, or failed, ended on a failure.
+  private volatile boolean deliveryTroubled;
+  // Whether an append ended the last idle wait.
+  private volatile boolean wokenByAppend;
+  // When the gauges were last sampled, on the drain ticker.
+  private volatile long sampledAtNanos;
   private final ResilientPollLoop pollLoop;
   // The identity this relay claims and marks entries under. Read once from the store; every mark*
   // is guarded on claimed_by = this value, so a stolen lease cannot clobber another relay's
@@ -382,9 +413,11 @@ public final class OutboxPoller implements AutoCloseable {
     this.retryPolicy = builder.retryPolicy;
     this.batchSize = builder.batchSize;
     this.pollInterval = builder.pollInterval;
+    this.pollIntervalNanos = TimeUnit.NANOSECONDS.convert(builder.pollInterval);
     this.drainBudgetNanos = drainBudgetNanos(builder.pollInterval);
     this.drainTicker = builder.drainTicker;
     this.metrics = GuardedMetrics.of(builder.metrics, "OutboxPoller");
+    this.appendSignal = builder.appendSignal;
     this.orderingMode = builder.orderingMode;
     this.claimLease = builder.claimLease;
     this.time = TimeSource.of(builder.clock);
@@ -398,9 +431,19 @@ public final class OutboxPoller implements AutoCloseable {
             "outbox-poller",
             () -> !Thread.currentThread().isInterrupted(),
             () -> pollInterval,
+            this::awaitNextCycle,
             pollInterval,
             maxBackoff,
             this::reportRelayDegradation);
+  }
+
+  /**
+   * The wait after a cycle that returned: {@code interval}, cut short by an append only when the
+   * cycle left the relay {@linkplain #settle wakeable}.
+   */
+  private void awaitNextCycle(Duration interval) throws InterruptedException {
+    wokenByAppend =
+        AppendWait.await(wakeable ? appendSignal : AppendSignal.NOOP, servedSignal, interval);
   }
 
   /** Writes the degradation gauge with the poll loop's new failure count. */
@@ -478,9 +521,14 @@ public final class OutboxPoller implements AutoCloseable {
     // so the backlog reflects the true PENDING count (undelivered events awaiting a broker) even on
     // an idle cycle. Decoupled from delivery: a backlog-count failure never aborts the cycle. Once
     // per cycle, not per batch: three counts per batch would add load exactly while a backlog
-    // drains.
-    sampleObservability();
+    // drains. A cycle an append woke samples only when a poll interval has passed, so a steady
+    // stream of appends does not multiply the counts.
     long cycleStart = drainTicker.getAsLong();
+    if (!wokenByAppend || cycleStart - sampledAtNanos >= pollIntervalNanos) {
+      sampledAtNanos = cycleStart;
+      sampleObservability();
+    }
+    wokenByAppend = false;
     var drain = new Drain();
     CycleEnd end = CycleEnd.FAILED;
     try {
@@ -490,12 +538,48 @@ public final class OutboxPoller implements AutoCloseable {
       if (end != CycleEnd.BUDGET) {
         budgetYieldStreak.set(0);
       }
+      settle(end, drain);
       if (drain.claimedEntries > 0) {
         LOG.debug(
             "Outbox relay cycle ended after {} batch(es) and {} claimed entries; reason {}",
             drain.batches,
             drain.claimedEntries,
             end);
+      }
+    }
+  }
+
+  /**
+   * Decides whether an append may end the wait after the cycle, and from which value of the signal
+   * on. It may after a cycle that delivered everything it claimed and stopped for want of more;
+   * never after one that ended on a failure, nor while the cycles since such a one claimed nothing
+   * (an idle cycle says nothing about the transport: during an outage the entries sit in their
+   * backoff), nor after one that used its drain budget, whose pause is the point.
+   */
+  private void settle(CycleEnd end, Drain drain) {
+    switch (end) {
+      case EMPTY, PARTIAL_NO_STREAM -> {
+        deliveryTroubled = deliveryTroubled && drain.batches == 0;
+        servedSignal = drain.signalBeforeClaim;
+        wakeable = !deliveryTroubled;
+      }
+      case PARTIAL_NEW_ARRIVALS -> {
+        // The last claim took the heads of streams that were written since the claim before it and
+        // may have left their successors. Their appends changed the signal since that claim, so
+        // from there on the wait is the minimum idle time.
+        deliveryTroubled = false;
+        servedSignal = drain.signalBeforePreviousClaim;
+        wakeable = true;
+      }
+      case BUDGET -> {
+        deliveryTroubled = false;
+        wakeable = false;
+      }
+      // The relay stops; what the next start finds decides.
+      case STOP -> wakeable = false;
+      default -> {
+        deliveryTroubled = true;
+        wakeable = false;
       }
     }
   }
@@ -573,6 +657,12 @@ public final class OutboxPoller implements AutoCloseable {
 
     /** Whether the previous batch came back partial; {@code false} before the first batch. */
     private boolean previousBatchPartial;
+
+    /** The append signal's value before the last claim. */
+    private long signalBeforeClaim;
+
+    /** The append signal's value before the claim before that. */
+    private long signalBeforePreviousClaim;
   }
 
   /**
@@ -629,6 +719,8 @@ public final class OutboxPoller implements AutoCloseable {
     // every batch of a drain, so each batch has its own full budget.
     Instant claimBase = Instant.now();
     Duration lease = claimLease;
+    drain.signalBeforePreviousClaim = drain.signalBeforeClaim;
+    drain.signalBeforeClaim = appendSignal.current();
     List<OutboxEntry> pending = claim(interrupts);
     if (pending == null) {
       return CycleEnd.STOP;
@@ -1742,6 +1834,7 @@ public final class OutboxPoller implements AutoCloseable {
     // lease the poller bounds every publish deadline by.
     private Duration claimLease;
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+    private AppendSignal appendSignal = AppendSignal.NOOP;
 
     public Builder outboxStore(OutboxStore store) {
       this.store = store;
@@ -1778,6 +1871,22 @@ public final class OutboxPoller implements AutoCloseable {
      */
     public Builder tracing(StreamRuneTracing tracing) {
       this.tracing = Objects.requireNonNull(tracing, "tracing is required");
+      return this;
+    }
+
+    /**
+     * The signal of the appends of the event store that writes this outbox: an idle relay then
+     * starts its next cycle when an append is signalled (see the class javadoc). Pass {@code
+     * BackendStores.appendSignal()} of the backend that built the outbox store. Optional; without
+     * one, or with {@link AppendSignal#NOOP}, the relay waits {@link #pollInterval} after every
+     * cycle. An entry written without an append ({@link OutboxStore#save}) or returned to {@code
+     * PENDING} by a replay is not signalled and waits for the interval.
+     *
+     * @param appendSignal the signal; not {@code null}
+     * @return this builder
+     */
+    public Builder appendSignal(AppendSignal appendSignal) {
+      this.appendSignal = Objects.requireNonNull(appendSignal, "appendSignal is required");
       return this;
     }
 

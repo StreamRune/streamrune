@@ -1,0 +1,42 @@
+package org.streamrune.runtime;
+
+import java.time.Duration;
+import org.streamrune.core.subscription.AppendSignal;
+
+/**
+ * The idle wait of a poll loop that a committed append ends: the one of {@link
+ * PollingEventSubscription} and of {@link OutboxPoller}.
+ */
+final class AppendWait {
+
+  /**
+   * The shortest idle wait a signal leaves, in milliseconds (the poll interval where that is
+   * shorter). What a poll finds is written back (a projection batch, a saga step, the checkpoint,
+   * the claim and the outcome of an outbox batch), and the event store whose appends wake the loop
+   * may have one writer: a poll per append would spend that writer on one-event batches.
+   */
+  static final long MIN_IDLE_MS = 10;
+
+  private static final Duration MIN_IDLE = Duration.ofMillis(MIN_IDLE_MS);
+
+  private AppendWait() {}
+
+  /**
+   * Waits for {@code interval}, or until {@code signal} differs from {@code seen} but at least
+   * {@link #MIN_IDLE_MS}. With {@link AppendSignal#NOOP} it sleeps the interval.
+   *
+   * @param seen the signal's value before the last read that found everything delivered
+   * @return whether an append ended the wait
+   * @throws InterruptedException if the thread is interrupted before or during the wait
+   */
+  static boolean await(AppendSignal signal, long seen, Duration interval)
+      throws InterruptedException {
+    if (signal == AppendSignal.NOOP) {
+      Thread.sleep(interval);
+      return false;
+    }
+    Duration floor = interval.compareTo(MIN_IDLE) < 0 ? interval : MIN_IDLE;
+    Thread.sleep(floor);
+    return signal.awaitChange(seen, interval.minus(floor));
+  }
+}

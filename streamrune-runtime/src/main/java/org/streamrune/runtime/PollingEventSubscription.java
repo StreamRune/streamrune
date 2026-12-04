@@ -38,8 +38,8 @@ import org.streamrune.core.types.SubscriptionName;
  * polling thread: the appending thread only wakes it. The interval stays as the safety net. A
  * signal ends nothing but the idle wait: it does not shorten the backoff after a failed poll, and a
  * subscription that is paused, closed or standing by for its lease is not woken. Two polls are at
- * least {@value #MIN_IDLE_MS} ms apart however many appends are signalled, so a steady stream of
- * appends is read, and its checkpoint saved, in batches.
+ * least {@value AppendWait#MIN_IDLE_MS} ms apart however many appends are signalled, so a steady
+ * stream of appends is read, and its checkpoint saved, in batches.
  *
  * <p>Implements {@link SubscriptionLifecycle}: supports {@link #pause()} and {@link #resume()}.
  * Position is stored via {@link OffsetStore} on every batch, so resume continues from the last
@@ -66,14 +66,6 @@ public final class PollingEventSubscription
   private static final Logger logger = LoggerFactory.getLogger(PollingEventSubscription.class);
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
   private static final long CLOSE_JOIN_TIMEOUT_MS = 30_000;
-
-  /**
-   * The shortest idle wait a signal leaves, in milliseconds (the polling interval where that is
-   * shorter). Every delivered page is a write of its own (a projection batch, a saga step, the
-   * checkpoint), and the event store whose appends wake this subscription may have one writer: a
-   * poll per append would spend that writer on one-event pages.
-   */
-  static final long MIN_IDLE_MS = 10;
 
   private final SubscriptionName subscriptionName;
   private final EventStore eventStore;
@@ -723,18 +715,13 @@ public final class PollingEventSubscription
 
   /**
    * The idle wait: {@code interval}, or until an append is signalled after the last read that found
-   * the stream's end, but at least {@link #MIN_IDLE_MS}. A standby waits the whole interval: its
-   * poll reads nothing, so a signal has nothing to bring forward.
+   * the stream's end, but at least {@link AppendWait#MIN_IDLE_MS}. A standby waits the whole
+   * interval: its poll reads nothing, so a signal has nothing to bring forward.
    */
   private void awaitNextPoll(Duration interval) throws InterruptedException {
     AppendSignal signal = appendSignal.get();
-    if (signal == AppendSignal.NOOP || !mayDeliver()) {
-      Thread.sleep(interval);
-      return;
-    }
-    Duration floor = Duration.ofMillis(Math.min(MIN_IDLE_MS, interval.toMillis()));
-    Thread.sleep(floor);
-    signal.awaitChange(servedSignal, interval.minus(floor));
+    boolean wakeable = signal != AppendSignal.NOOP && mayDeliver();
+    AppendWait.await(wakeable ? signal : AppendSignal.NOOP, servedSignal, interval);
   }
 
   /** Whether a poll would read: without a lease always, with one while this process holds it. */

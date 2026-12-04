@@ -359,6 +359,7 @@ public final class org.streamrune.runtime.OutboxPoller implements java.lang.Auto
 public static final class org.streamrune.runtime.OutboxPoller$Builder
   public <init>()
   public org.streamrune.runtime.OutboxPoller build()
+  public org.streamrune.runtime.OutboxPoller$Builder appendSignal(org.streamrune.core.subscription.AppendSignal)
   public org.streamrune.runtime.OutboxPoller$Builder batchSize(int)
   public org.streamrune.runtime.OutboxPoller$Builder clock(java.time.Clock)
   public org.streamrune.runtime.OutboxPoller$Builder metrics(org.streamrune.core.StreamRuneMetrics)
