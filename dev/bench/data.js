@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796253638527,
+  "lastUpdate": 1796351712857,
   "repoUrl": "https://github.com/StreamRune/streamrune",
   "entries": {
     "StreamRune JMH": [
@@ -3524,6 +3524,262 @@ window.BENCHMARK_DATA = {
           {
             "name": "org.streamrune.postgres.CryptoShreddingBenchmark.serializeEncrypting ( {\"encryptedFields\":\"5\"} )",
             "value": 111.90193608221603,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Martin Bednář",
+            "username": "xxBedy",
+            "email": "martin.bednar@streamrune.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "6b5f1e98a09de9388e738078aeac3a27042f3a03",
+          "message": "fix(micronaut): keep personal data out of the log when an object cannot be written (#214)\n\n* fix(gdpr): let a controller return a ForgetResult\n\nMicronaut Serde has the introspections of ForgetResult and PurgeOutcome, so\na controller answers with the result instead of 500 after the erasure. The\ntoString() of a result shows the hash of the subject id, and the toString()\nof an outcome leaves out the failure's message: both end up in logs, which\nno erasure reaches. A shared sample checks the JSON over HTTP on Spring\nBoot, Quarkus and Micronaut.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix(micronaut): keep an SSE event the mapper cannot write out of the log\n\nThe SSE controller writes the decrypted event with the application's\nJsonMapper itself. Micronaut logs an object it cannot write with its\ntoString(), and a log is beyond crypto-shredding. A failure ends the stream\nthrough the publisher's eviction; the log names the event type and the\nexception class, never a message or a cause, which can quote the event. The\nbytes of every other event are the same.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix(core): keep payloads out of the toString() of stored records\n\nOutboxEntry and the dead-letter records identify the message and leave out\nthe payload, the error text, the user, the idempotency key and the skip\ntext. The rows of events, snapshots and sagas leave out their JSON.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* docs: state what an unserializable object leaves in the log\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix(gdpr): import ForgetResult into Micronaut Serde\n\nGdprResultSerde imports ForgetResult and PurgeOutcome beside SubjectExport,\nso a controller answers with the result instead of 500 after the erasure. A\nshared sample checks the JSON over HTTP on Spring Boot, Quarkus and\nMicronaut.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix(micronaut): write an SSE event in the context of its request\n\nA Serializer that reads the current request finds the request that opened\nthe stream, so the bytes are the ones Micronaut writes. An AssertionError of\nan accessor or a serializer ends the stream like an exception, with its\nmessage in no log. A failed stream has one WARN of the framework: the\ncontroller ends the stream itself, its exception has no stack trace, and the\nadvice about @Serdeable is given only for a type Serde does not know. A\nmissing JsonMapper is refused.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix(native): register ForgetResult for reflection\n\nA controller may return it, and a native image can write it only when it and\nPurgeOutcome are registered. The shared parity test demands every public\nrecord of the GDPR package from Spring, Quarkus and Micronaut.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix(core): keep error texts out of the toString() of stored records\n\nSagaDeadLetterEntry, ProjectionDeadLetterEntry and AuditEntry leave out the\nmessage of the failure, which can quote personal data, as DeadLetterEntry\ndoes. The stored saga row is sanitized like the rows beside it.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix(crypto): keep the Vault token out of the rendered configuration\n\nThe toString() of the Vault properties of Spring and Micronaut shows whether\na token is set, never the token. A test holds Quarkus to the same.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n* fix(micronaut): name the stream and event of a failed SSE encode\n\nThe WARN names the stream and the global offset beside the type and the\nfailure. A client that leaves while its event is encoded is no failure of\nthe event and is not logged. The request's context is propagated by a call,\nwhich Micronaut's scoped-value mode supports. The Javadoc says what stays\nwith a client that reads nothing. The scan of the GDPR result types is\nprivate.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\n\n---------\n\nSigned-off-by: Martin Bednář <martin.bednar@streamrune.com>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-04T00:26:56Z",
+          "url": "https://github.com/StreamRune/streamrune/commit/6b5f1e98a09de9388e738078aeac3a27042f3a03"
+        },
+        "date": 1796351712212,
+        "tool": "jmh",
+        "benches": [
+          {
+            "name": "org.streamrune.runtime.EventSerializationBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"0\"} )",
+            "value": 140.9543209063039,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.EventSerializationBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"1\"} )",
+            "value": 215.04912980394352,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.EventSerializationBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"2\"} )",
+            "value": 219.29889102416328,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.OutboxEventMapperBenchmark.mapPublishedEvent",
+            "value": 0.24134454746929643,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.ProjectionRunnerBenchmark.processBatch ( {\"batchSize\":\"10\"} )",
+            "value": 23.194513597649404,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.ProjectionRunnerBenchmark.processBatch ( {\"batchSize\":\"100\"} )",
+            "value": 217.6046277929916,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.commandBusThroughput",
+            "value": 13.345067655997786,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreAppend ( {\"batchSize\":\"1\"} )",
+            "value": 11.870064540095864,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreAppend ( {\"batchSize\":\"10\"} )",
+            "value": 43.19758019616609,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreAppend ( {\"batchSize\":\"100\"} )",
+            "value": 362.8755754945099,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoad ( {\"batchSize\":\"1\"} )",
+            "value": 1.3459854196185037,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoad ( {\"batchSize\":\"10\"} )",
+            "value": 12.090893704121532,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoad ( {\"batchSize\":\"100\"} )",
+            "value": 120.72462174625655,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoadWithSnapshot ( {\"batchSize\":\"1\"} )",
+            "value": 6.558442002079789,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoadWithSnapshot ( {\"batchSize\":\"10\"} )",
+            "value": 6.589692414813063,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.StreamRuneBenchmark.eventStoreLoadWithSnapshot ( {\"batchSize\":\"100\"} )",
+            "value": 6.768909091778326,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.TracingBenchmark.commandBusThroughput ( {\"tracing\":\"NOOP\"} )",
+            "value": 13.37779052315702,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.TracingBenchmark.commandBusThroughput ( {\"tracing\":\"SAMPLER_OFF\"} )",
+            "value": 15.942451914042184,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.runtime.TracingBenchmark.commandBusThroughput ( {\"tracing\":\"SAMPLER_ON\"} )",
+            "value": 16.461610435302074,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads01 ( {\"appendWrites\":\"plain\",\"batchSize\":\"1\",\"synchronousCommit\":\"on\"} )",
+            "value": 974.2488705437429,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads01 ( {\"appendWrites\":\"plain\",\"batchSize\":\"10\",\"synchronousCommit\":\"on\"} )",
+            "value": 1334.4123994120534,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads01 ( {\"appendWrites\":\"all\",\"batchSize\":\"1\",\"synchronousCommit\":\"on\"} )",
+            "value": 1530.599517930254,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads01 ( {\"appendWrites\":\"all\",\"batchSize\":\"10\",\"synchronousCommit\":\"on\"} )",
+            "value": 3070.474261926439,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads04 ( {\"appendWrites\":\"plain\",\"batchSize\":\"1\",\"synchronousCommit\":\"on\"} )",
+            "value": 3079.655980219708,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 4"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads04 ( {\"appendWrites\":\"plain\",\"batchSize\":\"10\",\"synchronousCommit\":\"on\"} )",
+            "value": 4562.3419748351025,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 4"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads04 ( {\"appendWrites\":\"all\",\"batchSize\":\"1\",\"synchronousCommit\":\"on\"} )",
+            "value": 4673.381488042321,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 4"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresAppendContentionBenchmark.appendThreads04 ( {\"appendWrites\":\"all\",\"batchSize\":\"10\",\"synchronousCommit\":\"on\"} )",
+            "value": 17768.384263492884,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 4"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToExistingStream ( {\"batchSize\":\"1\"} )",
+            "value": 908.3692919514622,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToExistingStream ( {\"batchSize\":\"10\"} )",
+            "value": 1240.8996619118707,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToNewStream ( {\"batchSize\":\"1\"} )",
+            "value": 898.8394415777799,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.appendToNewStream ( {\"batchSize\":\"10\"} )",
+            "value": 1160.661162560177,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.load ( {\"streamLength\":\"10\"} )",
+            "value": 406.57158485158243,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.load ( {\"streamLength\":\"100\"} )",
+            "value": 819.7098061853114,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"1\"} )",
+            "value": 858.834504877904,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.PostgresEventStoreBenchmark.loadWithUpcasting ( {\"upcastSteps\":\"2\"} )",
+            "value": 878.8727219369812,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.deserializeDecrypting ( {\"encryptedFields\":\"1\"} )",
+            "value": 12.102120268347637,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.deserializeDecrypting ( {\"encryptedFields\":\"5\"} )",
+            "value": 56.82327122842082,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.serializeEncrypting ( {\"encryptedFields\":\"1\"} )",
+            "value": 17.582462269044107,
+            "unit": "us/op",
+            "extra": "iterations: 5\nforks: 2\nthreads: 1"
+          },
+          {
+            "name": "org.streamrune.postgres.CryptoShreddingBenchmark.serializeEncrypting ( {\"encryptedFields\":\"5\"} )",
+            "value": 86.4954453231588,
             "unit": "us/op",
             "extra": "iterations: 5\nforks: 2\nthreads: 1"
           }
