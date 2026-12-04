@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -113,6 +115,32 @@ class SqliteAppendWakeUpTest {
     store.append(STREAM, List.of(), Version.initial());
     store.appendWithKey(STREAM, List.of(), Version.initial(), IdempotencyKey.of("k-1"), COMMAND);
 
+    assertThat(database.appendSignal().current()).isZero();
+  }
+
+  /** A trigger leaves a broken deferred foreign key behind each event, so every COMMIT fails. */
+  @Test
+  void anAppendWhoseCommitFailsDoesNotSignal() throws Exception {
+    SqliteDatabase database = database();
+    EventStore store = store(database);
+    try (Connection connection = database.dataSource().getConnection();
+        Statement statement = connection.createStatement()) {
+      statement.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)");
+      statement.execute(
+          "CREATE TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)");
+      statement.execute(
+          "CREATE TRIGGER orphan AFTER INSERT ON event_stream BEGIN"
+              + " INSERT INTO child VALUES (1); END");
+    }
+
+    assertThatThrownBy(() -> store.append(STREAM, events(1, 1), Version.initial()))
+        .isInstanceOf(RuntimeException.class);
+    IdempotencyKey key = IdempotencyKey.of("k-1");
+    assertThatThrownBy(
+            () -> store.appendWithKey(STREAM, events(1, 1), Version.initial(), key, COMMAND))
+        .isInstanceOf(RuntimeException.class);
+
+    assertThat(store.lastGlobalOffset().value()).isZero();
     assertThat(database.appendSignal().current()).isZero();
   }
 

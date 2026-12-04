@@ -26,6 +26,9 @@ final class ManualAppendSignal implements AppendSignal {
 
   @Override
   public synchronized boolean awaitChange(long seen, Duration timeout) throws InterruptedException {
+    if (timeout.isNegative()) {
+      throw new AssertionError("a negative wait: " + timeout);
+    }
     waiting++;
     waits++;
     notifyAll();
