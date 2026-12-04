@@ -163,7 +163,8 @@ final class ReferenceApplication implements Application {
     STARTUP_LINE_COUNTS_RUNNING_PROJECTIONS,
     STARTUP_LINE_LEAVES_OUT_REPLACED_MODES,
     INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED,
-    APPENDS_WAKE_SUBSCRIPTIONS
+    APPENDS_WAKE_SUBSCRIPTIONS,
+    APPENDS_WAKE_THE_RELAY
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -824,7 +825,12 @@ final class ReferenceApplication implements Application {
           OutboxPoller.builder()
               .outboxStore(beansOf(OutboxStore.class).getFirst())
               .publisher(beansOf(OutboxPublisher.class).getFirst())
-              .pollInterval(Duration.ofMillis(50))
+              .pollInterval(
+                  duration(properties.getOrDefault("streamrune.outbox.flush-interval", "50ms")))
+              .appendSignal(
+                  stores != null && keeps(Rule.APPENDS_WAKE_THE_RELAY)
+                      ? stores.appendSignal()
+                      : AppendSignal.NOOP)
               .tracing(tracing)
               .build();
       outboxPoller.start();

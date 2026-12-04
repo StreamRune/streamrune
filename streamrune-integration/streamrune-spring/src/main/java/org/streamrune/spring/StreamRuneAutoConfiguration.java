@@ -1645,7 +1645,8 @@ public class StreamRuneAutoConfiguration {
       StreamRuneProperties properties,
       ObjectProvider<org.streamrune.core.StreamRuneMetrics> metricsProvider,
       ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthProvider,
-      ObjectProvider<StreamRuneTracing> tracingProvider) {
+      ObjectProvider<StreamRuneTracing> tracingProvider,
+      ObjectProvider<org.streamrune.core.subscription.AppendSignal> appendSignalProvider) {
     // Wire the metrics bean so streamrune.outbox.delivery_failed fires on a terminal FAILED entry
     // (the documented alert metric) and streamrune.outbox.pending tracks the backlog; falls back to
     // NOOP when no metrics bean exists (behavior unchanged).
@@ -1665,6 +1666,8 @@ public class StreamRuneAutoConfiguration {
             .metrics(
                 metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP))
             .tracing(tracingOf(tracingProvider))
+            // A backend that signals its appends (SQLite) wakes an idle relay.
+            .appendSignal(AppendSignalBeans.resolve(appendSignalProvider))
             .build();
     // Register for relay liveness health so /health degrades if the relay thread dies.
     relayHealthProvider.ifAvailable(c -> c.registerOutboxPoller(poller));

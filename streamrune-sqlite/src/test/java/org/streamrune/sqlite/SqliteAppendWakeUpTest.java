@@ -27,6 +27,8 @@ import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.backend.BackendContext;
 import org.streamrune.core.backend.BackendStores;
+import org.streamrune.core.outbox.OutboxEntry;
+import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -38,13 +40,14 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.OutboxPoller;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.EventStoreContract.ContractEvent;
 
 /**
- * Which appends give the database file's append signal, who shares it, and that a subscription is
- * woken by it.
+ * Which appends give the database file's append signal, who shares it, and that a subscription and
+ * the outbox relay are woken by it.
  */
 class SqliteAppendWakeUpTest {
 
@@ -268,6 +271,45 @@ class SqliteAppendWakeUpTest {
     assertThat(next(delivered)).isEqualTo(2);
   }
 
+  // ── The outbox relay is woken ───────────────────────────────────────────────────────────────
+
+  /** The relay polls once an hour. Each append writes two entries of its stream. */
+  @Test
+  void theOutboxRelayPublishesWhatEveryAppendWrote_inTheOrderOfTheStream() throws Exception {
+    SqliteDatabase database = database();
+    SqliteOutboxStore outbox = new SqliteOutboxStore(database);
+    EventStore store = outboxStore(database, outbox);
+    BlockingQueue<Long> published = new LinkedBlockingQueue<>();
+    opened.add(relay(database, outbox, published));
+
+    store.append(STREAM, events(1, 2), Version.initial());
+    assertThat(next(published)).isEqualTo(1);
+    assertThat(next(published)).isEqualTo(2);
+    store.appendWithKey(STREAM, events(3, 2), new Version(2), IdempotencyKey.of("k-1"), COMMAND);
+    assertThat(next(published)).isEqualTo(3);
+    assertThat(next(published)).isEqualTo(4);
+  }
+
+  /** As after a crash between the commit and the publish: nobody was woken, the entry is stored. */
+  @Test
+  void anEntryWrittenWhileNoRelayRuns_isPublishedByTheNextOne() throws Exception {
+    SqliteDatabase database = database();
+    SqliteOutboxStore outbox = new SqliteOutboxStore(database);
+    EventStore store = outboxStore(database, outbox);
+    BlockingQueue<Long> published = new LinkedBlockingQueue<>();
+    OutboxPoller first = relay(database, outbox, published);
+    opened.add(first);
+    store.append(STREAM, events(1, 1), Version.initial());
+    assertThat(next(published)).isEqualTo(1);
+    first.close();
+    assertThat(database.signalToGive().waiters()).isZero();
+
+    store.append(STREAM, events(2, 1), new Version(1));
+    opened.add(relay(database, outbox, published));
+
+    assertThat(next(published)).isEqualTo(2);
+  }
+
   // ── Fixtures ────────────────────────────────────────────────────────────────────────────────
 
   private SqliteDatabase database() {
@@ -284,6 +326,35 @@ class SqliteAppendWakeUpTest {
     return new SqliteEventStoreFactory(database, EventStoreContract.Setup.defaults().registry())
         .commandInbox(new SqliteCommandInbox(database))
         .create();
+  }
+
+  /** A store whose appends write one outbox entry per event, named after its version. */
+  private static EventStore outboxStore(SqliteDatabase database, SqliteOutboxStore outbox) {
+    return new SqliteEventStoreFactory(database, EventStoreContract.Setup.defaults().registry())
+        .commandInbox(new SqliteCommandInbox(database))
+        .outboxStore(outbox)
+        .outboxEventMapper(
+            event ->
+                List.of(
+                    OutboxEntry.pending(
+                        OutboxEntryId.of(Long.toString(event.version().value())),
+                        "{}",
+                        "ContractEvent",
+                        event.streamId())))
+        .create();
+  }
+
+  private static OutboxPoller relay(
+      SqliteDatabase database, SqliteOutboxStore outbox, BlockingQueue<Long> published) {
+    OutboxPoller relay =
+        OutboxPoller.builder()
+            .outboxStore(outbox)
+            .publisher(entry -> published.add(Long.valueOf(entry.id().value())))
+            .pollInterval(HOUR)
+            .appendSignal(database.appendSignal())
+            .build();
+    relay.start();
+    return relay;
   }
 
   private static PollingEventSubscription subscription(

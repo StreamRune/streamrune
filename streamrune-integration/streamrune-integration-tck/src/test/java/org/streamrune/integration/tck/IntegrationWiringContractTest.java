@@ -61,7 +61,11 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
   @EnumSource(
       value = Rule.class,
       mode = EnumSource.Mode.EXCLUDE,
-      names = {"SINGLE_INSTANCE_REFUSES_A_LEASE", "APPENDS_WAKE_SUBSCRIPTIONS"})
+      names = {
+        "SINGLE_INSTANCE_REFUSES_A_LEASE",
+        "APPENDS_WAKE_SUBSCRIPTIONS",
+        "APPENDS_WAKE_THE_RELAY"
+      })
   void theTestOfARuleFailsOnAnApplicationThatBreaksIt(Rule rule) {
     broken = Set.of(rule);
     assertThrows(AssertionFailedError.class, testOf(rule));
@@ -148,6 +152,7 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
           this::anInlineProjectionThatNeedsTheCommandBusRefusesStart;
       case APPENDS_WAKE_SUBSCRIPTIONS ->
           this::anAppendWakesTheSubscriptionsOfASingleInstanceBackend;
+      case APPENDS_WAKE_THE_RELAY -> this::anAppendWakesTheOutboxRelayOfASingleInstanceBackend;
     };
   }
 

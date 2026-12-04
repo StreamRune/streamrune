@@ -1221,6 +1221,45 @@ public abstract class IntegrationWiringContract {
   }
 
   /**
+   * On SQLite a committed append wakes the idle outbox relay: the integration hands its {@code
+   * AppendSignal} bean to the relay it builds. The flush interval is an hour here, and the relay
+   * delivers the entry of every command of a series, of which its first poll can have claimed the
+   * first one only. On a backend that serves several instances the signal is {@code NOOP} and the
+   * relay polls on its interval, so the rule is left out.
+   */
+  @Test
+  public void anAppendWakesTheOutboxRelayOfASingleInstanceBackend() throws InterruptedException {
+    if (supportsMultiInstance()) {
+      return;
+    }
+    try (Application application =
+        start(
+            database(),
+            Map.of(
+                "streamrune.outbox.enabled", "true",
+                "streamrune.outbox.flush-interval", "1h"),
+            Set.of(
+                ContractEventTypes.class,
+                BackendOutboxStore.class,
+                ContractOutboxMapper.class,
+                AcceptingOutboxPublisher.class,
+                ContractCommandRegistration.class))) {
+      assertStarted(application);
+      OutboxStore outbox = application.bean(OutboxStore.class);
+      VirtualThreadCommandBus bus = application.bean(VirtualThreadCommandBus.class);
+      for (int append = 1; append <= 3; append++) {
+        String command = "relayed-" + append;
+        bus.execute(new ContractCommand(command));
+        await(
+            () ->
+                outbox.findById(ContractOutboxMapper.entryId(command)).orElseThrow().status()
+                    == OutboxStatus.DELIVERED,
+            "append " + append + " must wake the outbox relay");
+      }
+    }
+  }
+
+  /**
    * An outbox store the application builds from the backend's stores ({@code stores.outboxStore(new
    * OutboxOptions(...))}), declared with an {@code OutboxEventMapper}, is the one the event store
    * writes in the transaction of its append: an event and its outbox entry commit together, and an

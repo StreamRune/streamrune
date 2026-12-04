@@ -1348,7 +1348,8 @@ class StreamRuneMicronautModuleTest {
             StreamRuneMicronautProperties.withDefaults(),
             null,
             null,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
     assertNotNull(poller);
   }
 

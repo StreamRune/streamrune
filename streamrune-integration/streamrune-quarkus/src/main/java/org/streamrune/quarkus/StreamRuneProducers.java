@@ -1758,7 +1758,8 @@ public class StreamRuneProducers {
       StreamRuneQuarkusProperties properties,
       Instance<org.streamrune.core.StreamRuneMetrics> metrics,
       Instance<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthInstance,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      Instance<org.streamrune.core.subscription.AppendSignal> appendSignal) {
     // Diagnostics only — the null-return control flow is unchanged. A dead poller that never starts
     // is otherwise invisible to operators: StreamRuneLifecycle resolves this to null and logs
     // nothing, so an operator who enabled the outbox but forgot the store/publisher bean has no
@@ -1791,6 +1792,8 @@ public class StreamRuneProducers {
                     properties.outbox().retryBackoffMultiplier()))
             .metrics(resolveMetricsOrDefault(metrics))
             .tracing(tracing)
+            // A backend that signals its appends (SQLite) wakes an idle relay.
+            .appendSignal(AppendSignalInstances.resolve(appendSignal))
             .build();
     // Register for relay liveness health so /q/health/ready degrades if the thread dies.
     if (relayHealthInstance.isResolvable()) {

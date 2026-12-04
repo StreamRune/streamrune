@@ -2261,7 +2261,8 @@ class StreamRuneProducersTest {
             TestProperties.defaults(),
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied());
     assertNull(poller);
   }
 
@@ -2282,7 +2283,8 @@ class StreamRuneProducersTest {
             props,
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied());
     assertNotNull(poller);
     poller.close();
   }
@@ -2305,7 +2307,8 @@ class StreamRuneProducersTest {
             props,
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied());
     assertNull(poller);
   }
 
@@ -2320,7 +2323,8 @@ class StreamRuneProducersTest {
             props,
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied());
     assertNull(poller);
   }
 

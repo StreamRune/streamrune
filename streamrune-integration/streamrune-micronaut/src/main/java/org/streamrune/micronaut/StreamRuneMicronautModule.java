@@ -1669,6 +1669,8 @@ public class StreamRuneMicronautModule {
    * @param properties the StreamRune configuration properties
    * @param metrics the optional metrics collector
    * @param tracing the tracing it starts its spans through
+   * @param appendSignal the signal that wakes the relay on a backend that signals its appends
+   *     (SQLite), when present
    * @return a new {@link OutboxPoller}
    */
   @Singleton
@@ -1690,7 +1692,8 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics,
       @jakarta.annotation.Nullable
           org.streamrune.runtime.BackgroundRelayHealthContributor relayHealth,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      @jakarta.annotation.Nullable org.streamrune.core.subscription.AppendSignal appendSignal) {
     OutboxPoller poller =
         OutboxPoller.builder()
             .outboxStore(store)
@@ -1705,6 +1708,11 @@ public class StreamRuneMicronautModule {
                     properties.outboxRetryBackoffMultiplier()))
             .metrics(metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP)
             .tracing(tracing)
+            // A backend that signals its appends (SQLite) wakes an idle relay.
+            .appendSignal(
+                appendSignal != null
+                    ? appendSignal
+                    : org.streamrune.core.subscription.AppendSignal.NOOP)
             .build();
     // Register for relay liveness health so /health degrades if the relay thread dies.
     if (relayHealth != null) {

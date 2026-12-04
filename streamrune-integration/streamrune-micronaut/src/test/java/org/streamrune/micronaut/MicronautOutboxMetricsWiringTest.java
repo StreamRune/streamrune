@@ -41,7 +41,8 @@ class MicronautOutboxMetricsWiringTest {
             StreamRuneMicronautProperties.withDefaults(),
             sentinel,
             null,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
     assertSame(
         sentinel, metricsOf(poller), "the auto-configured poller must carry the metrics bean");
   }
@@ -55,7 +56,8 @@ class MicronautOutboxMetricsWiringTest {
             StreamRuneMicronautProperties.withDefaults(),
             null,
             null,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
     assertSame(StreamRuneMetrics.NOOP, metricsOf(poller));
   }
 
@@ -71,7 +73,8 @@ class MicronautOutboxMetricsWiringTest {
             propsWithRetry(7, Duration.ofMillis(250), 3.0),
             null,
             null,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
     RetryPolicy rp = retryPolicyOf(poller);
     assertEquals(7, rp.maxAttempts());
     assertEquals(Duration.ofMillis(250), rp.initialDelay());
@@ -167,7 +170,8 @@ class MicronautOutboxMetricsWiringTest {
             StreamRuneMicronautProperties.withDefaults(),
             metrics,
             null,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
     assertSame(
         metrics, metricsOf(poller), "the poller records into the factory's Micrometer adapter");
     assertNotNull(registry.find("streamrune.outbox.blocked_aggregates").gauge());
