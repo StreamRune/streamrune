@@ -3,6 +3,7 @@ package org.streamrune.integration.tck;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -25,6 +26,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -42,6 +44,8 @@ import org.streamrune.core.outbox.OutboxStatus;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TraceAttributes;
 import org.streamrune.core.tracing.TracingArea;
@@ -49,6 +53,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.UserId;
 import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
@@ -89,8 +94,12 @@ import org.streamrune.integration.tck.MultiReadModelStoreScenario.ContractEventT
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
 import org.streamrune.runtime.MultiProjectionRunner;
+import org.streamrune.runtime.PollingEventSubscription;
+import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SseEventPublisher;
 import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.InMemoryOffsetStore;
 
 /**
  * The wiring rules the Spring, Quarkus and Micronaut integrations keep alike, as tests that run in
@@ -1132,6 +1141,82 @@ public abstract class IntegrationWiringContract {
           0L,
           stores.offsetStore().getLastOffset(name).value(),
           "the subscription checkpoint must hold no position for a projection routed to a store");
+    }
+  }
+
+  /** Runners and a feed that poll so seldom that what they receive in a test woke them. */
+  private static final Map<String, String> WOKEN_ONLY =
+      Map.of(
+          "streamrune.polling-interval", "1h",
+          "streamrune.polling-jitter", "0ms",
+          "streamrune.sse.enabled", "true",
+          "streamrune.sse.polling-interval", "1h");
+
+  /**
+   * The application's {@code AppendSignal} bean is the backend's ({@code
+   * BackendStores.appendSignal()}). On SQLite a committed append wakes the projection runner, a
+   * saga subscription built on a {@code SagaRunner} bean, and the SSE feed: all three poll once an
+   * hour here, and each receives every event of a series, of which its first poll can have read the
+   * first one only.
+   *
+   * <p>On a backend that serves several instances the signal is {@code NOOP}, since another process
+   * may append: the subscriptions read on their interval, and the rest of the rule is left out.
+   */
+  @Test
+  public void anAppendWakesTheSubscriptionsOfASingleInstanceBackend() throws InterruptedException {
+    try (Application application =
+        start(
+            database(),
+            WOKEN_ONLY,
+            Set.of(
+                ContractEventTypes.class,
+                DefaultAliasProjection.class,
+                ContractCommandRegistration.class,
+                UngatedSagaRunner.class,
+                IdentifiedCallers.class))) {
+      assertStarted(application);
+      AppendSignal signal = application.bean(AppendSignal.class);
+      BackendStores stores = application.bean(BackendStores.class);
+      assertSame(stores.appendSignal(), signal, "the append signal is the backend's");
+      if (supportsMultiInstance()) {
+        assertSame(AppendSignal.NOOP, signal, "another process may append: nothing signals here");
+        return;
+      }
+      assertNotSame(AppendSignal.NOOP, signal, "the backend signals its appends");
+
+      EventStore events = application.bean(EventStore.class);
+      OffsetStore projected = stores.defaultReadModelStore().checkpoints();
+      InMemoryOffsetStore handled = new InMemoryOffsetStore();
+      List<Long> sent = new CopyOnWriteArrayList<>();
+      application
+          .bean(SseEventPublisher.class)
+          .subscribe(
+              contractStream("wake-1"), envelope -> sent.add(envelope.globalOffset().value()));
+      SagaRunner<?> sagaRunner = application.bean(SagaRunner.class);
+      try (PollingEventSubscription saga =
+          PollingEventSubscription.builder()
+              .subscriptionName(SubscriptionName.of("contract-woken-saga"))
+              .eventStore(events)
+              .offsetStore(handled)
+              .config(SubscriptionConfig.pollingOnly(Duration.ofHours(1)))
+              .sagaRunner(sagaRunner)
+              .build()) {
+        saga.start();
+        for (int append = 1; append <= 3; append++) {
+          application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("wake-1"));
+          long offset = events.lastGlobalOffset().value();
+          await(
+              () ->
+                  projected.getLastOffset(ProjectionName.of(DefaultAliasProjection.NAME)).value()
+                      >= offset,
+              "append " + append + " must wake the projection runner");
+          await(
+              () ->
+                  handled.getLastOffset(ProjectionName.of("contract-woken-saga")).value() >= offset,
+              "append " + append + " must wake the saga's subscription");
+          await(() -> sent.contains(offset), "append " + append + " must wake the SSE feed");
+        }
+      }
     }
   }
 

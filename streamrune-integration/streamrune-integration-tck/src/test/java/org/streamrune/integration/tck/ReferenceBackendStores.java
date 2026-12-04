@@ -43,6 +43,7 @@ final class ReferenceBackendStores implements BackendStores {
   private final ReadModelStore defaultReadModelStore;
   private final Map<OutboxOptions, OutboxStore> outboxStores = new ConcurrentHashMap<>();
 
+  private final Signal signal = new Signal();
   private final String backendName;
 
   ReferenceBackendStores(String backendName) {
@@ -145,6 +146,41 @@ final class ReferenceBackendStores implements BackendStores {
 
   @Override
   public AppendSignal appendSignal() {
-    return AppendSignal.NOOP;
+    return "sqlite".equals(backendName) ? signal : AppendSignal.NOOP;
+  }
+
+  /** Gives the append signal, as a SQLite event store does after its commit. */
+  void signal() {
+    signal.signal();
+  }
+
+  /** A value that every append changes, under one monitor. */
+  private static final class Signal implements AppendSignal {
+
+    private long appends;
+
+    synchronized void signal() {
+      appends++;
+      notifyAll();
+    }
+
+    @Override
+    public synchronized long current() {
+      return appends;
+    }
+
+    @Override
+    public synchronized boolean awaitChange(long seen, Duration timeout)
+        throws InterruptedException {
+      long deadline = System.nanoTime() + timeout.toNanos();
+      while (appends == seen) {
+        long left = deadline - System.nanoTime();
+        if (left <= 0) {
+          return false;
+        }
+        wait(Math.max(1, left / 1_000_000));
+      }
+      return true;
+    }
   }
 }

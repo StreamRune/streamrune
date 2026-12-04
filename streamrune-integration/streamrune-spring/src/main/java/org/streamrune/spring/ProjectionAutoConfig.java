@@ -35,6 +35,7 @@ import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -126,7 +127,8 @@ public class ProjectionAutoConfig {
       ObjectProvider<SubscriptionLeadership> leadershipProvider,
       ObjectProvider<ProjectionErrorClassifier> classifierProvider,
       ObjectProvider<org.streamrune.runtime.SubscriptionHealthContributor> healthProvider,
-      ObjectProvider<StreamRuneTracing> tracingProvider) {
+      ObjectProvider<StreamRuneTracing> tracingProvider,
+      ObjectProvider<AppendSignal> appendSignalProvider) {
     var entries = discover(ctx, env, ProjectionConfig.Mode.CONTINUOUS);
     // No eager @Conditional that instantiates every Projection during the
     // BeanFactoryPostProcessor phase. Instead discover() runs during bean instantiation (all
@@ -147,6 +149,8 @@ public class ProjectionAutoConfig {
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(subscriptionConfig)
+            // A backend that signals its appends (SQLite) wakes each projection's subscription.
+            .appendSignal(AppendSignalBeans.resolve(appendSignalProvider))
             // Each projection's batches start projection/{name}/process.
             .tracing(tracingOf(tracingProvider));
     // Two leadership beans with none @Primary fail here, as on Quarkus and Micronaut.

@@ -34,7 +34,6 @@ import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditOutcome;
-import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEventMapper;
@@ -46,6 +45,7 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -88,11 +88,14 @@ import org.streamrune.runtime.LocalStripedLocker;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.OpenTelemetryTracing;
 import org.streamrune.runtime.OutboxPoller;
+import org.streamrune.runtime.SagaAppendSignal;
 import org.streamrune.runtime.SagaLeaseWiring;
 import org.streamrune.runtime.SagaParallelismDefault;
 import org.streamrune.runtime.SagaParallelismSettings;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.ScheduledProjectionRunner;
+import org.streamrune.runtime.SseEventFeed;
+import org.streamrune.runtime.SseEventPublisher;
 import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.TracingProjectionDecorator;
 import org.streamrune.runtime.TracingSettings;
@@ -159,7 +162,8 @@ final class ReferenceApplication implements Application {
     SINGLE_INSTANCE_REFUSES_A_LEASE,
     STARTUP_LINE_COUNTS_RUNNING_PROJECTIONS,
     STARTUP_LINE_LEAVES_OUT_REPLACED_MODES,
-    INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED
+    INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED,
+    APPENDS_WAKE_SUBSCRIPTIONS
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -195,8 +199,9 @@ final class ReferenceApplication implements Application {
   private VirtualThreadCommandBus commandBus;
   private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
   private EventStore eventStore;
-  private BackendStores stores;
+  private ReferenceBackendStores stores;
   private MultiProjectionRunner projectionRunner;
+  private SseEventFeed sseEventFeed;
   private OutboxPoller outboxPoller;
 
   private ReferenceApplication(
@@ -602,14 +607,27 @@ final class ReferenceApplication implements Application {
                 .build(),
             null);
     if (!keeps(Rule.STORE_TRACED)) {
-      return withOutbox(store);
+      return signalling(withOutbox(store));
     }
     StreamRuneTracing storeTracing =
         keeps(Rule.EVENT_STORE_SWITCH) || beansOf(OpenTelemetry.class).isEmpty()
             ? tracing
             : OpenTelemetryTracing.of(
                 beansOf(OpenTelemetry.class).getFirst(), TracingSettings.allEnabled());
-    return withOutbox(store.withTracing(storeTracing));
+    return signalling(withOutbox(store.withTracing(storeTracing)));
+  }
+
+  /** {@code store} giving the stores' append signal after each append, as SQLite's does. */
+  private EventStore signalling(EventStore store) {
+    return new ForwardingEventStore(store) {
+      @Override
+      public AppendResult append(
+          StreamId streamId, List<org.streamrune.core.EventEnvelope> events, Version expected) {
+        AppendResult result = super.append(streamId, events, expected);
+        stores.signal();
+        return result;
+      }
+    };
   }
 
   /**
@@ -625,6 +643,12 @@ final class ReferenceApplication implements Application {
     stores = new ReferenceBackendStores(backend());
     beans.add(keeps(Rule.BACKEND_STORES_EXPOSED) ? stores : new ReferenceBackendStores(backend()));
     beans.add(stores.offsetStore());
+    beans.add(stores.appendSignal());
+    if (keeps(Rule.APPENDS_WAKE_SUBSCRIPTIONS)) {
+      @SuppressWarnings("unchecked")
+      List<SagaRunner<?>> runners = (List<SagaRunner<?>>) (List<?>) beansOf(SagaRunner.class);
+      SagaAppendSignal.supply(runners, stores.appendSignal());
+    }
     if (!beansOf(BackendOutboxStore.class).isEmpty()) {
       beans.add(BackendOutboxStore.from(stores));
     }
@@ -753,6 +777,21 @@ final class ReferenceApplication implements Application {
       projectionRunner = runner.build();
       projectionRunner.start();
     }
+    AppendSignal appendSignal =
+        stores != null && keeps(Rule.APPENDS_WAKE_SUBSCRIPTIONS)
+            ? stores.appendSignal()
+            : AppendSignal.NOOP;
+    if (dataSource != null && Boolean.parseBoolean(properties.get("streamrune.sse.enabled"))) {
+      SseEventPublisher publisher = new SseEventPublisher();
+      beans.add(publisher);
+      sseEventFeed =
+          new SseEventFeed(
+              eventStore,
+              publisher,
+              duration(properties.getOrDefault("streamrune.sse.polling-interval", "1s")),
+              appendSignal);
+      sseEventFeed.start();
+    }
     if (dataSource != null && !beansOf(DefaultAliasProjection.class).isEmpty()) {
       // The alias names the default store: its checkpoints hold the position, unless the rule is
       // broken and the projection checkpoints in the subscription checkpoint.
@@ -765,7 +804,11 @@ final class ReferenceApplication implements Application {
                       ? defaultStore.checkpoints()
                       : stores.offsetStore())
               .subscriptionConfig(
-                  new SubscriptionConfig(true, Duration.ofMillis(50), Duration.ofMillis(10)))
+                  new SubscriptionConfig(
+                      true,
+                      duration(properties.getOrDefault("streamrune.polling-interval", "50ms")),
+                      Duration.ofMillis(10)))
+              .appendSignal(appendSignal)
               .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
               .register(
                   ProjectionName.of(DefaultAliasProjection.NAME),
@@ -1037,6 +1080,9 @@ final class ReferenceApplication implements Application {
     }
     if (projectionRunner != null) {
       projectionRunner.close();
+    }
+    if (sseEventFeed != null) {
+      sseEventFeed.close();
     }
     if (commandBus != null) {
       commandBus.close();

@@ -1869,6 +1869,28 @@ public class StreamRuneProducers {
   }
 
   /**
+   * Produces the signal the backend's event stores give after each committed append ({@link
+   * BackendStores#appendSignal}), which wakes the polling subscriptions of the projections, the
+   * sagas and the SSE feed. On SQLite it is the signal of the database file; on PostgreSQL, and
+   * without a resolvable {@link BackendStores}, {@link
+   * org.streamrune.core.subscription.AppendSignal#NOOP}. Inject it into a {@code
+   * PollingEventSubscription} the application builds itself. An application bean replaces it: one
+   * that is {@code NOOP} leaves the subscriptions to their polling interval.
+   *
+   * @param stores the backend's stores, resolvable when a {@link DataSource} is
+   * @return the signal
+   */
+  @Produces
+  @Singleton
+  @DefaultBean
+  public org.streamrune.core.subscription.AppendSignal appendSignal(
+      Instance<BackendStores> stores) {
+    return stores.isUnsatisfied()
+        ? org.streamrune.core.subscription.AppendSignal.NOOP
+        : stores.get().appendSignal();
+  }
+
+  /**
    * Produces the single shared {@link org.streamrune.core.subscription.SubscriptionLeadership}, the
    * backend's {@link BackendStores#leadership(java.time.Duration)} — on PostgreSQL a {@link
    * org.streamrune.postgres.LeaseBasedLeadership}, a DB-clocked persisted lease with a monotonic

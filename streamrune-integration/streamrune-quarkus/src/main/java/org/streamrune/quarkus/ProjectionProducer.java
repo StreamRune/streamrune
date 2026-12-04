@@ -27,6 +27,7 @@ import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -124,7 +125,8 @@ public class ProjectionProducer {
       Instance<SubscriptionHealthContributor> healthInstance,
       StreamRuneQuarkusProperties properties,
       Config config,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      Instance<AppendSignal> appendSignalInstance) {
 
     // streamrune.projections.auto-discovery.enabled=false is the framework kill switch
     // (parity with Spring/Micronaut) — assemble nothing, so the user owns runner lifecycle.
@@ -149,6 +151,8 @@ public class ProjectionProducer {
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(subscriptionConfig)
+            // A backend that signals its appends (SQLite) wakes each projection's subscription.
+            .appendSignal(AppendSignalInstances.resolve(appendSignalInstance))
             // Each projection's batches start projection/{name}/process.
             .tracing(tracing);
 

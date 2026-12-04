@@ -1,5 +1,6 @@
 package org.streamrune.micronaut;
 
+import io.micronaut.context.BeanProvider;
 import io.micronaut.context.env.Environment;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
@@ -11,8 +12,10 @@ import java.util.List;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaForwardFenceSetting;
+import org.streamrune.runtime.SagaAppendSignal;
 import org.streamrune.runtime.SagaEventPathRetention;
 import org.streamrune.runtime.SagaForwardFenceDefault;
 import org.streamrune.runtime.SagaLeaseWiring;
@@ -53,6 +56,10 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * value fails startup; a subscription name no runner is bound to fails it later, in {@link
  * SagaParallelismStartupCheck}, once every subscription is built.
  *
+ * <p><b>Append signal.</b> The same hook hands the {@link AppendSignal} bean to every runner
+ * ({@link SagaAppendSignal}), so a saga's polling subscription that names no signal itself is woken
+ * by an append on a backend that signals one (SQLite).
+ *
  * <p><b>Leadership.</b> With a real {@link SubscriptionLeadership} bean (not the always-leading
  * {@code NOOP}), the same hook logs one WARN per {@link SagaRunner} that carries no lease: its saga
  * type is delivered on every replica ({@code SagaLeaseWiring.warnUngatedUnderLeadership}). The
@@ -73,15 +80,19 @@ public class SagaEventPathRetentionConfigurer
   private final StreamRuneMicronautProperties properties;
   private final SubscriptionLeadership leadership;
   private final Environment environment;
+  // Resolved when there is a runner to hand it to: creating it opens the backend's stores.
+  private final BeanProvider<AppendSignal> appendSignal;
 
   public SagaEventPathRetentionConfigurer(
       List<SagaRunner<?>> sagaRunners,
       StreamRuneMicronautProperties properties,
       @Nullable SubscriptionLeadership leadership,
-      Environment environment) {
+      Environment environment,
+      BeanProvider<AppendSignal> appendSignal) {
     this.sagaRunners = sagaRunners;
     this.properties = properties;
     this.environment = environment;
+    this.appendSignal = appendSignal;
     this.leadership = leadership != null ? leadership : SubscriptionLeadership.NOOP;
   }
 
@@ -105,6 +116,9 @@ public class SagaEventPathRetentionConfigurer
   void apply(List<SagaRunner<?>> runners) {
     SagaTypeOwnership.requireOneRunnerPerSagaType(runners);
     SagaLeaseWiring.warnUngatedUnderLeadership(runners, leadership);
+    if (!runners.isEmpty()) {
+      SagaAppendSignal.supply(runners, appendSignal.orElse(AppendSignal.NOOP));
+    }
     Duration window = properties.inboxRetentionMaxAge();
     int applied = SagaEventPathRetention.applyDefault(runners, window);
     if (applied > 0) {

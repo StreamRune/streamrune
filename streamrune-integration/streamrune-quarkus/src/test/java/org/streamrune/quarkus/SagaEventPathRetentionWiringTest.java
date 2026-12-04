@@ -28,6 +28,7 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -166,7 +167,9 @@ class SagaEventPathRetentionWiringTest {
     when(instance.isResolvable()).thenReturn(leadership != null);
     when(instance.isUnsatisfied()).thenReturn(leadership == null);
     when(instance.get()).thenReturn(leadership);
-    return new SagaEventPathRetentionConfigurer(runners, properties, instance, null);
+    Instance<AppendSignal> noSignal = mock(Instance.class);
+    when(noSignal.isUnsatisfied()).thenReturn(true);
+    return new SagaEventPathRetentionConfigurer(runners, properties, instance, null, noSignal);
   }
 
   /**
