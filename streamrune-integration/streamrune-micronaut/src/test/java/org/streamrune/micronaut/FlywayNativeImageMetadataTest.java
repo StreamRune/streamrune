@@ -2,19 +2,26 @@ package org.streamrune.micronaut;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -22,11 +29,11 @@ import org.junit.jupiter.api.Test;
  * class path.
  *
  * <p>Schema auto-initialization runs Flyway inside the application, and Flyway reaches parts of
- * itself by name at run time: it copies its configuration extensions field by field and
- * instantiates its log creator from a class name. A native image can do that only for what was
- * registered at build time; without the fields the binary stops at startup with a {@code
- * MissingReflectionRegistrationError}. Flyway's plugins need no entry: native-image registers the
- * providers of a {@code ServiceLoader} lookup on its own.
+ * itself by name at run time: it copies its configuration extensions field by field, or through
+ * Jackson 3 when an application has it, and instantiates its log creator from a class name. A
+ * native image can do that only for what was registered at build time; without the fields the
+ * binary stops at startup with a {@code MissingReflectionRegistrationError}. Flyway's plugins need
+ * no entry: native-image registers the providers of a {@code ServiceLoader} lookup on its own.
  *
  * <p>What Flyway needs is read from the class path, so a Flyway upgrade that adds, renames or
  * removes one of those classes fails here instead of in an application's native binary. The
@@ -76,6 +83,50 @@ class FlywayNativeImageMetadataTest {
   }
 
   /**
+   * With Jackson 3 on the class path ({@code tools.jackson.databind.ObjectMapper}), {@code
+   * ConfigurationExtension#copy()} writes the extension to JSON and reads it back instead of
+   * copying its fields. Jackson then invokes the getter and the setter of every property, and those
+   * of a Flyway type a property holds. A native image refuses the call for a method that is not
+   * registered, and the application stops at startup.
+   */
+  @Test
+  void registersTheAccessorsJacksonCopiesEveryConfigurationExtensionThrough() throws Exception {
+    Map<String, JsonNode> registered = reflectionEntries();
+    Map<Class<?>, Set<String>> accessors = accessorsOfTheCopiedTypes();
+
+    assertThat(accessors.keySet())
+        .extracting(Class::getName)
+        .contains("org.flywaydb.database.postgresql.TransactionalModel");
+    for (Map.Entry<Class<?>, Set<String>> copied : accessors.entrySet()) {
+      JsonNode entry = registered.get(copied.getKey().getName());
+      assertThat(entry).as("reflection entry for %s", copied.getKey()).isNotNull();
+      assertThat(registersNoArgumentConstructor(entry))
+          .as("%s is registered with its no-argument constructor", copied.getKey())
+          .isTrue();
+      Set<String> methods = registeredMethods(entry);
+      methods.remove("<init>()");
+      assertThat(methods)
+          .as("the accessors %s is registered with", copied.getKey())
+          .isEqualTo(copied.getValue());
+    }
+  }
+
+  /**
+   * Flyway's plugin interfaces mark the methods that are no settings, {@code getNamespace()} among
+   * them, with {@link JsonIgnore}. Jackson sees the mark only when it can list the interface's
+   * methods; otherwise it takes {@code getNamespace()} for a property and calls it.
+   */
+  @Test
+  void registersTheInterfacesOnWhichFlywayMarksWhatJacksonLeavesOut() throws Exception {
+    Set<String> interfaces = interfacesThatMarkIgnoredMethods();
+
+    assertThat(interfaces)
+        .containsExactlyInAnyOrder(
+            CONFIGURATION_EXTENSION, "org.flywaydb.core.extensibility.Plugin");
+    assertThat(reflectionEntries().keySet()).containsAll(interfaces);
+  }
+
+  /**
    * StreamRune tells Flyway to log through SLF4J ({@code ShippedMigrationSeries}), and {@code
    * LogFactory} instantiates the log creator for it from this class name, through {@code
    * getDeclaredConstructor()}.
@@ -94,8 +145,8 @@ class FlywayNativeImageMetadataTest {
 
   /** An entry for a class Flyway renamed or dropped would register nothing. */
   @Test
-  void registersNothingButTheCopiedExtensionsAndTheLogCreator() throws Exception {
-    Set<String> expected = new LinkedHashSet<>(reflectivelyCopiedConfigurationExtensions());
+  void registersNothingButWhatTheCopyOfTheExtensionsNeedsAndTheLogCreator() throws Exception {
+    Set<String> expected = typesOfTheCopy();
     expected.add(LOG_CREATOR);
     JsonNode metadata = metadata();
 
@@ -119,6 +170,103 @@ class FlywayNativeImageMetadataTest {
       }
     }
     return false;
+  }
+
+  /**
+   * Per type Jackson copies a configuration extension through, the getter and setter signatures of
+   * its properties: the extensions, and the Flyway types their properties hold.
+   */
+  private Map<Class<?>, Set<String>> accessorsOfTheCopiedTypes() throws Exception {
+    Map<Class<?>, Set<String>> accessors = new LinkedHashMap<>();
+    Deque<Class<?>> open = new ArrayDeque<>();
+    for (String extension : reflectivelyCopiedConfigurationExtensions()) {
+      open.add(Class.forName(extension));
+    }
+    while (!open.isEmpty()) {
+      Class<?> type = open.remove();
+      if (accessors.containsKey(type)) {
+        continue;
+      }
+      Set<String> signatures = new LinkedHashSet<>();
+      for (Method getter : type.getMethods()) {
+        String property = propertyRead(getter);
+        if (property == null || isIgnoredByJackson(type, getter)) {
+          continue;
+        }
+        Class<?> value = getter.getReturnType();
+        signatures.add(getter.getName() + "()");
+        signatures.add(
+            type.getMethod("set" + property, value).getName() + "(" + value.getName() + ")");
+        if (value.getName().startsWith("org.flywaydb.")) {
+          open.add(value);
+        }
+      }
+      accessors.put(type, signatures);
+    }
+    return accessors;
+  }
+
+  /** The property a getter reads, with its first letter in upper case; {@code null} for others. */
+  private static String propertyRead(Method method) {
+    if (method.getParameterCount() != 0
+        || method.getDeclaringClass() == Object.class
+        || Modifier.isStatic(method.getModifiers())) {
+      return null;
+    }
+    String name = method.getName();
+    if (name.startsWith("get") && name.length() > 3) {
+      return name.substring(3);
+    }
+    if (name.startsWith("is") && name.length() > 2 && method.getReturnType() == boolean.class) {
+      return name.substring(2);
+    }
+    return null;
+  }
+
+  /** Whether the method, or the interface method it implements, is marked {@link JsonIgnore}. */
+  private static boolean isIgnoredByJackson(Class<?> type, Method method) {
+    return Stream.concat(Stream.of(type), allInterfaces(type))
+        .flatMap(declaring -> Stream.of(declaring.getDeclaredMethods()))
+        .anyMatch(
+            declared ->
+                declared.getName().equals(method.getName())
+                    && declared.getParameterCount() == 0
+                    && declared.isAnnotationPresent(JsonIgnore.class));
+  }
+
+  private Set<String> interfacesThatMarkIgnoredMethods() throws Exception {
+    Set<String> marking = new LinkedHashSet<>();
+    for (String extension : reflectivelyCopiedConfigurationExtensions()) {
+      allInterfaces(Class.forName(extension))
+          .filter(
+              type ->
+                  Stream.of(type.getDeclaredMethods())
+                      .anyMatch(method -> method.isAnnotationPresent(JsonIgnore.class)))
+          .forEach(type -> marking.add(type.getName()));
+    }
+    return marking;
+  }
+
+  private static Stream<Class<?>> allInterfaces(Class<?> type) {
+    return Stream.of(type.getInterfaces())
+        .flatMap(parent -> Stream.concat(Stream.of(parent), allInterfaces(parent)));
+  }
+
+  private static Set<String> registeredMethods(JsonNode entry) {
+    Set<String> signatures = new LinkedHashSet<>();
+    for (JsonNode method : entry.path("methods")) {
+      StringJoiner parameters = new StringJoiner(",", "(", ")");
+      method.path("parameterTypes").forEach(parameter -> parameters.add(parameter.asText()));
+      signatures.add(method.path("name").asText() + parameters);
+    }
+    return signatures;
+  }
+
+  /** The types registered for the copy: the extensions, what they hold and their interfaces. */
+  private Set<String> typesOfTheCopy() throws Exception {
+    Set<String> types = interfacesThatMarkIgnoredMethods();
+    accessorsOfTheCopiedTypes().keySet().forEach(type -> types.add(type.getName()));
+    return types;
   }
 
   /** The plugins among those on the class path that inherit the reflective copy. */
