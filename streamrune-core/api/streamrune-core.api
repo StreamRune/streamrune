@@ -795,6 +795,7 @@ public interface org.streamrune.core.backend.BackendStores extends java.lang.Aut
   public abstract org.streamrune.core.projection.ReadModelStore defaultReadModelStore()
   public abstract org.streamrune.core.saga.SagaDeadLetterStore sagaDeadLetterStore()
   public abstract org.streamrune.core.saga.SagaStore sagaStore()
+  public abstract org.streamrune.core.subscription.AppendSignal appendSignal()
   public abstract org.streamrune.core.subscription.SubscriptionLeadership leadership(java.time.Duration)
   public default void close()
   public default void releaseConnections()

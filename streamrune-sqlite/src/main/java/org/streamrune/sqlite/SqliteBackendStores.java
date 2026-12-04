@@ -26,6 +26,7 @@ import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
@@ -273,6 +274,12 @@ final class SqliteBackendStores implements BackendStores {
       throw new IllegalArgumentException("leaseTtl must be a positive duration");
     }
     return SubscriptionLeadership.NOOP;
+  }
+
+  /** The signal of the database file, shared by every handle on it. */
+  @Override
+  public AppendSignal appendSignal() {
+    return database.appendSignal();
   }
 
   /**

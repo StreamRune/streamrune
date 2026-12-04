@@ -122,6 +122,12 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * own arguments, as the event row's are, never the envelope's; its ids and instant come from the
  * event's metadata.
  *
+ * <p><b>Append signal.</b> An append that stored events gives the database file's {@link
+ * SqliteDatabase#appendSignal()} after its commit and after the write lock is released, so a
+ * polling subscription reads at once. The signal only unparks waiting threads: it runs no listener
+ * and no read on the appending thread, and cannot fail the append. A process that stops between the
+ * commit and the signal loses the signal alone; the subscriptions read when it starts again.
+ *
  * <p><b>The saga forward fence.</b> {@link #appendWithKey(StreamId, List, Version, IdempotencyKey,
  * String, SagaOrigin)} with a saga origin reads the saga's {@code saga_state} row inside the
  * append's own write transaction, right after the inbox claim and before the offset reservation,
@@ -208,6 +214,7 @@ public final class SqliteEventStore implements EventStore {
 
   private final DataSource dataSource;
   private final SqliteWriter writer;
+  private final SqliteAppendSignal appendSignal;
   private final Path file;
   private final UpcasterChain upcasterChain;
   private final StreamRuneTracing tracing;
@@ -243,6 +250,7 @@ public final class SqliteEventStore implements EventStore {
     StreamRuneMetrics metrics = builder.metrics;
     this.dataSource = Objects.requireNonNull(database, "database is required").dataSource();
     this.writer = database.writer();
+    this.appendSignal = database.signalToGive();
     this.file = database.file();
     Objects.requireNonNull(objectMapper, "objectMapper is required");
     Objects.requireNonNull(typeRegistry, "typeRegistry is required");
@@ -504,25 +512,28 @@ public final class SqliteEventStore implements EventStore {
     // of an unkeyed command would store its events twice. Closing the open transaction is the
     // single rollback point of every exit without a commit: a SQLException, the head check's
     // OptimisticLockException, a failed outbox write, any other Throwable.
+    AppendResult appended;
     try {
-      return writer.onWriteConnection(
-          log,
-          "append",
-          conn -> {
-            try (SqliteTransactions.OpenTransaction transaction =
-                SqliteTransactions.open(conn, "append")) {
-              List<GlobalOffset> offsets = insertEvents(conn, streamId, rows, expectedVersion);
-              if (!outboxEntries.isEmpty()) {
-                outboxStore.saveAll(outboxEntries, conn);
-              }
-              writeAuditEntries(conn, streamId, events, expectedVersion);
-              var result =
-                  new AppendResult(
-                      List.copyOf(offsets), new Version(expectedVersion.value() + events.size()));
-              transaction.commit();
-              return result;
-            }
-          });
+      appended =
+          writer.onWriteConnection(
+              log,
+              "append",
+              conn -> {
+                try (SqliteTransactions.OpenTransaction transaction =
+                    SqliteTransactions.open(conn, "append")) {
+                  List<GlobalOffset> offsets = insertEvents(conn, streamId, rows, expectedVersion);
+                  if (!outboxEntries.isEmpty()) {
+                    outboxStore.saveAll(outboxEntries, conn);
+                  }
+                  writeAuditEntries(conn, streamId, events, expectedVersion);
+                  var result =
+                      new AppendResult(
+                          List.copyOf(offsets),
+                          new Version(expectedVersion.value() + events.size()));
+                  transaction.commit();
+                  return result;
+                }
+              });
     } catch (SQLException e) {
       RuntimeException mapped =
           EventAppendSupport.appendConflict(
@@ -531,6 +542,8 @@ public final class SqliteEventStore implements EventStore {
           ? mapped
           : new EventStoreException("Failed to append events to stream: " + shownStream, e);
     }
+    appendSignal.signal();
+    return appended;
   }
 
   // ── Keyed append ──────────────────────────────────────────────────────────────────────────────
@@ -719,6 +732,9 @@ public final class SqliteEventStore implements EventStore {
       // Fails closed unless the recorded row is this command's on this stream (see the interface).
       return EventAppendSupport.replayLostClaim(
           commandInbox, idempotencyKey, commandType, streamId);
+    }
+    if (!rows.isEmpty()) {
+      appendSignal.signal();
     }
     return result;
   }

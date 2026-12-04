@@ -24,6 +24,7 @@ import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
@@ -140,5 +141,10 @@ final class ReferenceBackendStores implements BackendStores {
   private static UnsupportedOperationException refused(String store) {
     return new UnsupportedOperationException(
         "the reference application's backend builds no " + store);
+  }
+
+  @Override
+  public AppendSignal appendSignal() {
+    return AppendSignal.NOOP;
   }
 }
