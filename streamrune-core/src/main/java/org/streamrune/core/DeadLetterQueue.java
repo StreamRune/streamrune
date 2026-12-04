@@ -8,6 +8,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
@@ -38,6 +39,9 @@ public interface DeadLetterQueue {
 
   /**
    * Data required to publish a failed command to the dead letter queue.
+   *
+   * <p>{@link #toString()} identifies the command and leaves out the payload, the error message,
+   * the user and the idempotency key, which can be or quote personal data.
    *
    * @param commandPayload serialized command payload (JSON string); must not be null. A store may
    *     normalise the text (whitespace, key order): it reads back as the same JSON document, not
@@ -108,6 +112,28 @@ public interface DeadLetterQueue {
     public AggregateId aggregateId() {
       return streamId == null ? null : streamId.aggregateId();
     }
+
+    @Override
+    public String toString() {
+      return LogSanitizer.sanitizeFreeText(
+          "DeadLetterPublishRequest[commandId="
+              + commandId
+              + ", commandType="
+              + commandType
+              + ", streamId="
+              + streamId
+              + ", errorType="
+              + errorType
+              + ", attempts="
+              + attempts
+              + ", timestamp="
+              + timestamp
+              + ", correlationId="
+              + correlationId
+              + ", traceId="
+              + traceId
+              + "]");
+    }
   }
 
   /**
@@ -143,6 +169,9 @@ public interface DeadLetterQueue {
 
   /**
    * Result of a dead letter queue entry returned by {@link #read(int)}.
+   *
+   * <p>{@link #toString()} identifies the entry and leaves out the payload, the error message, the
+   * user and the idempotency key, which can be or quote personal data.
    *
    * @param commandId unique identifier for this entry; must not be null
    * @param commandType fully-qualified class name ({@link Class#getName()}) of the command; must
@@ -224,6 +253,34 @@ public interface DeadLetterQueue {
      */
     public AggregateId aggregateId() {
       return streamId == null ? null : streamId.aggregateId();
+    }
+
+    @Override
+    public String toString() {
+      return LogSanitizer.sanitizeFreeText(
+          "DeadLetterEntry[commandId="
+              + commandId
+              + ", commandType="
+              + commandType
+              + ", streamId="
+              + streamId
+              + ", errorType="
+              + errorType
+              + ", attempts="
+              + attempts
+              + ", firstAttemptAt="
+              + firstAttemptAt
+              + ", publishedAt="
+              + publishedAt
+              + ", dlqAttempts="
+              + dlqAttempts
+              + ", lastAttemptAt="
+              + lastAttemptAt
+              + ", correlationId="
+              + correlationId
+              + ", traceId="
+              + traceId
+              + "]");
     }
   }
 

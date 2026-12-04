@@ -36,6 +36,8 @@
   {"name": "org.streamrune.core.audit.EventAuditEntry", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.core.audit.AuditOutcome", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.core.gdpr.SubjectExport", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
+  {"name": "org.streamrune.runtime.gdpr.ForgetResult", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
+  {"name": "org.streamrune.runtime.gdpr.ForgetResult$PurgeOutcome", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.core.outbox.OutboxEntry", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.core.outbox.OutboxEntry$SkipRecord", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.core.outbox.OutboxEntryId", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},

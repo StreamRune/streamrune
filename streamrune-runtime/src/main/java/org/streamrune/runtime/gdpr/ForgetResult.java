@@ -1,7 +1,9 @@
 package org.streamrune.runtime.gdpr;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 import java.util.Objects;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SubjectId;
 
 /**
@@ -22,6 +24,11 @@ import org.streamrune.core.types.SubjectId;
  * carries the same outcomes (see {@link ForgetSubjectService#forget(SubjectId,
  * org.streamrune.core.types.UserId) forget}).
  *
+ * <p>A controller may return the result: Spring Boot, Quarkus and Micronaut write its four
+ * components as JSON, {@code purgeOutcomes} also when it is empty. {@link #toString()} shows the
+ * hash of the subject id and no failure text: the subject id may be personal data, a purger's
+ * failure may quote some, and a result may be rendered into a log, which no erasure reaches.
+ *
  * @param subjectId the data subject that was forgotten
  * @param keyDeleted whether the encryption key was crypto-shredded (always {@code true} for a
  *     returned result — a key-deletion failure propagates instead)
@@ -33,7 +40,7 @@ import org.streamrune.core.types.SubjectId;
 public record ForgetResult(
     SubjectId subjectId,
     boolean keyDeleted,
-    List<PurgeOutcome> purgeOutcomes,
+    @JsonInclude(JsonInclude.Include.ALWAYS) List<PurgeOutcome> purgeOutcomes,
     boolean queryCacheEvicted) {
 
   public ForgetResult {
@@ -41,10 +48,26 @@ public record ForgetResult(
     purgeOutcomes = List.copyOf(purgeOutcomes);
   }
 
-  /** The outcome of one read-model purge. */
+  /**
+   * The outcome of one read-model purge.
+   *
+   * @param purgerName the purger's name, as the purger gave it
+   * @param succeeded whether the purge succeeded
+   * @param detail the message of the failure, which may quote what the purger handled; {@code null}
+   *     for a success and for a failure without a message. Not part of {@link #toString()}
+   */
   public record PurgeOutcome(String purgerName, boolean succeeded, String detail) {
     public PurgeOutcome {
       Objects.requireNonNull(purgerName, "purgerName");
+    }
+
+    @Override
+    public String toString() {
+      return "PurgeOutcome[purgerName="
+          + LogSanitizer.sanitizeForLog(purgerName)
+          + ", succeeded="
+          + succeeded
+          + "]";
     }
   }
 
@@ -79,5 +102,18 @@ public record ForgetResult(
         .filter(o -> !o.succeeded())
         .map(PurgeOutcome::purgerName)
         .toList();
+  }
+
+  @Override
+  public String toString() {
+    return "ForgetResult[subject-hash="
+        + subjectId.redacted()
+        + ", keyDeleted="
+        + keyDeleted
+        + ", purgeOutcomes="
+        + purgeOutcomes
+        + ", queryCacheEvicted="
+        + queryCacheEvicted
+        + "]";
   }
 }

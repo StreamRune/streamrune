@@ -131,6 +131,22 @@ public final class EventReadPath {
     public String streamText() {
       return LogSanitizer.sanitizeForLog(aggregateType + StreamId.SEPARATOR + aggregateId);
     }
+
+    /** The row without its JSON. */
+    @Override
+    public String toString() {
+      return "RawEventRow[globalOffset="
+          + globalOffset
+          + ", stream="
+          + streamText()
+          + ", version="
+          + version
+          + ", eventType="
+          + LogSanitizer.sanitizeForLog(eventType)
+          + ", schemaVersion="
+          + schemaVersion
+          + "]";
+    }
   }
 
   /**
@@ -159,6 +175,22 @@ public final class EventReadPath {
     /** No snapshot row: every event replays. */
     public static final StoredSnapshot NONE =
         new StoredSnapshot(false, null, null, Version.initial(), -1, 0);
+
+    /** The snapshot without its JSON. */
+    @Override
+    public String toString() {
+      return "StoredSnapshot[stored="
+          + stored
+          + ", stateClass="
+          + (stateClass == null ? null : stateClass.getName())
+          + ", version="
+          + version
+          + ", migrateFromVersion="
+          + migrateFromVersion
+          + ", purgeGeneration="
+          + purgeGeneration
+          + "]";
+    }
   }
 
   /**

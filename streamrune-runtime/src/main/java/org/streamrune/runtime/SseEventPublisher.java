@@ -56,8 +56,9 @@ import org.streamrune.core.types.StreamId;
  * bound trips first and terminates the stream with its own failure type, and this publisher's
  * eviction is reached only when the publish rate outruns the worker's drain rate. Consequently a
  * slow client can hold up to {@link #DEFAULT_QUEUE_CAPACITY} envelopes here plus the controller's
- * buffered items — decrypted domain events in both — before either bound fires. Spring has no
- * second buffer, so this queue is its only bound.
+ * buffered items — decrypted domain events here, and there too on Quarkus or their JSON text on
+ * Micronaut — before either bound fires. Spring has no second buffer, so this queue is its only
+ * bound.
  *
  * <p><b>Subclasses and the feed.</b> The integrations register this class as a bean an application
  * can replace with a subclass. The {@link SseEventFeed} reads the event store only while {@link

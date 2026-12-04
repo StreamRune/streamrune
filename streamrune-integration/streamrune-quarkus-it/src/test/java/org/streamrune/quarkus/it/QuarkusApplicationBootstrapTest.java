@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.streamrune.integration.tck.ForgetResultSample;
 import org.streamrune.integration.tck.SubjectExportSample;
 import org.streamrune.runtime.MultiProjectionRunner;
 
@@ -42,6 +43,12 @@ class QuarkusApplicationBootstrapTest {
 
   @TestHTTPResource("/export")
   URI export;
+
+  @TestHTTPResource("/forget/partial")
+  URI forgottenInPart;
+
+  @TestHTTPResource("/forget/without-purgers")
+  URI forgottenWithoutPurgers;
 
   @Test
   void theProjectionKeysOfTheFileAndOfASystemPropertyApply() {
@@ -73,13 +80,24 @@ class QuarkusApplicationBootstrapTest {
   /** Written by the JSON mapper quarkus-rest-jackson configures by default. */
   @Test
   void aResourceReturnsTheSubjectsDataOfASubjectExport() throws Exception {
+    SubjectExportSample.assertIsTheSubjectsData(get(export));
+  }
+
+  /** Written by the JSON mapper quarkus-rest-jackson configures by default. */
+  @Test
+  void aResourceReturnsTheOutcomeOfAnErasure() throws Exception {
+    ForgetResultSample.assertIsPartial(get(forgottenInPart));
+    ForgetResultSample.assertIsWithoutPurgers(get(forgottenWithoutPurgers));
+  }
+
+  private static String get(URI uri) throws Exception {
     HttpResponse<String> response =
         HttpClient.newHttpClient()
             .send(
-                HttpRequest.newBuilder(export).timeout(Duration.ofSeconds(30)).GET().build(),
+                HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(30)).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
 
     assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-    SubjectExportSample.assertIsTheSubjectsData(response.body());
+    return response.body();
   }
 }

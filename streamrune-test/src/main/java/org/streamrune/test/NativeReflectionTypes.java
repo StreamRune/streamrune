@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
 import org.streamrune.core.types.SubjectId;
+import org.streamrune.runtime.gdpr.ForgetResult;
 
 /**
  * Derives, <strong>from code</strong>, the exact set of StreamRune framework types that must be
@@ -30,7 +31,7 @@ import org.streamrune.core.types.SubjectId;
  * code-derived expectation and cannot silently drift when a new value type or a new nested
  * component is added to a serialised DTO.
  *
- * <p>Three independent derivation sources are combined:
+ * <p>Four independent derivation sources are combined:
  *
  * <ul>
  *   <li>{@link #allFrameworkSerializableTypes()} — every <b>top-level</b> public record and enum
@@ -42,6 +43,9 @@ import org.streamrune.core.types.SubjectId;
  *       a subset of the exhaustive scan; kept because it states the value-type invariant
  *       independently (the exact way {@code SubjectId}/{@code ProjectionName} etc. shipped
  *       unregistered).
+ *   <li>Every GDPR result type — the public records and enums of {@code
+ *       org.streamrune.runtime.gdpr}, nested ones included: what a controller returns to a data
+ *       subject.
  *   <li>{@link #reachableSerializableTypes(Collection)} — the transitive closure of framework
  *       records and enums reachable through the record components (including generic type
  *       arguments) of the registered DTOs, e.g. the {@code SubscriptionLifecycleState} enum nested
@@ -90,23 +94,28 @@ public final class NativeReflectionTypes {
    */
   private static final String FRAMEWORK_PACKAGE_PREFIX = "org.streamrune.";
 
+  /** Package of the results a controller may return to a data subject. */
+  private static final String GDPR_RESULT_PACKAGE = "org.streamrune.runtime.gdpr";
+
   private static final String CLASS_SUFFIX = ".class";
 
   private NativeReflectionTypes() {}
 
   /**
    * The complete, code-derived set of types every native-hint registry must contain: every
-   * {@code @JsonValue} value type plus every framework record/enum reachable from the registered
-   * DTO roots.
+   * top-level public core record and enum, every {@code @JsonValue} value type, every result a
+   * controller returns to a data subject, and every framework record/enum reachable from the
+   * registered DTO roots.
    *
    * @param registeredRoots the types a framework's registry currently registers (used as walk
    *     roots; nested reachable types are discovered from them)
-   * @return the union of the value-type and reachability derivations
+   * @return the union of the derivations
    */
   public static Set<Class<?>> expectedNativeReflectionTypes(Collection<Class<?>> registeredRoots) {
     var expected = new LinkedHashSet<Class<?>>();
     expected.addAll(allFrameworkSerializableTypes());
     expected.addAll(jsonValueTypesInCorePackage());
+    expected.addAll(gdprResultTypes());
     expected.addAll(reachableSerializableTypes(registeredRoots));
     return expected;
   }
@@ -158,6 +167,22 @@ public final class NativeReflectionTypes {
     var result = new LinkedHashSet<Class<?>>();
     for (Class<?> type : classesInPackage(SubjectId.class, CORE_TYPES_PACKAGE)) {
       if (hasJsonValue(type)) {
+        result.add(type);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Every public record and enum of {@code org.streamrune.runtime.gdpr}, nested ones included: the
+   * results a controller may return to a data subject.
+   *
+   * @return the result types
+   */
+  private static Set<Class<?>> gdprResultTypes() {
+    var result = new LinkedHashSet<Class<?>>();
+    for (Class<?> type : classesUnderPackage(ForgetResult.class, GDPR_RESULT_PACKAGE)) {
+      if ((type.isRecord() || type.isEnum()) && Modifier.isPublic(type.getModifiers())) {
         result.add(type);
       }
     }
