@@ -406,7 +406,7 @@ its interval. New events reach a projection within a few milliseconds (see
   stays as the safety net. A signal carries no events: a woken subscription reads the global stream
   from its own position, so a lost signal costs at most one interval, and a start of the process
   reads whatever was stored before it.
-- A subscription polls at most every 10 ms while it is idle between polls, however many appends are
+- A subscription that has caught up polls at most once every 10 ms, however many appends are
   signalled, so a steady stream of appends is read in batches instead of in one checkpoint write per
   event. A subscription that is behind reads page after page, without that pause.
 - A signal ends the idle wait only. It does not shorten the backoff after a failed poll, and it does
