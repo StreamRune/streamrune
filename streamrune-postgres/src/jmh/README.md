@@ -46,8 +46,8 @@ lock.
 
 The ceiling is about one append per (execution of that statement + the WAL flush, which
 `synchronous_commit=off` takes out of the lock). At the default limit it moves with the server's CPU
-and disk, not with the network and not with the number of appending threads. One thread alone adds a round trip to
-every append, so its rate does depend on the network.
+and disk, not with the network and not with the number of appending threads. One thread alone adds a
+round trip to every append, so its rate does depend on the network.
 
 The store admits `maxConcurrentAppends` appends at a time (4 by default); with more threads than
 that, the others wait for a permit, without a connection. At the default limit, 16 and 32 threads
