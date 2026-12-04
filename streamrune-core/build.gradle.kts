@@ -23,7 +23,7 @@ val verifyPublishedJackson = tasks.register("verifyPublishedJackson") {
         root.dependencies
             .filterIsInstance<org.gradle.api.artifacts.result.ResolvedDependencyResult>()
             .map { it.selected.moduleVersion!! }
-            .filter { it.group.startsWith("com.fasterxml.jackson") }
+            .filter { it.group.startsWith("com.fasterxml.jackson") || it.group.startsWith("tools.jackson") }
             .map { "${it.group}:${it.name}" }
             .distinct()
             .sorted()
