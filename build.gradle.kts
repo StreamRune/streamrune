@@ -2088,7 +2088,7 @@ repositories {
 dependencies {
     subprojects
         .filter { it.childProjects.isEmpty() }
-        .forEach { jacocoAggregation(it) }
+        .forEach { jacocoAggregation(project(it.path)) }
 }
 
 reporting {

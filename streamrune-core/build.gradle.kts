@@ -11,6 +11,36 @@ dependencies {
     testImplementation(libs.assertj.core)
 }
 
+// ── core publishes only jackson-annotations ──────────────────────────────────
+//
+// Both `api` and `implementation` end up in the published POM (compile and runtime scope), so
+// databind declared either way reaches every consumer. The check reads the resolved runtime
+// classpath, which holds exactly those two scopes plus `runtimeOnly`, test dependencies excluded.
+val verifyPublishedJackson = tasks.register("verifyPublishedJackson") {
+    description = "Fails when streamrune-core publishes a Jackson artifact other than jackson-annotations."
+    group = "verification"
+    val jackson = configurations.getByName("runtimeClasspath").incoming.resolutionResult.rootComponent.map { root ->
+        root.dependencies
+            .filterIsInstance<org.gradle.api.artifacts.result.ResolvedDependencyResult>()
+            .map { it.selected.moduleVersion!! }
+            .filter { it.group.startsWith("com.fasterxml.jackson") || it.group.startsWith("tools.jackson") }
+            .map { "${it.group}:${it.name}" }
+            .distinct()
+            .sorted()
+    }
+    inputs.property("jackson", jackson)
+    doLast {
+        val unexpected = jackson.get() - "com.fasterxml.jackson.core:jackson-annotations"
+        if (unexpected.isNotEmpty()) {
+            throw GradleException(
+                "streamrune-core publishes $unexpected. Only jackson-annotations may be part of its " +
+                    "published dependencies: a module whose public signatures name a databind type " +
+                    "declares databind as `api` itself, and the tests of core use `testImplementation`.")
+        }
+    }
+}
+tasks.named("check") { dependsOn(verifyPublishedJackson) }
+
 // ── The log-sink ratchet must RUN on the build that breaks it ────────────────
 //
 // LogSinkPolicyRatchetTest reads every module's `src/main/java` at runtime, but Gradle knew only

@@ -189,7 +189,7 @@ tasks.named("check") {
 // Quarkus-managed one in a Gradle-built Quarkus application; the Quarkus Micrometer extension's
 // native-image configuration is written for the managed version, and the image fails to build.
 // The configuration below resolves micrometer-core with only the Quarkus BOM deciding the version.
-val quarkusManagedMicrometer: Configuration by configurations.creating {
+val quarkusManagedMicrometer: Configuration = configurations.create("quarkusManagedMicrometer") {
     isCanBeConsumed = false
     isCanBeResolved = true
 }
