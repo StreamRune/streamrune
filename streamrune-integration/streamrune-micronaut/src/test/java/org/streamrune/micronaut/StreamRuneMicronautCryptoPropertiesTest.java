@@ -90,4 +90,20 @@ class StreamRuneMicronautCryptoPropertiesTest {
       assertEquals(Duration.ofMinutes(2), props.aws().dataKeyCache().expireAfterWrite());
     }
   }
+
+  @Test
+  void theRenderingShowsThatATokenIsSetAndNotTheToken() {
+    try (var ctx = ApplicationContext.run(Map.of("streamrune.crypto.vault.token", "s.the-token"))) {
+      var props = ctx.getBean(StreamRuneMicronautCryptoProperties.class);
+      assertEquals(
+          "VaultConfig[address=http://localhost:8200, token=<redacted>, engineMount=transit]",
+          props.vault().toString());
+      assertFalse(props.toString().contains("s.the-token"));
+    }
+    try (var ctx = ApplicationContext.run()) {
+      assertEquals(
+          "VaultConfig[address=http://localhost:8200, token=null, engineMount=transit]",
+          ctx.getBean(StreamRuneMicronautCryptoProperties.class).vault().toString());
+    }
+  }
 }

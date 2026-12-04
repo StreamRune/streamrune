@@ -6,6 +6,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.UserId;
 
 /**
@@ -25,6 +26,9 @@ import org.streamrune.core.types.UserId;
  * errorMessage} is nullable — present for {@link AuditOutcome#FAILURE} entries (the error detail)
  * and {@link AuditOutcome#VETOED} entries (the name of the rejecting interceptor), {@code null} for
  * successes. {@code eventCount} is always 0 for failures, vetoes, and query-origin entries.
+ *
+ * <p>{@link #toString()} leaves out the error message, which can quote personal data; it names the
+ * caller, as every record of the audit trail does.
  *
  * @param commandId unique ID assigned to the command execution, or {@code null} for query-origin
  *     entries
@@ -66,5 +70,29 @@ public record AuditEntry(
     if (outcome == AuditOutcome.VETOED && eventCount != 0) {
       throw new IllegalArgumentException("eventCount must be 0 for VETOED outcomes");
     }
+  }
+
+  @Override
+  public String toString() {
+    return LogSanitizer.sanitizeFreeText(
+        "AuditEntry[commandId="
+            + commandId
+            + ", commandType="
+            + commandType
+            + ", aggregateType="
+            + aggregateType
+            + ", aggregateId="
+            + aggregateId
+            + ", userId="
+            + userId
+            + ", occurredAt="
+            + occurredAt
+            + ", outcome="
+            + outcome
+            + ", eventCount="
+            + eventCount
+            + ", correlationId="
+            + correlationId
+            + "]");
   }
 }

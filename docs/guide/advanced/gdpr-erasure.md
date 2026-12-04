@@ -464,6 +464,13 @@ fix it. Two such instances of one class share that class name, so they are refus
 message (control characters stripped, 64 characters at most); `ForgetResult` keeps the name as the
 purger gave it.
 
+A controller may return the `ForgetResult`: Spring Boot, Quarkus and Micronaut write it as
+`{"subjectId": …, "keyDeleted": …, "purgeOutcomes": [{"purgerName": …, "succeeded": …, "detail": …}],
+"queryCacheEvicted": …}`. `purgeOutcomes` is present also when it is empty; Micronaut leaves out a
+`null` detail by default. `detail` is the message of the purger's exception, so return a type of your
+own to a caller who must not see it. `ForgetResult.toString()` shows the hash of the subject id and
+no `detail`.
+
 A `SubjectDataPurger` deletes one read model's rows for the subject:
 
 ```java
@@ -537,9 +544,12 @@ A controller may return the `SubjectExport` itself: Spring Boot, Quarkus and Mic
 with the JSON mapper they configure by default, Jackson 2, Jackson 3 or Micronaut Serde. `sections`
 is present also when it is empty. To change the JSON on Micronaut, declare a
 `Serializer<SubjectExport>` bean or return a type of your own: the integration imports the type into
-Serde itself, and a `@SerdeImport` of your own with a mixin may be ignored. Authorize the caller before the export: the service records who
-asked, but checks nothing. `SubjectExport.toString()` shows the hash of the subject id and the
-section names, never the data.
+Serde itself, and a `@SerdeImport` of your own with a mixin may be ignored. The Micronaut integration
+imports `SubjectExport` and `ForgetResult`, with the types they hold, and no other type of the
+framework: import or map any other type a controller returns. An object Serde cannot write answers
+`500`, and Micronaut logs the object's `toString()`. Authorize the caller before the export: the
+service records who asked, but checks nothing. `SubjectExport.toString()` shows the hash of the
+subject id and the section names, never the data.
 
 `export(SubjectId, UserId)` throws `IllegalStateException` if no collector was registered, and
 `GdprExportException` (carrying the partial sections and the failing collector's name) if a collector

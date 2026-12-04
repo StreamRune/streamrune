@@ -67,6 +67,7 @@ import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.gdpr.ForgetResult;
 
 /**
  * Registers StreamRune core types for GraalVM native image reflection.
@@ -130,6 +131,9 @@ import org.streamrune.core.types.Version;
       AuditOutcome.class,
       // Core records — org.streamrune.core.gdpr (1)
       SubjectExport.class,
+      // Runtime records — org.streamrune.runtime.gdpr (2)
+      ForgetResult.class,
+      ForgetResult.PurgeOutcome.class,
       // Core records — org.streamrune.core.outbox (3)
       OutboxEntry.class,
       OutboxEntry.SkipRecord.class,

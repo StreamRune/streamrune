@@ -3,10 +3,13 @@ package org.streamrune.core.projection;
 import java.time.Instant;
 import java.util.Objects;
 import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 
 /**
  * Represents a failed projection batch persisted in the dead-letter store.
+ *
+ * <p>{@link #toString()} leaves out the error message, which can quote personal data.
  *
  * @param projectionName the name of the projection that failed; must not be null
  * @param fromOffset the inclusive start offset of the failed batch; must not be null
@@ -43,5 +46,25 @@ public record ProjectionDeadLetterEntry(
     if (attempts < 0) {
       throw new IllegalArgumentException("attempts must not be negative");
     }
+  }
+
+  @Override
+  public String toString() {
+    return LogSanitizer.sanitizeFreeText(
+        "ProjectionDeadLetterEntry[projectionName="
+            + projectionName
+            + ", fromOffset="
+            + fromOffset
+            + ", toOffset="
+            + toOffset
+            + ", batchSize="
+            + batchSize
+            + ", errorType="
+            + errorType
+            + ", attempts="
+            + attempts
+            + ", failedAt="
+            + failedAt
+            + "]");
   }
 }

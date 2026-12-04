@@ -65,7 +65,20 @@ public record StreamRuneCryptoProperties(
   public record Vault(
       @DefaultValue("http://localhost:8200") String address,
       String token,
-      @DefaultValue("transit") String engineMount) {}
+      @DefaultValue("transit") String engineMount) {
+
+    /** Shows whether a token is set, never the token. */
+    @Override
+    public String toString() {
+      return "Vault[address="
+          + address
+          + ", token="
+          + (token == null ? null : "<redacted>")
+          + ", engineMount="
+          + engineMount
+          + "]";
+    }
+  }
 
   /**
    * @param region the AWS region; required when the AWS KMS backend is enabled

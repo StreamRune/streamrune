@@ -228,9 +228,9 @@ public static final record org.streamrune.spring.StreamRuneCryptoProperties$Vaul
   public <init>(java.lang.String, java.lang.String, java.lang.String)
   public final boolean equals(java.lang.Object)
   public final int hashCode()
-  public final java.lang.String toString()
   public java.lang.String address()
   public java.lang.String engineMount()
+  public java.lang.String toString()
   public java.lang.String token()
 
 public class org.streamrune.spring.StreamRuneFailureAnalyzer extends org.springframework.boot.diagnostics.AbstractFailureAnalyzer<org.springframework.beans.factory.NoSuchBeanDefinitionException>

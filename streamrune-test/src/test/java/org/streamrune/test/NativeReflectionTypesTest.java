@@ -14,6 +14,7 @@ import org.streamrune.core.Page;
 import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.Versioned;
+import org.streamrune.core.gdpr.SubjectExport;
 import org.streamrune.core.subscription.SubscriptionHealth;
 import org.streamrune.core.subscription.SubscriptionLifecycleState;
 import org.streamrune.core.types.AggregateType;
@@ -23,6 +24,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.core.types.SubscriptionName;
+import org.streamrune.runtime.gdpr.ForgetResult;
 
 /**
  * Tests for {@link NativeReflectionTypes} — the shared native-hint derivation used by the parity
@@ -142,5 +144,13 @@ class NativeReflectionTypesTest {
       }
     }
     throw new AssertionError("no component " + componentName + " on " + record);
+  }
+
+  @Test
+  void expectedSetContainsWhatAControllerReturnsToADataSubject() {
+    var expected = NativeReflectionTypes.expectedNativeReflectionTypes(List.of());
+    assertTrue(expected.contains(SubjectExport.class));
+    assertTrue(expected.contains(ForgetResult.class));
+    assertTrue(expected.contains(ForgetResult.PurgeOutcome.class));
   }
 }

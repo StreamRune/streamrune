@@ -1,6 +1,9 @@
 package org.streamrune.micronaut;
 
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.beans.exceptions.IntrospectionException;
+import io.micronaut.core.propagation.PropagatedContext;
+import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MediaType;
@@ -10,8 +13,11 @@ import io.micronaut.http.annotation.PathVariable;
 import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.exceptions.HttpStatusException;
 import io.micronaut.http.sse.Event;
+import io.micronaut.json.JsonMapper;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
+import java.io.Serial;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -21,6 +27,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.DomainEvent;
+import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -55,8 +63,25 @@ import reactor.core.scheduler.Schedulers;
  * by then seen the server close its connection; an {@code EventSource} reconnects either way.
  *
  * <p>Each SSE event carries the full domain event as JSON in the {@code data} field and the global
- * offset in the {@code id} field, matching the Spring integration's {@code SseController}.
- * Micronaut serializes the {@link Event} wrapper to the SSE wire format — no hand-rolled framing.
+ * offset in the {@code id} field, matching the Spring integration's {@code SseController}. The
+ * controller writes the event with the application's {@link JsonMapper}; Micronaut writes the
+ * {@link Event} wrapper to the SSE wire format — no hand-rolled framing. The mapper runs on the
+ * stream's delivery worker, with the context of the request that opened the stream ({@link
+ * PropagatedContext}): a {@code Serializer} that reads the current request finds that request. The
+ * mapper and its serializers are the place to change the JSON; a {@code MessageBodyWriter} of the
+ * application is not asked for the event.
+ *
+ * <p><b>An event the mapper cannot write.</b> The stream ends: {@link JsonMapper} (Micronaut Serde)
+ * writes only types it has a compile-time introspection of, so an event type that is neither
+ * {@code @Serdeable} nor imported with {@code @SerdeImport} ends every stream it is published to,
+ * and so does an event an accessor or a serializer fails on with an exception or an {@link
+ * AssertionError}. One WARN names the stream, the event's global offset, its type and the class of
+ * the failure. It never shows the event, nor the failure's message or causes, which can quote it:
+ * the event is decrypted here, and a log is beyond crypto-shredding. That is why the event is not
+ * left to Micronaut, which puts an object it cannot write into the message it logs. Any other
+ * {@link Error} ends the stream too, and its message and causes can be logged. Each client has its
+ * own stream, so the other streams go on. A client that reconnects gets the events stored from then
+ * on; the next event that cannot be written ends its stream again.
  *
  * <p>Back-pressure: events for a slow client are buffered up to {@link #SLOW_CLIENT_BUFFER} items;
  * beyond that the stream fails and the client must reconnect, instead of growing heap without
@@ -66,8 +91,14 @@ import reactor.core.scheduler.Schedulers;
  * bound here is the one that trips, and the publisher's slow-consumer eviction is reached only when
  * the publish rate outruns the worker's drain rate (the disconnect hook wired below therefore acts
  * as defence in depth on this integration, unlike on Spring where the publisher queue is the only
- * bound). Worst case a slow client holds this buffer's items PLUS the publisher's queue — decrypted
- * domain events in both — before either bound fires.
+ * bound). Worst case a slow client holds this buffer's items PLUS the publisher's queue before
+ * either bound fires: up to {@link #SLOW_CLIENT_BUFFER} events as JSON text, a copy of its own per
+ * client, and up to {@code SseEventPublisher.DEFAULT_QUEUE_CAPACITY} decrypted domain events, which
+ * all clients of the stream share. An event is written when it is delivered and not when the client
+ * reads it: a failure releases the subscription, its worker and its keepalive at once, also when
+ * the client reads nothing; the frames already buffered and the connection go when the client reads
+ * on, disconnects, or at {@code streamrune.sse.timeout}. A JVM-fatal error of a serializer does not
+ * poison the sink, and a serializer never runs on a Netty event loop.
  *
  * <p><b>Opening frame.</b> The last step of a subscription writes one {@code : keepalive} comment
  * frame, the same frame on the wire as the Spring and Quarkus integrations write. It commits the
@@ -163,6 +194,7 @@ public class SseController {
   private final SseEventPublisher publisher;
   private final SseAuthorizer authorizer;
   private final RequestIdentityPolicy identityPolicy;
+  private final JsonMapper jsonMapper;
   private final Duration timeout;
   private final Duration keepAliveInterval;
 
@@ -182,43 +214,68 @@ public class SseController {
    * @param publisher the SSE event publisher
    * @param authorizer authorizes access to a requested stream
    * @param identityPolicy resolves the caller — the same policy bean the request filter uses
+   * @param jsonMapper writes the events — the application's mapper, with its configuration
    * @param properties supplies the dead-client reaping windows ({@code streamrune.sse.timeout} and
    *     {@code streamrune.sse.keep-alive-interval})
-   * @throws IllegalArgumentException if {@code identityPolicy} is {@code null}
+   * @throws IllegalArgumentException if {@code identityPolicy} or {@code jsonMapper} is {@code
+   *     null}
    */
   @Inject
   public SseController(
       SseEventPublisher publisher,
       SseAuthorizer authorizer,
       RequestIdentityPolicy identityPolicy,
+      JsonMapper jsonMapper,
       StreamRuneMicronautProperties properties) {
     this(
         publisher,
         authorizer,
         identityPolicy,
+        jsonMapper,
         properties.sseTimeout(),
         properties.sseKeepAliveInterval());
   }
 
-  /** Test convenience: production dead-client reaping defaults. */
+  /** Test convenience: Micronaut's default mapper, production dead-client reaping defaults. */
   SseController(
       SseEventPublisher publisher, SseAuthorizer authorizer, RequestIdentityPolicy identityPolicy) {
     this(publisher, authorizer, identityPolicy, Duration.ofMinutes(5), Duration.ofSeconds(30));
   }
 
-  /** Test convenience: explicit dead-client reaping windows. */
+  /** Test convenience: Micronaut's default mapper, explicit dead-client reaping windows. */
   SseController(
       SseEventPublisher publisher,
       SseAuthorizer authorizer,
       RequestIdentityPolicy identityPolicy,
       Duration timeout,
       Duration keepAliveInterval) {
+    this(
+        publisher,
+        authorizer,
+        identityPolicy,
+        JsonMapper.createDefault(),
+        timeout,
+        keepAliveInterval);
+  }
+
+  /** Test convenience: an explicit mapper and dead-client reaping windows. */
+  SseController(
+      SseEventPublisher publisher,
+      SseAuthorizer authorizer,
+      RequestIdentityPolicy identityPolicy,
+      JsonMapper jsonMapper,
+      Duration timeout,
+      Duration keepAliveInterval) {
     if (identityPolicy == null) {
       throw new IllegalArgumentException("identityPolicy is required");
+    }
+    if (jsonMapper == null) {
+      throw new IllegalArgumentException("jsonMapper is required");
     }
     this.publisher = publisher;
     this.authorizer = authorizer;
     this.identityPolicy = identityPolicy;
+    this.jsonMapper = jsonMapper;
     this.timeout = positiveOrNull(timeout);
     this.keepAliveInterval = positiveOrNull(keepAliveInterval);
   }
@@ -266,7 +323,8 @@ public class SseController {
    * @param request the HTTP request; every {@code X-User-Id} value it carries is handed to the
    *     {@link RequestIdentityPolicy}, an identity only in the trusted-gateway mode (see the class
    *     documentation)
-   * @return reactive Flux that emits one SSE event per published domain event
+   * @return reactive Flux that emits one SSE event per published domain event; its data is the
+   *     domain event as JSON text, a {@link String}
    * @throws HttpStatusException with {@code 400 Bad Request} if the aggregate type or the aggregate
    *     id is invalid, {@code 403 Forbidden} if the {@link SseAuthorizer} denies access to the
    *     stream or the request has no request context of its caller (see the class documentation)
@@ -301,7 +359,9 @@ public class SseController {
    *     {@code null} or empty when absent
    * @param requestContext the request context the request filter stored for the request, or {@code
    *     null} when it stored none
-   * @return reactive Flux that emits one SSE event per published domain event
+   * @return reactive Flux that emits one SSE event per published domain event; its data is the
+   *     domain event as JSON text, a {@link String}, written with the {@link PropagatedContext}
+   *     this method is called in
    * @throws HttpStatusException with {@code 400 Bad Request} if the aggregate type or the aggregate
    *     id is invalid (the {@link SseAuthorizer} is never consulted), {@code 403 Forbidden} if
    *     {@code requestContext} is {@code null} or names another user than the caller resolved from
@@ -319,6 +379,7 @@ public class SseController {
     if (!authorizer.isAuthorized(caller, sid)) {
       throw new HttpStatusException(HttpStatus.FORBIDDEN, "Not authorized for this stream");
     }
+    PropagatedContext requestScope = PropagatedContext.getOrEmpty();
     Flux<Event<?>> stream =
         Flux.<Event<?>>create(
                 sink -> {
@@ -339,10 +400,22 @@ public class SseController {
                   }
                   Consumer<Throwable> terminate = cause -> terminate(sink, sid, cause, resources);
                   SseEventPublisher.SseSubscriber subscriber =
-                      envelope ->
-                          sink.next(
-                              Event.of(envelope.event())
-                                  .id(String.valueOf(envelope.globalOffset().value())));
+                      envelope -> {
+                        if (resources.isDisposed()) {
+                          return; // the stream has ended: nothing is written for it
+                        }
+                        String json;
+                        try {
+                          json = json(requestScope, envelope, resources);
+                        } catch (UnwritableEventException e) {
+                          if (!resources.isDisposed()) {
+                            terminate.accept(e);
+                          }
+                          return;
+                        }
+                        sink.next(
+                            Event.of(json).id(String.valueOf(envelope.globalOffset().value())));
+                      };
                   // Without a disconnect hook the publisher's slow-consumer eviction
                   // unregisters the subscriber but never terminates the Flux, so the client keeps
                   // an open, apparently-healthy stream that receives zero further events while its
@@ -378,6 +451,65 @@ public class SseController {
     // keepalive is disabled cannot hold a dead subscription/FD open indefinitely. Completion
     // cancels upstream, which fires onDispose above (unsubscribe + ticker dispose).
     return timeout == null ? stream : stream.take(timeout);
+  }
+
+  /**
+   * The event as the application's mapper writes it, declared as an {@link Object} as Micronaut
+   * declares the data of a frame: the runtime type decides.
+   *
+   * <p>It runs on the stream's own delivery worker and before the sink is called: the failure ends
+   * the stream the way a failed keepalive tick does, and an {@link Error} other than {@link
+   * AssertionError} reaches the publisher, which evicts this subscriber.
+   *
+   * <p>A stream that has ended meanwhile is no failure of the event: the end of the stream
+   * interrupts the worker, and a serializer that waits for something fails with that.
+   *
+   * @param requestScope the context of the request that opened the stream
+   * @param resources disposed when the stream has ended
+   * @throws UnwritableEventException if the mapper cannot write the event; it holds no value of it
+   */
+  private String json(PropagatedContext requestScope, EventEnvelope envelope, Disposable resources)
+      throws UnwritableEventException {
+    DomainEvent event = envelope.event();
+    try {
+      return new String(
+          requestScope.propagateCall(
+              () -> jsonMapper.writeValueAsBytes(Argument.OBJECT_ARGUMENT, event)),
+          StandardCharsets.UTF_8);
+    } catch (Exception | AssertionError e) {
+      if (resources.isDisposed()) {
+        throw new UnwritableEventException(event.getClass(), e.getClass());
+      }
+      // Neither e nor its message: a message can quote the event, and so can a cause's.
+      log.warn(
+          "Ending an SSE stream: event {} of stream {} of type {} cannot be written as JSON ({}).{}",
+          envelope.globalOffset().value(),
+          LogSanitizer.sanitizeForLog(envelope.streamId().value()),
+          event.getClass().getName(),
+          e.getClass().getName(),
+          e.getCause() instanceof IntrospectionException
+              ? " Micronaut Serde writes only types, those of the components included, that are"
+                  + " @Serdeable or imported with @SerdeImport."
+              : "");
+      throw new UnwritableEventException(event.getClass(), e.getClass());
+    }
+  }
+
+  /**
+   * Ends the stream an unwritable event was published to. Micronaut logs the exception a stream
+   * ends with: this one names two classes and has neither a cause nor a stack trace.
+   */
+  private static final class UnwritableEventException extends Exception {
+
+    @Serial private static final long serialVersionUID = 1L;
+
+    UnwritableEventException(Class<?> eventType, Class<?> failure) {
+      super(
+          eventType.getName() + " cannot be written as JSON: " + failure.getName(),
+          null,
+          false,
+          false);
+    }
   }
 
   /** The two path segments through their ingress doors; an invalid part is the caller's error. */

@@ -1150,7 +1150,8 @@ license.
   registered `SubjectDataPurger` (a failing purger is audited and counted on
   `streamrune.gdpr.purge_failed`, the rest still run), then evicts the query cache (a failed
   eviction is audited and counted the same way), and returns a `ForgetResult` with `fullyErased()`,
-  `failedPurgers()` and `queryCacheEvicted()`. An interrupted erasure is completed by
+  `failedPurgers()` and `queryCacheEvicted()`. A controller may return it under Jackson 2, Jackson 3
+  and Micronaut Serde; its `toString()` shows the subject's hash and no failure text. An interrupted erasure is completed by
   calling `forget` again. `ForgetSubjectService.reinstate(subjectId, requestedBy)` lifts a tombstone
   and records it as `GDPR_REINSTATE`. `ExportSubjectDataService.export(subjectId, requestedBy)`
   (Article 15) collects one JSON section per `SubjectDataCollector` into a `SubjectExport`. A section
@@ -1286,7 +1287,9 @@ license.
   decrypts no event, and an instance with at least one client, on any stream, reads and decrypts
   every event of the global stream. A client that connects to an idle instance receives every event
   of its stream stored after its opening frame. The feed is the `sse-event-feed` component of the health indicators (`DOWN` when
-  its polling thread has died, until the application restarts or calls `start()` on the feed), and an application's own `SseEventFeed` bean replaces it. Each frame carries the global offset as `id` and the decrypted event as JSON. A stream
+  its polling thread has died, until the application restarts or calls `start()` on the feed), and an application's own `SseEventFeed` bean replaces it. Each frame carries the global offset as `id` and the decrypted event as JSON. An event the
+  JSON mapper cannot write ends every stream it was published to and is not logged; on Micronaut the
+  log names the stream, the global offset, the event type and the class of the exception. A stream
   opens with one `: keepalive` comment frame, written as soon as the client is subscribed, so the
   response is committed at once and a client that has read the frame receives every event of the
   stream stored from then on while it stays connected; the same comment is written every
@@ -1301,7 +1304,10 @@ license.
 - Only allow-listed OpenTelemetry baggage keys (`streamrune.metadata.baggage-allowlist`; the default
   list is empty) reach event metadata, as plain entries: no baggage key sets a metadata field.
   `LogSanitizer` strips control characters from every value the framework logs or persists as free
-  text.
+  text. The `toString()` of `OutboxEntry`, `DeadLetterQueue.DeadLetterEntry` and
+  `DeadLetterQueue.DeadLetterPublishRequest` leaves out the payload, the error text and the other
+  fields that can be or quote personal data; that of `SagaDeadLetterEntry`,
+  `ProjectionDeadLetterEntry` and `AuditEntry` leaves out the error text.
 
 ## Audit
 

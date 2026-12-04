@@ -982,7 +982,7 @@ public final record org.streamrune.runtime.gdpr.ForgetResult
   public boolean queryCacheEvicted()
   public final boolean equals(java.lang.Object)
   public final int hashCode()
-  public final java.lang.String toString()
+  public java.lang.String toString()
   public java.util.List<java.lang.String> failedPurgers()
   public java.util.List<org.streamrune.runtime.gdpr.ForgetResult$PurgeOutcome> purgeOutcomes()
   public org.streamrune.core.types.SubjectId subjectId()
@@ -992,9 +992,9 @@ public static final record org.streamrune.runtime.gdpr.ForgetResult$PurgeOutcome
   public boolean succeeded()
   public final boolean equals(java.lang.Object)
   public final int hashCode()
-  public final java.lang.String toString()
   public java.lang.String detail()
   public java.lang.String purgerName()
+  public java.lang.String toString()
 
 public final class org.streamrune.runtime.gdpr.ForgetSubjectService
   public org.streamrune.runtime.gdpr.ForgetResult forget(org.streamrune.core.types.SubjectId, org.streamrune.core.types.UserId)

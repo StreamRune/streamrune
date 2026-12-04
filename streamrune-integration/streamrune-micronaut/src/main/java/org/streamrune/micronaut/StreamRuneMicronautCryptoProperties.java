@@ -79,7 +79,20 @@ public record StreamRuneMicronautCryptoProperties(
   public record VaultConfig(
       @Bindable(defaultValue = "http://localhost:8200") String address,
       @Nullable String token,
-      @Bindable(defaultValue = "transit") String engineMount) {}
+      @Bindable(defaultValue = "transit") String engineMount) {
+
+    /** Shows whether a token is set, never the token. */
+    @Override
+    public String toString() {
+      return "VaultConfig[address="
+          + address
+          + ", token="
+          + (token == null ? null : "<redacted>")
+          + ", engineMount="
+          + engineMount
+          + "]";
+    }
+  }
 
   /**
    * AWS KMS key store configuration. Binds {@code streamrune.crypto.aws.*}.
