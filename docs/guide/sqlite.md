@@ -767,6 +767,11 @@ More threads do not append faster: the file has one write lock.
 - **From commit to subscriber.** Half of the events reach an idle subscription within 0.6 ms, 99 %
   within 15 ms. With three projections and 1000 appends/s an event is projected after 4 ms, 99 %
   within 11 ms.
+- **From commit to outbox publish.** With the outbox relay at its default flush interval of 5 s
+  and a publisher in the process, at 200 appends/s an entry was published 5 ms after its append,
+  99 % within 13 ms; a relay that waited for its interval took 2.5 s, 99 % within 5 s. At the limit
+  of the file, appends with an outbox ran at 3 100/s with the relay woken and 2 700/s with it
+  draining every 5 s, on 1 thread and on 16.
 - **Projections share the write lock.** At the limit of the file, 16 threads appending one event
   without pause, one transactional projection takes the appends from 4 700/s to 4 300/s, three take
   them to 3 300/s.
