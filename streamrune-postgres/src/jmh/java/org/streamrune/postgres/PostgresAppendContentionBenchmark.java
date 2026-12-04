@@ -53,17 +53,18 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * multi-statement batch that ends with its own {@code COMMIT}: the lock is held from the reserving
  * {@code UPDATE} to the end of that {@code COMMIT}, with no client round trip between them. It
  * spans the rest of one statement, which writes the events and the outbox and audit rows, and the
- * commit's WAL flush; a keyed append claims its inbox row before it, outside the lock.
+ * commit's WAL flush; a keyed append takes its key's lock and claims its inbox row before it,
+ * without the counter's lock.
  *
  * <p>The ceiling is therefore about one append per (execution of that statement + the WAL flush,
- * which {@code synchronous_commit=off} takes out of the lock). It moves with the server's CPU and
- * disk, not with the network and not with the number of appending threads; one thread alone adds a
- * round trip to every append. The store admits {@code maxConcurrentAppends} appends at a time (4 by
- * default); with more threads than that, the others wait for a permit, without a connection. {@link
- * PostgresEventStoreBenchmark} times one append on one thread and cannot show it; this benchmark
- * runs the same append on several threads in throughput mode, so the operations per second of the
- * four methods, read side by side, are the store's scaling curve, and the probes give the
- * round-trip time and the commit latency to read them against.
+ * which {@code synchronous_commit=off} takes out of the lock). At the default limit it moves with
+ * the server's CPU and disk, not with the network and not with the number of appending threads; one
+ * thread alone adds a round trip to every append. The store admits {@code maxConcurrentAppends}
+ * appends at a time (4 by default); with more threads than that, the others wait for a permit,
+ * without a connection. {@link PostgresEventStoreBenchmark} times one append on one thread and
+ * cannot show it; this benchmark runs the same append on several threads in throughput mode, so the
+ * operations per second of the four methods, read side by side, are the store's scaling curve, and
+ * the probes give the round-trip time and the commit latency to read them against.
  *
  * <p><b>Why every thread has streams of its own.</b> Each operation appends to a new stream whose
  * aggregate id names the thread ({@code writer-<thread>-<n>}), so no two threads ever append to the

@@ -33,7 +33,8 @@ that more threads do not raise.
 An append is one multi-statement batch that ends with its own `COMMIT`. The lock is held from the
 reserving `UPDATE` to the end of that `COMMIT`, with no client round trip between them: it spans the
 rest of one statement, which writes the events and the outbox and audit rows, and the commit's WAL
-flush. The inbox claim of a keyed append runs before it, outside the lock.
+flush. The key's lock and the inbox claim of a keyed append come before it, without the counter's
+lock.
 
 | `appendWrites` | What runs under the lock |
 | --- | --- |
@@ -44,8 +45,8 @@ flush. The inbox claim of a keyed append runs before it, outside the lock.
 | `all` | the same, with both |
 
 The ceiling is about one append per (execution of that statement + the WAL flush, which
-`synchronous_commit=off` takes out of the lock). It moves with the server's CPU and disk, not with
-the network and not with the number of appending threads. One thread alone adds a round trip to
+`synchronous_commit=off` takes out of the lock). At the default limit it moves with the server's CPU
+and disk, not with the network and not with the number of appending threads. One thread alone adds a round trip to
 every append, so its rate does depend on the network.
 
 The store admits `maxConcurrentAppends` appends at a time (4 by default); with more threads than
@@ -53,7 +54,7 @@ that, the others wait for a permit, without a connection. At the default limit, 
 therefore commit at about the rate of four: the surplus threads queue for permits in the JVM instead
 of on the counter row. That wait shows in the time per append, which throughput mode does not
 report. With a limit at or above the thread count no thread waits for a permit; all of them queue on
-the counter row.
+the counter row, which is no faster.
 
 Each operation appends to a new stream of its own thread (`writer-<thread>-<n>`), so no two threads
 touch the same stream and no append fails its optimistic-concurrency check: a loss of scaling is the
