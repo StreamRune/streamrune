@@ -8,6 +8,7 @@ import java.util.regex.Pattern;
 import org.postgresql.util.PSQLException;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.jdbc.AppendFailureClassifier;
@@ -99,6 +100,32 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
   }
 
   /**
+   * The exception of an append that {@code e} ended, or {@code null} for a failure the caller wraps
+   * as it is.
+   *
+   * <p>The shared mapping discriminates BEFORE the retryable mapping: a 23505 naming the
+   * global_offset PRIMARY KEY is a desynced counter, not a version conflict, and no retry can
+   * resolve it — see {@link PostgresEventStore#isGlobalOffsetCollision}. A keyed append reaches the
+   * same verdicts as a plain one, so the classification does not depend on whether the caller
+   * passed a key. What is left includes the failures whose outcome is unknown (a lost connection, a
+   * session the server ended): they are never taken for a conflict. Repeating such an append is
+   * refused with a version conflict if it was committed; a keyed one is answered from its inbox
+   * row.
+   */
+  static RuntimeException ofAppend(SQLException e, AppendFlight.Input in, String shownStream) {
+    if (in.forwardOf() != null && hasSqlState(e, AppendFlight.SAGA_NOT_FORWARD)) {
+      return new SagaForwardFencedException(in.forwardOf());
+    }
+    RuntimeException refusal = refusal(e, in.stream(), in.expected());
+    if (refusal != null) {
+      return refusal;
+    }
+    return in.claim() == null
+        ? EventAppendSupport.appendConflict(e, INSTANCE, shownStream, in.expected())
+        : EventAppendSupport.keyedAppendFailure(e, INSTANCE, shownStream);
+  }
+
+  /**
    * The store's exception for a check of {@link AppendFlight}'s event statement that refused the
    * append; nothing was committed. {@code null} for any other failure, and for a version conflict
    * whose head cannot be read (a proxy replaced the driver's exception), which is still a retryable
@@ -121,12 +148,24 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
     if (head.isEmpty()) {
       return null;
     }
+    return head.getAsLong() == expected.value()
+        ? null
+        : versionConflict(stream, expected, head.getAsLong());
+  }
+
+  /**
+   * The version conflict of an append that expected {@code expected} on {@code stream}, whose
+   * stored head is {@code head}.
+   *
+   * @throws IllegalArgumentException if the head is the expected version: that is no conflict
+   */
+  static OptimisticLockException versionConflict(StreamId stream, Version expected, long head) {
     try {
-      EventAppendSupport.requireExpectedHead(stream, expected, head.getAsLong());
-      return null;
+      EventAppendSupport.requireExpectedHead(stream, expected, head);
     } catch (OptimisticLockException conflict) {
       return conflict;
     }
+    throw new IllegalArgumentException("the head is the expected version: no conflict");
   }
 
   /** The head a version conflict of {@link AppendFlight} reports as its DETAIL. */
