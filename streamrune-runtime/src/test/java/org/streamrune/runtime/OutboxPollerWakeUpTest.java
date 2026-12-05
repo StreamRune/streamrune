@@ -661,12 +661,18 @@ class OutboxPollerWakeUpTest {
 
   /**
    * Waits until the relay's thread, the one that claims, sleeps: in a plain sleep, or on the test
-   * signal, which {@code signal.waits()} then tells.
+   * signal, which {@code signal.waits()} then tells. A wakeable wait first sleeps its floor of
+   * {@value AppendWait#MIN_IDLE_MS} ms before it reaches the signal, a sleep that looks the same
+   * from outside: the first look comes ten floors after this wait begins, so a relay that wrongly
+   * waits on the signal is on it by then.
    */
   private void awaitRelayAsleep() {
     await().atMost(PATIENCE).until(() -> store.thread.get() != null);
     Thread relay = store.thread.get();
-    await().atMost(PATIENCE).until(() -> relay.getState() == Thread.State.TIMED_WAITING);
+    await()
+        .atMost(PATIENCE)
+        .pollDelay(Duration.ofMillis(10L * AppendWait.MIN_IDLE_MS))
+        .until(() -> relay.getState() == Thread.State.TIMED_WAITING);
   }
 
   private void whileSignalling(Runnable body) throws InterruptedException {
