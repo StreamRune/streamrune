@@ -154,15 +154,15 @@ class PostgresEventStoreFactoryDataSourceTest {
           .asString()
           .startsWith("The event store's connections have no network timeout:")
           .endsWith(
-              "Set the driver's socketTimeout above 31000 ms, the statement timeout plus one"
-                  + " second.");
+              "Set a network timeout of at least 32 s (socketTimeout=32 on the PostgreSQL JDBC"
+                  + " driver), above the statement timeout plus one second.");
     }
   }
 
   @Test
-  void aSocketTimeoutAboveTheBoundPlusOneSecondIsNotWarnedOf() {
+  void theSocketTimeoutTheWarningAdvisesIsNotWarnedOf() {
     PGSimpleDataSource ds = plainDataSource();
-    ds.setSocketTimeout(60);
+    ds.setSocketTimeout(32);
     try (LogCapture logs = LogCapture.attach(PostgresEventStoreFactory.class)) {
       new PostgresEventStoreFactory(ds, REGISTRY).create();
       new PostgresEventStoreFactory(plainDataSource(), REGISTRY)

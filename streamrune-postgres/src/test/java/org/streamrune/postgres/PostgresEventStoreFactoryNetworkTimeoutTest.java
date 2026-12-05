@@ -36,7 +36,9 @@ class PostgresEventStoreFactoryNetworkTimeoutTest {
           .singleElement()
           .asString()
           .startsWith("The event store's connections have no network timeout:")
-          .contains("Set the driver's socketTimeout above 31000 ms")
+          .endsWith(
+              "Set a network timeout of at least 32 s (socketTimeout=32 on the PostgreSQL JDBC"
+                  + " driver), above the statement timeout plus one second.")
           .doesNotContain("\n");
     }
     verify(connection).close();
@@ -55,9 +57,10 @@ class PostgresEventStoreFactoryNetworkTimeoutTest {
             .containsExactly(
                 "The event store's connections have a network timeout of "
                     + networkTimeout
-                    + " ms, not above 31000 ms, the statement timeout plus one second: the client"
-                    + " can give up on an append the server still commits, and its outcome is"
-                    + " unknown. Set the driver's socketTimeout above 31000 ms.");
+                    + " ms, not above the statement timeout plus one second (31000 ms): the"
+                    + " client can give up on an append the server still commits, and its outcome"
+                    + " is unknown. Set a network timeout of at least 32 s (socketTimeout=32 on"
+                    + " the PostgreSQL JDBC driver).");
       }
       verify(connection).close();
     }
@@ -74,6 +77,20 @@ class PostgresEventStoreFactoryNetworkTimeoutTest {
       assertThat(logs.events(Level.DEBUG)).isEmpty();
     }
     verify(connection).close();
+  }
+
+  @Test
+  void theAdviceIsTheNextWholeSecondAboveTheBoundPlusOneSecond() throws SQLException {
+    try (LogCapture logs = LogCapture.attach(PostgresEventStoreFactory.class)) {
+      PostgresEventStoreFactory.warnOfAShortNetworkTimeout(
+          dataSourceOf(connectionWithNetworkTimeout(0)), Duration.ofMillis(1_500));
+
+      assertThat(logs.events(Level.WARN))
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .singleElement()
+          .asString()
+          .contains("at least 3 s (socketTimeout=3 on the PostgreSQL JDBC driver)");
+    }
   }
 
   @Test

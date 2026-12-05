@@ -1670,7 +1670,8 @@ stored, and one with its key is answered from the recorded result.
   then. Without `socketTimeout` that is TCP's own limit. With a statement timeout, the event store
   logs one WARN at startup when a borrowed connection's network timeout
   (`Connection.getNetworkTimeout()`, which the driver answers with its `socketTimeout`) is 0 or not
-  above the statement timeout plus one second; the start goes on.
+  above the statement timeout plus one second; the start goes on. The line names the smallest whole
+  number of seconds above that (`socketTimeout=32` at the default).
 - **`log_min_error_statement`.** The store learns of a refusal through a server error (`SR409` to
   `SR414`: a version conflict, a claimed key, an ended saga, a held key or fence lock, a missing
   counter row). At PostgreSQL's default setting the server logs the whole text of the failed

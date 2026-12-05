@@ -440,7 +440,9 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
    * not above {@code statementTimeout} plus {@link #NETWORK_TIMEOUT_MARGIN}; nothing when {@code
    * statementTimeout} is zero, which sets no bound of the store's own. The timeout is read through
    * the standard {@link Connection#getNetworkTimeout()}, which the PostgreSQL driver answers with
-   * its {@code socketTimeout}. A failure to read it is logged at DEBUG and never fails the start.
+   * its {@code socketTimeout}. The line names the smallest whole number of seconds above the bound
+   * plus the margin, since the driver's {@code socketTimeout} is set in seconds. A failure to read
+   * it is logged at DEBUG and never fails the start.
    *
    * @param dataSource the application's DataSource
    * @param statementTimeout the store's statement bound
@@ -459,22 +461,26 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       return;
     }
     long needed = statementTimeout.plus(NETWORK_TIMEOUT_MARGIN).toMillis();
+    long seconds = needed / 1000 + 1;
     if (networkTimeout == 0) {
       log.warn(
           "The event store's connections have no network timeout: an append on a dead connection"
               + " holds its permit until TCP gives up, and as many such appends as there are"
-              + " permits stop every append. Set the driver's socketTimeout above {} ms, the"
-              + " statement timeout plus one second.",
-          needed);
+              + " permits stop every append. Set a network timeout of at least {} s"
+              + " (socketTimeout={} on the PostgreSQL JDBC driver), above the statement timeout"
+              + " plus one second.",
+          seconds,
+          seconds);
     } else if (networkTimeout <= needed) {
       log.warn(
-          "The event store's connections have a network timeout of {} ms, not above {} ms, the"
-              + " statement timeout plus one second: the client can give up on an append the"
-              + " server still commits, and its outcome is unknown. Set the driver's socketTimeout"
-              + " above {} ms.",
+          "The event store's connections have a network timeout of {} ms, not above the statement"
+              + " timeout plus one second ({} ms): the client can give up on an append the server"
+              + " still commits, and its outcome is unknown. Set a network timeout of at least {} s"
+              + " (socketTimeout={} on the PostgreSQL JDBC driver).",
           networkTimeout,
           needed,
-          needed);
+          seconds,
+          seconds);
     }
   }
 
