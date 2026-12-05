@@ -22,6 +22,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
 import jakarta.enterprise.inject.spi.InjectionPoint;
+import jakarta.enterprise.util.TypeLiteral;
 import jakarta.inject.Singleton;
 import jakarta.interceptor.Interceptor;
 import jakarta.ws.rs.POST;
@@ -71,6 +72,7 @@ import org.streamrune.integration.tck.ContractBeans;
 import org.streamrune.integration.tck.ContractHttp;
 import org.streamrune.integration.tck.HttpResponse;
 import org.streamrune.integration.tck.IntegrationWiringContract;
+import org.streamrune.runtime.SagaRunner;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -838,6 +840,13 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
 
     @Override
     public <T> T bean(Class<T> type) {
+      if (type == SagaRunner.class) {
+        // CDI does not assign a bean of a parameterized type to the raw one.
+        return type.cast(
+            arc.container()
+                .instance(new TypeLiteral<SagaRunner<ContractBeans.ContractSagaState>>() {})
+                .get());
+      }
       return arc.container().instance(type).get();
     }
 

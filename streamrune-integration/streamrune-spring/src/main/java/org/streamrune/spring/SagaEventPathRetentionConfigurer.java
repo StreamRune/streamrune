@@ -8,9 +8,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.core.env.Environment;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaForwardFenceSetting;
 import org.streamrune.integration.SingleActiveConsumerSetting;
+import org.streamrune.runtime.SagaAppendSignal;
 import org.streamrune.runtime.SagaEventPathRetention;
 import org.streamrune.runtime.SagaForwardFenceDefault;
 import org.streamrune.runtime.SagaLeaseWiring;
@@ -51,6 +53,10 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * value fails startup; a subscription name no runner is bound to fails it later, in {@link
  * SagaParallelismStartupCheck}, once every subscription is built.
  *
+ * <p><b>Append signal.</b> The same hook hands the {@link AppendSignal} bean to every runner
+ * ({@link SagaAppendSignal}), so a saga's polling subscription that names no signal itself is woken
+ * by an append on a backend that signals one (SQLite).
+ *
  * <p><b>Leadership.</b> With a real {@link SubscriptionLeadership} bean (not the always-leading
  * {@code NOOP}), the same hook logs one WARN per {@link SagaRunner} that carries no lease: its saga
  * type is delivered on every replica ({@code SagaLeaseWiring.warnUngatedUnderLeadership}). The
@@ -69,16 +75,19 @@ public class SagaEventPathRetentionConfigurer implements SmartInitializingSingle
   private final StreamRuneProperties properties;
   private final ObjectProvider<SubscriptionLeadership> leadershipProvider;
   private final Environment environment;
+  private final ObjectProvider<AppendSignal> appendSignalProvider;
 
   public SagaEventPathRetentionConfigurer(
       ObjectProvider<SagaRunner<?>> sagaRunnerProvider,
       StreamRuneProperties properties,
       ObjectProvider<SubscriptionLeadership> leadershipProvider,
-      Environment environment) {
+      Environment environment,
+      ObjectProvider<AppendSignal> appendSignalProvider) {
     this.sagaRunnerProvider = sagaRunnerProvider;
     this.properties = properties;
     this.leadershipProvider = leadershipProvider;
     this.environment = environment;
+    this.appendSignalProvider = appendSignalProvider;
   }
 
   @Override
@@ -87,6 +96,9 @@ public class SagaEventPathRetentionConfigurer implements SmartInitializingSingle
     SagaTypeOwnership.requireOneRunnerPerSagaType(sagaRunners);
     SagaLeaseWiring.warnUngatedUnderLeadership(
         sagaRunners, LeadershipBeans.resolve(leadershipProvider));
+    if (!sagaRunners.isEmpty()) {
+      SagaAppendSignal.supply(sagaRunners, AppendSignalBeans.resolve(appendSignalProvider));
+    }
     Duration window = properties.inbox().retentionMaxAge();
     int applied = SagaEventPathRetention.applyDefault(sagaRunners, window);
     if (applied > 0) {

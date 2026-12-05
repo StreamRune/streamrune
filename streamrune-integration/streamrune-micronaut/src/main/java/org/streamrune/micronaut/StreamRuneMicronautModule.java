@@ -660,6 +660,8 @@ public class StreamRuneMicronautModule {
    * @param publisher the fan-out the SSE controller subscribes its clients to
    * @param properties supplies {@code streamrune.sse.polling-interval}
    * @param relayHealth the health contributor the feed is registered with, when present
+   * @param appendSignal the signal that wakes the feed on a backend that signals its appends
+   *     (SQLite), when present
    * @return a stopped {@link SseEventFeed}
    * @throws IllegalArgumentException if the polling interval is below one millisecond
    */
@@ -675,13 +677,17 @@ public class StreamRuneMicronautModule {
       SseEventPublisher publisher,
       StreamRuneMicronautProperties properties,
       @jakarta.annotation.Nullable
-          org.streamrune.runtime.BackgroundRelayHealthContributor relayHealth) {
+          org.streamrune.runtime.BackgroundRelayHealthContributor relayHealth,
+      @jakarta.annotation.Nullable org.streamrune.core.subscription.AppendSignal appendSignal) {
     Duration pollingInterval = properties.ssePollingInterval();
     SseEventFeed feed =
         new SseEventFeed(
             eventStore,
             publisher,
-            pollingInterval != null ? pollingInterval : SseEventFeed.DEFAULT_POLLING_INTERVAL);
+            pollingInterval != null ? pollingInterval : SseEventFeed.DEFAULT_POLLING_INTERVAL,
+            appendSignal != null
+                ? appendSignal
+                : org.streamrune.core.subscription.AppendSignal.NOOP);
     if (relayHealth != null) {
       relayHealth.registerSseEventFeed(feed);
     }
@@ -1685,6 +1691,8 @@ public class StreamRuneMicronautModule {
    * @param properties the StreamRune configuration properties
    * @param metrics the optional metrics collector
    * @param tracing the tracing it starts its spans through
+   * @param appendSignal the signal that wakes the relay on a backend that signals its appends
+   *     (SQLite), when present
    * @return a new {@link OutboxPoller}
    */
   @Singleton
@@ -1706,7 +1714,8 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics,
       @jakarta.annotation.Nullable
           org.streamrune.runtime.BackgroundRelayHealthContributor relayHealth,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      @jakarta.annotation.Nullable org.streamrune.core.subscription.AppendSignal appendSignal) {
     OutboxPoller poller =
         OutboxPoller.builder()
             .outboxStore(store)
@@ -1721,6 +1730,11 @@ public class StreamRuneMicronautModule {
                     properties.outboxRetryBackoffMultiplier()))
             .metrics(metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP)
             .tracing(tracing)
+            // A backend that signals its appends (SQLite) wakes an idle relay.
+            .appendSignal(
+                appendSignal != null
+                    ? appendSignal
+                    : org.streamrune.core.subscription.AppendSignal.NOOP)
             .build();
     // Register for relay liveness health so /health degrades if the relay thread dies.
     if (relayHealth != null) {
@@ -1801,6 +1815,25 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics) {
     return new org.streamrune.runtime.OutboxFailedReplayer(
         store, metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP);
+  }
+
+  /**
+   * The signal the backend's event stores give after each committed append ({@link
+   * BackendStores#appendSignal}), which wakes the polling subscriptions of the projections, the
+   * sagas and the SSE feed. On SQLite it is the signal of the database file; on PostgreSQL {@link
+   * org.streamrune.core.subscription.AppendSignal#NOOP}. Inject it into a {@code
+   * PollingEventSubscription} the application builds itself. An application bean replaces it: one
+   * that is {@code NOOP} leaves the subscriptions to their polling interval.
+   *
+   * @param stores the backend's stores
+   * @return the signal
+   */
+  @Singleton
+  @Secondary
+  @Requires(beans = DataSource.class)
+  @Requires(missingBeans = org.streamrune.core.subscription.AppendSignal.class)
+  public org.streamrune.core.subscription.AppendSignal appendSignal(BackendStores stores) {
+    return stores.appendSignal();
   }
 
   /**

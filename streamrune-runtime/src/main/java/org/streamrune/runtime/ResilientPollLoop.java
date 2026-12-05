@@ -15,11 +15,12 @@ import org.slf4j.LoggerFactory;
  * Drives a background poll loop that survives transient failures instead of dying silently.
  *
  * <p>Runs the supplied poll task repeatedly on the calling thread while the {@code keepRunning}
- * condition holds. After a successful poll the loop sleeps for the configured idle delay; after a
- * failed poll (any {@link RuntimeException}) the failure is logged and the loop sleeps with capped
- * exponential backoff plus jitter before retrying. The loop exits only when the condition becomes
- * false or the thread is interrupted — a transient event-store or listener error never terminates
- * it.
+ * condition holds. After a successful poll the loop waits for the configured idle delay, or for
+ * less when its owner's {@link IdleWait} returns sooner; after a failed poll (any {@link
+ * RuntimeException}) the failure is logged and the loop sleeps with capped exponential backoff plus
+ * jitter before retrying, which nothing but an interrupt shortens. The loop exits only when the
+ * condition becomes false or the thread is interrupted — a transient event-store or listener error
+ * never terminates it.
  *
  * <p>The consecutive-failure counter is exposed via {@link #consecutiveFailures()} so owners can
  * report a degraded (but still running) status while the loop is in backoff-retry. It reads the
@@ -70,9 +71,19 @@ final class ResilientPollLoop {
    */
   interface BenignSignal {}
 
+  /**
+   * The wait between two polls that did not fail. An owner that can be woken returns before the
+   * delay is over; the loop polls next either way. An interrupt ends it as it ends a sleep.
+   */
+  @FunctionalInterface
+  interface IdleWait {
+    void await(Duration idleDelay) throws InterruptedException;
+  }
+
   private final String name;
   private final BooleanSupplier keepRunning;
   private final Supplier<Duration> idleDelay;
+  private final IdleWait idleWait;
   private final Duration initialBackoff;
   private final Duration maxBackoff;
   private final IntConsumer failureCountListener;
@@ -89,7 +100,7 @@ final class ResilientPollLoop {
    *
    * @param name loop name used in log messages (required, non-blank)
    * @param keepRunning loop condition, checked before every cycle (required)
-   * @param idleDelay sleep between successful polls, evaluated each cycle (required)
+   * @param idleDelay wait between successful polls, evaluated each cycle (required)
    * @param initialBackoff backoff after the first failure; doubles per consecutive failure
    *     (required; floored at 10 ms)
    * @param maxBackoff upper bound for the backoff delay (required; must be >= initialBackoff)
@@ -119,6 +130,31 @@ final class ResilientPollLoop {
       Duration initialBackoff,
       Duration maxBackoff,
       IntConsumer failureCountListener) {
+    this(
+        name,
+        keepRunning,
+        idleDelay,
+        Thread::sleep,
+        initialBackoff,
+        maxBackoff,
+        failureCountListener);
+  }
+
+  /**
+   * Creates a resilient poll loop whose idle wait its owner can end before the delay is over.
+   *
+   * @param idleWait waits for the idle delay after a poll that did not fail (required); the failure
+   *     backoff never goes through it
+   * @see #ResilientPollLoop(String, BooleanSupplier, Supplier, Duration, Duration, IntConsumer)
+   */
+  ResilientPollLoop(
+      String name,
+      BooleanSupplier keepRunning,
+      Supplier<Duration> idleDelay,
+      IdleWait idleWait,
+      Duration initialBackoff,
+      Duration maxBackoff,
+      IntConsumer failureCountListener) {
     if (name == null || name.isBlank()) {
       throw new IllegalArgumentException("name is required");
     }
@@ -127,6 +163,9 @@ final class ResilientPollLoop {
     }
     if (idleDelay == null) {
       throw new IllegalArgumentException("idleDelay is required");
+    }
+    if (idleWait == null) {
+      throw new IllegalArgumentException("idleWait is required");
     }
     if (initialBackoff == null || initialBackoff.isNegative()) {
       throw new IllegalArgumentException("initialBackoff must be non-null and non-negative");
@@ -141,6 +180,7 @@ final class ResilientPollLoop {
     this.name = name;
     this.keepRunning = keepRunning;
     this.idleDelay = idleDelay;
+    this.idleWait = idleWait;
     this.initialBackoff =
         initialBackoff.compareTo(MIN_INITIAL_BACKOFF) < 0 ? MIN_INITIAL_BACKOFF : initialBackoff;
     this.maxBackoff = maxBackoff;
@@ -180,7 +220,7 @@ final class ResilientPollLoop {
         if (!keepRunning.getAsBoolean()) {
           return;
         }
-        Thread.sleep(idleDelay.get());
+        idleWait.await(idleDelay.get());
       } catch (InterruptedException _) {
         Thread.currentThread().interrupt();
         return;

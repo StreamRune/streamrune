@@ -875,10 +875,11 @@ public class StreamRuneAutoConfiguration {
     /**
      * The feed of the endpoint: a polling subscription that starts at the head of the global stream
      * and publishes every event stored from then on to the subscribers of the event's own stream,
-     * every {@code streamrune.sse.polling-interval}. Live, best-effort and at-most-once — see
-     * {@link SseEventFeed}. Started and stopped by {@link #streamRuneSseEventFeedLifecycle}, and
-     * reported by the {@link org.streamrune.runtime.BackgroundRelayHealthContributor} as {@code
-     * sse-event-feed}: {@code DOWN} once its polling thread has died.
+     * every {@code streamrune.sse.polling-interval}, or at once on a backend that signals its
+     * appends (SQLite). Live, best-effort and at-most-once — see {@link SseEventFeed}. Started and
+     * stopped by {@link #streamRuneSseEventFeedLifecycle}, and reported by the {@link
+     * org.streamrune.runtime.BackgroundRelayHealthContributor} as {@code sse-event-feed}: {@code
+     * DOWN} once its polling thread has died.
      *
      * <p>An application that declares its own {@link SseEventFeed} bean replaces this one and
      * starts and stops its feed itself: the lifecycle below belongs to the auto-configured bean
@@ -891,10 +892,14 @@ public class StreamRuneAutoConfiguration {
         EventStore eventStore,
         SseEventPublisher publisher,
         StreamRuneProperties properties,
-        ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor>
-            relayHealthProvider) {
+        ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthProvider,
+        ObjectProvider<org.streamrune.core.subscription.AppendSignal> appendSignalProvider) {
       SseEventFeed feed =
-          new SseEventFeed(eventStore, publisher, properties.sse().pollingInterval());
+          new SseEventFeed(
+              eventStore,
+              publisher,
+              properties.sse().pollingInterval(),
+              AppendSignalBeans.resolve(appendSignalProvider));
       relayHealthProvider.ifAvailable(c -> c.registerSseEventFeed(feed));
       return feed;
     }
@@ -1298,9 +1303,10 @@ public class StreamRuneAutoConfiguration {
       ObjectProvider<org.streamrune.runtime.SagaRunner<?>> sagaRunnerProvider,
       StreamRuneProperties properties,
       ObjectProvider<org.streamrune.core.subscription.SubscriptionLeadership> leadershipProvider,
-      org.springframework.core.env.Environment environment) {
+      org.springframework.core.env.Environment environment,
+      ObjectProvider<org.streamrune.core.subscription.AppendSignal> appendSignalProvider) {
     return new SagaEventPathRetentionConfigurer(
-        sagaRunnerProvider, properties, leadershipProvider, environment);
+        sagaRunnerProvider, properties, leadershipProvider, environment, appendSignalProvider);
   }
 
   /**
@@ -1654,7 +1660,8 @@ public class StreamRuneAutoConfiguration {
       StreamRuneProperties properties,
       ObjectProvider<org.streamrune.core.StreamRuneMetrics> metricsProvider,
       ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthProvider,
-      ObjectProvider<StreamRuneTracing> tracingProvider) {
+      ObjectProvider<StreamRuneTracing> tracingProvider,
+      ObjectProvider<org.streamrune.core.subscription.AppendSignal> appendSignalProvider) {
     // Wire the metrics bean so streamrune.outbox.delivery_failed fires on a terminal FAILED entry
     // (the documented alert metric) and streamrune.outbox.pending tracks the backlog; falls back to
     // NOOP when no metrics bean exists (behavior unchanged).
@@ -1674,6 +1681,8 @@ public class StreamRuneAutoConfiguration {
             .metrics(
                 metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP))
             .tracing(tracingOf(tracingProvider))
+            // A backend that signals its appends (SQLite) wakes an idle relay.
+            .appendSignal(AppendSignalBeans.resolve(appendSignalProvider))
             .build();
     // Register for relay liveness health so /health degrades if the relay thread dies.
     relayHealthProvider.ifAvailable(c -> c.registerOutboxPoller(poller));
@@ -1761,6 +1770,25 @@ public class StreamRuneAutoConfiguration {
     return new org.streamrune.runtime.OutboxFailedReplayer(
         outboxStore,
         metricsProvider.getIfAvailable(() -> org.streamrune.core.StreamRuneMetrics.NOOP));
+  }
+
+  /**
+   * The signal the backend's event stores give after each committed append ({@link
+   * org.streamrune.core.backend.BackendStores#appendSignal}), which wakes the polling subscriptions
+   * of the projections, the sagas and the SSE feed. On SQLite it is the signal of the database
+   * file; on PostgreSQL {@link org.streamrune.core.subscription.AppendSignal#NOOP}. Inject it into
+   * a {@code PollingEventSubscription} the application builds itself. An application bean replaces
+   * it: one that is {@code NOOP} leaves the subscriptions to their polling interval.
+   *
+   * @param stores the backend's stores
+   * @return the signal
+   */
+  @Bean
+  @ConditionalOnBean(DataSource.class)
+  @ConditionalOnMissingBean(org.streamrune.core.subscription.AppendSignal.class)
+  public org.streamrune.core.subscription.AppendSignal streamRuneAppendSignal(
+      org.streamrune.core.backend.BackendStores stores) {
+    return stores.appendSignal();
   }
 
   /**

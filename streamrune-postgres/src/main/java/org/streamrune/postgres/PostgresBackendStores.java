@@ -27,6 +27,7 @@ import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
@@ -291,6 +292,12 @@ final class PostgresBackendStores implements BackendStores {
       leadership.close();
     }
     return leadership;
+  }
+
+  /** {@link AppendSignal#NOOP}: another process may append, and NOTIFY is the push. */
+  @Override
+  public AppendSignal appendSignal() {
+    return AppendSignal.NOOP;
   }
 
   /**

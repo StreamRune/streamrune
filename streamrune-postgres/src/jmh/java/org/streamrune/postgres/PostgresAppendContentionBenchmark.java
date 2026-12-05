@@ -53,25 +53,32 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * multi-statement batch that ends with its own {@code COMMIT}: the lock is held from the reserving
  * {@code UPDATE} to the end of that {@code COMMIT}, with no client round trip between them. It
  * spans the rest of one statement, which writes the events and the outbox and audit rows, and the
- * commit's WAL flush; a keyed append claims its inbox row before it, outside the lock.
+ * commit's WAL flush; a keyed append takes its key's lock and claims its inbox row before it,
+ * without the counter's lock.
  *
  * <p>The ceiling is therefore about one append per (execution of that statement + the WAL flush,
  * which {@code synchronous_commit=off} takes out of the lock). It moves with the server's CPU and
- * disk, not with the network and not with the number of appending threads; one thread alone adds a
- * round trip to every append. The store admits four appends at a time, its default limit; with 16
- * and 32 threads the others wait for a permit, without a connection. {@link
- * PostgresEventStoreBenchmark} times one append on one thread and cannot show it; this benchmark
- * runs the same append on several threads in throughput mode, so the operations per second of the
- * four methods, read side by side, are the store's scaling curve, and the probes give the
- * round-trip time and the commit latency to read them against.
+ * disk, not with the number of appending threads. The appends in flight reach it only while they
+ * keep the counter row busy: a permit is held for an append's whole round trip, so the four of the
+ * default limit keep the row busy while that round trip is shorter than about three times the time
+ * the lock is held. With a longer round trip (a distant client) or a shorter hold (a fast disk,
+ * {@code synchronousCommit=off}) the limit sets the rate, at about four appends per (round trip +
+ * hold): that rate moves with the network, and a higher limit raises it. One thread alone adds a
+ * round trip to every append, so its rate always depends on the network. The store admits {@code
+ * maxConcurrentAppends} appends at a time (4 by default); with more threads than that, the others
+ * wait for a permit, without a connection. {@link PostgresEventStoreBenchmark} times one append on
+ * one thread and cannot show it; this benchmark runs the same append on several threads in
+ * throughput mode, so the operations per second of the four methods, read side by side, are the
+ * store's scaling curve, and the probes give the round-trip time and the commit latency to read
+ * them against.
  *
  * <p><b>Why every thread has streams of its own.</b> Each operation appends to a new stream whose
  * aggregate id names the thread ({@code writer-<thread>-<n>}), so no two threads ever append to the
  * same stream and no append fails its optimistic-concurrency check. The threads share nothing but
  * the store, the pool and the database; a loss of scaling between one thread and many is the
  * appends queueing on the counter row and for permits, not contention on a stream. The pool has one
- * connection per thread ({@link BenchmarkDatabase#open(int, String)}), so a thread never waits for
- * a connection.
+ * connection per thread, and never fewer than {@code maxConcurrentAppends} plus one ({@link
+ * AppendState#poolSize(int, int)}), so a thread never waits for a connection.
  *
  * <p><b>Parameters.</b>
  *
@@ -88,6 +95,12 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  *       outbox, which also writes one {@code outbox_events} row per event), {@code audit} (a store
  *       with the event audit, which also writes one {@code event_audit_log} row per event) and
  *       {@code all} (the three together, keyed).
+ *   <li>{@code maxConcurrentAppends} (4): the store's limit on appends in flight at once, handed to
+ *       the store through the event store options. With the default limit, 16 and 32 threads commit
+ *       at about the rate of four: the surplus threads queue for permits in the JVM instead of on
+ *       the counter row, and that wait shows in the time per append, which throughput mode does not
+ *       report. With a limit at or above the thread count no thread waits for a permit; all of them
+ *       queue on the counter row, which is no faster once the row is busy.
  * </ul>
  *
  * <p><b>The probes.</b> {@code probeSelectOne} is one {@code SELECT 1} on a pooled connection: the
@@ -95,9 +108,11 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * trip, the update and, with {@code synchronousCommit=on}, the commit's WAL flush. {@code
  * probeCommit} with {@code synchronousCommit=on} minus {@code probeCommit} with {@code off} is the
  * flush (none for the {@code off} rows). That flush is the floor of the time an append holds the
- * lock, and what remains between it and the measured ceiling is statement execution; {@code
- * probeSelectOne} plus the flush is the floor of one append on one thread. Both run on one thread
- * and report microseconds per operation, in the same results file as the appends.
+ * lock, and what remains between it and the measured ceiling is statement execution, as long as the
+ * counter row is the limit: when {@code probeSelectOne} times the four-thread rate (seconds times
+ * appends per second) comes near 3, the permits are, and the remainder holds a share of the round
+ * trip. {@code probeSelectOne} plus the flush is the floor of one append on one thread. Both run on
+ * one thread and report microseconds per operation, in the same results file as the appends.
  *
  * <p><b>Where numbers mean something.</b> The database is described in {@link BenchmarkDatabase}:
  * the server {@code STREAMRUNE_BENCH_JDBC_URL} names, or a Testcontainers container when it is not
@@ -190,6 +205,9 @@ public class PostgresAppendContentionBenchmark {
     @Param({"plain", "withKey", "outbox", "audit", "all"})
     public String appendWrites;
 
+    @Param({"4"})
+    public int maxConcurrentAppends;
+
     Writes writes;
     BenchmarkDatabase database;
     BackendStores stores;
@@ -201,14 +219,15 @@ public class PostgresAppendContentionBenchmark {
     }
 
     /**
-     * Opens the database with one connection per writer thread and builds the store through the
-     * PostgreSQL backend, as an integration does: the backend's own inbox, outbox and audit stores
-     * (the outbox with the default claim lease and per-aggregate ordering) in the event store
-     * options, and the store from the backend's event store factory.
+     * Opens the database with a pool of {@link #poolSize(int, int)} connections and builds the
+     * store through the PostgreSQL backend, as an integration does: the backend's own inbox, outbox
+     * and audit stores (the outbox with the default claim lease and per-aggregate ordering) and
+     * {@code maxConcurrentAppends} in the event store options, and the store from the backend's
+     * event store factory.
      */
     void openDatabase(int writers) {
       writes = Writes.of(appendWrites);
-      database = BenchmarkDatabase.open(writers, synchronousCommit);
+      database = BenchmarkDatabase.open(poolSize(writers, maxConcurrentAppends), synchronousCommit);
       stores =
           new PostgresBackend()
               .open(
@@ -236,8 +255,18 @@ public class PostgresAppendContentionBenchmark {
               writes.keyed ? stores.commandInbox() : null,
               writes.audit ? stores.eventAuditStore() : null,
               null,
-              null);
+              maxConcurrentAppends);
       store = stores.eventStoreFactory(options).create();
+    }
+
+    /**
+     * The pool for {@code writers} threads and a limit of {@code permits} appends at a time: one
+     * connection per thread, and never fewer than the permits plus one: an admitted append holds
+     * one, and the {@code NOTIFY} of committed appends borrows one more (at most every 20 ms), so
+     * neither waits for the other. The rest of the pool stays idle.
+     */
+    static int poolSize(int writers, int permits) {
+      return Math.max(writers, permits + 1);
     }
 
     @Setup(Level.Iteration)

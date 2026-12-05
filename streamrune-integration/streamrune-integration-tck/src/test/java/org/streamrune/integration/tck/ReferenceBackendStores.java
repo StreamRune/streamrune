@@ -24,6 +24,7 @@ import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
@@ -42,6 +43,7 @@ final class ReferenceBackendStores implements BackendStores {
   private final ReadModelStore defaultReadModelStore;
   private final Map<OutboxOptions, OutboxStore> outboxStores = new ConcurrentHashMap<>();
 
+  private final Signal signal = new Signal();
   private final String backendName;
 
   ReferenceBackendStores(String backendName) {
@@ -140,5 +142,45 @@ final class ReferenceBackendStores implements BackendStores {
   private static UnsupportedOperationException refused(String store) {
     return new UnsupportedOperationException(
         "the reference application's backend builds no " + store);
+  }
+
+  @Override
+  public AppendSignal appendSignal() {
+    return "sqlite".equals(backendName) ? signal : AppendSignal.NOOP;
+  }
+
+  /** Gives the append signal, as a SQLite event store does after its commit. */
+  void signal() {
+    signal.signal();
+  }
+
+  /** A value that every append changes, under one monitor. */
+  private static final class Signal implements AppendSignal {
+
+    private long appends;
+
+    synchronized void signal() {
+      appends++;
+      notifyAll();
+    }
+
+    @Override
+    public synchronized long current() {
+      return appends;
+    }
+
+    @Override
+    public synchronized boolean awaitChange(long seen, Duration timeout)
+        throws InterruptedException {
+      long deadline = System.nanoTime() + timeout.toNanos();
+      while (appends == seen) {
+        long left = deadline - System.nanoTime();
+        if (left <= 0) {
+          return false;
+        }
+        wait(Math.max(1, left / 1_000_000));
+      }
+      return true;
+    }
   }
 }

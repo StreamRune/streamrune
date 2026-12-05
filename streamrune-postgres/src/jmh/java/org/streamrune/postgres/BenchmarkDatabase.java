@@ -45,9 +45,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  *
  * <p><b>The pool.</b> {@link #open()} opens two connections, enough for a benchmark that runs on
  * one thread. A benchmark that appends from several threads opens the pool with {@link #open(int,
- * String)}, one connection per thread, so a thread never waits for a connection and the pool is
- * never what the measurement shows; it can also set {@code synchronous_commit} on every connection
- * of the pool, which leaves the server's setting and every other session as they are.
+ * String)}, with a pool size the benchmark names (a connection per thread, and never fewer than the
+ * appends admitted at a time plus the one the {@code NOTIFY} of committed appends borrows), so a
+ * thread never waits for a connection and the pool is never what the measurement shows; it can also
+ * set {@code synchronous_commit} on every connection of the pool, which leaves the server's setting
+ * and every other session as they are.
  */
 final class BenchmarkDatabase implements AutoCloseable {
 
@@ -94,7 +96,8 @@ final class BenchmarkDatabase implements AutoCloseable {
    * pool starts and the others in the background; this method returns once all of them are open, so
    * the first iteration does not pay for opening them.
    *
-   * @param poolSize the connections the benchmark uses at once, at least one
+   * @param poolSize the connections the benchmark needs: those it uses at once and what else
+   *     borrows from the pool, at least one
    * @param synchronousCommit the {@code synchronous_commit} every connection of the pool sets when
    *     it opens ({@code on}, {@code off}, {@code local}, {@code remote_write} or {@code
    *     remote_apply}), or {@code null} for the server's setting

@@ -9,6 +9,7 @@ import org.streamrune.core.AggregateState;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.projection.OffsetStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
@@ -117,15 +118,16 @@ import org.streamrune.core.types.Version;
  * that succeeded while reads fail. A client never receives an event behind the position.
  *
  * <p><b>Latency.</b> A frame is normally written within one polling interval of the commit, for the
- * first client of an idle feed as for any other. That is the usual delay, not a bound: a failed
+ * first client of an idle feed as for any other; with an {@link AppendSignal} (the SQLite
+ * backend's) the read follows the append at once. That is the usual delay, not a bound: a failed
  * read is retried with backoff, up to 60 seconds between attempts.
  *
  * <p><b>Cost.</b> With no client subscribed, a poll is one read of the head of the global stream:
- * no event is read, deserialized or decrypted, however many are stored. While at least one client
- * is subscribed to this replica's publisher, on any stream, the feed reads every event of the
- * global stream once and decrypts it, whether or not a client is subscribed to that event's stream:
- * the same deserialization and decryption as any other global reader, paid by every replica that
- * has a client.
+ * no event is read, deserialized or decrypted, however many are stored. A signalled append brings
+ * such a poll forward too. While at least one client is subscribed to this replica's publisher, on
+ * any stream, the feed reads every event of the global stream once and decrypts it, whether or not
+ * a client is subscribed to that event's stream: the same deserialization and decryption as any
+ * other global reader, paid by every replica that has a client.
  *
  * <p><b>Failures.</b> A failed read, of events or of the head, is retried with backoff, from the
  * same position. While an event of the global stream cannot be read (an unregistered event type, a
@@ -162,12 +164,29 @@ public final class SseEventFeed implements AutoCloseable {
   private final EventStore eventStore;
   private final SseEventPublisher publisher;
   private final SubscriptionConfig config;
+  private final AppendSignal appendSignal;
 
   /**
    * The subscription of a started feed; {@code null} while the feed is stopped. Not running any
    * more when its polling thread has died. Guarded by {@code this}.
    */
   private PollingEventSubscription subscription;
+
+  /**
+   * Creates a stopped feed that reads on its polling interval alone: the feed of {@link
+   * #SseEventFeed(EventStore, SseEventPublisher, Duration, AppendSignal)} with {@link
+   * AppendSignal#NOOP}.
+   *
+   * @param eventStore the store whose global stream is read (required)
+   * @param publisher the fan-out the events are published to (required)
+   * @param pollingInterval how often the global stream is read for new events (required)
+   * @throws IllegalArgumentException if an argument is missing or the interval is below one
+   *     millisecond
+   */
+  public SseEventFeed(
+      EventStore eventStore, SseEventPublisher publisher, Duration pollingInterval) {
+    this(eventStore, publisher, pollingInterval, AppendSignal.NOOP);
+  }
 
   /**
    * Creates a stopped feed.
@@ -179,11 +198,17 @@ public final class SseEventFeed implements AutoCloseable {
    * @param pollingInterval how often the global stream is read for new events (required, at least
    *     one millisecond: the polling thread sleeps whole milliseconds, so a shorter interval would
    *     be no pause at all between two reads)
+   * @param appendSignal the signal of {@code eventStore}'s appends, which brings the next read
+   *     forward ({@link PollingEventSubscription.Builder#appendSignal}); {@link AppendSignal#NOOP}
+   *     for none (required)
    * @throws IllegalArgumentException if an argument is missing or the interval is below one
    *     millisecond
    */
   public SseEventFeed(
-      EventStore eventStore, SseEventPublisher publisher, Duration pollingInterval) {
+      EventStore eventStore,
+      SseEventPublisher publisher,
+      Duration pollingInterval,
+      AppendSignal appendSignal) {
     if (eventStore == null) {
       throw new IllegalArgumentException("eventStore is required");
     }
@@ -195,7 +220,11 @@ public final class SseEventFeed implements AutoCloseable {
           "pollingInterval (streamrune.sse.polling-interval) must be at least 1ms: "
               + pollingInterval);
     }
+    if (appendSignal == null) {
+      throw new IllegalArgumentException("appendSignal is required");
+    }
     this.eventStore = eventStore;
+    this.appendSignal = appendSignal;
     this.publisher = publisher;
     // No jitter: one feed per replica, and the interval is the delay the documentation states.
     this.config = new SubscriptionConfig(false, pollingInterval, Duration.ZERO);
@@ -231,6 +260,7 @@ public final class SseEventFeed implements AutoCloseable {
             .listener(this::publish)
             .config(config)
             .fetchSize(FETCH_SIZE)
+            .appendSignal(appendSignal)
             .build();
     started.start();
     subscription = started;

@@ -19,17 +19,27 @@ Java, and every place where it behaves differently from PostgreSQL.
 - [Plain Java](#plain-java)
 - [Backup and restore](#backup-and-restore)
 - [Native access and native image](#native-access-and-native-image)
+- [Performance](#performance)
 - [Operations](#operations)
 
 ## When to choose SQLite
 
-Choose SQLite for a small service that runs as **one instance**: hundreds to a few thousand events,
-one process, no database server to run. Everything StreamRune stores lives in one file next to the
-application.
+Choose SQLite for a service that runs as **one instance**, in one process, with no database server
+to run. Everything StreamRune stores lives in one file next to the application. On a developer's
+machine, in a container whose virtual disk acknowledged a flush in 0.1 to 0.3 ms, one file took
+about 2 000 appends a second with the command inbox, the outbox and the event audit on, and several
+thousand with them off. Those figures hold for a disk that flushes that fast and are an upper bound
+on any slower one: every commit waits for one flush, so a disk whose flush takes 2 ms allows at most
+about 500 commits a second, and a Mac with `fullfsync` on, which makes the drive write its cache
+out, allowed about 180 (see [Performance](#performance)). Appends queue behind one write lock, so
+more threads do not add to that. Measure on your own disk.
 
-Choose PostgreSQL when the service runs as more than one replica (SQLite has no subscription
-leadership and refuses a second process on the file), when writes must not queue behind each other
-(SQLite has one write lock per file), or when the database must be on a network file system.
+Choose PostgreSQL when the service runs as more than one instance or must stay available when one
+fails (SQLite has no subscription leadership and refuses a second process on the file), when other
+processes or hosts reach the database over the network (a network file system included), when
+writes must not queue behind each other, or when the data grows large: the file lives on one disk,
+and with a million events in it the appends measured above, with the same fast flush, fell from
+about 2 000 to about 1 400 a second.
 
 SQLite is not a test substitute for the in-memory stores of `streamrune-test`: use those in unit
 tests.
@@ -117,6 +127,21 @@ database file at `/var/lib/app/app.db`:
 ```
 jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE
 ```
+
+**macOS and power loss.** `synchronous=FULL` makes SQLite sync the WAL on each commit. On macOS that
+sync hands the data to the drive but does not make the drive write its cache out, unless SQLite's
+`fullfsync` pragma is on, and it is off by default. After a power loss the most recent commits can
+then be missing, and a drive that wrote a checkpoint's pages out of order can leave the file damaged
+(SQLite's documentation: [How to corrupt](https://www.sqlite.org/howtocorrupt.html)); a crash of the
+process alone loses nothing. Where that matters, let the pool run `PRAGMA fullfsync = ON` on each
+new connection, for example HikariCP's `connectionInitSql` (`spring.datasource.hikari.connection-init-sql`);
+it covers checkpoints too. Neither a `fullfsync` parameter in the JDBC URL nor the driver's own
+`fullsync` property does anything: the driver ignores both without a message. The flush is the
+price: on a developer's Mac a single writer went from thousands of transactions per second to about
+180, and SQLite's own documentation calls the pragma's use not recommended for that reason
+([Atomic Commit](https://www.sqlite.org/atomiccommit.html), section 9.2). SQLite uses the pragma on
+macOS only ([PRAGMA fullfsync](https://www.sqlite.org/pragma.html#pragma_fullfsync)),
+so it changes nothing on Linux.
 
 The directory of the database file must be writable: SQLite creates its `-wal` and `-shm` files
 there, and StreamRune its lock file.
@@ -377,12 +402,59 @@ saying SQLite is single-instance. Without an integration, `BackendStores.leaders
 (`streamrune.saga.forward-fence`) follows the leadership switch, so it is off on SQLite unless set
 to `on`; `on` works on SQLite.
 
-### Polling only
+### Polling, woken by each append
 
-Projections and sagas read new events by polling (`PollingEventSubscription`), which is also the
-PostgreSQL default, and the SSE feed polls the global stream on its own interval
-(`streamrune.sse.polling-interval`). SQLite has no `LISTEN`/`NOTIFY`, so there is no push
-subscription. New events reach a projection within `streamrune.polling-interval` plus its jitter.
+Projections and sagas read new events by polling (`PollingEventSubscription`), and the SSE feed
+polls the global stream. SQLite has no `LISTEN`/`NOTIFY`, and needs none: every append to the file
+is made in this process, so the event store itself wakes the subscriptions. After its commit, and
+after it released the write lock, an append signals the file's `AppendSignal`
+(`BackendStores.appendSignal()`), and an idle subscription polls at once instead of at the end of
+its interval. New events reach a projection within a few milliseconds (see
+[Performance](#performance)).
+
+- The appending thread only wakes the waiting poll threads: it runs no listener and no read. A
+  thread it cannot wake (an exception, or no memory) is logged and reads at its interval; the
+  append, already committed, does not fail for it.
+- The interval (`streamrune.polling-interval` and its jitter, `streamrune.sse.polling-interval`)
+  stays as the safety net. A signal carries no events: a woken subscription reads the global stream
+  from its own position, so a lost signal costs at most one interval, and a start of the process
+  reads whatever was stored before it.
+- A subscription that has caught up polls at most once every 10 ms, however many appends are
+  signalled, so a steady stream of appends is read in batches instead of in one checkpoint write per
+  event. A subscription that is behind reads page after page, without that pause.
+- A signal ends the idle wait only. It does not shorten the backoff after a failed poll, and it does
+  not start a paused or closed subscription; a resumed one reads first.
+- The integrations wire it for the projections, the saga subscriptions and the SSE feed. They expose
+  it as an `AppendSignal` bean; an application bean that is `AppendSignal.NOOP` leaves the
+  subscriptions to their interval, which costs fewer projection commits on a disk with a slow flush
+  (see [Performance](#performance)). A saga subscription built with `.sagaRunner(runner)` takes the
+  signal through its runner. Give it to any other subscription the application builds:
+  `.appendSignal(signal)`.
+- Every handle on one database file in the process shares one signal while one of them is open.
+  Once the last one closes, a handle opened later gets a new signal: an event store kept from the
+  closed handles signals the old one, which the subscriptions built on the new handle do not wait
+  on, so they read its appends at their interval.
+- The outbox relay is woken the same way: see [The outbox relay](#the-outbox-relay).
+- `StreamEventSubscription` (one stream) polls on its interval alone.
+
+#### The outbox relay
+
+The integrations hand the same signal to the outbox relay they build
+(`OutboxPoller.Builder.appendSignal`). A relay that delivered everything it could claim starts its
+next cycle when an append is signalled, at least 10 ms after the last one, instead of at the end of
+`streamrune.outbox.flush-interval`, which stays as the safety net: an entry that no signal
+announced, written with `OutboxStore.save` or returned to `PENDING` by a replay, waits for it.
+
+- A signal ends the idle wait only. It never shortens the backoff after a failed cycle, nor an
+  entry's retry delay (`next_retry_at`): a woken claim takes only what is due.
+- After a cycle that ended on a failure (a transport failure, an in-flight or interrupted hand-off, a
+  publish cut short by its deadline, a batch that delivered nothing, a retry due at once, a batch
+  whose publish or outcome threw) the relay waits whole intervals until a cycle delivers again, so
+  appends never drive it against a failing broker. A claim that failed is the store's failure, not
+  the broker's: after its backoff, the first cycle that finds nothing to claim lets appends wake the
+  relay again.
+- The pause after a cycle that used its drain budget of ten intervals is not shortened either.
+- The relay samples its gauges at most once per interval while appends keep waking it.
 
 ### No statement timeout
 
@@ -557,10 +629,11 @@ VirtualThreadCommandBus commandBus = VirtualThreadCommandBus.builder()
     .build();
 
 // 5. A projection over the default store checkpoints in that store.
-SubscriptionConfig polling = SubscriptionConfig.pollingOnly(Duration.ofMillis(500));
+SubscriptionConfig polling = SubscriptionConfig.pollingOnly(Duration.ofSeconds(5));   // the safety net
 MultiProjectionRunner projections = MultiProjectionRunner.builder()
     .eventStore(eventStore)
     .subscriptionConfig(polling)
+    .appendSignal(stores.appendSignal())                     // an append wakes the runner
     .leadership(stores.leadership(Duration.ofSeconds(30)))   // NOOP on SQLite
     .register(ProjectionName.of("customer_summary"), projection, ProjectionErrorStrategy.HALT,
         ProjectionDeliveryMode.TRANSACTIONAL_LOCAL, readModels.checkpointTarget())
@@ -579,6 +652,7 @@ PollingEventSubscription sagas = PollingEventSubscription.builder()
     .offsetStore(stores.offsetStore())
     .sagaRunner(sagaRunner)   // the runner's listener and its lease (ungated: SQLite has no leadership)
     .config(polling)
+    .appendSignal(stores.appendSignal())
     .fetchSize(50)
     .build();
 
@@ -598,6 +672,8 @@ What the wiring has to get right:
   short-circuits a repeated key. Without it on the bus, `SagaRunner.build()` refuses the bus; without
   it in the options, the event store refuses every keyed append with an
   `UnsupportedOperationException`.
+- **The append signal.** `stores.appendSignal()` goes to every subscription and runner over the
+  bundle's event store. Without it a subscription reads new events at its polling interval only.
 - **The outbox claim lease.** `OutboxOptions` takes the lease and the ordering mode explicitly;
   `OutboxOptions.DEFAULT_CLAIM_LEASE` (4 minutes) is the value the integrations use.
 - **The projection's checkpoint target.** Register a projection that writes to the default store
@@ -688,6 +764,52 @@ to `native-image` as well. The integrations' tests check each registration, and 
 downcalls were checked in a native image built with GraalVM CE 25.0.1. The metadata registers them without a condition, because 25.0.1 refuses a condition on a foreign call, so every native image of an integration holds the four stubs, SQLite or not. No native image of a whole SQLite
 application has been built and run by the project yet.
 
+## Performance
+
+Measured on a developer's machine, in a Linux container with 4 CPUs (a Docker virtual machine). Its
+virtual disk acknowledged a flush in 0.1 to 0.3 ms (a commit of plain SQLite took about 0.1 ms,
+a 4 KB append with a forced write 0.27 ms), probably without the drive writing its cache out. With
+`synchronous=FULL` every commit waits for one flush, and the file has one writer, so it takes at
+most about one commit per flush time: appends per second stay below about 1 divided by the flush
+time. Every figure below that commits is therefore what a flush that fast allows, and an upper bound
+wherever a flush takes longer. Server SSDs with power-loss protection complete a flush in tens of
+microseconds; consumer SSDs and network or cloud block volumes commonly take 0.5 to 5 ms, which
+allows 200 to 2 000 commits a second. On a developer's Mac with `fullfsync` on, a real flush of the
+laptop disk's cache, one writer reached about 180 commits a second
+(see [Connection settings](#connection-settings)). Measure on your own disk.
+
+| Appends (one commit each) | Plain event store | Inbox, outbox and event audit on |
+|---|---|---|
+| 1 thread, 1 event | 5 900/s, p99 0.4 ms | 2 000/s, p99 10 ms |
+| 16 threads, 1 event | 4 600/s, p99 10 ms | 2 000/s, p99 16 ms |
+| 1 thread, 10 events | 3 600/s (36 000 events/s), p99 0.7 ms | 540/s (5 400 events/s), p99 20 ms |
+| 16 threads, 10 events | 3 000/s (30 000 events/s), p99 14 ms | 525/s (5 300 events/s), p99 37 ms |
+
+More threads do not append faster: the file has one write lock.
+
+- **Reads.** Loading a stream takes 0.05 ms for 10 events, 0.3 ms for 100 and 2.8 ms for 1000; the
+  global stream reads at about 350 000 events/s. Reads run beside the writer.
+- **A large file.** With a million events in the file (1.1 GB), 16 threads with everything on append
+  1 400/s instead of 2 000/s, p99 53 ms instead of 16 ms, with the same fast flush.
+- **From commit to subscriber.** Half of the events reach an idle subscription within 0.6 ms, 99 %
+  within 15 ms. With three projections and 1000 appends/s an event is projected after 4 ms, 99 %
+  within 11 ms.
+- **From commit to outbox publish.** With the outbox relay at its default flush interval of 5 s
+  and a publisher in the process, at 200 appends/s an entry was published 5 ms after its append,
+  99 % within 13 ms; a relay that waited for its interval took 2.5 s, 99 % within 5 s. At the limit
+  of the file, appends with an outbox ran at 3 100/s with the relay woken and 2 700/s with it
+  draining every 5 s, on 1 thread and on 16.
+- **Projections share the write lock.** At the limit of the file, 16 threads appending one event
+  without pause, one transactional projection takes the appends from 4 700/s to 4 300/s, three take
+  them to 3 300/s.
+- **Woken projections commit more often.** A transactional projection commits once per batch it
+  reads, and a woken one reads as soon as events arrive: three of them at 1 000 appends/s committed
+  about 750 times a second together (about 250 each), against 45 for all three with the wake-up off
+  and a 5 s interval. Each of those commits waits for a flush too, so on a disk with a slow flush
+  they take flush time from the appends. An application bean that is `AppendSignal.NOOP` turns the
+  wake-up off and trades the latency back
+  (see [Polling, woken by each append](#polling-woken-by-each-append)).
+
 ## Operations
 
 - **`busy_timeout` and the longest batch.** A write that fails with the write-lock message waited
@@ -710,8 +832,9 @@ application has been built and run by the project yet.
   that the decrypt fell back to `[REDACTED]`, and counts `streamrune.crypto.subject_redacted`. An
   application that lists read models of forgotten subjects logs one line per such field read; watch
   the metric, and lower the level of that logger if the lines are noise for you.
-- **Polling interval.** Polling a local file is cheap, so a lower `streamrune.polling-interval`
-  shortens how long a projection lags behind the event store.
+- **Polling interval.** An append wakes the subscriptions and the outbox relay (see
+  [Polling, woken by each append](#polling-woken-by-each-append)), so neither the default
+  `streamrune.polling-interval` nor `streamrune.outbox.flush-interval` needs lowering.
 - **Multi-replica guidance does not apply.** The aggregate lock across replicas, single-active
   consumer leadership and connection-pooling proxies in [Production](production.md) concern
   PostgreSQL. An aggregate's commands serialize on the in-process `LocalStripedLocker`, the

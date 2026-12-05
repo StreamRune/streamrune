@@ -36,7 +36,7 @@ public class org.streamrune.quarkus.SagaCompensationRetryLifecycle
 
 public class org.streamrune.quarkus.SagaEventPathRetentionConfigurer
   protected <init>()
-  public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.SubscriptionLeadership>, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>)
+  public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.SubscriptionLeadership>, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.AppendSignal>)
   public void apply(io.quarkus.runtime.StartupEvent)
 
 public class org.streamrune.quarkus.SagaParallelismStartupCheck
@@ -66,7 +66,7 @@ public class org.streamrune.quarkus.SseController
 
 public class org.streamrune.quarkus.SseEventFeedLifecycle
   protected <init>()
-  public <init>(org.streamrune.core.EventStore, org.streamrune.runtime.SseEventPublisher, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.SseEventFeed>)
+  public <init>(org.streamrune.core.EventStore, org.streamrune.runtime.SseEventPublisher, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.SseEventFeed>, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.AppendSignal>)
   public boolean isRunning()
   public void onStart(io.quarkus.runtime.StartupEvent)
   public void onStop(io.quarkus.runtime.ShutdownEvent)
@@ -184,6 +184,7 @@ public class org.streamrune.quarkus.StreamRuneProducers
   public org.streamrune.core.projection.ReadModelStore postgresReadModelStore(javax.sql.DataSource, org.streamrune.core.backend.BackendStores)
   public org.streamrune.core.saga.SagaDeadLetterStore sagaDeadLetterStore(org.streamrune.core.backend.BackendStores, org.streamrune.quarkus.StreamRuneQuarkusProperties)
   public org.streamrune.core.saga.SagaStore sagaStore(org.streamrune.core.backend.BackendStores, org.streamrune.quarkus.StreamRuneQuarkusProperties)
+  public org.streamrune.core.subscription.AppendSignal appendSignal(jakarta.enterprise.inject.Instance<org.streamrune.core.backend.BackendStores>)
   public org.streamrune.core.subscription.SubscriptionLeadership subscriptionLeadership(jakarta.enterprise.inject.Instance<org.streamrune.core.backend.BackendStores>, org.streamrune.quarkus.StreamRuneQuarkusProperties)
   public org.streamrune.core.tracing.StreamRuneTracing streamRuneTracing(jakarta.enterprise.inject.Instance<io.opentelemetry.api.OpenTelemetry>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>)
   public org.streamrune.integration.AuthenticatedUserResolver quarkusAuthenticatedUserResolver(jakarta.enterprise.inject.Instance<io.quarkus.security.identity.SecurityIdentity>)
@@ -202,7 +203,7 @@ public class org.streamrune.quarkus.StreamRuneProducers
   public org.streamrune.runtime.DeadLetterRetryRunner deadLetterRetryRunner(jakarta.enterprise.inject.Instance<org.streamrune.core.DeadLetterQueue>, jakarta.enterprise.inject.Instance<org.streamrune.core.CommandBus>, jakarta.enterprise.inject.Instance<org.streamrune.core.crypto.CryptoEngine>, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.SubscriptionLeadership>, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>, java.util.List<org.streamrune.runtime.DeciderRegistration<?, ?, ?>>, org.streamrune.quarkus.StreamRuneQuarkusProperties)
   public org.streamrune.runtime.InboxRetentionSweeper inboxRetentionSweeper(jakarta.enterprise.inject.Instance<org.streamrune.postgres.PostgresCommandInbox>, jakarta.enterprise.inject.Instance<org.streamrune.core.backend.BackendStores>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>)
   public org.streamrune.runtime.OutboxFailedReplayer outboxFailedReplayer(jakarta.enterprise.inject.Instance<org.streamrune.core.outbox.OutboxStore>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>)
-  public org.streamrune.runtime.OutboxPoller outboxPoller(jakarta.enterprise.inject.Instance<org.streamrune.core.outbox.OutboxStore>, jakarta.enterprise.inject.Instance<org.streamrune.core.outbox.OutboxPublisher>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>, org.streamrune.core.tracing.StreamRuneTracing)
+  public org.streamrune.runtime.OutboxPoller outboxPoller(jakarta.enterprise.inject.Instance<org.streamrune.core.outbox.OutboxStore>, jakarta.enterprise.inject.Instance<org.streamrune.core.outbox.OutboxPublisher>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>, org.streamrune.core.tracing.StreamRuneTracing, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.AppendSignal>)
   public org.streamrune.runtime.OutboxRetentionSweeper outboxRetentionSweeper(jakarta.enterprise.inject.Instance<org.streamrune.core.outbox.OutboxStore>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>)
   public org.streamrune.runtime.SagaDeadLetterRetentionSweeper sagaDeadLetterRetentionSweeper(jakarta.enterprise.inject.Instance<org.streamrune.postgres.PostgresSagaDeadLetterStore>, jakarta.enterprise.inject.Instance<org.streamrune.core.backend.BackendStores>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>)
   public org.streamrune.runtime.SimpleQueryBus simpleQueryBus(jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>)
