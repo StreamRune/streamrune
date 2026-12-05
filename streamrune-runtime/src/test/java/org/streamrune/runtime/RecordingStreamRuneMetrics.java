@@ -1,5 +1,6 @@
 package org.streamrune.runtime;
 
+import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
@@ -97,6 +98,17 @@ final class RecordingStreamRuneMetrics implements StreamRuneMetrics {
   @Override
   public void recordEventAppendDuration(long durationNanos) {
     inc("event.appendDuration");
+  }
+
+  @Override
+  public void recordAppendPermitWait(Duration wait) {
+    inc("event.appendPermitWait");
+  }
+
+  @Override
+  public void recordAppendRetry(String reason) {
+    inc("event.appendRetry");
+    inc("event.appendRetry:" + reason);
   }
 
   @Override

@@ -73,6 +73,9 @@ streamrune.event-store.schema.auto-initialize=true
 # bound on every event-store statement (per transaction or statement, never on the
 # Agroal session); PT0S sets none
 streamrune.event-store.statement-timeout=PT30S
+# appends in flight at once on one event store (PostgreSQL only); the pool should have at least
+# this value plus one connections
+streamrune.event-store.max-concurrent-appends=4
 # the default read-model store's migration series; unset, it follows
 # streamrune.event-store.schema.auto-initialize
 # streamrune.read-model.schema.auto-initialize=

@@ -1598,6 +1598,7 @@ class StreamRuneMicronautModuleTest {
   void postgresEventStoreFactory_appliesTheConfiguredStatementTimeout() throws Exception {
     var module = new StreamRuneMicronautModule();
     var properties = mock(StreamRuneMicronautProperties.class);
+    when(properties.eventStoreMaxConcurrentAppends()).thenReturn(4);
     when(properties.eventStoreStatementTimeout()).thenReturn(java.time.Duration.ofMinutes(2));
     assertEquals(
         java.time.Duration.ofMinutes(2),
@@ -1614,11 +1615,43 @@ class StreamRuneMicronautModuleTest {
   void postgresEventStoreFactory_refusesAnInvalidStatementTimeoutNamingTheProperty() {
     var module = new StreamRuneMicronautModule();
     var properties = mock(StreamRuneMicronautProperties.class);
+    when(properties.eventStoreMaxConcurrentAppends()).thenReturn(4);
     when(properties.eventStoreStatementTimeout()).thenReturn(java.time.Duration.ofSeconds(-1));
     var ex =
         assertThrows(IllegalStateException.class, () -> eventStoreFactoryWith(module, properties));
     assertTrue(
         ex.getMessage().startsWith("streamrune.event-store.statement-timeout"), ex.getMessage());
+  }
+
+  @Test
+  void postgresEventStoreFactory_appliesTheConfiguredMaxConcurrentAppends() throws Exception {
+    var module = new StreamRuneMicronautModule();
+    var properties = mock(StreamRuneMicronautProperties.class);
+    when(properties.eventStoreStatementTimeout()).thenReturn(java.time.Duration.ofSeconds(30));
+    when(properties.eventStoreMaxConcurrentAppends()).thenReturn(8);
+    assertEquals(8, maxConcurrentAppendsOf(eventStoreFactoryWith(module, properties)));
+
+    when(properties.eventStoreMaxConcurrentAppends()).thenReturn(4);
+    assertEquals(4, maxConcurrentAppendsOf(eventStoreFactoryWith(module, properties)));
+  }
+
+  @Test
+  void postgresEventStoreFactory_refusesAMaxConcurrentAppendsBelowOneNamingTheProperty() {
+    var module = new StreamRuneMicronautModule();
+    var properties = mock(StreamRuneMicronautProperties.class);
+    when(properties.eventStoreStatementTimeout()).thenReturn(java.time.Duration.ofSeconds(30));
+    when(properties.eventStoreMaxConcurrentAppends()).thenReturn(0);
+    var ex =
+        assertThrows(IllegalStateException.class, () -> eventStoreFactoryWith(module, properties));
+    assertTrue(
+        ex.getMessage().startsWith("streamrune.event-store.max-concurrent-appends"),
+        ex.getMessage());
+  }
+
+  private static Object maxConcurrentAppendsOf(EventStoreFactory factory) throws Exception {
+    var field = factory.getClass().getDeclaredField("maxConcurrentAppends");
+    field.setAccessible(true);
+    return field.get(factory);
   }
 
   private static EventStoreFactory eventStoreFactoryWith(

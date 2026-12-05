@@ -123,8 +123,8 @@ final class SqliteBackendStores implements BackendStores {
 
   /**
    * Configures the factory as the Postgres bundle configures its own. Runs no SQL; the database is
-   * reached only by the factory's {@code create()}. The statement timeout is not read: SQLite has
-   * none.
+   * reached only by the factory's {@code create()}. Neither the statement timeout nor the number of
+   * appends in flight is read: SQLite has no statement timeout and writes one at a time.
    */
   private SqliteEventStoreFactory configure(EventStoreOptions options) {
     SqliteOutboxStore outbox = narrow(options.outboxStore(), SqliteOutboxStore.class, "outbox");

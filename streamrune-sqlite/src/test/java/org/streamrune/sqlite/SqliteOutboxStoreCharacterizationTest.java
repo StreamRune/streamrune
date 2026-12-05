@@ -671,8 +671,8 @@ class SqliteOutboxStoreCharacterizationTest {
         .hasMessage(
             "Outbox entry n1 of type Event has no streamId, but this outbox channel is"
                 + " STRICT_PER_AGGREGATE: every entry must carry the stream whose delivery order"
-                + " the consumer depends on (normally the event's own stream). The append was"
-                + " rolled back; fix the OutboxEventMapper, or declare the channel"
+                + " the consumer depends on (normally the event's own stream). Nothing was"
+                + " stored; fix the OutboxEventMapper, or declare the channel"
                 + " AVAILABILITY_FIRST if its consumers tolerate unordered delivery.")
         .hasNoCause();
     assertThat(recorder.connectionsOpened()).isZero();

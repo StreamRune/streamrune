@@ -182,7 +182,52 @@ The unique key of `saga_dead_letters` is `(saga_id, saga_type, event_offset)`, a
 never replaces the other type's entry, and `SagaDeadLetterStore.publishShieldedIfAbsent` keeps only
 an entry at its full key. On PostgreSQL a `command_inbox` row keeps the number of events its command
 appended (`event_count`, in place of `global_offsets`), `PostgresCommandInbox.find` reads their
-offsets from `event_stream`, and the class has no public `tryClaim` or `backfillOffsets`.
+offsets from `event_stream`, and the class has no public `tryClaim` or `backfillOffsets`. The
+PostgreSQL event-store baseline creates the function `streamrune_raise(text, text, text)`, through
+which an append reports a failed check, and gives `global_offset_sequence.next_value` a
+`CHECK (next_value >= 0)`. `SchemaValidator` refuses a schema without the `CHECK`, and one whose
+function is missing, not a `VOLATILE` function returning `boolean`, or not executable by the
+connected role; a runtime role needs `EXECUTE` on it where the default grant to `PUBLIC` was
+revoked.
+
+Unreleased changes to the PostgreSQL append:
+
+- **One flight.** An append, plain or keyed, is one multi-statement batch that ends with its own
+  `COMMIT`. The global-offset counter is taken after every check, and no client round trip happens
+  while it is held. The outbox and audit entries are written in the statement that writes the events. In a
+  local measurement (PostgreSQL 17 in Docker, a simulated round trip of about 0.35 ms, outbox and
+  audit on) one store commits about 3,100 to 3,400 single-event appends per second with 8 to 128
+  clients, against 450 to 480 with one round trip per statement; the disk's flush and the round trip
+  move the number. The SQLite backend keeps its write lock and is unchanged.
+- **Limit of concurrent appends.** `streamrune.event-store.max-concurrent-appends` (default `4`, at
+  least `1`; on Spring, Quarkus and Micronaut, `maxConcurrentAppends` on `EventStoreOptions`, the
+  factory and the builder) caps the appends of one event store in the database. Further appends wait
+  without a connection. Size the pool for at least this value plus one. New meters:
+  `streamrune.events.append.permit.wait` and `streamrune.events.append.retries`.
+- **Waits outside the database.** An append whose idempotency key or saga fence lock another
+  transaction holds is refused and sent again after a pause (1 ms doubling to 50 ms) that holds no
+  permit, connection or lock.
+- **Size of one append.** All values of an append's events, outbox and audit entries together must
+  stay below 1 GB, the server's limit of one `Bind` message; a larger append fails with SQLState
+  `22023` and stores nothing.
+- **Giving up.** All waits of one append share one deadline, the statement timeout. Past it, or
+  interrupted in a wait, the append fails with an `EventStoreException` that names what it waited
+  for (an append permit, its idempotency key, its saga's fence lock), caused by an
+  `SQLTimeoutException` with SQLState `57014`; nothing is stored, and a saga's forward command is
+  retried, not compensated.
+- **Transaction bound.** `transaction_timeout`, one second above the statement timeout, bounds
+  an append transaction as a whole (SQLState `25P04`), so a silent client holds a saga's fence lock
+  at most that long. Keep the driver's `socketTimeout` above it.
+- **Interrupts.** An interrupt does not cut a sent append off. On a virtual thread the flight is
+  executed by a helper virtual thread, where the caller's thread locals (`MDC`, the parent of a JDBC
+  span) are not visible.
+- **Server log.** A refused append is a server error (`SR409` to `SR414`), which PostgreSQL logs
+  with its statement text. `ALTER ROLE <app> SET log_min_error_statement = 'fatal'` keeps the text
+  out of the log; with `preferQueryMode=simple`, where the text holds the values, it is required.
+  The statement that waits for the counter carries the events' data as its parameters, so a server
+  that logs slow statements or runs `auto_explain` logs them too: set `log_parameter_max_length = 0`
+  and `auto_explain.log_parameter_max_length = 0` for the role, and leave
+  `log_parameter_max_length_on_error` at `0`.
 
 Unreleased changes to how the integrations open their stores (Changed):
 
@@ -297,7 +342,8 @@ Added
   projection batch is refused, and a key minted inside a batch commits or rolls back with it.
 - **Single-instance defaults.** With `sqlite`, `streamrune.subscription.single-active-consumer.enabled`
   means `false` when it is not set and `true` fails the start; a set
-  `streamrune.event-store.statement-timeout` is ignored with one WARN at startup.
+  `streamrune.event-store.statement-timeout` or `streamrune.event-store.max-concurrent-appends` is
+  ignored with one WARN each at startup.
 - **Appends wake the subscriptions on SQLite.** After its commit an append signals the
   `AppendSignal` of its database file (`BackendStores.appendSignal()`, `SqliteDatabase.appendSignal()`),
   and the polling subscriptions of the process read at once, on their own threads and at most every
@@ -722,8 +768,9 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
 
 - **One global write lane per event store.** Every append reserves its offsets from a single counter
   row and holds that lock until commit, so appends to unrelated streams serialize and the global
-  append rate does not grow with application instances. No measured capacity envelope is published.
-  Scale by partitioning into separate event stores; there is no global order across partitions.
+  append rate does not grow with application instances. The measured rates above are one
+  environment's, not a capacity envelope. Scale by partitioning into separate event stores; there is
+  no global order across partitions.
 - **SQLite serves one instance.** The SQLite backend has no subscription leadership, no statement
   timeout and no push subscription, and one write lock serializes every write to the file. Its
   native-image registration has not been verified with a native image of a whole application.

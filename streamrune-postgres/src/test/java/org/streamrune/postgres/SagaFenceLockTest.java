@@ -34,9 +34,10 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.saga.SagaId;
+import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
 
-/** The key of the saga fence lock. */
+/** The keys of the saga fence lock and of the idempotency key's lock. */
 class SagaFenceLockTest {
 
   /**
@@ -52,6 +53,27 @@ class SagaFenceLockTest {
         SagaFenceLock.objectId(SagaType.of("fence.Saga"), SagaId.of("saga-1")),
         SagaFenceLock.objectId(SagaType.of("fence.Other"), SagaId.of("saga-1")),
         "the type is part of the key");
+  }
+
+  /** Appends under one key meet on this lock, also across two versions of an application. */
+  @Test
+  void theInboxKeyLockIsAFixedFunctionOfTheKey() {
+    assertEquals(0x5352494B, SagaFenceLock.INBOX_CLASS_ID);
+    assertEquals(0xE3069283, SagaFenceLock.objectId(IdempotencyKey.of("123456789")));
+    assertNotEquals(
+        SagaFenceLock.objectId(IdempotencyKey.of("key-č")),
+        SagaFenceLock.objectId(IdempotencyKey.of("key-c")));
+  }
+
+  /** An append only tries its two locks, and they live in two classes. */
+  @Test
+  void theAppendTriesItsLocksInTwoClasses() {
+    assertEquals(
+        "pg_try_advisory_xact_lock(1397901643, ?)", SagaFenceLock.TRY_LOCK_KEY, "the key's lock");
+    assertEquals(
+        "pg_try_advisory_xact_lock_shared(1397901126, ?)",
+        SagaFenceLock.TRY_LOCK_SHARED,
+        "the saga's fence lock");
   }
 
   /**
@@ -84,8 +106,8 @@ class SagaFenceLockTest {
   }
 
   /**
-   * No other main source takes a two-key advisory lock, so nothing else can meet the saga fence's
-   * key space; one-key locks ({@code pg_advisory_xact_lock(bigint)}) live in a separate space.
+   * No other main source takes a two-key advisory lock, so nothing else can meet these locks' key
+   * space; one-key locks ({@code pg_advisory_xact_lock(bigint)}) live in a separate space.
    */
   @Test
   void onlyTheSagaFenceTakesATwoKeyAdvisoryLock() {

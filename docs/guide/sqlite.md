@@ -463,6 +463,10 @@ and does not stop a statement that is computing. `streamrune.event-store.stateme
 ignored on SQLite, and when it is set the integrations log one WARN at startup saying so and asking
 to remove the property. Waiting for the write lock stays bounded by `busy_timeout`.
 
+`streamrune.event-store.max-concurrent-appends` is ignored too: SQLite runs one
+write at a time, so there is no number of appends in flight to cap. When it is set, the integrations
+log one WARN at startup and ask to remove the property.
+
 ### No in-memory databases
 
 In-memory and temporary databases are refused at startup (see
@@ -613,7 +617,8 @@ CommandInbox inbox = stores.commandInbox();
 EventStore eventStore = stores.eventStoreFactory(new EventStoreOptions(
         typeRegistry, List.of(), List.of(), outbox, outboxEventMapper, inbox,
         null,     // no event audit store
-        null))    // statement timeout: ignored on SQLite
+        null,     // statement timeout: ignored on SQLite
+        null))    // appends in flight: ignored on SQLite
     .create();
 
 // 4. The command bus takes the same inbox.

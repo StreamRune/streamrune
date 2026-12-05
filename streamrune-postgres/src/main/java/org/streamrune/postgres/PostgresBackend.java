@@ -17,10 +17,11 @@ import org.streamrune.core.backend.StreamRuneBackend;
  *       BackendContext#migrateSchema()} as {@code autoInitializeSchema}, {@link
  *       BackendContext#validateSchema()} as {@code validateSchema}), its tracing (guarded and
  *       counted in its metrics), metrics and crypto engine, and the options' upcasters, snapshot
- *       migrations, statement timeout and outbox, inbox and audit stores. The factory is memoized
- *       per equal options, and every {@link PostgresEventStoreFactory#create() create()} on it
- *       builds a new {@link PostgresEventStore}, checking the server version and migrating and
- *       validating the schema again, as {@code PostgresEventStoreFactory} always did.
+ *       migrations, statement timeout, limit of appends in flight and outbox, inbox and audit
+ *       stores. The factory is memoized per equal options, and every {@link
+ *       PostgresEventStoreFactory#create() create()} on it builds a new {@link PostgresEventStore},
+ *       checking the server version and migrating and validating the schema again, as {@code
+ *       PostgresEventStoreFactory} always did.
  *   <li>{@link BackendStores#sagaStore() sagaStore} is a {@link PostgresSagaStore} whose mapper is
  *       {@link PostgresSagaStore#createObjectMapper(org.streamrune.core.crypto.CryptoEngine,
  *       org.streamrune.core.StreamRuneMetrics)}, and {@link BackendStores#defaultReadModelStore()
@@ -48,7 +49,11 @@ import org.streamrune.core.backend.StreamRuneBackend;
  * millisecond, or longer than {@code statement_timeout} holds) is refused as a {@link
  * org.streamrune.core.backend.BackendOptionException} whose {@code option()} is {@code
  * "statementTimeout"}, with the message and cause {@link
- * PostgresEventStoreFactory#statementTimeout(java.time.Duration)} reports.
+ * PostgresEventStoreFactory#statementTimeout(java.time.Duration)} reports. A {@code
+ * maxConcurrentAppends} below 1 is refused the same way, with the option {@code
+ * "maxConcurrentAppends"} and the message {@link
+ * PostgresEventStoreFactory#maxConcurrentAppends(int)} reports; {@code null} keeps the factory's
+ * default.
  *
  * <p>Opening the bundle runs no SQL; only {@code defaultReadModelStore()} (which migrates and
  * validates the read-model series), the event store factory's {@code create()} and the stores' own

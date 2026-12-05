@@ -82,6 +82,13 @@ class StreamRuneQuarkusPropertiesTest {
   }
 
   @Test
+  void eventStoreMaxConcurrentAppendsDefaultsToFourAndBindsTheDocumentedKey() {
+    assertEquals(4, TestProperties.defaults().eventStore().maxConcurrentAppends());
+    var p = TestProperties.of(Map.of("streamrune.event-store.max-concurrent-appends", "8"));
+    assertEquals(8, p.eventStore().maxConcurrentAppends());
+  }
+
+  @Test
   void outboxRetentionMaxAgeBindsDocumentedKey() {
     var p = TestProperties.of(Map.of("streamrune.outbox.retention-max-age", "PT336H"));
     assertEquals(Duration.ofDays(14), p.outbox().retentionMaxAge());

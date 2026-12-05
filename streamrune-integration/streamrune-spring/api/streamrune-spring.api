@@ -294,10 +294,11 @@ public static final record org.streamrune.spring.StreamRuneProperties$DeadLetter
   public org.streamrune.core.DeadLetterRetryPolicy$UnkeyedReplay unkeyedReplayPolicy()
 
 public static final record org.streamrune.spring.StreamRuneProperties$EventStore
-  public <init>(org.streamrune.spring.StreamRuneProperties$Schema, java.time.Duration)
+  public <init>(org.streamrune.spring.StreamRuneProperties$Schema, java.time.Duration, int)
   public final boolean equals(java.lang.Object)
   public final int hashCode()
   public final java.lang.String toString()
+  public int maxConcurrentAppends()
   public java.time.Duration statementTimeout()
   public org.streamrune.spring.StreamRuneProperties$Schema schema()
 

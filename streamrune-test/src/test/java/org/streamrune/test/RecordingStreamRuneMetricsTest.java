@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -51,6 +52,8 @@ class RecordingStreamRuneMetricsTest {
           entry("recordEventAppended", MetricNames.EVENTS_APPENDED),
           entry("recordEventReplayed", MetricNames.EVENTS_REPLAYED),
           entry("recordEventAppendDuration", MetricNames.EVENTS_DURATION),
+          entry("recordAppendPermitWait", MetricNames.EVENTS_APPEND_PERMIT_WAIT),
+          entry("recordAppendRetry", MetricNames.EVENTS_APPEND_RETRIES),
           entry("recordSnapshotCreated", MetricNames.SNAPSHOTS_CREATED),
           entry("recordSnapshotLoaded", MetricNames.SNAPSHOTS_LOADED),
           entry("recordSnapshotRefused", MetricNames.SNAPSHOTS_REFUSED),
@@ -191,7 +194,7 @@ class RecordingStreamRuneMetricsTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        StreamRuneMetrics.class, RecordingStreamRuneMetrics.class, 93);
+        StreamRuneMetrics.class, RecordingStreamRuneMetrics.class, 95);
   }
 
   @Test
@@ -237,6 +240,7 @@ class RecordingStreamRuneMetricsTest {
           case SubscriptionName s -> names.add(s.value());
           case ProjectionDeliveryMode mode -> names.add(mode.name());
           case Long l -> amount = l;
+          case Duration d -> amount = d.toNanos();
           case Integer i -> amounts.add(i.longValue());
           case Double d -> amounts.add(Math.round(d * 1000));
           case LongSupplier s -> supplier = s;

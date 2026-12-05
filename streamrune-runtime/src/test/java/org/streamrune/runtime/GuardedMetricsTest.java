@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -40,6 +41,8 @@ class GuardedMetricsTest {
         args[i] = 3;
       } else if (type == double.class) {
         args[i] = 1.5d;
+      } else if (type == Duration.class) {
+        args[i] = Duration.ofMillis(7);
       } else if (type == ProjectionName.class) {
         args[i] = ProjectionName.of("orders");
       } else if (type == SubscriptionName.class) {

@@ -1436,32 +1436,21 @@ class PostgresOutboxStoreTest {
   }
 
   @Test
-  void saveAll_nullAggregateId_strict_throwsOrderingViolation_notEventStoreException()
-      throws Exception {
-    // The check runs BEFORE the try block that wraps every Exception into
-    // EventStoreException, so the caller (PostgresEventStore.append) sees the named type unwrapped
-    // and nothing has touched the connection.
+  void aNullStream_strict_throwsOrderingViolation_unwrapped() {
+    // An append checks its entries before it borrows a connection, so nothing of them is stored.
     var strict = new PostgresOutboxStore(dataSource);
-    try (var conn = dataSource.getConnection()) {
-      conn.setAutoCommit(false);
-      var ex =
-          assertThrows(
-              OutboxOrderingViolationException.class,
-              () ->
-                  strict.saveAll(
-                      List.of(
-                          OutboxEntry.pending(
-                              OutboxEntryId.of("ok-1"), "{}", "Event", TestStreams.stream("a")),
-                          OutboxEntry.pending(OutboxEntryId.of("bad-1"), "{}", "Event")),
-                      conn));
-      assertEquals("bad-1", ex.entryId().value());
-      conn.rollback();
-    }
-    assertEquals(
-        0, strict.countByStatus(OutboxStatus.PENDING), "all-or-nothing: ok-1 not inserted");
+    List<OutboxEntry> entries =
+        List.of(
+            OutboxEntry.pending(OutboxEntryId.of("ok-1"), "{}", "Event", TestStreams.stream("a")),
+            OutboxEntry.pending(OutboxEntryId.of("bad-1"), "{}", "Event"));
+    var ex =
+        assertThrows(
+            OutboxOrderingViolationException.class, () -> strict.requireStrictStreams(entries));
+    assertEquals("bad-1", ex.entryId().value());
     assertThrows(
         OutboxOrderingViolationException.class,
         () -> strict.save(OutboxEntry.pending(OutboxEntryId.of("bad-2"), "{}", "Event")));
+    assertEquals(0, strict.countByStatus(OutboxStatus.PENDING));
   }
 
   @Test

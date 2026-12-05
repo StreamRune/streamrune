@@ -10,11 +10,16 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.EventType;
+import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -37,8 +42,11 @@ class PostgresAppendFailuresTest {
 
   private static final String INSERT =
       "INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version, event_type,"
-          + " payload, metadata) VALUES (?, 'account', 'a-1', ?, 'Opened', '{}'::jsonb,"
+          + " payload, metadata) VALUES (?, 'account', ?, ?, 'Opened', '{}'::jsonb,"
           + " '{}'::jsonb)";
+
+  private static final StreamId STREAM =
+      StreamId.of(AggregateType.of("account"), AggregateId.of("a-1"));
 
   private static final PostgresAppendFailures CLASSIFIER = PostgresAppendFailures.INSTANCE;
 
@@ -155,11 +163,227 @@ class PostgresAppendFailuresTest {
                 + " COALESCE(max(global_offset), 0) FROM event_stream) WHERE id = 1");
   }
 
+  @Test
+  void aUniqueViolationOfTheStreamsVersion_isRetryable() {
+    SQLException e = insertFailure(2, 1);
+
+    assertThat(PostgresAppendFailures.constraintOf(e)).isEqualTo("event_stream_stream_version_key");
+    assertThat(CLASSIFIER.isRetryableConflict(e)).isTrue();
+    assertThat(CLASSIFIER.isGlobalOffsetCollision(e)).isFalse();
+  }
+
+  @Test
+  void aUniqueViolationOfTheGlobalOffset_isADesyncAndNotRetryable() {
+    SQLException e = insertFailure(1, 2);
+
+    assertThat(PostgresAppendFailures.constraintOf(e)).isEqualTo("event_stream_pkey");
+    assertThat(CLASSIFIER.isGlobalOffsetCollision(e)).isTrue();
+    assertThat(CLASSIFIER.isRetryableConflict(e)).isFalse();
+  }
+
+  /** What a {@code REINDEX INDEX CONCURRENTLY} leaves behind keeps refusing rows. */
+  @ParameterizedTest
+  @ValueSource(strings = {"_ccold", "_ccnew", "_ccold1", "_ccnew12"})
+  void anIndexThatIsReplaced_isItsKey(String suffix) throws SQLException {
+    renameIndexes("", suffix);
+    try {
+      SQLException version = insertFailure(2, 1);
+      SQLException offset = insertFailure(1, 2);
+
+      assertThat(PostgresAppendFailures.constraintOf(offset))
+          .isEqualTo("event_stream_pkey" + suffix);
+      assertThat(CLASSIFIER.isGlobalOffsetCollision(offset)).isTrue();
+      assertThat(CLASSIFIER.isRetryableConflict(offset)).isFalse();
+      assertThat(PostgresAppendFailures.constraintOf(version))
+          .isEqualTo("event_stream_stream_version_key" + suffix);
+      assertThat(CLASSIFIER.isRetryableConflict(version)).isTrue();
+      assertThat(CLASSIFIER.isGlobalOffsetCollision(version)).isFalse();
+    } finally {
+      renameIndexes(suffix, "");
+    }
+  }
+
+  private static void renameIndexes(String from, String to) throws SQLException {
+    try (Connection conn = dataSource.getConnection();
+        var st = conn.createStatement()) {
+      for (String key : List.of("event_stream_pkey", "event_stream_stream_version_key")) {
+        st.execute("ALTER INDEX " + key + from + " RENAME TO " + key + to);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "event_stream_pkey_cc",
+        "event_stream_pkey_ccolder",
+        "event_stream_pkey_ccold_x",
+        "event_stream_pkey2",
+        "xevent_stream_pkey",
+        "event_stream_stream_version_key_backup"
+      })
+  void aNameThatOnlyLooksLikeAKey_isNeither(String constraint) {
+    assertPlain(new SQLException("violates unique constraint \"" + constraint + "\"", "23505"));
+  }
+
+  @Test
+  void aUniqueViolationOfAnotherNamedConstraint_isNeither() throws SQLException {
+    SQLException e = auditFailure();
+
+    assertThat(PostgresAppendFailures.constraintOf(e)).isEqualTo("event_audit_log_event_id_key");
+    assertPlain(e);
+  }
+
+  /** The stream's id is in the DETAIL, never taken for the constraint. */
+  @Test
+  void aStreamNamedLikeTheGlobalOffsetKey_isAVersionConflict() throws SQLException {
+    insert(5, "event_stream_pkey", 1);
+    SQLException e =
+        catchThrowableOfType(SQLException.class, () -> insert(6, "event_stream_pkey", 1));
+
+    assertThat(CLASSIFIER.isGlobalOffsetCollision(e)).isFalse();
+    assertThat(CLASSIFIER.isRetryableConflict(e)).isTrue();
+  }
+
+  @Test
+  void aUniqueViolationWhoseConstraintCannotBeRead_isRetryable() {
+    SQLException e = new SQLException("doppelter Schluesselwert", "23505");
+
+    assertThat(PostgresAppendFailures.constraintOf(e)).isNull();
+    assertThat(CLASSIFIER.isRetryableConflict(e)).isTrue();
+    assertThat(CLASSIFIER.isGlobalOffsetCollision(e)).isFalse();
+  }
+
+  /** A driver exception that a proxy replaced: the name is read from the message. */
+  @Test
+  void theConstraintOfAWrappedFailure_isReadFromItsMessage() {
+    SQLException audit =
+        new SQLException(
+            "ERROR: duplicate key value violates unique constraint"
+                + " \"event_audit_log_event_id_key\"",
+            "23505");
+    SQLException desync =
+        new SQLException("doppelter Schluessel \u00bbevent_stream_pkey\u00ab", "23505");
+
+    assertPlain(audit);
+    assertThat(CLASSIFIER.isGlobalOffsetCollision(desync)).isTrue();
+    assertThat(CLASSIFIER.isRetryableConflict(desync)).isFalse();
+  }
+
+  @Test
+  void theConstraintOfABatch_isTheOneOfItsServerError() throws SQLException {
+    SQLException server = insertFailure(1, 2);
+    var batch =
+        new java.sql.BatchUpdateException(
+            "Batch entry 0 was aborted", "23505", new int[] {java.sql.Statement.EXECUTE_FAILED});
+    batch.setNextException(server);
+
+    assertThat(PostgresAppendFailures.constraintOf(batch)).isEqualTo("event_stream_pkey");
+  }
+
+  @Test
+  void anotherSqlState_hasNoConstraint() {
+    assertThat(
+            PostgresAppendFailures.constraintOf(
+                new SQLException("unique constraint \"event_stream_pkey\"", "42P01")))
+        .isNull();
+  }
+
+  @Test
+  void theFlightsVersionConflict_isRetryable() {
+    assertThat(CLASSIFIER.isRetryableConflict(new SQLException("version conflict", "SR409")))
+        .isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"55P03", "57014", "25P04", "57P01", "08006", "SR414"})
+  void aBoundOrALostSession_isPlain(String state) {
+    assertPlain(new SQLException("failed", state));
+  }
+
+  /** What pgjdbc throws when the server ends the session in the middle of an append. */
+  @Test
+  void aFatalFollowedByAConnectionFailure_isPlain() {
+    SQLException fatal = new SQLException("terminating connection", "25P04");
+    fatal.setNextException(new SQLException("An I/O error occurred", "08006"));
+
+    assertPlain(fatal);
+  }
+
+  @Test
+  void theRefusalOfTheHeadCheck_namesTheHead() throws SQLException {
+    SQLException e = raised("SELECT streamrune_raise('SR409', 'version conflict', '3')");
+
+    assertThat(PostgresAppendFailures.refusal(e, STREAM, new Version(1)))
+        .isExactlyInstanceOf(OptimisticLockException.class)
+        .hasMessage(
+            "Version conflict on stream 'account:a-1': expected version 1 but actual head is 3");
+  }
+
+  /** No DETAIL to read: the conflict is left to the mapping without the head. */
+  @Test
+  void theRefusalOfTheHeadCheckWithoutItsHead_isLeftToTheSharedMapping() {
+    SQLException e = new SQLException("version conflict", "SR409");
+
+    assertThat(PostgresAppendFailures.refusal(e, STREAM, new Version(1))).isNull();
+    assertThat(EventAppendSupport.appendConflict(e, CLASSIFIER, "account:a-1", new Version(1)))
+        .isExactlyInstanceOf(OptimisticLockException.class)
+        .hasMessage("Version conflict on stream 'account:a-1' at expected version 1");
+  }
+
+  @Test
+  void theRefusalOfAMissingCounter_namesTheTable() throws SQLException {
+    SQLException e = raised("SELECT streamrune_raise('SR414', 'x', NULL)");
+
+    assertThat(PostgresAppendFailures.refusal(e, STREAM, new Version(1)))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("global_offset_sequence row missing");
+  }
+
+  @Test
+  void anotherFailure_isNoRefusal() {
+    assertThat(PostgresAppendFailures.refusal(insertFailure(2, 1), STREAM, new Version(1)))
+        .isNull();
+  }
+
+  private static void assertPlain(SQLException e) {
+    assertThat(CLASSIFIER.isRetryableConflict(e)).isFalse();
+    assertThat(CLASSIFIER.isGlobalOffsetCollision(e)).isFalse();
+    assertThat(EventAppendSupport.appendConflict(e, CLASSIFIER, "account:a-1", Version.initial()))
+        .as("the store wraps it as its plain append failure")
+        .isNull();
+  }
+
+  private static SQLException raised(String sql) throws SQLException {
+    try (Connection conn = dataSource.getConnection();
+        var st = conn.createStatement()) {
+      return catchThrowableOfType(SQLException.class, () -> st.execute(sql));
+    }
+  }
+
+  private static SQLException auditFailure() throws SQLException {
+    String insert =
+        "INSERT INTO event_audit_log (event_id, event_type, aggregate_type, aggregate_id, version,"
+            + " command_id, correlation_id, occurred_at)"
+            + " VALUES ('e', 'Opened', 'account', 'a-1', 1, 'c', 'c', NOW())";
+    try (Connection conn = dataSource.getConnection();
+        var st = conn.createStatement()) {
+      st.execute("DELETE FROM event_audit_log");
+      st.execute(insert);
+      return catchThrowableOfType(SQLException.class, () -> st.execute(insert));
+    }
+  }
+
   private static void insert(long globalOffset, long version) throws SQLException {
+    insert(globalOffset, "a-1", version);
+  }
+
+  private static void insert(long globalOffset, String id, long version) throws SQLException {
     try (Connection conn = dataSource.getConnection();
         var ps = conn.prepareStatement(INSERT)) {
       ps.setLong(1, globalOffset);
-      ps.setLong(2, version);
+      ps.setString(2, id);
+      ps.setLong(3, version);
       ps.executeUpdate();
     }
   }

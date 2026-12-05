@@ -65,8 +65,8 @@ import org.streamrune.core.types.LogSanitizer;
  * Postgres.
  *
  * <p>SQLite has no statement timeout (a write waits for the write lock at most the connection's
- * {@code busy_timeout}), so the options' statement timeout is ignored, whatever its value; no other
- * option is one this backend cannot honour.
+ * {@code busy_timeout}) and writes one at a time, so the options' statement timeout and limit of
+ * appends in flight are ignored, whatever their values.
  *
  * <p>Opening the bundle borrows one connection to check the setup ({@link
  * SqliteDatabase#open(DataSource)}) and takes the instance guard of the file; it runs no schema

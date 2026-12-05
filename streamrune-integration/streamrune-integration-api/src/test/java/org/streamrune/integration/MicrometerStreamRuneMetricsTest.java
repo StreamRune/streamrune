@@ -10,9 +10,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.metrics.MetricNames;
@@ -69,6 +71,25 @@ class MicrometerStreamRuneMetricsTest {
 
     assertEquals(1.0, registry.counter("streamrune.subscriptions.events.received").count());
     assertEquals(1L, registry.timer("streamrune.subscriptions.delivery.latency").count());
+  }
+
+  @Test
+  void appendPermitWaitsAndRetriesAreRecorded() {
+    var registry = new SimpleMeterRegistry();
+    var metrics = MicrometerStreamRuneMetrics.builder().registry(registry).build();
+
+    metrics.recordAppendPermitWait(Duration.ofMillis(3));
+    metrics.recordAppendRetry("key");
+    metrics.recordAppendRetry("key");
+    metrics.recordAppendRetry("fence");
+
+    var wait = registry.timer("streamrune.events.append.permit.wait");
+    assertEquals(1L, wait.count());
+    assertEquals(3.0, wait.totalTime(TimeUnit.MILLISECONDS));
+    assertEquals(
+        2.0, registry.counter("streamrune.events.append.retries", "reason", "key").count());
+    assertEquals(
+        1.0, registry.counter("streamrune.events.append.retries", "reason", "fence").count());
   }
 
   @Test
@@ -491,6 +512,8 @@ class MicrometerStreamRuneMetricsTest {
     metrics.recordEventAppended("OrderPlaced");
     metrics.recordEventReplayed();
     metrics.recordEventAppendDuration(1_000L);
+    metrics.recordAppendPermitWait(Duration.ofNanos(1_000L));
+    metrics.recordAppendRetry("key");
     metrics.recordSnapshotCreated();
     metrics.recordSnapshotLoaded();
     metrics.recordSnapshotDiscarded("deserialize_failure");

@@ -58,14 +58,14 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * terminal {@code FAILED} head <b>blocks</b> every later row of its aggregate until an operator
  * replays it ({@link #resetFailedToPending} — same row, same {@code seq}, delivered before its
  * successors) or skips it ({@link #skipFailed} — audited {@code SKIPPED}, releases the aggregate).
- * On a strict channel every entry must carry a {@code streamId}; {@link #save} and {@code saveAll}
- * refuse a {@code null} one with {@link OutboxOrderingViolationException} before any write,
- * unwrapped, so an enclosing append rolls back. Under {@link OutboxOrderingMode#AVAILABILITY_FIRST}
- * the head set is {@code PENDING} only (the original statement): a {@code FAILED} row is not a
- * head, the next {@code PENDING} row of its aggregate is delivered past it (a permanent gap, and a
- * later replay arrives after its already-delivered successors), and a {@code null} aggregate is
- * accepted. In both modes {@link #delete} refuses a {@code FAILED} row and no retention sweep ever
- * removes one ({@link #deleteSkipped} prunes only {@code SKIPPED}). See {@link
+ * On a strict channel every entry must carry a {@code streamId}; {@link #save} and an append refuse
+ * a {@code null} one with {@link OutboxOrderingViolationException}, unwrapped, before they borrow a
+ * connection. Under {@link OutboxOrderingMode#AVAILABILITY_FIRST} the head set is {@code PENDING}
+ * only (the original statement): a {@code FAILED} row is not a head, the next {@code PENDING} row
+ * of its aggregate is delivered past it (a permanent gap, and a later replay arrives after its
+ * already-delivered successors), and a {@code null} aggregate is accepted. In both modes {@link
+ * #delete} refuses a {@code FAILED} row and no retention sweep ever removes one ({@link
+ * #deleteSkipped} prunes only {@code SKIPPED}). See {@link
  * org.streamrune.core.outbox.OutboxStore#loadPending}.
  *
  * <p>Lease reclaim: a relay that crashes after claiming leaves rows stuck in {@code IN_PROGRESS}.
@@ -124,6 +124,18 @@ public final class PostgresOutboxStore implements OutboxStore {
           + " trace_id, span_id, status, attempts, last_error, created_at, processed_at) "
           + "VALUES (?, ?::jsonb, ?, ?, ?, ?, ?, 'PENDING', 0, NULL, NOW(), NULL) "
           + "ON CONFLICT (entry_id) DO NOTHING";
+
+  // INSERT over arrays, for AppendFlight. It reads from c, the append's counter update, so seq is
+  // drawn while the append holds the counter row. The columns and their values are INSERT's.
+  private static final String FLIGHT_FRAGMENT =
+      ", ob AS (INSERT INTO outbox_events (entry_id, payload, payload_type, aggregate_type,"
+          + " aggregate_id, trace_id, span_id, status, attempts, last_error, created_at,"
+          + " processed_at)"
+          + " SELECT u.id, u.pl::jsonb, u.pt, u.agt, u.agi, u.tr, u.sp, 'PENDING', 0, NULL, NOW(),"
+          + " NULL"
+          + " FROM c, unnest(?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[],"
+          + " ?::text[]) WITH ORDINALITY AS u(id, pl, pt, agt, agi, tr, sp, ord) ORDER BY u.ord"
+          + " ON CONFLICT (entry_id) DO NOTHING)";
 
   // Per-stream claim, one statement per OutboxOrderingMode (claimPendingSql). Invariant: at any
   // instant, for any non-null stream (aggregate_type, aggregate_id), at most ONE entry is
@@ -484,44 +496,58 @@ public final class PostgresOutboxStore implements OutboxStore {
   }
 
   /**
-   * Saves outbox entries on the caller's connection, participating in the caller's transaction.
-   * Neither commits nor rolls back — the caller owns the transaction boundary. This is what {@code
-   * PostgresEventStore.append(..., outboxEntries)} uses to make the domain-event write and the
-   * outbox write atomic (the transactional outbox pattern).
+   * The strict-mode stream check over the whole list, before any write: the append runs it before
+   * it borrows a connection.
    *
-   * @param entries entries to save (required; may be empty, which is a no-op)
-   * @param conn an open connection with an active transaction (required)
    * @throws OutboxOrderingViolationException if this channel is {@code STRICT_PER_AGGREGATE} and an
-   *     entry has no {@code streamId} — checked over the whole list before any write, so the
-   *     caller's transaction is untouched and the exception surfaces unwrapped
+   *     entry has no {@code streamId}
    */
-  void saveAll(List<OutboxEntry> entries, Connection conn) {
-    if (entries == null) {
-      throw new IllegalArgumentException("entries is required");
-    }
-    if (conn == null) {
-      throw new IllegalArgumentException("conn is required");
-    }
-    if (entries.isEmpty()) {
-      return;
-    }
+  void requireStrictStreams(List<OutboxEntry> entries) {
     for (OutboxEntry entry : entries) {
-      // strict-mode stream check over the whole batch before any addBatch
       OutboxRules.requireStreamIfStrict(orderingMode, entry);
     }
-    try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
-      for (OutboxEntry entry : entries) {
-        ps.setString(1, entry.id().value());
-        ps.setString(2, entry.payload());
-        ps.setString(3, entry.payloadType());
-        StreamKeys.bind(ps, 4, entry.streamId());
-        OutboxRules.bindTraceLink(ps, 6, entry.traceLink());
-        ps.addBatch();
-      }
-      ps.executeBatch();
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to save " + entries.size() + " outbox entries", e);
-    }
+  }
+
+  /**
+   * The part of {@link AppendFlight}'s event statement that writes the outbox entries: a CTE that
+   * follows the statement's own and reads its {@code c}.
+   */
+  static String flightFragment() {
+    return FLIGHT_FRAGMENT;
+  }
+
+  /**
+   * Binds the parameters of {@link #flightFragment()} from {@code index} on and returns the next
+   * index. The stored values are those of {@link #save}.
+   */
+  static int bindFlight(PreparedStatement ps, int index, List<OutboxEntry> entries)
+      throws SQLException {
+    int i = index;
+    i = AppendFlight.bindTexts(ps, i, entries, entry -> entry.id().value());
+    i = AppendFlight.bindTexts(ps, i, entries, OutboxEntry::payload);
+    i = AppendFlight.bindTexts(ps, i, entries, OutboxEntry::payloadType);
+    i =
+        AppendFlight.bindTexts(
+            ps,
+            i,
+            entries,
+            entry -> entry.streamId() == null ? null : entry.streamId().aggregateType().value());
+    i =
+        AppendFlight.bindTexts(
+            ps,
+            i,
+            entries,
+            entry -> entry.streamId() == null ? null : entry.streamId().aggregateId().value());
+    i =
+        AppendFlight.bindTexts(
+            ps, i, entries, entry -> hasLink(entry) ? entry.traceLink().traceId().value() : null);
+    return AppendFlight.bindTexts(
+        ps, i, entries, entry -> hasLink(entry) ? entry.traceLink().spanId().value() : null);
+  }
+
+  /** Whether the entry's trace link is stored: the rule of {@link OutboxRules#bindTraceLink}. */
+  private static boolean hasLink(OutboxEntry entry) {
+    return entry.traceLink().isPresent() && entry.traceLink().isW3c();
   }
 
   /**

@@ -46,7 +46,8 @@ license.
   inbox key, no outbox or audit row) once the row carries a compensation episode, is terminal or is
   gone. The read takes a transaction-scoped lock that every `PostgresSagaStore` write which stamps
   an episode, ends the saga or deletes its row also takes, so a forward append lands wholly before
-  such a write or reads its result. `EventStore.sagaFenceStorageIdentity()` (and
+  such a write or reads its result; behind such a write the append is refused and sent again after a
+  pause in which it holds nothing. `EventStore.sagaFenceStorageIdentity()` (and
   `CommandBus.sagaFenceStorageIdentity()`) names the saga rows a store fences against —
   `PostgresEventStore` answers its `DataSource`, which equals a `PostgresSagaStore`'s
   `storageIdentity()` over the same object; `null` means the store cannot fence. The command bus
@@ -57,19 +58,33 @@ license.
   offsets reserved from a single counter row whose lock is held until the append transaction commits
   or rolls back. A committed offset N means every offset below N is committed; a rolled-back append
   leaves no hole.
+- **An append is one flight.** The store sends the whole transaction, `COMMIT` included, as one
+  multi-statement batch: the settings, the key's claim, the saga's fence, the head check, the
+  counter, the events, the outbox entries and the audit entries. No client round trip happens while
+  the counter is held.
+- **Bounded concurrency.** At most `maxConcurrentAppends`
+  (`streamrune.event-store.max-concurrent-appends`, default 4) appends of one store are in the
+  database; the others wait without a connection. An append whose key or saga another transaction
+  holds pauses (1 ms doubling to 50 ms) without permit, connection or lock and is sent again. One
+  deadline, the statement bound, covers all waits; past it, or interrupted in a wait, the append
+  fails with an `EventStoreException` caused by SQLState `57014` and has stored nothing. Meters:
+  `events.append.permit.wait` and `events.append.retries{reason}`.
 - **The application's `DataSource` is used as given.** The factory builds no connection pool of its
   own, changes no setting of the `DataSource` and owns nothing that needs closing; the store borrows
-  one connection per operation. Hand it a pooled `DataSource`.
+  one connection per operation, and the append's `NOTIFY` one more. Hand it a pooled `DataSource`,
+  which should have at least `maxConcurrentAppends` plus one connections, plus what the application
+  uses.
 - **Statement bound.** Every statement the store runs is bounded — `statementTimeout(Duration)`,
   `streamrune.event-store.statement-timeout`, 30 seconds by default, `0s` for none — per transaction
   (`SET LOCAL statement_timeout`) or per statement (the JDBC query timeout), never on the pooled
   session.
-- **Idle bound of an append.** An append transaction also sets `SET LOCAL
-  idle_in_transaction_session_timeout` to the statement bound, in the same round trip: a client
+- **Transaction bound of an append.** An append transaction also sets `SET LOCAL
+  transaction_timeout` one second above the statement bound, in the same batch: a client
   that goes silent inside an append — paused, or cut off from the database without its connection
-  closing — has its session ended by the server at the bound, which releases the command's inbox
-  key, a saga's shared fence lock and the global offset counter. Transaction-scoped, so it works
-  behind a transaction-pooling PgBouncer. A statement bound of zero sets neither bound.
+  closing — has its session ended by the server at that bound (SQLState `25P04`), which releases the
+  command's key, a saga's shared fence lock and the global offset counter. Transaction-scoped, so it
+  works behind a transaction-pooling PgBouncer. A statement bound of zero sets neither bound. Keep
+  the driver's `socketTimeout` above this bound.
 - Store writes commit correctly on a pool configured with `auto-commit=false` as well as with the
   default: the store commits after its statement and rolls back on failure, leaving the pool's
   setting untouched. This covers the outbox, offsets, snapshots, dead letters, saga state, leases,
@@ -79,20 +94,24 @@ license.
   recorded in `flyway_schema_history_streamrune` creates `event_stream`, `global_offset_sequence`,
   `snapshot_store`, `subscription_checkpoint`, `subscription_leases`, `projection_dead_letters`,
   `command_inbox`, `dead_letter_queue`, `audit_log`, `event_audit_log`, `outbox_events`, `saga_state`
-  and `saga_dead_letters`; the crypto series `classpath:db/crypto-migration/V001__crypto_baseline.sql`
-  (in `streamrune-postgres-crypto`, history table `flyway_schema_history_crypto`) creates
+  and `saga_dead_letters`, plus the function `streamrune_raise(text, text, text)`, through which an
+  append reports a failed check (`VOLATILE`; the runtime role needs `EXECUTE` on it). The counter
+  carries `CHECK (next_value >= 0)`, and a `command_inbox` row holds its command's `event_count`,
+  not its offsets. The crypto series `classpath:db/crypto-migration/V001__crypto_baseline.sql` (in
+  `streamrune-postgres-crypto`, history table `flyway_schema_history_crypto`) creates
   `encryption_keys`, `forgotten_subjects` and `erased_key_generations`, each only when absent. Every
   object is created unqualified in the connection's current schema.
 - The factory applies the baseline at startup (`autoInitializeSchema`, default on; the integrations'
   `streamrune.event-store.schema.auto-initialize`), applies the crypto series when the configured
   `CryptoEngine` reports crypto tables, then validates (`validateSchema`, default on): a missing
-  required table or column, a `global_offset_sequence` without its counter row or with a counter
-  behind `max(global_offset)`, or a schema-history version behind the one this build ships is a
-  `SchemaValidationException` and the application does not start. A version ahead of this build or a
-  missing history table only logs a warning. Missing-column messages carry the exact `ALTER TABLE`.
-  Schema auto-initialization works in a GraalVM native image; a missing migration script fails
-  startup and names it. Flyway logs through SLF4J: the factory names the back end instead of
-  leaving Flyway to probe the class path for one.
+  required table or column, a `streamrune_raise` function that is missing, not a `VOLATILE` function
+  returning `boolean` or not executable by the role, a `global_offset_sequence` without its counter
+  row, without its `CHECK`, or with a counter behind `max(global_offset)`, or a schema-history
+  version behind the one this build ships is a `SchemaValidationException` and the application does
+  not start. A version ahead of this build or a missing history table only logs a warning.
+  Missing-column messages carry the exact `ALTER TABLE`. Schema auto-initialization works in a
+  GraalVM native image; a missing migration script fails startup and names it. Flyway logs through
+  SLF4J: the factory names the back end instead of leaving Flyway to probe the class path for one.
 - **PostgreSQL 17 or newer is enforced.** `PostgresEventStoreFactory.create()`, `initializeSchema()`
   and the static `PostgresEventStore.create(...)` read the server version first and throw
   `UnsupportedServerVersionException` on an older server, before anything is written;
@@ -774,10 +793,10 @@ license.
   commit releases the fence lock and the row within 5 s. On a pool that hands out `autoCommit=false`
   connections every single-statement saga write, inserts included, sets the same idle bound as its
   transaction's first statement. A claim behind a forward
-  append that went silent waits at most 5 s and is made by a later poll once the append's idle bound
-  ended it, so a saga's deadline is late by at most one statement timeout plus one poll interval on
-  any number of processes. Behind PgBouncer in transaction mode the cancel is forwarded to the
-  linked server connection.
+  append that went silent waits at most 5 s and is made by a later poll once the append's
+  transaction bound ended it, so a saga's deadline is late by at most one statement timeout, one
+  second and one poll interval on any number of processes. Behind PgBouncer in transaction mode the
+  cancel is forwarded to the linked server connection.
 - `SagaTimeoutRunner` names its step lock: `Builder.sagaRunner(runner)` shares the runner's, and
   `build()` refuses a builder that names neither `sagaRunner(...)` nor `stepLock(...)`. A lock of
   its own, `stepLock(new SagaStepLock())`, is the explicit choice of a timeout runner that claims
@@ -985,11 +1004,12 @@ license.
   - `AVAILABILITY_FIRST` — `streamId` optional; successors are delivered past a `FAILED` head and a
     later replay arrives after them — for telemetry and order-tolerant, idempotent consumers.
 - Order is per stream `(aggregate_type, aggregate_id)`: two aggregate types sharing an id value have
-  independent heads. `seq` is commit order because every append holds the global-offset counter lock
-  through commit. `loadPending` claims at most one entry per stream at a time — always its
-  lowest-`seq` eligible entry — with `FOR UPDATE SKIP LOCKED` under a claim lease (default 4 minutes);
-  the partial unique index `ux_outbox_one_inflight_per_stream` makes "at most one `IN_PROGRESS` per
-  stream" a database invariant. Entries without a stream are claimed freely in parallel.
+  independent heads. `seq` is commit order because every append writes its entries after it took the
+  global-offset counter and holds that lock through commit (on SQLite, the write lock).
+  `loadPending` claims at most one entry per stream at a time — always its lowest-`seq` eligible
+  entry — with `FOR UPDATE SKIP LOCKED` under a claim lease (default 4 minutes); the partial unique
+  index `ux_outbox_one_inflight_per_stream` makes "at most one `IN_PROGRESS` per stream" a database
+  invariant. Entries without a stream are claimed freely in parallel.
 - `OutboxPoller` (virtual thread; `batchSize` 100, `pollInterval` 1 s, `RetryPolicy` 10 attempts,
   backoff capped at 60 s): every `mark*` write is a compare-and-set on the claiming identity; a lost
   lease is a logged no-op. Delivery outcomes are classified per publisher by hand-off phase: a
@@ -1470,6 +1490,7 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
     `commands.retried`, `commands.short.circuited`, `commands.async.rejected`, `commands.in_flight`,
     `locks.wait`
   - events and snapshots: `events.appended`, `events.replayed`, `events.duration`,
+    `events.append.permit.wait`, `events.append.retries{reason}`,
     `snapshots.created`, `snapshots.loaded`, `snapshots.discarded{reason}`
   - command DLQ and inbox: `dlq.published`, `dlq.exhausted`, `dlq.pending`, `dlq.swept_rows`,
     `dlq.retry.consecutive_failures`, `inbox.replay_hits`, `inbox.swept_rows`
@@ -1570,10 +1591,11 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
 - Never add `classpath:db/streamrune-migration` or `classpath:db/crypto-migration` to your own
   `flyway.locations`; apply them out of band with `baseline-on-migrate=true`, `baseline-version=0`
   when the runtime role has DML-only grants (`streamrune.event-store.schema.auto-initialize=false`).
-- Least privilege: `SELECT`, `INSERT`, `UPDATE`, `DELETE` on StreamRune tables plus `USAGE` on their
-  sequences; `DELETE` is required by the retention sweepers, the discard/purge paths and crypto key
-  deletion. Revoke `DELETE` only on `event_stream` and `audit_log` if immutability must be enforced by
-  the database.
+- Least privilege: `SELECT`, `INSERT`, `UPDATE`, `DELETE` on StreamRune tables, `USAGE` on their
+  sequences and `EXECUTE` on `streamrune_raise(text, text, text)` (PostgreSQL grants it to `PUBLIC`
+  by default); `DELETE` is required by the retention sweepers, the discard/purge paths and crypto
+  key deletion. Revoke `DELETE` only on `event_stream` and `audit_log` if immutability must be
+  enforced by the database.
 - Duration properties: a window or interval that can be switched off treats zero and negative as
   "off" (retention windows); a wait treats zero as "do not wait" and rejects negative
   (`streamrune.lock-timeout`); a period with no meaningful "off" rejects both (lease TTL, sweep
@@ -1732,8 +1754,9 @@ Each statement below is a property of the shipped code and holds under the state
     mode is refused at startup; a role-annotated command on a bus without the annotation interceptor
     is refused when the bus is built.
 16. **The schema is validated before traffic.** With validation on, a missing table or column, a
-    missing or behind counter row or a schema-history version behind this build stops startup; an
-    unsupported PostgreSQL version stops startup before any migration runs.
+    missing or behind counter row, a counter without its `CHECK`, a `streamrune_raise` function that
+    is missing, not `VOLATILE` or not executable, or a schema-history version behind this build
+    stops startup; an unsupported PostgreSQL version stops startup before any migration runs.
 17. **Dead-letter replays never re-execute redacted commands.** A command dead-letter entry whose
     `@Encrypted` fields read `[REDACTED]`, or that cannot be checked, records a failed attempt and is
     never dispatched; a metadata-only entry is never dispatched.

@@ -78,7 +78,8 @@ CREATE INDEX idx_event_type ON event_stream (event_type);
 
 -- ===========================================================================================
 -- global_offset_counter — the single-row counter every append reserves global offsets from.
--- Postgres: global_offset_sequence, same columns and semantics. An append runs
+-- Postgres: global_offset_sequence, same columns and semantics, plus a CHECK that the counter is
+-- not below zero (there the append commits before its offsets are read). An append runs
 --   UPDATE global_offset_counter SET next_value = next_value + ? WHERE id = 1 RETURNING next_value
 -- and inserts its events at the offsets up to the returned value, in the same transaction.
 -- ===========================================================================================

@@ -99,12 +99,32 @@ final class StatementTimeout {
    * The statement that bounds how long the current transaction may sit idle between two statements:
    * the same number of milliseconds, as {@code idle_in_transaction_session_timeout}. A transaction
    * whose client goes silent past it is ended by the server, together with its session (SQLState
-   * {@code 25P03}), and everything it holds — row locks, advisory locks, an uncommitted inbox key —
-   * is released. Transaction-scoped like {@link #setLocalSql()}. Only meaningful when {@link
+   * {@code 25P03}), and everything it holds — saga rows and a saga's exclusive fence lock — is
+   * released. Transaction-scoped like {@link #setLocalSql()}. Only meaningful when {@link
    * #enabled()}.
    */
   String idleInTransactionSql() {
     return "SET LOCAL idle_in_transaction_session_timeout = " + millis;
+  }
+
+  /**
+   * Stops the transaction timer the session's own {@code transaction_timeout} started with the
+   * current transaction. PostgreSQL starts a timer for {@code SET LOCAL transaction_timeout} only
+   * when none runs, so it precedes {@link #transactionSql()}.
+   */
+  static final String STOP_TRANSACTION_TIMER_SQL = "SET LOCAL transaction_timeout = 0";
+
+  /**
+   * The statement that bounds the current transaction as a whole, waits for the client included:
+   * {@code transaction_timeout}, one second above the bound (at most {@value #MAX_MILLIS} ms), so
+   * that a slow statement still ends with {@code 57014} and keeps its session. A transaction that
+   * outlasts it, as when the client goes silent in the middle of a batch, is ended by the server
+   * together with its session (SQLState {@code 25P04}). Transaction-scoped like {@link
+   * #setLocalSql()}; after {@link #STOP_TRANSACTION_TIMER_SQL} it replaces the session's own value,
+   * also a shorter one, for this one transaction. Only meaningful when {@link #enabled()}.
+   */
+  String transactionSql() {
+    return "SET LOCAL transaction_timeout = " + Math.min(millis + 1_000L, MAX_MILLIS);
   }
 
   /**

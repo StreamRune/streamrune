@@ -1,5 +1,6 @@
 package org.streamrune.runtime;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -332,6 +333,16 @@ public final class GuardedMetrics implements StreamRuneMetrics {
   public void recordEventAppendDuration(long durationNanos) {
     sampleLong(
         "recordEventAppendDuration", durationNanos, StreamRuneMetrics::recordEventAppendDuration);
+  }
+
+  @Override
+  public void recordAppendPermitWait(Duration wait) {
+    sampleWith("recordAppendPermitWait", wait, StreamRuneMetrics::recordAppendPermitWait);
+  }
+
+  @Override
+  public void recordAppendRetry(String reason) {
+    sampleWith("recordAppendRetry", reason, StreamRuneMetrics::recordAppendRetry);
   }
 
   @Override

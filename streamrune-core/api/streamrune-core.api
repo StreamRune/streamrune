@@ -532,6 +532,8 @@ public static final record org.streamrune.core.StreamRuneContext$RequestContext
   public static org.streamrune.core.StreamRuneContext$RequestContext fromRequest(org.streamrune.core.types.TraceId, org.streamrune.core.types.UserId, org.streamrune.core.types.CorrelationId, java.time.Instant, java.util.Map<java.lang.String, java.lang.String>)
 
 public interface org.streamrune.core.StreamRuneMetrics
+  public default void recordAppendPermitWait(java.time.Duration)
+  public default void recordAppendRetry(java.lang.String)
   public default void recordCommandAsyncRejected()
   public default void recordCommandDispatched()
   public default void recordCommandDispatched(java.lang.String)
@@ -801,10 +803,11 @@ public interface org.streamrune.core.backend.BackendStores extends java.lang.Aut
   public default void releaseConnections()
 
 public final record org.streamrune.core.backend.EventStoreOptions
-  public <init>(org.streamrune.core.EventTypeRegistry, java.util.List<org.streamrune.core.upcasting.EventUpcaster>, java.util.List<org.streamrune.core.SnapshotMigration>, org.streamrune.core.outbox.OutboxStore, org.streamrune.core.outbox.OutboxEventMapper, org.streamrune.core.CommandInbox, org.streamrune.core.audit.EventAuditStore, java.time.Duration)
+  public <init>(org.streamrune.core.EventTypeRegistry, java.util.List<org.streamrune.core.upcasting.EventUpcaster>, java.util.List<org.streamrune.core.SnapshotMigration>, org.streamrune.core.outbox.OutboxStore, org.streamrune.core.outbox.OutboxEventMapper, org.streamrune.core.CommandInbox, org.streamrune.core.audit.EventAuditStore, java.time.Duration, java.lang.Integer)
   public final boolean equals(java.lang.Object)
   public final int hashCode()
   public final java.lang.String toString()
+  public java.lang.Integer maxConcurrentAppends()
   public java.time.Duration statementTimeout()
   public java.util.List<org.streamrune.core.SnapshotMigration> snapshotMigrations()
   public java.util.List<org.streamrune.core.upcasting.EventUpcaster> upcasters()
@@ -906,6 +909,8 @@ public final class org.streamrune.core.metrics.MetricNames
   public static final java.lang.String DLQ_STALE_REPLAY_BLOCKED = "streamrune.dlq.stale_replay_blocked"
   public static final java.lang.String DLQ_SWEPT_ROWS = "streamrune.dlq.swept_rows"
   public static final java.lang.String EVENTS_APPENDED = "streamrune.events.appended"
+  public static final java.lang.String EVENTS_APPEND_PERMIT_WAIT = "streamrune.events.append.permit.wait"
+  public static final java.lang.String EVENTS_APPEND_RETRIES = "streamrune.events.append.retries"
   public static final java.lang.String EVENTS_DURATION = "streamrune.events.duration"
   public static final java.lang.String EVENTS_REPLAYED = "streamrune.events.replayed"
   public static final java.lang.String GDPR_PURGE_FAILED = "streamrune.gdpr.purge_failed"

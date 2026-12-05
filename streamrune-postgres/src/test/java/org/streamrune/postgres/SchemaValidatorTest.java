@@ -335,6 +335,152 @@ class SchemaValidatorTest {
         () -> "Should report missing dead_letter_queue table: " + result.issues());
   }
 
+  private static PGSimpleDataSource migratedSchema(String currentSchema, String schema)
+      throws Exception {
+    try (var conn = dataSource.getConnection();
+        var stmt = conn.createStatement()) {
+      stmt.execute("CREATE SCHEMA IF NOT EXISTS \"" + schema + "\"");
+    }
+    var ds = new PGSimpleDataSource();
+    ds.setUrl(PG.getJdbcUrl() + "&currentSchema=" + currentSchema.replace("\"", "%22"));
+    ds.setUser(PG.getUsername());
+    ds.setPassword(PG.getPassword());
+    Flyway.configure()
+        .dataSource(ds)
+        .schemas(schema)
+        .locations("classpath:db/streamrune-migration")
+        .table("flyway_schema_history_streamrune")
+        .baselineOnMigrate(false)
+        .load()
+        .migrate();
+    return ds;
+  }
+
+  private static void executeSql(PGSimpleDataSource ds, String... statements) throws Exception {
+    try (var conn = ds.getConnection();
+        var stmt = conn.createStatement()) {
+      for (String sql : statements) {
+        stmt.execute(sql);
+      }
+    }
+  }
+
+  private static void assertRaiseFunctionReported(PGSimpleDataSource ds, String messagePart) {
+    var result = SchemaValidator.validate(ds);
+    assertFalse(result.isValid(), () -> "streamrune_raise problem must fail: " + result.issues());
+    assertTrue(
+        result.issues().stream()
+            .anyMatch(
+                i ->
+                    i.severity() == SchemaIssue.Severity.ERROR
+                        && "streamrune_raise".equals(i.table())
+                        && i.message().contains(messagePart)),
+        () -> "Should report streamrune_raise (" + messagePart + "): " + result.issues());
+  }
+
+  @Test
+  void aCounterWithoutItsCheck_isReported() throws Exception {
+    var ds = migratedSchema("\"Counter-Check\"", "Counter-Check");
+    assertTrue(SchemaValidator.validate(ds).isValid());
+    String drop =
+        "ALTER TABLE global_offset_sequence DROP CONSTRAINT global_offset_sequence_next_value_check";
+    executeSql(ds, drop);
+
+    var issue = onlyIssue(ds);
+    assertEquals(SchemaIssue.Severity.ERROR, issue.severity());
+    assertEquals("global_offset_sequence", issue.table());
+    String add = "ALTER TABLE \"Counter-Check\".global_offset_sequence ADD CHECK (next_value >= 0)";
+    assertTrue(issue.message().endsWith(add), issue::message);
+
+    executeSql(ds, "ALTER TABLE global_offset_sequence ADD CHECK (next_value >= -5)");
+    onlyIssue(ds);
+    executeSql(ds, drop, add);
+    assertTrue(SchemaValidator.validate(ds).isValid());
+    // Not valid: rows written before it are unchecked, every new value is checked.
+    executeSql(ds, drop, add + " NOT VALID");
+    assertTrue(SchemaValidator.validate(ds).isValid());
+  }
+
+  private static SchemaIssue onlyIssue(PGSimpleDataSource ds) {
+    var issues = SchemaValidator.validate(ds).issues();
+    assertEquals(1, issues.size(), issues::toString);
+    return issues.getFirst();
+  }
+
+  @Test
+  void missingRaiseFunction_isReported() throws Exception {
+    // The function is looked up in the connection's current schema only. The decoy sits in a
+    // second schema that IS on the search path, so a path-based lookup would find it.
+    var ds = migratedSchema("missing_raise_schema,raise_decoy_schema", "missing_raise_schema");
+    executeSql(
+        ds,
+        "CREATE SCHEMA IF NOT EXISTS raise_decoy_schema",
+        "DROP FUNCTION missing_raise_schema.streamrune_raise(text, text, text)",
+        "CREATE FUNCTION raise_decoy_schema.streamrune_raise(p_state text, p_message text,"
+            + " p_detail text) RETURNS boolean LANGUAGE sql AS 'SELECT true'");
+
+    assertRaiseFunctionReported(ds, "Required function missing");
+  }
+
+  @Test
+  void raiseFunctionOfTheWrongShape_isReported() throws Exception {
+    var ds = migratedSchema("raise_shape_schema", "raise_shape_schema");
+    executeSql(
+        ds,
+        "DROP FUNCTION streamrune_raise(text, text, text)",
+        "CREATE FUNCTION streamrune_raise(p_state text, p_message text, p_detail text)"
+            + " RETURNS void LANGUAGE sql AS 'SELECT 1'");
+
+    assertRaiseFunctionReported(ds, "returning boolean");
+  }
+
+  @Test
+  void raiseFunctionThatIsNotVolatile_isReported() throws Exception {
+    // An IMMUTABLE function with constant arguments raises when the statement is planned, although
+    // its check passes. A STABLE one does not; it is refused as not the baseline's declaration.
+    var ds = migratedSchema("raise_volatile_schema", "raise_volatile_schema");
+    executeSql(ds, "ALTER FUNCTION streamrune_raise(text, text, text) IMMUTABLE");
+    assertRaiseFunctionReported(ds, "must be a volatile function returning boolean");
+    executeSql(ds, "ALTER FUNCTION streamrune_raise(text, text, text) STABLE");
+    assertRaiseFunctionReported(ds, "must be a volatile function returning boolean");
+  }
+
+  @Test
+  void raiseFunctionTheRoleCannotExecute_isReported() throws Exception {
+    var ds = migratedSchema("\"Raise-Noexec\"", "Raise-Noexec");
+    executeSql(
+        ds,
+        "DROP ROLE IF EXISTS raise_noexec_role",
+        "CREATE ROLE raise_noexec_role LOGIN PASSWORD 'pw'",
+        "GRANT USAGE ON SCHEMA \"Raise-Noexec\" TO raise_noexec_role",
+        "GRANT SELECT ON ALL TABLES IN SCHEMA \"Raise-Noexec\" TO raise_noexec_role",
+        "REVOKE EXECUTE ON FUNCTION streamrune_raise(text, text, text) FROM PUBLIC");
+
+    var restricted = new PGSimpleDataSource();
+    restricted.setUrl(PG.getJdbcUrl() + "&currentSchema=%22Raise-Noexec%22");
+    restricted.setUser("raise_noexec_role");
+    restricted.setPassword("pw");
+
+    String grant =
+        "GRANT EXECUTE ON FUNCTION \"Raise-Noexec\".streamrune_raise(text, text, text)"
+            + " TO raise_noexec_role";
+    assertRaiseFunctionReported(restricted, grant);
+    executeSql(ds, grant);
+    var granted = SchemaValidator.validate(restricted);
+    assertTrue(
+        granted.issues().stream().noneMatch(i -> "streamrune_raise".equals(i.table())),
+        () -> "A granted role must pass the function check: " + granted.issues());
+  }
+
+  @Test
+  void raiseFunctionInASchemaNeedingQuotes_isFound() throws Exception {
+    var ds = migratedSchema("\"Tenant-A\"", "Tenant-A");
+
+    var result = SchemaValidator.validate(ds);
+
+    assertTrue(result.isValid(), () -> "A quoted schema name must validate: " + result.issues());
+  }
+
   @Test
   void missingGlobalOffsetSequenceRowReportsError() throws Exception {
     // A present-but-empty global_offset_sequence (e.g. the single row lost in a

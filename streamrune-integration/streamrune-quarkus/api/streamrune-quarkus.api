@@ -300,6 +300,7 @@ public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$DeadL
   public abstract java.time.Duration retryInterval()
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$EventStoreConfig
+  public abstract int maxConcurrentAppends()
   public abstract java.time.Duration statementTimeout()
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$EventStoreConfig$SchemaConfig schema()
 

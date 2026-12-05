@@ -114,7 +114,7 @@ class CommittedWritesTest {
   }
 
   @Test
-  void aCloseFailureAfterARollbackIsOneWarnSayingNothingWasWritten() {
+  void aCloseFailureAfterARollbackIsOneWarnSayingNothingIsStored() {
     CommittedWrites.closeFailedAfterRollback(
         LoggerFactory.getLogger(STORE_CATEGORY), "keyed append", new SQLException("close failed"));
 
@@ -123,8 +123,8 @@ class CommittedWritesTest {
         .containsExactly(
             org.assertj.core.groups.Tuple.tuple(
                 Level.WARN,
-                "The keyed append transaction wrote nothing and rolled back, then closing its"
-                    + " connection failed; its result is returned: java.sql.SQLException: close"
+                "The keyed append transaction stored nothing and was rolled back, then closing its"
+                    + " connection failed; the operation goes on: java.sql.SQLException: close"
                     + " failed"));
   }
 }

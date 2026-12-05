@@ -310,39 +310,48 @@ class SagaForwardFencePgBouncerTxModeIT {
   }
 
   /**
-   * A forward append through the pooler stops after its fence read with its calling thread parked:
-   * its server connection is idle in transaction, holding the saga's shared fence lock. The append
-   * transaction's idle bound (A's statement timeout, one second) ends that session, and B's claim
-   * through the pooler is granted within the bound.
+   * The server gets a part of a forward append through the pooler, up to its fence read, and then
+   * nothing more: its server connection waits for its client, holding the saga's shared fence lock.
+   * The bound of the append's transaction (one second above A's statement timeout) ends that
+   * session, and B's claim through the pooler is granted within the bound.
    */
   @Test
-  void anIdleAppendIsEndedAtTheStatementTimeout() throws Exception {
+  void anAppendCutOffInItsFlightIsEndedAtItsTransactionBound() throws Exception {
     Duration statementTimeout = Duration.ofSeconds(1);
-    PausingDataSource pausing = new PausingDataSource(pooled("node-a"));
-    Node a = nodes.node("node-a", pausing, statementTimeout, PostgresSagaStore.ROW_WRITE_TIMEOUT);
     Node b = nodes.node("node-b", pooled("node-b"));
     EventEnvelope start = nodes.append(new Opened(ORDER));
+    try (CutOffProxy peer =
+        new CutOffProxy(
+            PGBOUNCER.getHost(),
+            PGBOUNCER.getMappedPort(5432),
+            CutOffProxy.beforeParseOfTextStartingWith("WITH head"))) {
+      PGSimpleDataSource cutOff = new PGSimpleDataSource();
+      cutOff.setUrl(peer.jdbcUrl(DB));
+      cutOff.setUser(USER);
+      cutOff.setPassword(PASSWORD);
+      cutOff.setApplicationName("node-a");
+      cutOff.setPrepareThreshold(0);
+      Node a = nodes.node("node-a", cutOff, statementTimeout, PostgresSagaStore.ROW_WRITE_TIMEOUT);
+      CompletableFuture<Void> delivery = onAnotherThread(() -> a.deliver(start));
+      peer.cutOff().get(30, TimeUnit.SECONDS);
+      int appendPid = nodes.silentHoldingTheFence("node-a");
+      long silentSince = System.nanoTime();
 
-    PausingDataSource.Pause pause = pausing.pauseBefore("UPDATE global_offset_sequence");
-    CompletableFuture<Void> delivery = onAnotherThread(() -> a.deliver(start));
-    pause.awaitPaused();
-    long idleSince = System.nanoTime();
-    int appendPid = nodes.idleInTransaction("node-a");
+      // The moment B's claim returned, before its compensation commands.
+      AtomicLong claimedAt = new AtomicLong();
+      b.afterTheNextClaim.set(() -> claimedAt.set(System.nanoTime()));
+      nodes.timeOut(b);
+      long claimedAfter = TimeUnit.NANOSECONDS.toMillis(claimedAt.get() - silentSince);
 
-    // The moment B's claim returned, before its compensation commands.
-    AtomicLong claimedAt = new AtomicLong();
-    b.afterTheNextClaim.set(() -> claimedAt.set(System.nanoTime()));
-    nodes.timeOut(b);
-    long claimedAfter = TimeUnit.NANOSECONDS.toMillis(claimedAt.get() - idleSince);
+      assertThat(nodes.row(ORDER).orElseThrow().episodeVersion()).as("B claimed").isNotNull();
+      assertThat(claimedAt.get()).as("B's claim returned").isNotZero();
+      assertThat(claimedAfter).isLessThan(statementTimeout.toMillis() + 1_000 + SLACK_MILLIS);
+      nodes.awaitGone(appendPid);
 
-    assertThat(nodes.row(ORDER).orElseThrow().episodeVersion()).as("B claimed").isNotNull();
-    assertThat(claimedAt.get()).as("B's claim returned").isNotZero();
-    assertThat(claimedAfter).isLessThan(statementTimeout.toMillis() + SLACK_MILLIS);
-    nodes.awaitGone(appendPid);
-
-    pause.release();
-    assertThat(outcomeOf(delivery)).isInstanceOf(EventStoreException.class);
-    a.deliver(start);
+      peer.close();
+      assertThat(outcomeOf(delivery)).isInstanceOf(EventStoreException.class);
+    }
+    nodes.node("node-a", pooled("node-a")).deliver(start);
     assertThat(nodes.storedOrder(ORDER)).containsExactly("Released", "Refunded");
     assertThat(nodes.status(ORDER)).isEqualTo(SagaStatus.COMPENSATED);
     nodes.assertTheFenceHeld(ORDER);

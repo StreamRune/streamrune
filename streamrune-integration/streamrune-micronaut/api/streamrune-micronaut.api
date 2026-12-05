@@ -210,7 +210,7 @@ public class org.streamrune.micronaut.StreamRuneMicronautModule
   public org.streamrune.runtime.gdpr.ForgetSubjectService forgetSubjectService(org.streamrune.core.crypto.CryptoEngine, org.streamrune.core.audit.AuditStore, java.util.List<org.streamrune.core.gdpr.SubjectDataPurger>, org.streamrune.core.StreamRuneMetrics, org.streamrune.runtime.CachingQueryBus, org.streamrune.micronaut.StreamRuneMicronautProperties)
 
 public final record org.streamrune.micronaut.StreamRuneMicronautProperties
-  public <init>(int, int, java.time.Duration, double, java.time.Duration, java.time.Duration, java.time.Duration, int, int, int, java.time.Duration, boolean, boolean, boolean, java.time.Duration, boolean, int, java.time.Duration, boolean, int, java.time.Duration, java.time.Duration, boolean, java.lang.String, boolean, boolean, boolean, java.time.Duration, java.time.Duration, java.util.List<java.lang.String>, java.time.Duration, java.lang.String, int, java.time.Duration, double, java.time.Duration, java.time.Duration, java.time.Duration, java.time.Duration, java.time.Duration, java.lang.String, java.lang.String, java.lang.String, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, java.lang.Boolean, java.lang.String, java.lang.String)
+  public <init>(int, int, java.time.Duration, double, java.time.Duration, java.time.Duration, java.time.Duration, int, int, int, java.time.Duration, boolean, boolean, boolean, java.time.Duration, boolean, int, java.time.Duration, boolean, int, java.time.Duration, java.time.Duration, boolean, java.lang.String, boolean, boolean, boolean, java.time.Duration, java.time.Duration, java.util.List<java.lang.String>, java.time.Duration, java.lang.String, int, java.time.Duration, double, java.time.Duration, java.time.Duration, java.time.Duration, java.time.Duration, java.time.Duration, java.lang.String, java.lang.String, java.lang.String, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, java.lang.Boolean, java.lang.String, java.lang.String, int)
   public boolean autoInitializeSchema()
   public boolean deadLetterEnabled()
   public boolean eventAuditEnabled()
@@ -236,6 +236,7 @@ public final record org.streamrune.micronaut.StreamRuneMicronautProperties
   public final java.lang.String toString()
   public int circuitBreakerFailureThreshold()
   public int deadLetterMaxRetries()
+  public int eventStoreMaxConcurrentAppends()
   public int maxInFlightAsyncCommands()
   public int outboxBatchSize()
   public int outboxRetryMaxAttempts()
