@@ -1654,7 +1654,9 @@ Capacity implications an operator **must** plan for:
 One deadline covers all waits of an append, counted from its first; no flight starts because of a
 wait after it, and one in progress keeps its own bound, so an append can take about twice the
 statement timeout, plus the pool's connection timeout. A saga's forward command that gives up is
-retry-later: the saga is not undone and the event is delivered again. The store never repeats an
+retry-later: the saga is not undone and the event is delivered again. So is one that meets a
+missing counter row (`SR414`, an `EventStoreException` caused by the server's error): every append
+fails until an operator seeds the row again, and the saga goes on then. The store never repeats an
 append whose outcome is unknown; a repetition with the same expected version is refused if it was
 stored, and one with its key is answered from the recorded result.
 

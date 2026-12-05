@@ -332,12 +332,13 @@ class PostgresAppendFailuresTest {
   }
 
   @Test
-  void theRefusalOfAMissingCounter_namesTheTable() throws SQLException {
+  void theRefusalOfAMissingCounter_namesTheTable_andKeepsTheServersError() throws SQLException {
     SQLException e = raised("SELECT streamrune_raise('SR414', 'x', NULL)");
 
     assertThat(PostgresAppendFailures.refusal(e, STREAM, new Version(1)))
         .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("global_offset_sequence row missing");
+        .hasMessage("global_offset_sequence row missing")
+        .hasCause(e);
   }
 
   @Test
