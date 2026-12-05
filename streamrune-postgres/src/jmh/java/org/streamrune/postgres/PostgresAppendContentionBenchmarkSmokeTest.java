@@ -32,11 +32,11 @@ import org.streamrune.postgres.PostgresAppendContentionBenchmark.Writes;
  * opens for them, and the test checks the rows each mode writes besides its events. It also checks
  * that the {@code maxConcurrentAppends} parameter reaches the store as its permits. Part of {@code
  * check} through {@code jmhSmokeTest}: a benchmark that compiles but throws, lets two threads
- * collide on a stream, writes less than its mode promises, ignores the limit it is given, runs on a
- * smaller pool than its threads or on a server with {@code fsync} off fails the build. The four
- * append methods differ only in their thread count, which this test reads back from their
- * annotations, and all run the method this test runs; each is called once here as well, and each
- * probe twice.
+ * collide on a stream, writes less than its mode promises, ignores the limit it is given, runs on
+ * another pool than the one the benchmark names or on a server with {@code fsync} off fails the
+ * build. The four append methods differ only in their thread count, which this test reads back from
+ * their annotations, and all run the method this test runs; each is called once here as well, and
+ * each probe twice.
  */
 class PostgresAppendContentionBenchmarkSmokeTest {
 
@@ -59,8 +59,7 @@ class PostgresAppendContentionBenchmarkSmokeTest {
     state.maxConcurrentAppends = DEFAULT_LIMIT;
     state.openDatabase(WRITERS);
     try {
-      assertThat(state.database.openConnections())
-          .isEqualTo(AppendState.poolSize(WRITERS, DEFAULT_LIMIT));
+      assertThat(state.database.openConnections()).isEqualTo(Math.max(WRITERS, DEFAULT_LIMIT + 1));
       assertThat(state.database.setting("fsync")).isEqualTo("on");
       state.startIteration();
 

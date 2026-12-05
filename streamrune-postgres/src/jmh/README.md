@@ -45,16 +45,21 @@ lock.
 | `all` | the same, with both |
 
 The ceiling is about one append per (execution of that statement + the WAL flush, which
-`synchronous_commit=off` takes out of the lock). At the default limit it moves with the server's CPU
-and disk, not with the network and not with the number of appending threads. One thread alone adds a
-round trip to every append, so its rate does depend on the network.
+`synchronous_commit=off` takes out of the lock). It moves with the server's CPU and disk, not with
+the number of appending threads. The appends in flight reach it only while they keep the counter row
+busy. A permit is held for an append's whole round trip, so the four of the default limit keep the
+row busy while that round trip is shorter than about three times the time the lock is held. With a
+longer round trip (a distant client) or a shorter hold (a fast disk, `synchronousCommit=off`) the
+limit sets the rate, at about four appends per (round trip + hold): that rate moves with the
+network, and a higher limit raises it. One thread alone adds a round trip to every append, so its
+rate always depends on the network.
 
 The store admits `maxConcurrentAppends` appends at a time (4 by default); with more threads than
 that, the others wait for a permit, without a connection. At the default limit, 16 and 32 threads
 therefore commit at about the rate of four: the surplus threads queue for permits in the JVM instead
 of on the counter row. That wait shows in the time per append, which throughput mode does not
 report. With a limit at or above the thread count no thread waits for a permit; all of them queue on
-the counter row, which is no faster.
+the counter row, which is no faster once the row is busy.
 
 Each operation appends to a new stream of its own thread (`writer-<thread>-<n>`), so no two threads
 touch the same stream and no append fails its optimistic-concurrency check: a loss of scaling is the
@@ -77,7 +82,9 @@ The probes run in the same results file as the appends, so every run records wha
 numbers depend on: `probeSelectOne` is the round-trip time, and `probeCommit` with
 `synchronousCommit=on` minus `probeCommit` with `off` is the commit's WAL flush (none for the `off`
 rows). That flush is the floor of the time an append holds the lock; what remains between it and the
-measured ceiling is statement execution. `probeSelectOne` plus the flush is the floor of one append
+measured ceiling is statement execution, as long as the counter row is the limit: when
+`probeSelectOne` times the four-thread rate (seconds times appends per second) comes near 3, the
+permits are, and the remainder holds a share of the round trip. `probeSelectOne` plus the flush is the floor of one append
 on one thread.
 
 | Parameter | Values | Meaning |
@@ -102,8 +109,8 @@ best at two round-trip times: the client on the database host (loopback) and on 
 On the database host, PostgreSQL runs installed on the host or in a container with host networking
 (`--network host`): a port published with `-p` goes through Docker's userland proxy there too.
 
-The server needs the pool's connections: the thread count, or the limit plus one when that is
-larger: at the default limit 32 for `appendThreads32`, 16 for `appendThreads16` and 5 for
+The server needs the pool's connections, the thread count or the limit plus one when that is
+larger: at the default limit, 32 for `appendThreads32`, 16 for `appendThreads16` and 5 for
 `appendThreads04` and `appendThreads01` (the connection that recreates the schema closes before the
 pool opens). PostgreSQL's default `max_connections` of 100 is enough; a server or role with a lower
 limit fails the trial setup with a message saying so.

@@ -57,14 +57,20 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * without the counter's lock.
  *
  * <p>The ceiling is therefore about one append per (execution of that statement + the WAL flush,
- * which {@code synchronous_commit=off} takes out of the lock). At the default limit it moves with
- * the server's CPU and disk, not with the network and not with the number of appending threads; one
- * thread alone adds a round trip to every append. The store admits {@code maxConcurrentAppends}
- * appends at a time (4 by default); with more threads than that, the others wait for a permit,
- * without a connection. {@link PostgresEventStoreBenchmark} times one append on one thread and
- * cannot show it; this benchmark runs the same append on several threads in throughput mode, so the
- * operations per second of the four methods, read side by side, are the store's scaling curve, and
- * the probes give the round-trip time and the commit latency to read them against.
+ * which {@code synchronous_commit=off} takes out of the lock). It moves with the server's CPU and
+ * disk, not with the number of appending threads. The appends in flight reach it only while they
+ * keep the counter row busy: a permit is held for an append's whole round trip, so the four of the
+ * default limit keep the row busy while that round trip is shorter than about three times the time
+ * the lock is held. With a longer round trip (a distant client) or a shorter hold (a fast disk,
+ * {@code synchronousCommit=off}) the limit sets the rate, at about four appends per (round trip +
+ * hold): that rate moves with the network, and a higher limit raises it. One thread alone adds a
+ * round trip to every append, so its rate always depends on the network. The store admits {@code
+ * maxConcurrentAppends} appends at a time (4 by default); with more threads than that, the others
+ * wait for a permit, without a connection. {@link PostgresEventStoreBenchmark} times one append on
+ * one thread and cannot show it; this benchmark runs the same append on several threads in
+ * throughput mode, so the operations per second of the four methods, read side by side, are the
+ * store's scaling curve, and the probes give the round-trip time and the commit latency to read
+ * them against.
  *
  * <p><b>Why every thread has streams of its own.</b> Each operation appends to a new stream whose
  * aggregate id names the thread ({@code writer-<thread>-<n>}), so no two threads ever append to the
@@ -94,7 +100,7 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  *       at about the rate of four: the surplus threads queue for permits in the JVM instead of on
  *       the counter row, and that wait shows in the time per append, which throughput mode does not
  *       report. With a limit at or above the thread count no thread waits for a permit; all of them
- *       queue on the counter row.
+ *       queue on the counter row, which is no faster once the row is busy.
  * </ul>
  *
  * <p><b>The probes.</b> {@code probeSelectOne} is one {@code SELECT 1} on a pooled connection: the
@@ -102,9 +108,11 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * trip, the update and, with {@code synchronousCommit=on}, the commit's WAL flush. {@code
  * probeCommit} with {@code synchronousCommit=on} minus {@code probeCommit} with {@code off} is the
  * flush (none for the {@code off} rows). That flush is the floor of the time an append holds the
- * lock, and what remains between it and the measured ceiling is statement execution; {@code
- * probeSelectOne} plus the flush is the floor of one append on one thread. Both run on one thread
- * and report microseconds per operation, in the same results file as the appends.
+ * lock, and what remains between it and the measured ceiling is statement execution, as long as the
+ * counter row is the limit: when {@code probeSelectOne} times the four-thread rate (seconds times
+ * appends per second) comes near 3, the permits are, and the remainder holds a share of the round
+ * trip. {@code probeSelectOne} plus the flush is the floor of one append on one thread. Both run on
+ * one thread and report microseconds per operation, in the same results file as the appends.
  *
  * <p><b>Where numbers mean something.</b> The database is described in {@link BenchmarkDatabase}:
  * the server {@code STREAMRUNE_BENCH_JDBC_URL} names, or a Testcontainers container when it is not
