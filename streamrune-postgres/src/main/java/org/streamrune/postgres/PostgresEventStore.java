@@ -2,17 +2,13 @@ package org.streamrune.postgres;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalLong;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
@@ -305,13 +301,10 @@ public final class PostgresEventStore implements EventStore {
   private final PostgresCommandInbox commandInbox;
   private final StatementTimeout statementTimeout;
   private final AppendNotifier notifier;
-  private final AppendPermits permits;
+  private final AppendPath path;
 
   /** Counts the keyed appends sent again; guarded, so a defect in it fails no append. */
   private final StreamRuneMetrics metrics;
-
-  /** The flights of this instance's appends, one per shape. */
-  private final Map<AppendFlight.Shape, AppendFlight> flights = new ConcurrentHashMap<>();
 
   // Set on the FIRST call to warnIfLegacySnapshotExists, regardless of outcome, so the probe query
   // itself runs at most ONCE per store instance for its whole lifetime. With legacySnapshotWarned
@@ -381,7 +374,11 @@ public final class PostgresEventStore implements EventStore {
     Objects.requireNonNull(metrics, "metrics is required");
     this.statementTimeout = builder.statementTimeout;
     this.notifier = new AppendNotifier(this.dataSource, this.statementTimeout);
-    this.permits = new AppendPermits(builder.maxConcurrentAppends, metrics);
+    this.path =
+        new SingleFlightPath(
+            this.dataSource,
+            this.statementTimeout,
+            new AppendPermits(builder.maxConcurrentAppends, metrics));
     this.metrics = GuardedMetrics.of(metrics, PostgresEventStore.class.getName());
     this.tracing =
         GuardedTracing.of(Objects.requireNonNull(builder.tracing, "tracing is required"), metrics);
@@ -798,7 +795,7 @@ public final class PostgresEventStore implements EventStore {
         prepare(streamId, events, expectedVersion, null, null, outboxEntries, shownStream, traced);
     long last;
     try {
-      last = fly(in, AppendDeadline.start(statementTimeout), shownStream).last().orElseThrow();
+      last = path.fly(in, AppendDeadline.start(statementTimeout), shownStream).last().orElseThrow();
     } catch (SQLException e) {
       throw new EventStoreException("Failed to append events to stream: " + shownStream, e);
     }
@@ -848,180 +845,6 @@ public final class PostgresEventStore implements EventStore {
         streamId, expectedVersion, rows, claim, forwardOf, outboxEntries, audit);
   }
 
-  /**
-   * What became of one flight that returned.
-   *
-   * @param last the global offset of the last event stored; empty for an append without events, and
-   *     for one that was refused
-   * @param refused the refusal of a keyed append that its caller acts on once nothing is held any
-   *     more; {@code null} when the append is stored
-   */
-  private record Flown(OptionalLong last, Refused refused) {
-
-    boolean stored() {
-      return refused == null;
-    }
-  }
-
-  /** The refusals a keyed append does not fail with. */
-  private enum Refused {
-
-    /** The key is claimed: the recorded result is the answer. */
-    KEY_CLAIMED(AppendFlight.KEY_CLAIMED, null, null),
-
-    /** The key's lock is held: the flight is sent again. */
-    KEY_BUSY(AppendFlight.KEY_BUSY, "key", "its idempotency key"),
-
-    /** The saga's fence lock is held: the flight is sent again. */
-    FENCE_BUSY(AppendFlight.FENCE_BUSY, "fence", "its saga's fence lock");
-
-    private final String sqlState;
-
-    /** The reason its retry is counted under. */
-    private final String reason;
-
-    /** What the append waits for, in a message. */
-    private final String waitingFor;
-
-    Refused(String sqlState, String reason, String waitingFor) {
-      this.sqlState = sqlState;
-      this.reason = reason;
-      this.waitingFor = waitingFor;
-    }
-
-    /**
-     * The refusal {@code e} reports, or {@code null}. A server error that {@link AppendFlight}
-     * raises proves that the server skipped the rest of the flight, its {@code COMMIT} included.
-     */
-    static Refused in(SQLException e) {
-      for (Refused refused : values()) {
-        if (PostgresAppendFailures.hasSqlState(e, refused.sqlState)) {
-          return refused;
-        }
-      }
-      return null;
-    }
-  }
-
-  /**
-   * Sends one append once: waits for a permit, borrows a connection, sends the flight, rolls back
-   * when it failed or was refused, gives the connection back and then the permit. Once this
-   * returned or threw, the append holds nothing. A pending interrupt is held back from before the
-   * borrow until the connection is returned, and one that arrives while the flight is in the
-   * database as well ({@link AppendInterrupts}).
-   *
-   * <p>Once the flight returned the events are durable, and a failure of the post-commit connection
-   * cleanup (the autoCommit restore, the close, on a connection that died right after the commit)
-   * must NOT be reported as an append failure: the bus would then treat a committed command as
-   * failed, dead-letter it, and a DLQ replay of an UNKEYED command (no inbox row to dedup) would
-   * re-append duplicate domain events. The restore logs its failure at WARN ({@link
-   * PostgresTransactions#restoreAutoCommitAfterCommit}), and so does the close of the connection,
-   * which {@link PostgresTransactions#runAndClose} borrows and closes.
-   *
-   * @param deadline the append's, shared by all its flights
-   * @throws SQLException if no connection could be borrowed, or the append failed in a way that is
-   *     no conflict and no refusal
-   */
-  private Flown fly(AppendFlight.Input in, AppendDeadline deadline, String shownStream)
-      throws SQLException {
-    AppendFlight flight =
-        flights.computeIfAbsent(in.shape(), shape -> AppendFlight.of(shape, statementTimeout));
-    permits.acquire(deadline, shownStream);
-    try {
-      AppendInterrupts interrupts = new AppendInterrupts();
-      try {
-        return PostgresTransactions.runAndClose(
-            dataSource,
-            log,
-            transactionOf(in),
-            conn -> send(flight, conn, in, shownStream, interrupts),
-            Flown::stored);
-      } finally {
-        interrupts.deliver();
-      }
-    } finally {
-      permits.release();
-    }
-  }
-
-  /** What the append's transaction is called in a log record. */
-  private static String transactionOf(AppendFlight.Input in) {
-    return in.claim() == null ? "append" : "keyed append";
-  }
-
-  /** The append's transaction on {@code conn}: one flight, and the rollback when it failed. */
-  private static Flown send(
-      AppendFlight flight,
-      Connection conn,
-      AppendFlight.Input in,
-      String shownStream,
-      AppendInterrupts interrupts)
-      throws SQLException {
-    conn.setAutoCommit(false);
-    boolean committed = false;
-    try {
-      OptionalLong last = flight.send(conn, in, interrupts);
-      committed = true;
-      return new Flown(last, null);
-    } catch (SQLException e) {
-      // No rollback here — the finally below is the single rollback point (committed == false).
-      // Only an append not known to be committed reaches this catch.
-      Refused refused = in.claim() == null ? null : Refused.in(e);
-      if (refused != null) {
-        return new Flown(OptionalLong.empty(), refused);
-      }
-      RuntimeException mapped = failure(e, in, shownStream);
-      if (mapped != null) {
-        throw mapped;
-      }
-      throw e;
-    } finally {
-      // The SINGLE rollback point for every non-committed exit — a refusal, a SQLException, and any
-      // OTHER Throwable (an Error such as OutOfMemoryError, or an unwrapped RuntimeException) that
-      // leaves the flight, also while the server is in the middle of it. It must run BEFORE
-      // restoring autoCommit: pgjdbc's setAutoCommit(true) COMMITS an open transaction, so without
-      // this rollback a partial write could become durable while the caller sees a failure. A
-      // FAILED rollback must not be followed by that restore either, and the pool must not be left
-      // to commit it on return (Agroal resets autoCommit with no rollback first): the transaction
-      // may still be open, so the physical connection is aborted instead and autoCommit is left
-      // alone (PostgresTransactions). An Error from the rollback propagates after the abort.
-      String transaction = transactionOf(in);
-      if (committed) {
-        PostgresTransactions.restoreAutoCommitAfterCommit(conn, true, log, transaction);
-      } else if (PostgresTransactions.rollbackOrAbort(conn, transaction)) {
-        restoreAutoCommitQuietly(conn);
-      }
-    }
-  }
-
-  /**
-   * The exception of an append that {@code e} ended, or {@code null} for a failure the caller wraps
-   * as it is.
-   *
-   * <p>The shared mapping discriminates BEFORE the retryable mapping: a 23505 naming the
-   * global_offset PRIMARY KEY is a desynced counter, not a version conflict, and no retry can
-   * resolve it — see {@link #isGlobalOffsetCollision}. A keyed append reaches the same verdicts as
-   * a plain one, so the classification does not depend on whether the caller passed a key. What is
-   * left includes the failures whose outcome is unknown (a lost connection, a session the server
-   * ended): they are never taken for a conflict. Repeating such an append is refused with a version
-   * conflict if it was committed; a keyed one is answered from its inbox row.
-   */
-  private static RuntimeException failure(
-      SQLException e, AppendFlight.Input in, String shownStream) {
-    if (in.forwardOf() != null
-        && PostgresAppendFailures.hasSqlState(e, AppendFlight.SAGA_NOT_FORWARD)) {
-      return new SagaForwardFencedException(in.forwardOf());
-    }
-    RuntimeException refusal = PostgresAppendFailures.refusal(e, in.stream(), in.expected());
-    if (refusal != null) {
-      return refusal;
-    }
-    return in.claim() == null
-        ? EventAppendSupport.appendConflict(
-            e, PostgresAppendFailures.INSTANCE, shownStream, in.expected())
-        : EventAppendSupport.keyedAppendFailure(e, PostgresAppendFailures.INSTANCE, shownStream);
-  }
-
   /** The {@code count} offsets of the dense block that ends at {@code last}, in order. */
   private static List<GlobalOffset> blockEndingAt(long last, int count) {
     List<GlobalOffset> offsets = new ArrayList<>(count);
@@ -1033,24 +856,7 @@ public final class PostgresEventStore implements EventStore {
 
   /** The permits of this store's appends. */
   AppendPermits appendPermits() {
-    return permits;
-  }
-
-  /**
-   * Restores autoCommit before the connection returns to the pool, after a successful rollback. A
-   * failure is swallowed: re-throwing would only mask the real in-flight exception. (After a commit
-   * the restore goes through {@link PostgresTransactions#restoreAutoCommitAfterCommit}, which logs
-   * a failure at WARN: the events are durable, and a throw must not fail a durable append.)
-   */
-  private static void restoreAutoCommitQuietly(Connection conn) {
-    try {
-      conn.setAutoCommit(true);
-    } catch (SQLException restoreEx) {
-      log.debug(
-          "Failed to restore autoCommit before returning connection to pool (benign — pool"
-              + " resets on return): {}",
-          restoreEx.getMessage());
-    }
+    return ((SingleFlightPath) path).permits();
   }
 
   /**
@@ -1211,9 +1017,9 @@ public final class PostgresEventStore implements EventStore {
     AppendBackOff backOff =
         new AppendBackOff(deadline, ThreadLocalRandom.current(), AppendBackOff::sleep);
     while (true) {
-      Flown flown;
+      AppendPath.Flown flown;
       try {
-        flown = fly(in, deadline, shownStream);
+        flown = path.fly(in, deadline, shownStream);
       } catch (SQLException e) {
         throw new EventStoreException("Failed idempotent append to stream: " + shownStream, e);
       }
@@ -1224,8 +1030,8 @@ public final class PostgresEventStore implements EventStore {
         return new IdempotentAppendResult(
             offsets, new Version(in.expected().value() + count), false);
       }
-      Refused refused = flown.refused();
-      if (refused == Refused.KEY_CLAIMED) {
+      AppendPath.Refused refused = flown.refused();
+      if (refused == AppendPath.Refused.KEY_CLAIMED) {
         return replay(in);
       }
       metrics.recordAppendRetry(refused.reason);
