@@ -1689,7 +1689,10 @@ stored, and one with its key is answered from the recorded result.
   `Key (aggregate_type, aggregate_id, version)=(…) already exists.`, which names the stream.
   `ALTER ROLE <app> SET log_error_verbosity = 'terse'` (same privilege) leaves the `DETAIL`,
   `HINT`, `QUERY` and `CONTEXT` lines out of every logged error of that role; it also drops the
-  stream's head of an `SR409` and the `CONTEXT` line of `streamrune_raise`.
+  stream's head of an `SR409` and the `CONTEXT` line of `streamrune_raise`. It changes the server
+  log only: the client still receives every field, so the store still reads the head of an
+  `SR409`. The price is paid by whoever reads the log: every error of that role loses its detail
+  there, a deadlock report's lines that name the waiting processes among them.
 - **`log_parameter_max_length`** (privacy). The statement that writes the events is also the one that
   waits for the counter, and its parameters are the payloads, the metadata with the user id, and the
   outbox and audit entries. So where the server logs slow statements (`log_min_duration_statement`,
@@ -1708,8 +1711,9 @@ stored, and one with its key is answered from the recorded result.
   the text in this mode, so the server would log payloads and keys with a failed statement: there the
   `log_min_error_statement` setting above is required. `log_parameter_max_length` does not help
   there: a logged slow statement holds the values in its text.
-- **`autosave=always`** and `autosave=conservative` send no savepoint for the batch with the
-  supported driver; appends behave as without it.
+- **`autosave=always`** and `autosave=conservative` send no savepoint for the batch with pgjdbc
+  42.7.10, the driver version the framework brings and is tested with; appends behave as without
+  it. Check it again when you run another driver version.
 - **A driver or proxy that describes the statement first** (`prepareThreshold=-1`, a tool that asks
   for the statement's metadata) works, at the price of a round trip before the batch, which holds
   no counter. The session's `default_transaction_isolation` must then be `read committed`, the
