@@ -302,8 +302,8 @@ public class StreamRuneProducers {
    * <p>On SQLite, which has no statement timeout, a {@code
    * streamrune.event-store.statement-timeout} the application set is ignored and logged once as a
    * WARN; so is a {@code streamrune.event-store.max-concurrent-appends}, which caps the appends in
-   * flight on one event store of this instance (default 4, minimum 1; the connection pool needs at
-   * least that value plus one connections) and exists on PostgreSQL only.
+   * flight on one event store of this instance (default 4, minimum 1; the connection pool should
+   * have at least that value plus one connections) and exists on PostgreSQL only.
    *
    * @throws IllegalArgumentException if one of those store beans is not the backend's own type: the
    *     store could not share the event store's transaction
