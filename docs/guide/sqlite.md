@@ -26,13 +26,13 @@ Java, and every place where it behaves differently from PostgreSQL.
 
 Choose SQLite for a service that runs as **one instance**, in one process, with no database server
 to run. Everything StreamRune stores lives in one file next to the application. On a developer's
-machine, in a container whose virtual disk acknowledged a flush in about 0.27 ms, one file took
+machine, in a container whose virtual disk acknowledged a flush in 0.1 to 0.3 ms, one file took
 about 2 000 appends a second with the command inbox, the outbox and the event audit on, and several
 thousand with them off. Those figures hold for a disk that flushes that fast and are an upper bound
-on any slower one: every commit waits for one flush, so a disk whose flush takes 2 ms allows at
-most about 500 commits a second, and a Mac with `fullfsync` on, which makes the drive write its cache out, allowed about 180
-(see [Performance](#performance)). Appends queue behind one write lock, so more threads do not add
-to that. Measure on your own disk.
+on any slower one: every commit waits for one flush, so a disk whose flush takes 2 ms allows at most
+about 500 commits a second, and a Mac with `fullfsync` on, which makes the drive write its cache
+out, allowed about 180 (see [Performance](#performance)). Appends queue behind one write lock, so
+more threads do not add to that. Measure on your own disk.
 
 Choose PostgreSQL when the service runs as more than one instance or must stay available when one
 fails (SQLite has no subscription leadership and refuses a second process on the file), when other
@@ -138,8 +138,9 @@ new connection, for example HikariCP's `connectionInitSql` (`spring.datasource.h
 it covers checkpoints too. Neither a `fullfsync` parameter in the JDBC URL nor the driver's own
 `fullsync` property does anything: the driver ignores both without a message. The flush is the
 price: on a developer's Mac a single writer went from thousands of transactions per second to about
-180, and SQLite's own documentation calls the pragma's use not recommended for that reason. SQLite
-uses the pragma on macOS only ([PRAGMA fullfsync](https://www.sqlite.org/pragma.html#pragma_fullfsync)),
+180, and SQLite's own documentation calls the pragma's use not recommended for that reason
+([Atomic Commit](https://www.sqlite.org/atomiccommit.html), section 9.2). SQLite uses the pragma on
+macOS only ([PRAGMA fullfsync](https://www.sqlite.org/pragma.html#pragma_fullfsync)),
 so it changes nothing on Linux.
 
 The directory of the database file must be writable: SQLite creates its `-wal` and `-shm` files
@@ -761,15 +762,16 @@ application has been built and run by the project yet.
 ## Performance
 
 Measured on a developer's machine, in a Linux container with 4 CPUs (a Docker virtual machine). Its
-virtual disk acknowledged a flush in about 0.27 ms, probably without the drive writing its cache
-out. With `synchronous=FULL` every commit waits for one flush, and the file has one writer, so it
-takes at most about one commit per flush time: appends per second stay below about 1 divided by the
-flush time. Every figure below that commits is therefore what a flush of about 0.27 ms allows, and
-an upper bound wherever a flush takes longer. Server SSDs with power-loss protection complete a flush in tens of microseconds; consumer
-SSDs and network or cloud block volumes commonly take 0.5 to 5 ms, which allows 200 to 2 000
-commits a second. On a developer's Mac with `fullfsync` on, a real flush of the laptop disk's
-cache, one writer reached about 180 commits a second (see [Connection settings](#connection-settings)).
-Measure on your own disk.
+virtual disk acknowledged a flush in 0.1 to 0.3 ms (a commit of plain SQLite took about 0.1 ms,
+a 4 KB append with a forced write 0.27 ms), probably without the drive writing its cache out. With
+`synchronous=FULL` every commit waits for one flush, and the file has one writer, so it takes at
+most about one commit per flush time: appends per second stay below about 1 divided by the flush
+time. Every figure below that commits is therefore what a flush that fast allows, and an upper bound
+wherever a flush takes longer. Server SSDs with power-loss protection complete a flush in tens of
+microseconds; consumer SSDs and network or cloud block volumes commonly take 0.5 to 5 ms, which
+allows 200 to 2 000 commits a second. On a developer's Mac with `fullfsync` on, a real flush of the
+laptop disk's cache, one writer reached about 180 commits a second
+(see [Connection settings](#connection-settings)). Measure on your own disk.
 
 | Appends (one commit each) | Plain event store | Inbox, outbox and event audit on |
 |---|---|---|
@@ -798,9 +800,10 @@ More threads do not append faster: the file has one write lock.
 - **Woken projections commit more often.** A transactional projection commits once per batch it
   reads, and a woken one reads as soon as events arrive: three of them at 1 000 appends/s committed
   about 750 times a second together (about 250 each), against 45 for all three with the wake-up off
-  and a 5 s interval. Each of those commits waits for a flush too, so on a disk with a slow flush they take
-  flush time from the appends. An application bean that is `AppendSignal.NOOP` turns the wake-up off
-  and trades the latency back (see [Polling, woken by each append](#polling-woken-by-each-append)).
+  and a 5 s interval. Each of those commits waits for a flush too, so on a disk with a slow flush
+  they take flush time from the appends. An application bean that is `AppendSignal.NOOP` turns the
+  wake-up off and trades the latency back
+  (see [Polling, woken by each append](#polling-woken-by-each-append)).
 
 ## Operations
 
