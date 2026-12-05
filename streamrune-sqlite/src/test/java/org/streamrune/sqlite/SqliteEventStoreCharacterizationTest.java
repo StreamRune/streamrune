@@ -1445,7 +1445,11 @@ class SqliteEventStoreCharacterizationTest {
             "global_offset_counter row missing: the event-store schema was not migrated, or the"
                 + " counter row was deleted. Re-seed it with: INSERT INTO global_offset_counter"
                 + " (id, next_value) SELECT 1, COALESCE(max(global_offset), 0) FROM event_stream")
-        .hasNoCause();
+        .cause()
+        .isExactlyInstanceOf(SQLException.class)
+        .hasMessage("The update of global_offset_counter returned no row")
+        .extracting(cause -> ((SQLException) cause).getSQLState())
+        .isEqualTo("SR414");
     assertThat(recorder.transcript()).endsWith("#1 execute ROLLBACK", "#1 close");
   }
 
