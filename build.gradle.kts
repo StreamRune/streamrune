@@ -2,6 +2,8 @@
 // the `java` extension and Gradle's deprecated `Dependencies.module(...)` helper.
 import java.lang.module.FindException
 import java.lang.module.ModuleFinder
+import java.nio.file.FileSystems
+import java.nio.file.Files
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -871,9 +873,41 @@ subprojects {
             "jmhRuntimeOnly"("org.junit.platform:junit-platform-launcher")
         }
 
-        tasks.named("jmhJar") {
+        // The fat jar copies every input's files, and of a path that several inputs carry, a reader
+        // of the jar sees one copy: the META-INF/services files of the libraries shadow one another,
+        // and run with `java -jar` a benchmark finds no JDBC driver and Flyway no database support.
+        // After the copy, each services file in the jar holds the union of that file's provider
+        // lines across every input the jar was built from. Rewriting the jar keeps one entry per
+        // path, the copy a reader saw before; the check after it fails the task if an entry is lost.
+        tasks.named<Jar>("jmhJar") {
             notCompatibleWithConfigurationCache(
                 "me.champeau.jmh's jmhJar holds a Project reference; benchmarks are an on-demand task")
+            doLast {
+                val providersByService = sortedMapOf<String, LinkedHashSet<String>>()
+                (source as FileTree).matching { include("META-INF/services/*") }.visit {
+                    if (!isDirectory) {
+                        val text = open().bufferedReader().use { it.readText() }
+                        val lines = providersByService.getOrPut(name) { linkedSetOf() }
+                        text.lineSequence()
+                            .map { it.substringBefore('#').trim() }
+                            .filter { it.isNotEmpty() }
+                            .forEach { lines.add(it) }
+                    }
+                }
+                val archive = archiveFile.get().asFile
+                fun entryNames() = ZipFile(archive).use { zip -> zip.entries().asSequence().map { it.name }.toSet() }
+                val namesBefore = entryNames()
+                FileSystems.newFileSystem(archive.toPath()).use { jar ->
+                    providersByService.forEach { (service, providers) ->
+                        val entry = jar.getPath("META-INF/services", service)
+                        Files.writeString(entry, providers.joinToString("\n", postfix = "\n"))
+                    }
+                }
+                val lost = namesBefore - entryNames()
+                if (lost.isNotEmpty()) {
+                    throw GradleException("Merging the service files lost ${lost.size} entries of $archive: ${lost.take(5)}")
+                }
+            }
         }
 
         // The JMH source set compiles against the test classes (the plugin's includeTests), and the
