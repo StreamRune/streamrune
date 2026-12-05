@@ -8,7 +8,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -178,43 +177,96 @@ class SqliteAppendSignalTest {
   }
 
   static Stream<Throwable> failures() {
-    return Stream.of(
-        new IllegalStateException("injected"),
-        new StackOverflowError("injected"),
-        new OutOfMemoryError("injected"),
-        new NoClassDefFoundError("injected"));
+    return Stream.of(new IllegalStateException("injected"), new OutOfMemoryError("injected"));
   }
 
   @ParameterizedTest
   @MethodSource("failures")
   void aSignalNeverThrowsWhatTheWakingOfAThreadThrows(Throwable failure) throws Exception {
-    Consumer<Thread> failing =
-        thread -> {
-          if (failure instanceof Error error) {
-            throw error;
-          }
-          throw (RuntimeException) failure;
-        };
-    SqliteAppendSignal broken = new SqliteAppendSignal(failing);
-    Thread waiting =
-        Thread.ofVirtual()
-            .start(
-                () -> {
-                  try {
-                    broken.awaitChange(0, LONG);
-                  } catch (InterruptedException _) {
-                    Thread.currentThread().interrupt();
-                  }
-                });
-    while (broken.waiters() == 0) {
-      Thread.onSpinWait();
-    }
+    SqliteAppendSignal broken = new SqliteAppendSignal(thread -> rethrow(failure));
+    Thread waiting = waitOn(broken, new AtomicReference<>());
+    awaitWaiters(broken, 1);
 
     assertThatCode(broken::signal).doesNotThrowAnyException();
 
     assertThat(broken.current()).isEqualTo(1);
     waiting.interrupt();
     assertThat(waiting.join(LONG)).isTrue();
+  }
+
+  static Stream<Throwable> errors() {
+    return Stream.of(new StackOverflowError("injected"), new NoClassDefFoundError("injected"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("errors")
+  void anyOtherErrorOfTheWakingPropagatesAfterTheCount(Throwable failure) throws Exception {
+    SqliteAppendSignal broken = new SqliteAppendSignal(thread -> rethrow(failure));
+    Thread waiting = waitOn(broken, new AtomicReference<>());
+    awaitWaiters(broken, 1);
+
+    assertThatThrownBy(broken::signal).isSameAs(failure);
+
+    assertThat(broken.current()).isEqualTo(1);
+    waiting.interrupt();
+    assertThat(waiting.join(LONG)).isTrue();
+  }
+
+  @Test
+  void aThreadThatCannotBeWokenDoesNotKeepTheOthersWaiting() throws Exception {
+    AtomicReference<Thread> refused = new AtomicReference<>();
+    SqliteAppendSignal broken =
+        new SqliteAppendSignal(
+            thread -> {
+              if (refused.compareAndSet(null, thread)) {
+                throw new IllegalStateException("injected");
+              }
+              java.util.concurrent.locks.LockSupport.unpark(thread);
+            });
+    AtomicReference<Boolean> first = new AtomicReference<>();
+    AtomicReference<Boolean> second = new AtomicReference<>();
+    Thread one = waitOn(broken, first);
+    awaitWaiters(broken, 1);
+    Thread two = waitOn(broken, second);
+    awaitWaiters(broken, 2);
+
+    broken.signal();
+
+    assertThat(refused.get()).isSameAs(one);
+    assertThat(two.join(LONG)).isTrue();
+    assertThat(second.get()).isTrue();
+    assertThat(one.isAlive()).as("the thread whose wake-up failed still waits").isTrue();
+    one.interrupt();
+    assertThat(one.join(LONG)).isTrue();
+    assertThat(first.get()).isNull();
+  }
+
+  private static void rethrow(Throwable failure) {
+    if (failure instanceof Error error) {
+      throw error;
+    }
+    throw (RuntimeException) failure;
+  }
+
+  /** A virtual thread waiting on {@code on} from value 0; it stores what the wait returned. */
+  private static Thread waitOn(SqliteAppendSignal on, AtomicReference<Boolean> returned) {
+    return Thread.ofVirtual()
+        .start(
+            () -> {
+              try {
+                returned.set(on.awaitChange(0, LONG));
+              } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+              }
+            });
+  }
+
+  private static void awaitWaiters(SqliteAppendSignal on, int count) throws InterruptedException {
+    long deadline = System.nanoTime() + LONG.toNanos();
+    while (on.waiters() != count) {
+      assertThat(System.nanoTime()).as("%d threads wait", count).isLessThan(deadline);
+      Thread.sleep(1);
+    }
   }
 
   private void awaitQuietly(Duration timeout) {
@@ -226,10 +278,6 @@ class SqliteAppendSignalTest {
   }
 
   private void awaitWaiters(int count) throws InterruptedException {
-    long deadline = System.nanoTime() + LONG.toNanos();
-    while (signal.waiters() != count) {
-      assertThat(System.nanoTime()).as("%d threads wait", count).isLessThan(deadline);
-      Thread.sleep(1);
-    }
+    awaitWaiters(signal, count);
   }
 }

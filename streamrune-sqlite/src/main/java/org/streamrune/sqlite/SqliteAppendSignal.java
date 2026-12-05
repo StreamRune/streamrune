@@ -45,28 +45,31 @@ final class SqliteAppendSignal implements AppendSignal {
   }
 
   /**
-   * Counts one committed append and wakes the waiting threads. Never throws a failure of its own
-   * (the append it follows is committed and must not be reported as failed): a thread that cannot
-   * be woken reads at its polling interval.
+   * Counts one committed append and wakes the waiting threads. The append it follows is committed
+   * and must not be reported as failed for a wake-up, so a {@link RuntimeException} or an {@link
+   * OutOfMemoryError} of waking one thread is logged and the next thread is still woken; a thread
+   * that cannot be woken reads at its polling interval. Any other {@link Error} propagates, as an
+   * {@code Error} of the append's own cleanup after the commit does, and as the PostgreSQL event
+   * store's wake-up after a commit lets it.
    */
   void signal() {
-    try {
-      appends.incrementAndGet();
-      for (Thread thread : waiting) {
+    appends.incrementAndGet();
+    for (Thread thread : waiting) {
+      try {
         unpark.accept(thread);
+      } catch (RuntimeException | OutOfMemoryError e) {
+        reportQuietly(e);
       }
-    } catch (RuntimeException | LinkageError | VirtualMachineError e) {
-      reportQuietly(e);
     }
   }
 
-  /** Logs what kept a signal from its waiters; a log that fails too (no memory) is let go. */
+  /** Logs what kept a signal from a waiter; a log that fails too (no memory) is let go. */
   private static void reportQuietly(Throwable failure) {
     try {
       log.warn(
           "Could not signal a committed append; the subscriptions read it at their polling interval",
           failure);
-    } catch (RuntimeException | LinkageError | VirtualMachineError _) {
+    } catch (RuntimeException | OutOfMemoryError _) {
       // Nothing may follow the commit as a failure of the append.
     }
   }
