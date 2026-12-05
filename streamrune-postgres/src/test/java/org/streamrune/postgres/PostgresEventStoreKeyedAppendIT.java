@@ -291,7 +291,10 @@ class PostgresEventStoreKeyedAppendIT {
       assertThatThrownBy(() -> append(store, 0, K))
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessage("global_offset_sequence row missing")
-          .hasNoCause();
+          .cause()
+          .isInstanceOf(SQLException.class)
+          .extracting(cause -> ((SQLException) cause).getSQLState())
+          .isEqualTo("SR414");
     } finally {
       execute("INSERT INTO global_offset_sequence (id, next_value) VALUES (1, 0)");
     }

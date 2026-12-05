@@ -1536,7 +1536,10 @@ class PostgresEventStoreCharacterizationTest {
       assertThat(thrown)
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessage("global_offset_sequence row missing")
-          .hasNoCause();
+          .cause()
+          .isInstanceOf(SQLException.class)
+          .extracting(cause -> ((SQLException) cause).getSQLState())
+          .isEqualTo("SR414");
       assertThat(recorder.transcript()).endsWith("#1 rollback", "#1 autoCommit=true", "#1 close");
     } finally {
       execute("INSERT INTO global_offset_sequence (id, next_value) VALUES (1, 0)");

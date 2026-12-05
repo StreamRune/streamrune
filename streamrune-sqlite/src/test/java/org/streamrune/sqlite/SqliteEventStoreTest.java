@@ -310,7 +310,11 @@ class SqliteEventStoreTest {
 
     assertThatThrownBy(() -> store.append(A, events(A, 1), Version.initial()))
         .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessageContaining("global_offset_counter row missing");
+        .hasMessageContaining("global_offset_counter row missing")
+        .cause()
+        .isInstanceOf(SQLException.class)
+        .extracting(cause -> ((SQLException) cause).getSQLState())
+        .isEqualTo(SqliteEventStore.COUNTER_MISSING);
     assertThat(store.readGlobalStream(GlobalOffset.initial(), 10)).isEmpty();
   }
 

@@ -167,6 +167,12 @@ public final class SqliteEventStore implements EventStore {
           + " payload, metadata, created_at, schema_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
   // Reserves n dense offsets inside the append's write transaction; rolled back with it.
+  /**
+   * The SQLState of the {@code SQLException} that causes the failure of an append whose counter row
+   * is missing; the PostgreSQL store's server reports the same fault with the same code.
+   */
+  static final String COUNTER_MISSING = "SR414";
+
   private static final String RESERVE_OFFSETS =
       "UPDATE global_offset_counter SET next_value = next_value + ? WHERE id = 1"
           + " RETURNING next_value";
@@ -745,6 +751,13 @@ public final class SqliteEventStore implements EventStore {
    * checks that the stream's head is {@code expectedVersion}, and inserts the rows at the reserved
    * offsets, each bound explicitly. Returns the offsets in row order.
    *
+   * <p>A missing counter row is an operator's fault that fails every append until the row is seeded
+   * again. SQLite reports no error for it, only an update that returned no row, so the store gives
+   * the {@link EventStoreException} an {@code SQLException} with SQLState {@value #COUNTER_MISSING}
+   * as its cause, as the PostgreSQL store does with its server's error: a saga's forward command
+   * that meets it is retried later rather than compensated, so the saga goes on once the row is
+   * back.
+   *
    * @throws OptimisticLockException if the stream's head is not {@code expectedVersion}
    */
   private List<GlobalOffset> insertEvents(
@@ -759,7 +772,9 @@ public final class SqliteEventStore implements EventStore {
           throw new EventStoreException(
               "global_offset_counter row missing: the event-store schema was not migrated, or the"
                   + " counter row was deleted. Re-seed it with: INSERT INTO global_offset_counter"
-                  + " (id, next_value) SELECT 1, COALESCE(max(global_offset), 0) FROM event_stream");
+                  + " (id, next_value) SELECT 1, COALESCE(max(global_offset), 0) FROM event_stream",
+              new SQLException(
+                  "The update of global_offset_counter returned no row", COUNTER_MISSING));
         }
         base = rs.getLong(1) - n;
       }

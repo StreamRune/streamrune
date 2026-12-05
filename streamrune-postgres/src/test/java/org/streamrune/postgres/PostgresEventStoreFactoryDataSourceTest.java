@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.PrintWriter;
@@ -138,6 +140,90 @@ class PostgresEventStoreFactoryDataSourceTest {
     assertEquals(prepareThreshold, ds.getPrepareThreshold());
     assertEquals(cacheQueries, ds.getPreparedStatementCacheQueries());
     assertEquals(cacheSizeMiB, ds.getPreparedStatementCacheSizeMiB());
+  }
+
+  // ---------------------------------------------------------------- the network timeout
+
+  @Test
+  void aDataSourceWithoutASocketTimeoutIsWarnedOfOnceAtCreate() {
+    try (LogCapture logs = LogCapture.attach(PostgresEventStoreFactory.class)) {
+      new PostgresEventStoreFactory(plainDataSource(), REGISTRY).create();
+
+      assertThat(networkTimeoutWarnings(logs))
+          .singleElement()
+          .asString()
+          .startsWith("The event store's connections have no network timeout:")
+          .contains(
+              "Set a network timeout of at least 32 s (socketTimeout=32 on the PostgreSQL JDBC"
+                  + " driver)");
+    }
+  }
+
+  @Test
+  void theSocketTimeoutTheWarningAdvisesIsNotWarnedOf() {
+    PGSimpleDataSource ds = plainDataSource();
+    ds.setSocketTimeout(32);
+    PGSimpleDataSource unbounded = plainDataSource();
+    unbounded.setSocketTimeout(5);
+    try (LogCapture logs = LogCapture.attach(PostgresEventStoreFactory.class)) {
+      new PostgresEventStoreFactory(ds, REGISTRY).create();
+      new PostgresEventStoreFactory(unbounded, REGISTRY).statementTimeout(Duration.ZERO).create();
+
+      assertThat(networkTimeoutWarnings(logs)).isEmpty();
+    }
+  }
+
+  @Test
+  void withoutAStatementBoundAMissingSocketTimeoutIsWarnedOf() {
+    try (LogCapture logs = LogCapture.attach(PostgresEventStoreFactory.class)) {
+      new PostgresEventStoreFactory(plainDataSource(), REGISTRY)
+          .statementTimeout(Duration.ZERO)
+          .create();
+
+      assertThat(networkTimeoutWarnings(logs))
+          .singleElement()
+          .asString()
+          .startsWith(
+              "The event store's connections have no network timeout and the store sets no"
+                  + " statement timeout:");
+    }
+  }
+
+  @Test
+  void theNetworkTimeoutIsReadThroughAHikariPool() {
+    try (HikariDataSource withTimeout = hikari(2, "32");
+        HikariDataSource without = hikari(2, null);
+        LogCapture logs = LogCapture.attach(PostgresEventStoreFactory.class)) {
+      new PostgresEventStoreFactory(withTimeout, REGISTRY).create();
+      assertThat(networkTimeoutWarnings(logs)).isEmpty();
+
+      new PostgresEventStoreFactory(without, REGISTRY).create();
+      assertThat(networkTimeoutWarnings(logs))
+          .singleElement()
+          .asString()
+          .startsWith("The event store's connections have no network timeout:");
+    }
+  }
+
+  @Test
+  void aSocketTimeoutNotAboveTheBoundPlusOneSecondIsWarnedOf() {
+    PGSimpleDataSource ds = plainDataSource();
+    ds.setSocketTimeout(31);
+    try (LogCapture logs = LogCapture.attach(PostgresEventStoreFactory.class)) {
+      new PostgresEventStoreFactory(ds, REGISTRY).create();
+
+      assertThat(networkTimeoutWarnings(logs))
+          .singleElement()
+          .asString()
+          .startsWith("The event store's connections have a network timeout of 31000 ms,");
+    }
+  }
+
+  private static List<String> networkTimeoutWarnings(LogCapture logs) {
+    return logs.events(Level.WARN).stream()
+        .map(ILoggingEvent::getFormattedMessage)
+        .filter(message -> message.contains("network timeout"))
+        .toList();
   }
 
   // ---------------------------------------------------------------- the statement bound
@@ -361,7 +447,15 @@ class PostgresEventStoreFactoryDataSourceTest {
   }
 
   private static HikariDataSource hikari(int size) {
+    return hikari(size, null);
+  }
+
+  /** A HikariCP pool; {@code socketTimeout}, when not null, is passed to the driver in seconds. */
+  private static HikariDataSource hikari(int size, String socketTimeout) {
     var config = new HikariConfig();
+    if (socketTimeout != null) {
+      config.addDataSourceProperty("socketTimeout", socketTimeout);
+    }
     config.setJdbcUrl(PG.getJdbcUrl());
     config.setUsername(PG.getUsername());
     config.setPassword(PG.getPassword());

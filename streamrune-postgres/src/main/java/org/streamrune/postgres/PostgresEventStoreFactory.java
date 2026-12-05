@@ -1,5 +1,7 @@
 package org.streamrune.postgres;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -15,6 +17,7 @@ import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEventMapper;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TracingArea;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
@@ -43,6 +46,15 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
  * every statement the store runs, per transaction or per statement, never on the session — see
  * {@link PostgresEventStore.Builder#statementTimeout(Duration)}.
  *
+ * <p><b>Network timeout.</b> {@link #create()} reads the standard {@link
+ * Connection#getNetworkTimeout()} of one borrowed connection and logs a WARN when it is 0, and,
+ * with a statement bound, when it is not above the bound plus one second. The server's timeouts
+ * cannot end the client's read on a connection whose peer is gone, and the PostgreSQL driver's TCP
+ * keep-alive is off by default: a read that waits for the server's answer after the server
+ * acknowledged the batch has nothing TCP would send again, so without a network timeout it may
+ * never end, and the append holds its permit as long. A shorter one cuts the client off while the
+ * server may still commit. The check never fails the start.
+ *
  * <p><b>final by design.</b> Like every other concrete adapter in this package, this factory is not
  * an extension point: configuration goes through its fluent setters, and behaviour that varies per
  * deployment (crypto engine, upcasters, snapshot migrations, outbox/inbox/audit stores) is injected
@@ -52,6 +64,12 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
 public final class PostgresEventStoreFactory implements EventStoreFactory {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresEventStoreFactory.class);
+
+  /**
+   * What a connection's network timeout must exceed the statement bound by: the append's {@code
+   * transaction_timeout} is this much above the bound.
+   */
+  static final Duration NETWORK_TIMEOUT_MARGIN = Duration.ofSeconds(1);
 
   /**
    * Classpath location of the event-store migration series. Deliberately NOT Flyway's default
@@ -343,8 +361,9 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
 
   /**
    * Creates the event store: validates the crypto configuration, checks the server version,
-   * migrates and validates the schema (each unless switched off), and builds the store on the
-   * DataSource as given, with the configured statement bound.
+   * migrates and validates the schema (each unless switched off), warns of a missing network
+   * timeout or one too short for the statement bound, and builds the store on the DataSource as
+   * given, with the configured statement bound.
    *
    * @throws IllegalStateException if no crypto engine is set and a registered event or state type
    *     carries {@code @Encrypted} — checked before the database is touched
@@ -399,6 +418,8 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       }
     }
 
+    warnOfAShortNetworkTimeout(dataSource, statementTimeout);
+
     return PostgresEventStore.builder()
         .dataSource(dataSource)
         .typeRegistry(typeRegistry)
@@ -414,6 +435,70 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
         .maxConcurrentAppends(maxConcurrentAppends)
         .tracing(GuardedTracing.of(tracing, metrics))
         .buildAfterCryptoCheck();
+  }
+
+  /**
+   * Logs a WARN when the network timeout of a connection borrowed from {@code dataSource} is 0, or
+   * not above {@code statementTimeout} plus {@link #NETWORK_TIMEOUT_MARGIN}. A {@code
+   * statementTimeout} of zero sets no bound of the store's own: an append then has no deadline
+   * either, so appends that wait for a permit behind a hung one wait as long as it does, and only
+   * the missing network timeout is warned of, without a number. The timeout is read through the
+   * standard {@link Connection#getNetworkTimeout()}, which the PostgreSQL driver answers with its
+   * {@code socketTimeout}. The line names the smallest whole number of seconds above the bound plus
+   * the margin, since the driver's {@code socketTimeout} is set in seconds; it also says that the
+   * setting bounds every statement on the pool. A failure to read the timeout is logged at DEBUG
+   * with the exception's type and never fails the start.
+   *
+   * @param dataSource the application's DataSource
+   * @param statementTimeout the store's statement bound
+   */
+  static void warnOfAShortNetworkTimeout(DataSource dataSource, Duration statementTimeout) {
+    int networkTimeout;
+    try (Connection connection = dataSource.getConnection()) {
+      networkTimeout = connection.getNetworkTimeout();
+    } catch (SQLException | RuntimeException e) {
+      log.debug(
+          "Could not read the network timeout of the event store's connections: {}",
+          LogSanitizer.sanitizeFreeText(e.toString()));
+      return;
+    }
+    if (statementTimeout.isZero()) {
+      if (networkTimeout == 0) {
+        log.warn(
+            "The event store's connections have no network timeout and the store sets no"
+                + " statement timeout: an append on a dead connection can wait for the server's"
+                + " answer for good (the PostgreSQL JDBC driver's TCP keep-alive is off by"
+                + " default), holding its permit, and appends that wait for a permit wait with it."
+                + " Set a network timeout (socketTimeout on the PostgreSQL JDBC driver) above the"
+                + " longest statement on that pool.");
+      }
+      return;
+    }
+    long needed = statementTimeout.plus(NETWORK_TIMEOUT_MARGIN).toMillis();
+    long seconds = needed / 1000 + 1;
+    if (networkTimeout == 0) {
+      log.warn(
+          "The event store's connections have no network timeout: an append on a dead connection"
+              + " can wait for the server's answer for good (the PostgreSQL JDBC driver's TCP"
+              + " keep-alive is off by default), holding its permit, and as many such appends as"
+              + " there are permits stop every append. Set a network timeout of at least {} s"
+              + " (socketTimeout={} on the PostgreSQL JDBC driver), above the statement timeout"
+              + " plus one second; it bounds every statement on that pool, so keep it above the"
+              + " longest of them too.",
+          seconds,
+          seconds);
+    } else if (networkTimeout <= needed) {
+      log.warn(
+          "The event store's connections have a network timeout of {} ms, not above the statement"
+              + " timeout plus one second ({} ms): the client can give up on an append the server"
+              + " still commits, and its outcome is unknown. Set a network timeout of at least {} s"
+              + " (socketTimeout={} on the PostgreSQL JDBC driver); it bounds every statement on"
+              + " that pool, so keep it above the longest of them too.",
+          networkTimeout,
+          needed,
+          seconds,
+          seconds);
+    }
   }
 
   /**
