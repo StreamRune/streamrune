@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
  */
 final class SingleFlightPath implements AppendPath {
 
+  // The append's log records keep the store's log category.
   private static final Logger log = LoggerFactory.getLogger(PostgresEventStore.class);
 
   private final DataSource dataSource;
@@ -29,11 +30,6 @@ final class SingleFlightPath implements AppendPath {
     this.dataSource = dataSource;
     this.statementTimeout = statementTimeout;
     this.permits = permits;
-  }
-
-  /** The permits of this path's appends. */
-  AppendPermits permits() {
-    return permits;
   }
 
   /**
@@ -145,7 +141,8 @@ final class SingleFlightPath implements AppendPath {
     }
   }
 
-  /** Nothing is held between appends: there is nothing to stop. */
   @Override
-  public void close() {}
+  public void close() {
+    // Nothing is held between appends: there is nothing to release.
+  }
 }

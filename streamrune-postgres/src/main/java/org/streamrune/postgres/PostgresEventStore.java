@@ -301,6 +301,7 @@ public final class PostgresEventStore implements EventStore {
   private final PostgresCommandInbox commandInbox;
   private final StatementTimeout statementTimeout;
   private final AppendNotifier notifier;
+  private final AppendPermits permits;
   private final AppendPath path;
 
   /** Counts the keyed appends sent again; guarded, so a defect in it fails no append. */
@@ -374,11 +375,8 @@ public final class PostgresEventStore implements EventStore {
     Objects.requireNonNull(metrics, "metrics is required");
     this.statementTimeout = builder.statementTimeout;
     this.notifier = new AppendNotifier(this.dataSource, this.statementTimeout);
-    this.path =
-        new SingleFlightPath(
-            this.dataSource,
-            this.statementTimeout,
-            new AppendPermits(builder.maxConcurrentAppends, metrics));
+    this.permits = new AppendPermits(builder.maxConcurrentAppends, metrics);
+    this.path = new SingleFlightPath(this.dataSource, this.statementTimeout, permits);
     this.metrics = GuardedMetrics.of(metrics, PostgresEventStore.class.getName());
     this.tracing =
         GuardedTracing.of(Objects.requireNonNull(builder.tracing, "tracing is required"), metrics);
@@ -856,7 +854,7 @@ public final class PostgresEventStore implements EventStore {
 
   /** The permits of this store's appends. */
   AppendPermits appendPermits() {
-    return ((SingleFlightPath) path).permits();
+    return permits;
   }
 
   /**

@@ -148,20 +148,24 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
     if (head.isEmpty()) {
       return null;
     }
-    return versionConflict(stream, expected, head.getAsLong());
+    return head.getAsLong() == expected.value()
+        ? null
+        : versionConflict(stream, expected, head.getAsLong());
   }
 
   /**
    * The version conflict of an append that expected {@code expected} on {@code stream}, whose
-   * stored head is {@code head}; {@code null} when they agree.
+   * stored head is {@code head}.
+   *
+   * @throws IllegalArgumentException if the head is the expected version: that is no conflict
    */
   static OptimisticLockException versionConflict(StreamId stream, Version expected, long head) {
     try {
       EventAppendSupport.requireExpectedHead(stream, expected, head);
-      return null;
     } catch (OptimisticLockException conflict) {
       return conflict;
     }
+    throw new IllegalArgumentException("the head is the expected version: no conflict");
   }
 
   /** The head a version conflict of {@link AppendFlight} reports as its DETAIL. */

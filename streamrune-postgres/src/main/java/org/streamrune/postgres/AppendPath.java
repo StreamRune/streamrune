@@ -36,7 +36,7 @@ interface AppendPath {
     /** The saga's fence lock is held: the flight is sent again. */
     FENCE_BUSY(AppendFlight.FENCE_BUSY, "fence", "its saga's fence lock");
 
-    final String sqlState;
+    private final String sqlState;
 
     /** The reason its retry is counted under. */
     final String reason;
@@ -65,14 +65,21 @@ interface AppendPath {
   }
 
   /**
-   * Sends one append once and returns whether it was stored or refused.
+   * Sends one append once and returns whether it was stored or refused. Once this returned or
+   * threw, the append holds nothing: no connection, and no permit or queue slot. A refusal is
+   * returned only for a keyed append.
    *
    * @param deadline the append's, shared by all its flights
+   * @throws RuntimeException the mapped failure of the append ({@link
+   *     PostgresAppendFailures#ofAppend})
    * @throws SQLException if no connection could be borrowed, or the append failed in a way that is
    *     no conflict and no refusal
    */
   Flown fly(AppendFlight.Input in, AppendDeadline deadline, String shownStream) throws SQLException;
 
-  /** Stops new appends; idempotent. */
+  /**
+   * Releases what the path holds between appends; a path that queues appends refuses new ones after
+   * it. Idempotent.
+   */
   void close();
 }
