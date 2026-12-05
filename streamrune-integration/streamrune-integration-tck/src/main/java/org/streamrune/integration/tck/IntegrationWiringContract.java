@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -60,6 +61,7 @@ import org.streamrune.integration.OutboxWiringMessages;
 import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.tck.ContractBeans.AcceptingOutboxPublisher;
+import org.streamrune.integration.tck.ContractBeans.ApplicationAppendSignal;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationContinuousRunner;
 import org.streamrune.integration.tck.ContractBeans.ApplicationInlineInterceptor;
@@ -96,6 +98,7 @@ import org.streamrune.runtime.GraalJitGuard;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SseEventFeed;
 import org.streamrune.runtime.SseEventPublisher;
 import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
@@ -1255,6 +1258,75 @@ public abstract class IntegrationWiringContract {
                 outbox.findById(ContractOutboxMapper.entryId(command)).orElseThrow().status()
                     == OutboxStatus.DELIVERED,
             "append " + append + " must wake the outbox relay");
+      }
+    }
+  }
+
+  /**
+   * An application's own {@code AppendSignal} bean replaces the backend's: it is the signal the
+   * application resolves, and the projection runner, a saga subscription built on a {@code
+   * SagaRunner} bean, the SSE feed and the outbox relay wait on it. This is how an application
+   * turns the wake-up off, with {@code AppendSignal.NOOP}; the bean here signals nothing either,
+   * and records who waits on it, which {@code NOOP} cannot. Every interval is an hour, so each of
+   * them reaches its first idle wait after its first read.
+   */
+  @Test
+  public void anApplicationsAppendSignalReplacesTheBackends() throws InterruptedException {
+    ApplicationAppendSignal.reset();
+    Map<String, String> properties = new HashMap<>(WOKEN_ONLY);
+    properties.put("streamrune.outbox.enabled", "true");
+    properties.put("streamrune.outbox.flush-interval", "1h");
+    try (Application application =
+        start(
+            database(),
+            properties,
+            Set.of(
+                ContractEventTypes.class,
+                DefaultAliasProjection.class,
+                ContractCommandRegistration.class,
+                UngatedSagaRunner.class,
+                IdentifiedCallers.class,
+                BackendOutboxStore.class,
+                ContractOutboxMapper.class,
+                AcceptingOutboxPublisher.class,
+                ApplicationAppendSignal.class))) {
+      assertStarted(application);
+      AppendSignal signal = application.bean(AppendSignal.class);
+      assertSame(
+          ApplicationAppendSignal.Recording.class,
+          signal.getClass(),
+          "the application's append signal is the one resolved");
+
+      application
+          .bean(SseEventPublisher.class)
+          .subscribe(contractStream("own-signal-1"), envelope -> {});
+      String saga = "contract-own-signal-saga";
+      try (PollingEventSubscription subscription =
+          PollingEventSubscription.builder()
+              .subscriptionName(SubscriptionName.of(saga))
+              .eventStore(application.bean(EventStore.class))
+              .offsetStore(new InMemoryOffsetStore())
+              .config(SubscriptionConfig.pollingOnly(Duration.ofHours(1)))
+              .sagaRunner(application.bean(SagaRunner.class))
+              .build()) {
+        subscription.start();
+        Map<String, Predicate<String>> consumers = new LinkedHashMap<>();
+        consumers.put(
+            "the projection runner",
+            name ->
+                name.startsWith("streamrune-poll-") && name.contains(DefaultAliasProjection.NAME));
+        consumers.put("the saga's subscription", ("streamrune-poll-" + saga)::equals);
+        consumers.put(
+            "the SSE feed", ("streamrune-poll-" + SseEventFeed.SUBSCRIPTION_NAME.value())::equals);
+        consumers.put("the outbox relay", "outbox-poller"::equals);
+        for (var consumer : consumers.entrySet()) {
+          await(
+              () -> ApplicationAppendSignal.waiters().stream().anyMatch(consumer.getValue()),
+              () ->
+                  consumer.getKey()
+                      + " must wait on the application's append signal; its waiters: "
+                      + ApplicationAppendSignal.waiters());
+        }
       }
     }
   }

@@ -164,7 +164,8 @@ final class ReferenceApplication implements Application {
     STARTUP_LINE_LEAVES_OUT_REPLACED_MODES,
     INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED,
     APPENDS_WAKE_SUBSCRIPTIONS,
-    APPENDS_WAKE_THE_RELAY
+    APPENDS_WAKE_THE_RELAY,
+    APPLICATION_APPEND_SIGNAL_WINS
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -201,6 +202,8 @@ final class ReferenceApplication implements Application {
   private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
   private EventStore eventStore;
   private ReferenceBackendStores stores;
+  // The append signal the integration hands its subscriptions and its relay.
+  private AppendSignal signal = AppendSignal.NOOP;
   private MultiProjectionRunner projectionRunner;
   private SseEventFeed sseEventFeed;
   private OutboxPoller outboxPoller;
@@ -644,11 +647,19 @@ final class ReferenceApplication implements Application {
     stores = new ReferenceBackendStores(backend());
     beans.add(keeps(Rule.BACKEND_STORES_EXPOSED) ? stores : new ReferenceBackendStores(backend()));
     beans.add(stores.offsetStore());
-    beans.add(stores.appendSignal());
+    // The application's own signal replaces the backend's, unless the rule is broken: then the
+    // backend's is the one resolved and handed on.
+    List<AppendSignal> own = beansOf(AppendSignal.class);
+    if (!own.isEmpty() && keeps(Rule.APPLICATION_APPEND_SIGNAL_WINS)) {
+      signal = own.getFirst();
+    } else {
+      signal = stores.appendSignal();
+      beans.addFirst(signal);
+    }
     if (keeps(Rule.APPENDS_WAKE_SUBSCRIPTIONS)) {
       @SuppressWarnings("unchecked")
       List<SagaRunner<?>> runners = (List<SagaRunner<?>>) (List<?>) beansOf(SagaRunner.class);
-      SagaAppendSignal.supply(runners, stores.appendSignal());
+      SagaAppendSignal.supply(runners, signal);
     }
     if (!beansOf(BackendOutboxStore.class).isEmpty()) {
       beans.add(BackendOutboxStore.from(stores));
@@ -779,9 +790,7 @@ final class ReferenceApplication implements Application {
       projectionRunner.start();
     }
     AppendSignal appendSignal =
-        stores != null && keeps(Rule.APPENDS_WAKE_SUBSCRIPTIONS)
-            ? stores.appendSignal()
-            : AppendSignal.NOOP;
+        stores != null && keeps(Rule.APPENDS_WAKE_SUBSCRIPTIONS) ? signal : AppendSignal.NOOP;
     if (dataSource != null && Boolean.parseBoolean(properties.get("streamrune.sse.enabled"))) {
       SseEventPublisher publisher = new SseEventPublisher();
       beans.add(publisher);
@@ -828,9 +837,7 @@ final class ReferenceApplication implements Application {
               .pollInterval(
                   duration(properties.getOrDefault("streamrune.outbox.flush-interval", "50ms")))
               .appendSignal(
-                  stores != null && keeps(Rule.APPENDS_WAKE_THE_RELAY)
-                      ? stores.appendSignal()
-                      : AppendSignal.NOOP)
+                  stores != null && keeps(Rule.APPENDS_WAKE_THE_RELAY) ? signal : AppendSignal.NOOP)
               .tracing(tracing)
               .build();
       outboxPoller.start();

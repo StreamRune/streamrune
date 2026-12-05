@@ -153,6 +153,7 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case APPENDS_WAKE_SUBSCRIPTIONS ->
           this::anAppendWakesTheSubscriptionsOfASingleInstanceBackend;
       case APPENDS_WAKE_THE_RELAY -> this::anAppendWakesTheOutboxRelayOfASingleInstanceBackend;
+      case APPLICATION_APPEND_SIGNAL_WINS -> this::anApplicationsAppendSignalReplacesTheBackends;
     };
   }
 
