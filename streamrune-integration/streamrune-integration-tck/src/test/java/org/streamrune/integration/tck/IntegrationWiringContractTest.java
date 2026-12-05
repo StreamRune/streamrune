@@ -54,14 +54,18 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
   }
 
   /**
-   * Every rule but the single-instance one, whose test asserts it only on a single-instance
-   * backend: {@link SingleInstanceIntegrationWiringContractTest} breaks that one.
+   * Every rule but the single-instance ones, whose tests assert them only on a single-instance
+   * backend: {@link SingleInstanceIntegrationWiringContractTest} breaks those.
    */
   @ParameterizedTest
   @EnumSource(
       value = Rule.class,
       mode = EnumSource.Mode.EXCLUDE,
-      names = "SINGLE_INSTANCE_REFUSES_A_LEASE")
+      names = {
+        "SINGLE_INSTANCE_REFUSES_A_LEASE",
+        "APPENDS_WAKE_SUBSCRIPTIONS",
+        "APPENDS_WAKE_THE_RELAY"
+      })
   void theTestOfARuleFailsOnAnApplicationThatBreaksIt(Rule rule) {
     broken = Set.of(rule);
     assertThrows(AssertionFailedError.class, testOf(rule));
@@ -146,6 +150,10 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
           this::theStartupLineLeavesOutTheModeTheApplicationReplaced;
       case INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED ->
           this::anInlineProjectionThatNeedsTheCommandBusRefusesStart;
+      case APPENDS_WAKE_SUBSCRIPTIONS ->
+          this::anAppendWakesTheSubscriptionsOfASingleInstanceBackend;
+      case APPENDS_WAKE_THE_RELAY -> this::anAppendWakesTheOutboxRelayOfASingleInstanceBackend;
+      case APPLICATION_APPEND_SIGNAL_WINS -> this::anApplicationsAppendSignalReplacesTheBackends;
     };
   }
 

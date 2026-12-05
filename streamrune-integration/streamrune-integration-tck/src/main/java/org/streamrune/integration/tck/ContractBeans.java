@@ -14,6 +14,8 @@ import java.lang.reflect.Type;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
 import org.streamrune.core.AggregateLocker;
@@ -48,6 +50,7 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.SpanAttributes;
@@ -452,6 +455,51 @@ public final class ContractBeans {
     /** Forgets the spans ended so far. */
     public static void reset() {
       EXPORTER.reset();
+    }
+  }
+
+  /**
+   * The application's own {@code AppendSignal}: it signals nothing, so every wait on it lasts its
+   * whole timeout, as with {@code AppendSignal.NOOP}, and it records the name of each thread that
+   * waits on it, for {@link #waiters()}. One record serves the test JVM; a test clears it with
+   * {@link #reset()}.
+   */
+  public static final class ApplicationAppendSignal implements Supplier<AppendSignal> {
+
+    private static final Set<String> WAITERS = ConcurrentHashMap.newKeySet();
+
+    @Override
+    public AppendSignal get() {
+      return new Recording();
+    }
+
+    /**
+     * The names of the threads that waited on the signal since the last {@link #reset()}.
+     *
+     * @return the thread names
+     */
+    public static Set<String> waiters() {
+      return Set.copyOf(WAITERS);
+    }
+
+    /** Forgets the waiters so far. */
+    public static void reset() {
+      WAITERS.clear();
+    }
+
+    /** The signal the bean supplies. */
+    static final class Recording implements AppendSignal {
+      @Override
+      public long current() {
+        return 0;
+      }
+
+      @Override
+      public boolean awaitChange(long seen, Duration timeout) throws InterruptedException {
+        WAITERS.add(Thread.currentThread().getName());
+        Thread.sleep(timeout);
+        return false;
+      }
     }
   }
 

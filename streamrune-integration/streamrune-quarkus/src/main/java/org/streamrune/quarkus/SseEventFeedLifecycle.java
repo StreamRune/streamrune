@@ -15,6 +15,7 @@ import jakarta.interceptor.Interceptor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
 import org.streamrune.runtime.SseEventFeed;
 import org.streamrune.runtime.SseEventPublisher;
@@ -57,6 +58,7 @@ public class SseEventFeedLifecycle {
   private final StreamRuneQuarkusProperties properties;
   private final Instance<BackgroundRelayHealthContributor> relayHealthInstance;
   private final Instance<SseEventFeed> applicationFeedInstance;
+  private final Instance<AppendSignal> appendSignalInstance;
 
   private volatile SseEventFeed feed;
 
@@ -70,6 +72,8 @@ public class SseEventFeedLifecycle {
    *     application has one
    * @param applicationFeedInstance the feed the application declares, if any; this lifecycle then
    *     starts none
+   * @param appendSignalInstance the signal that wakes the feed on a backend that signals its
+   *     appends (SQLite)
    */
   @Inject
   public SseEventFeedLifecycle(
@@ -77,12 +81,14 @@ public class SseEventFeedLifecycle {
       SseEventPublisher publisher,
       StreamRuneQuarkusProperties properties,
       Instance<BackgroundRelayHealthContributor> relayHealthInstance,
-      Instance<SseEventFeed> applicationFeedInstance) {
+      Instance<SseEventFeed> applicationFeedInstance,
+      Instance<AppendSignal> appendSignalInstance) {
     this.eventStore = eventStore;
     this.publisher = publisher;
     this.properties = properties;
     this.relayHealthInstance = relayHealthInstance;
     this.applicationFeedInstance = applicationFeedInstance;
+    this.appendSignalInstance = appendSignalInstance;
   }
 
   /**
@@ -95,6 +101,7 @@ public class SseEventFeedLifecycle {
     this.properties = null;
     this.relayHealthInstance = null;
     this.applicationFeedInstance = null;
+    this.appendSignalInstance = null;
   }
 
   // The same priority as StreamRuneLifecycle: after every fail-closed validator
@@ -112,7 +119,11 @@ public class SseEventFeedLifecycle {
       return;
     }
     SseEventFeed started =
-        new SseEventFeed(eventStore, publisher, properties.sse().pollingInterval());
+        new SseEventFeed(
+            eventStore,
+            publisher,
+            properties.sse().pollingInterval(),
+            AppendSignalInstances.resolve(appendSignalInstance));
     if (relayHealthInstance.isResolvable()) {
       relayHealthInstance.get().registerSseEventFeed(started);
     }

@@ -18,6 +18,7 @@ import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
@@ -205,6 +206,16 @@ public interface BackendStores extends AutoCloseable {
    *     never by its consumers
    */
   SubscriptionLeadership leadership(Duration leaseTtl);
+
+  /**
+   * The signal the event stores of this backend's database give after each committed append. Pass
+   * it to the subscriptions that poll those stores, so that they read at once instead of at their
+   * next interval. It holds nothing, and is answered after {@link #close()} too.
+   *
+   * @return the signal: the same instance on every call; {@link AppendSignal#NOOP} for a backend
+   *     that gives none (PostgreSQL, whose events may come from another process)
+   */
+  AppendSignal appendSignal();
 
   /**
    * Returns to the application's pool every connection the backend holds for its lifetime, as an

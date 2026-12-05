@@ -33,6 +33,7 @@ import org.streamrune.core.projection.ProjectionErrorClass;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionRunner;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.EventSubscription;
 import org.streamrune.core.subscription.LeaseRole;
@@ -89,6 +90,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   private final ProjectionDeadLetterStore deadLetterStore;
   private final ProjectionRunnerMetrics runnerMetrics;
   private final SubscriptionLeadership leadership;
+  // Wakes the live subscription this runner builds itself; NOOP: it polls on its interval alone.
+  private final AppendSignal appendSignal;
   private final ProjectionErrorClassifier classifier;
   private final SubscriptionHealthContributor healthContributor;
   private final StreamRuneTracing tracing;
@@ -182,7 +185,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       int maxReadPoisonRetries,
       Clock clock,
       StreamRuneTracing tracing,
-      String checkpointTargetName) {
+      String checkpointTargetName,
+      AppendSignal appendSignal) {
     if (eventStore == null) {
       throw new IllegalArgumentException("eventStore is required");
     }
@@ -223,6 +227,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         maxReadPoisonRetries > 0 ? maxReadPoisonRetries : DEFAULT_MAX_READ_POISON_RETRIES;
     this.clock = clock;
     this.time = TimeSource.of(clock);
+    this.appendSignal = Objects.requireNonNull(appendSignal, "appendSignal is required");
   }
 
   @Override
@@ -1403,6 +1408,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
               .listener(liveListener)
               .config(subscriptionConfig)
               .fetchSize(batchSize)
+              .appendSignal(appendSignal)
               // Bound deterministic read poison on the live path too, with
               // the SAME bound catch-up uses. Without this a poison event appended AFTER the
               // projection goes LIVE (rolling deploy new type / corrupt payload) is retried forever
@@ -2302,6 +2308,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     private Clock clock;
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
     private String checkpointTargetName;
+    private AppendSignal appendSignal = AppendSignal.NOOP;
 
     /**
      * Names the {@link org.streamrune.core.projection.CheckpointTarget} this runner's {@link
@@ -2368,6 +2375,22 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
 
     public Builder subscriptionFactory(SubscriptionFactory factory) {
       this.subscriptionFactory = factory;
+      return this;
+    }
+
+    /**
+     * Sets the signal of the event store's appends, which wakes the live subscription this runner
+     * builds ({@link PollingEventSubscription.Builder#appendSignal}): a projection then reads an
+     * appended event at once instead of at its next polling interval. Pass the signal of the store
+     * given to {@link #eventStore}: {@code BackendStores.appendSignal()} of the backend that built
+     * it. Optional; {@link AppendSignal#NOOP}, the default, leaves the interval. Not used with a
+     * {@link #subscriptionFactory}, whose subscription brings its own push.
+     *
+     * @param appendSignal the signal; not {@code null}
+     * @return this builder
+     */
+    public Builder appendSignal(AppendSignal appendSignal) {
+      this.appendSignal = Objects.requireNonNull(appendSignal, "appendSignal is required");
       return this;
     }
 
@@ -2537,7 +2560,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           maxReadPoisonRetries,
           clock,
           GuardedTracing.of(tracing, metrics),
-          checkpointTargetName);
+          checkpointTargetName,
+          appendSignal);
     }
   }
 }

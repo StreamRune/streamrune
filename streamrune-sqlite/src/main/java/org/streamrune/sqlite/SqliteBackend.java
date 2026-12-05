@@ -46,6 +46,9 @@ import org.streamrune.core.types.LogSanitizer;
  *       every lease duration, before and after {@link BackendStores#close()}: the instance guard
  *       already keeps a second instance off the file, and NOOP holds nothing, so closing it is a
  *       no-op and a leadership asked for after {@code close()} is as closed as it can be.
+ *   <li>{@link BackendStores#appendSignal() appendSignal} is the signal of the database file
+ *       ({@link SqliteDatabase#appendSignal()}), which every event store on the file gives after an
+ *       append it committed.
  *   <li>Every other store is the SQLite class built on the handle alone, with the context's clock
  *       where the class takes one, for example {@link SqliteOffsetStore}, and {@link
  *       BackendStores#outboxStore outboxStore} a {@link SqliteOutboxStore} with the options' claim

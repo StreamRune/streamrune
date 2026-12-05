@@ -33,6 +33,7 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStateSerializationException;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.SpanAttributes;
@@ -398,6 +399,9 @@ public final class SagaRunner<S extends SagaState> {
    */
   private volatile SagaParallelismSnapshot snapshot;
 
+  /** The signal of the subscriptions built with this runner; see {@link SagaAppendSignal}. */
+  private volatile AppendSignal appendSignal = AppendSignal.NOOP;
+
   /** Guards the resolution: the names bound and the settings applied. */
   private final Object parallelismLock = new Object();
 
@@ -678,6 +682,19 @@ public final class SagaRunner<S extends SagaState> {
     }
     executor.forwardFence(enabled);
     return true;
+  }
+
+  /**
+   * The signal a subscription built with {@code sagaRunner(this)} waits on when its own builder
+   * names none.
+   */
+  AppendSignal appendSignal() {
+    return appendSignal;
+  }
+
+  /** Supplies the signal; package-private, driven by {@link SagaAppendSignal#supply}. */
+  void appendSignal(AppendSignal signal) {
+    this.appendSignal = Objects.requireNonNull(signal, "signal");
   }
 
   /**

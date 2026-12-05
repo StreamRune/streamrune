@@ -6,11 +6,13 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.sqlite.SQLiteConnection;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.types.LogSanitizer;
 
 /**
@@ -89,20 +91,31 @@ public final class SqliteDatabase implements AutoCloseable {
           + " default).";
 
   /**
-   * The open handles by canonical database file, so that a closed handle's crypto products find the
-   * long-lived handle on the same data source ({@link #sharedWriter()}).
+   * What the open handles of one database file share: the handles themselves, so that a closed
+   * handle's crypto products find the long-lived handle on the same data source ({@link
+   * #sharedWriter()}), and the file's append signal.
    */
-  private static final ConcurrentHashMap<Path, Set<SqliteDatabase>> OPEN_BY_FILE =
-      new ConcurrentHashMap<>();
+  private static final class OpenFile {
+    private final Set<SqliteDatabase> handles = ConcurrentHashMap.newKeySet();
+    private final SqliteAppendSignal appendSignal = new SqliteAppendSignal();
+  }
+
+  /** The open files by canonical path; a file leaves with its last handle. */
+  private static final ConcurrentHashMap<Path, OpenFile> OPEN_BY_FILE = new ConcurrentHashMap<>();
 
   private final DataSource dataSource;
   private final InstanceGuardRegistry.Lease guard;
   private final SqliteWriter writer;
+  private final SqliteAppendSignal appendSignal;
 
   private SqliteDatabase(
-      DataSource dataSource, InstanceGuardRegistry.Lease guard, long busyTimeoutMillis) {
+      DataSource dataSource,
+      InstanceGuardRegistry.Lease guard,
+      long busyTimeoutMillis,
+      SqliteAppendSignal appendSignal) {
     this.dataSource = dataSource;
     this.guard = guard;
+    this.appendSignal = appendSignal;
     this.writer = new SqliteWriter(dataSource, guard.databaseFile(), busyTimeoutMillis);
   }
 
@@ -139,16 +152,19 @@ public final class SqliteDatabase implements AutoCloseable {
       throw new EventStoreException(
           "Cannot open the SQLite database: " + LogSanitizer.sanitizeFreeText(e.getMessage()), e);
     }
-    SqliteDatabase database =
-        new SqliteDatabase(dataSource, InstanceGuardRegistry.acquire(file), busyTimeoutMillis);
+    InstanceGuardRegistry.Lease guard = InstanceGuardRegistry.acquire(file);
+    AtomicReference<SqliteDatabase> opened = new AtomicReference<>();
     OPEN_BY_FILE.compute(
-        database.file(),
+        guard.databaseFile(),
         (f, open) -> {
-          Set<SqliteDatabase> handles = open != null ? open : ConcurrentHashMap.newKeySet();
-          handles.add(database);
-          return handles;
+          OpenFile shared = open != null ? open : new OpenFile();
+          var database =
+              new SqliteDatabase(dataSource, guard, busyTimeoutMillis, shared.appendSignal);
+          shared.handles.add(database);
+          opened.set(database);
+          return shared;
         });
-    return database;
+    return opened.get();
   }
 
   /**
@@ -248,6 +264,29 @@ public final class SqliteDatabase implements AutoCloseable {
   }
 
   /**
+   * The signal every event store on this database file gives after an append it committed: shared
+   * by all handles of this process that have the file open, so it does not matter which of them an
+   * event store was built on. Pass it to the subscriptions that poll those stores ({@code
+   * PollingEventSubscription.Builder.appendSignal}), so that they read at once instead of at their
+   * next polling interval.
+   *
+   * <p>The signal lives as long as one handle of the file is open. Once the last one is closed, a
+   * handle opened later on the same file has a new signal: an event store kept from the earlier
+   * handle, which still writes (see {@link #close()}), signals the earlier one, and subscriptions
+   * given the new signal read its appends at their polling interval.
+   *
+   * @return the append signal of the file
+   */
+  public AppendSignal appendSignal() {
+    return appendSignal;
+  }
+
+  /** The same signal, for the event stores that give it. */
+  SqliteAppendSignal signalToGive() {
+    return appendSignal;
+  }
+
+  /**
    * Where the stores of this handle run their writes: on its write connection, one at a time per
    * database file.
    */
@@ -268,9 +307,9 @@ public final class SqliteDatabase implements AutoCloseable {
     if (!guard.isReleased()) {
       return writer;
     }
-    Set<SqliteDatabase> open = OPEN_BY_FILE.get(file());
+    OpenFile open = OPEN_BY_FILE.get(file());
     if (open != null) {
-      for (SqliteDatabase other : open) {
+      for (SqliteDatabase other : open.handles) {
         if (other.dataSource == dataSource && !other.guard.isReleased()) {
           return other.writer;
         }
@@ -320,8 +359,8 @@ public final class SqliteDatabase implements AutoCloseable {
     OPEN_BY_FILE.computeIfPresent(
         file(),
         (f, open) -> {
-          open.remove(this);
-          return open.isEmpty() ? null : open;
+          open.handles.remove(this);
+          return open.handles.isEmpty() ? null : open;
         });
     try {
       writer.close();

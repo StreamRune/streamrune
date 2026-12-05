@@ -35,6 +35,7 @@ public final class org.streamrune.sqlite.SqliteDatabase implements java.lang.Aut
   public java.lang.String toString()
   public java.nio.file.Path file()
   public javax.sql.DataSource dataSource()
+  public org.streamrune.core.subscription.AppendSignal appendSignal()
   public static org.streamrune.sqlite.SqliteDatabase open(javax.sql.DataSource)
   public void close()
   public void migrate(org.streamrune.sqlite.SqliteSchemaSeries)

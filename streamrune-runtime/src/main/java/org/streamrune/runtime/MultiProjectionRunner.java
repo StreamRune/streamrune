@@ -21,6 +21,7 @@ import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -60,6 +61,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
   private final Clock clock;
   // The tracing handed to every per-registration runner.
   private final StreamRuneTracing tracing;
+  // The signal handed to every per-registration runner's live subscription.
+  private final AppendSignal appendSignal;
 
   private final ConcurrentHashMap<ProjectionName, ContinuousProjectionRunner> runners =
       new ConcurrentHashMap<>();
@@ -86,7 +89,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
       org.streamrune.core.projection.ProjectionErrorClassifier classifier,
       SubscriptionHealthContributor healthContributor,
       Clock clock,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      AppendSignal appendSignal) {
     this.registrations = List.copyOf(registrations);
     this.checkpoints = Map.copyOf(checkpoints);
     this.eventStore = eventStore;
@@ -107,6 +111,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
         Objects.requireNonNull(healthContributor, "healthContributor is required");
     this.clock = clock;
     this.tracing = Objects.requireNonNull(tracing, "tracing is required");
+    this.appendSignal = Objects.requireNonNull(appendSignal, "appendSignal is required");
   }
 
   /**
@@ -135,6 +140,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
               .fetchSize(fetchSize)
               .batchSize(batchSize)
               .subscriptionConfig(subscriptionConfig)
+              .appendSignal(appendSignal)
               .atomicProcessor(pair.processor())
               .checkpointTargetName(pair.targetName())
               .errorStrategy(reg.errorStrategy())
@@ -308,6 +314,7 @@ public final class MultiProjectionRunner implements AutoCloseable {
     private SubscriptionHealthContributor healthContributor = SubscriptionHealthContributor.NOOP;
     private Clock clock;
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+    private AppendSignal appendSignal = AppendSignal.NOOP;
     private final List<ProjectionRegistration> registrations = new ArrayList<>();
 
     public Builder eventStore(EventStore store) {
@@ -458,6 +465,20 @@ public final class MultiProjectionRunner implements AutoCloseable {
       return this;
     }
 
+    /**
+     * The signal of the event store's appends, handed to every per-projection {@link
+     * ContinuousProjectionRunner} ({@link ContinuousProjectionRunner.Builder#appendSignal}): it
+     * wakes each projection's live subscription. Optional; {@link AppendSignal#NOOP}, the default,
+     * leaves the polling interval.
+     *
+     * @param appendSignal the signal; not {@code null}
+     * @return this builder
+     */
+    public Builder appendSignal(AppendSignal appendSignal) {
+      this.appendSignal = Objects.requireNonNull(appendSignal, "appendSignal is required");
+      return this;
+    }
+
     /** Registers a projection with the default HALT error strategy and its delivery mode. */
     public Builder register(
         ProjectionName name, Projection projection, ProjectionDeliveryMode mode) {
@@ -576,7 +597,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
           classifier,
           healthContributor,
           clock,
-          GuardedTracing.of(tracing, metrics));
+          GuardedTracing.of(tracing, metrics),
+          appendSignal);
     }
   }
 }
