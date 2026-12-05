@@ -1672,7 +1672,13 @@ stored, and one with its key is answered from the recorded result.
   statement with each of them, which fills a log under contention. The text contains placeholders,
   not data. `ALTER ROLE <app> SET log_min_error_statement = 'fatal'` (a
   superuser, or a role granted `SET` on the parameter) keeps the statement texts of that role's
-  errors out of the log; the one-line errors stay.
+  errors out of the log; the one-line errors stay. One refusal is PostgreSQL's own error: when two
+  appends to one stream pass the version check together, the later one fails with `23505`, and at
+  the default `log_error_verbosity` the server logs its `DETAIL` line,
+  `Key (aggregate_type, aggregate_id, version)=(…) already exists.`, which names the stream.
+  `ALTER ROLE <app> SET log_error_verbosity = 'terse'` (same privilege) leaves the `DETAIL`,
+  `HINT`, `QUERY` and `CONTEXT` lines out of every logged error of that role; it also drops the
+  stream's head of an `SR409` and the `CONTEXT` line of `streamrune_raise`.
 - **`log_parameter_max_length`** (privacy). The statement that writes the events is also the one that
   waits for the counter, and its parameters are the payloads, the metadata with the user id, and the
   outbox and audit entries. So where the server logs slow statements (`log_min_duration_statement`,
@@ -1691,8 +1697,8 @@ stored, and one with its key is answered from the recorded result.
   the text in this mode, so the server would log payloads and keys with a failed statement: there the
   `log_min_error_statement` setting above is required. `log_parameter_max_length` does not help
   there: a logged slow statement holds the values in its text.
-- **`autosave=always`** and `autosave=conservative` send no savepoint for the batch; appends behave
-  as without it.
+- **`autosave=always`** and `autosave=conservative` send no savepoint for the batch with the
+  supported driver; appends behave as without it.
 - **A driver or proxy that describes the statement first** (`prepareThreshold=-1`, a tool that asks
   for the statement's metadata) works, at the price of a round trip before the batch, which holds
   no counter. The session's `default_transaction_isolation` must then be `read committed`, the
