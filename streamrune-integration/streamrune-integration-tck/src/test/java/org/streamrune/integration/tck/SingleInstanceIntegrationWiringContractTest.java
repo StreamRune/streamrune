@@ -93,6 +93,25 @@ class SingleInstanceIntegrationWiringContractTest extends IntegrationWiringContr
   }
 
   @Test
+  void anApplicationThatWiresNoAppendSignalFailsTheWakeUpTest() {
+    broken = Set.of(ReferenceApplication.Rule.APPENDS_WAKE_SUBSCRIPTIONS);
+    var failure =
+        assertThrows(
+            AssertionFailedError.class,
+            this::anAppendWakesTheSubscriptionsOfASingleInstanceBackend);
+    assertTrue(failure.getMessage().contains("must wake"), failure.getMessage());
+  }
+
+  @Test
+  void anApplicationThatWiresNoAppendSignalIntoTheRelayFailsTheRelayTest() {
+    broken = Set.of(ReferenceApplication.Rule.APPENDS_WAKE_THE_RELAY);
+    var failure =
+        assertThrows(
+            AssertionFailedError.class, this::anAppendWakesTheOutboxRelayOfASingleInstanceBackend);
+    assertTrue(failure.getMessage().contains("must wake"), failure.getMessage());
+  }
+
+  @Test
   void aBundleOfAnotherBackendFailsTheBackendStoresTest() {
     selectsSqlite = false;
     var failure = assertThrows(AssertionFailedError.class, this::backendStoresBeanIsExposed);

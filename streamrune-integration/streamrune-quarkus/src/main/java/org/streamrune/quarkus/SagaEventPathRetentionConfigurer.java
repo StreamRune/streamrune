@@ -13,8 +13,10 @@ import java.util.Locale;
 import org.eclipse.microprofile.config.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaForwardFenceSetting;
+import org.streamrune.runtime.SagaAppendSignal;
 import org.streamrune.runtime.SagaEventPathRetention;
 import org.streamrune.runtime.SagaForwardFenceDefault;
 import org.streamrune.runtime.SagaLeaseWiring;
@@ -56,6 +58,10 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * fails startup; a subscription name no runner is bound to fails it later, in {@link
  * SagaParallelismStartupCheck}, once every subscription is built.
  *
+ * <p><b>Append signal.</b> The same hook hands the {@link AppendSignal} bean to every runner
+ * ({@link SagaAppendSignal}), so a saga's polling subscription that names no signal itself is woken
+ * by an append on a backend that signals one (SQLite).
+ *
  * <p><b>Leadership.</b> With a real {@link SubscriptionLeadership} bean (not the always-leading
  * {@code NOOP}), the same hook logs one WARN per {@link SagaRunner} that carries no lease: its saga
  * type is delivered on every replica ({@code SagaLeaseWiring.warnUngatedUnderLeadership}). The
@@ -86,17 +92,20 @@ public class SagaEventPathRetentionConfigurer {
   private final StreamRuneQuarkusProperties properties;
   private final Instance<SubscriptionLeadership> leadership;
   private final Instance<Config> config;
+  private final Instance<AppendSignal> appendSignal;
 
   @jakarta.inject.Inject
   public SagaEventPathRetentionConfigurer(
       @All List<SagaRunner<?>> sagaRunners,
       StreamRuneQuarkusProperties properties,
       Instance<SubscriptionLeadership> leadership,
-      Instance<Config> config) {
+      Instance<Config> config,
+      Instance<AppendSignal> appendSignal) {
     this.sagaRunners = sagaRunners;
     this.properties = properties;
     this.leadership = leadership;
     this.config = config;
+    this.appendSignal = appendSignal;
   }
 
   /**
@@ -113,6 +122,7 @@ public class SagaEventPathRetentionConfigurer {
     this.properties = null;
     this.leadership = null;
     this.config = null;
+    this.appendSignal = null;
   }
 
   /**
@@ -127,6 +137,9 @@ public class SagaEventPathRetentionConfigurer {
     SagaTypeOwnership.requireOneRunnerPerSagaType(sagaRunners);
     SagaLeaseWiring.warnUngatedUnderLeadership(
         sagaRunners, LeadershipInstances.resolve(leadership));
+    if (!sagaRunners.isEmpty()) {
+      SagaAppendSignal.supply(sagaRunners, AppendSignalInstances.resolve(appendSignal));
+    }
     Duration window = properties.inbox().retentionMaxAge();
     int applied = SagaEventPathRetention.applyDefault(sagaRunners, window);
     if (applied > 0) {

@@ -183,7 +183,8 @@ class ProjectionFactoryTest {
             null,
             props,
             defaultEnv(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
 
     var field = MultiProjectionRunner.class.getDeclaredField("subscriptionConfig");
     field.setAccessible(true);
@@ -216,7 +217,8 @@ class ProjectionFactoryTest {
             null,
             StreamRuneMicronautProperties.withDefaults(),
             defaultEnv(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
 
     assertNotNull(runner);
     runner.close();
@@ -328,7 +330,8 @@ class ProjectionFactoryTest {
                 null,
                 StreamRuneMicronautProperties.withDefaults(),
                 defaultEnv(),
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                null));
   }
 
   // --- Fixtures: one per delivery-policy row the integration can reach ---
@@ -470,7 +473,8 @@ class ProjectionFactoryTest {
             null,
             StreamRuneMicronautProperties.withDefaults(),
             defaultEnv(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
   }
 
   private static MultiProjectionRunner multi(
@@ -899,7 +903,8 @@ class ProjectionFactoryTest {
                         null,
                         StreamRuneMicronautProperties.withDefaults(),
                         env,
-                        org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                        org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                        null));
     assertTrue(ex.getMessage().contains("does not write through"), ex.getMessage());
   }
 
@@ -1004,7 +1009,8 @@ class ProjectionFactoryTest {
                 null,
                 StreamRuneMicronautProperties.withDefaults(),
                 defaultEnv(),
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                null));
   }
 
   @Test
@@ -1079,7 +1085,8 @@ class ProjectionFactoryTest {
                 null,
                 StreamRuneMicronautProperties.withDefaults(),
                 defaultEnv(),
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                null));
   }
 
   @Test
@@ -1112,7 +1119,8 @@ class ProjectionFactoryTest {
                 null,
                 StreamRuneMicronautProperties.withDefaults(),
                 env,
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                null));
   }
 
   /**
@@ -1149,7 +1157,8 @@ class ProjectionFactoryTest {
             null,
             StreamRuneMicronautProperties.withDefaults(),
             env,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
 
     assertNotNull(runner);
     runner.close();
@@ -1185,7 +1194,8 @@ class ProjectionFactoryTest {
             null,
             StreamRuneMicronautProperties.withDefaults(),
             env,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
 
     assertNotNull(runner);
     runner.close();
@@ -1225,7 +1235,8 @@ class ProjectionFactoryTest {
                 null,
                 StreamRuneMicronautProperties.withDefaults(),
                 defaultEnv(),
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                null));
   }
 
   // --- multiple ProjectionDeadLetterStore beans must fail loudly, not silently pick one ---
@@ -1276,7 +1287,8 @@ class ProjectionFactoryTest {
                     null,
                     StreamRuneMicronautProperties.withDefaults(),
                     defaultEnv(),
-                    org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                    org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                    null));
     assertTrue(
         e.getMessage().contains("Multiple ProjectionDeadLetterStore"),
         "ambiguous DLQ beans must fail loudly, not silently pick dlqs.get(0)");
@@ -1333,7 +1345,8 @@ class ProjectionFactoryTest {
             null,
             StreamRuneMicronautProperties.withDefaults(),
             defaultEnv(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
     assertNotNull(runner, "a single DLQ store must wire cleanly (size==1 path)");
     runner.close();
   }
@@ -1364,7 +1377,8 @@ class ProjectionFactoryTest {
             null,
             StreamRuneMicronautProperties.withDefaults(),
             defaultEnv(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
 
     assertNotNull(runner);
     runner.close();
@@ -1401,7 +1415,8 @@ class ProjectionFactoryTest {
                 null,
                 StreamRuneMicronautProperties.withDefaults(),
                 env,
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                null));
   }
 
   // --- Tests: metrics wiring ---
@@ -1430,7 +1445,8 @@ class ProjectionFactoryTest {
             null,
             StreamRuneMicronautProperties.withDefaults(),
             defaultEnv(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
 
     var field = MultiProjectionRunner.class.getDeclaredField("metrics");
     field.setAccessible(true);
@@ -1464,7 +1480,8 @@ class ProjectionFactoryTest {
             null,
             StreamRuneMicronautProperties.withDefaults(),
             defaultEnv(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null);
 
     var field = MultiProjectionRunner.class.getDeclaredField("metrics");
     field.setAccessible(true);

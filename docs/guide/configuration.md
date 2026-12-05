@@ -139,7 +139,7 @@ The connection settings, the instance guard and everything else that differs are
 | `streamrune.read-model.schema.auto-initialize` | — | Whether the default read-model store applies the read-model migration series (`db/readmodel-migration` on `postgres`, `db/sqlite-readmodel-migration` on `sqlite`: `readmodel_checkpoint`, where projections committed with their read models keep their checkpoints) at startup; unset, it follows `streamrune.event-store.schema.auto-initialize`. |
 | `streamrune.event-store.statement-timeout` | `30s` | Bound on every statement of the event store, and on the waits of one append before it is sent; an append's transaction is bounded one second above it. `0s` sets none of its own. Ignored on `sqlite`, which has no statement timeout: a value set there logs one WARN at startup. |
 | `streamrune.event-store.max-concurrent-appends` | `4` | How many appends may be in flight at once on one event store of this instance; at least `1`, a lower value fails the start. Further appends wait without a connection, at most one `statement-timeout`. Size the connection pool for at least this value plus one (see [Write capacity](production.md#write-capacity-one-global-write-lane)). Ignored on `sqlite`, which runs one write at a time: a value set there logs one WARN at startup. |
-| `streamrune.polling-interval` | `5s` | Catch-up polling interval of the auto-configured projection subscriptions; at least `1ms`. |
+| `streamrune.polling-interval` | `5s` | Catch-up polling interval of the auto-configured projection subscriptions; at least `1ms`. On `sqlite` an append wakes them, and the interval is the safety net. |
 | `streamrune.polling-jitter` | `1s` | Random jitter added to that interval; `0s` disables it, a positive value below `1ms` fails the start. |
 | `streamrune.projections.auto-discovery.enabled` | `true` | Whether the integration builds and starts the runners of the `@ProjectionConfig` projections. |
 | `streamrune.projections.<name>.enabled` | `true` | Whether the projection of that name is discovered. |
@@ -189,7 +189,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.outbox.enabled` | `false` | Whether the outbox relay runs. |
 | `streamrune.outbox.batch-size` | `100` | Entries the relay claims per batch, at most one per stream. A poll claims the next batch at once while they come back full or deliver entries of streams, whose next entries the following claim finds. |
-| `streamrune.outbox.flush-interval` | `5s` | Interval between two polls of the relay: the wait after a poll that ended on an empty batch, a partial batch of entries without a stream or of entries written since the batch before it, a batch that delivered nothing, claimed again an entry the batch before it failed, or hit a transport or in-flight failure, or its drain budget of ten intervals. A poll that failed waits the relay's backoff instead. |
+| `streamrune.outbox.flush-interval` | `5s` | Interval between two polls of the relay: the wait after a poll that ended on an empty batch, a partial batch of entries without a stream or of entries written since the batch before it, a batch that delivered nothing, claimed again an entry the batch before it failed, or hit a transport or in-flight failure, or its drain budget of ten intervals. A poll that failed waits the relay's backoff instead. On `sqlite` an append ends the wait after a poll that delivered everything it claimed. |
 | `streamrune.outbox.retry-max-attempts` | `10` | Delivery attempts a rejected entry may accrue before it is `FAILED`. |
 | `streamrune.outbox.retry-initial-delay` | `1s` | First retry delay; it grows by the multiplier, up to 60s. |
 | `streamrune.outbox.retry-backoff-multiplier` | `2.0` | Factor by which the retry delay grows with each attempt. |
@@ -203,7 +203,7 @@ bean fail the start.
 | `streamrune.sse.enabled` | `false` | Whether the Server-Sent Events endpoint and its feed exist. |
 | `streamrune.sse.timeout` | `5m` | How long a stream stays open; `0s` or negative sets no timeout. |
 | `streamrune.sse.keep-alive-interval` | `30s` | Interval of the keepalive comment frame; `0s` or negative writes none. |
-| `streamrune.sse.polling-interval` | `1s` | How often the feed reads the global stream; at least `1ms`. |
+| `streamrune.sse.polling-interval` | `1s` | How often the feed reads the global stream; at least `1ms`. On `sqlite` an append wakes it, and the interval is the safety net. |
 
 ## Metrics and startup
 

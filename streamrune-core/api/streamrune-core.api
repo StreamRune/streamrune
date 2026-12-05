@@ -797,6 +797,7 @@ public interface org.streamrune.core.backend.BackendStores extends java.lang.Aut
   public abstract org.streamrune.core.projection.ReadModelStore defaultReadModelStore()
   public abstract org.streamrune.core.saga.SagaDeadLetterStore sagaDeadLetterStore()
   public abstract org.streamrune.core.saga.SagaStore sagaStore()
+  public abstract org.streamrune.core.subscription.AppendSignal appendSignal()
   public abstract org.streamrune.core.subscription.SubscriptionLeadership leadership(java.time.Duration)
   public default void close()
   public default void releaseConnections()
@@ -1527,6 +1528,11 @@ public final class org.streamrune.core.saga.SagaTypeCollisionException extends j
 public final class org.streamrune.core.saga.SagaUnstampedCompensationEpisodeException extends java.lang.IllegalStateException
   public <init>(org.streamrune.core.saga.SagaId, java.lang.String)
   public org.streamrune.core.saga.SagaId sagaId()
+
+public interface org.streamrune.core.subscription.AppendSignal
+  public abstract boolean awaitChange(long, java.time.Duration) throws java.lang.InterruptedException
+  public abstract long current()
+  public static final org.streamrune.core.subscription.AppendSignal NOOP
 
 public interface org.streamrune.core.subscription.EventListener
   public abstract void onEvents(java.util.List<org.streamrune.core.EventEnvelope>)

@@ -3,6 +3,7 @@ package org.streamrune.integration.tck;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -17,6 +18,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -25,6 +27,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -42,6 +45,8 @@ import org.streamrune.core.outbox.OutboxStatus;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TraceAttributes;
 import org.streamrune.core.tracing.TracingArea;
@@ -49,12 +54,14 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.UserId;
 import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
 import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.tck.ContractBeans.AcceptingOutboxPublisher;
+import org.streamrune.integration.tck.ContractBeans.ApplicationAppendSignal;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationContinuousRunner;
 import org.streamrune.integration.tck.ContractBeans.ApplicationInlineInterceptor;
@@ -89,8 +96,13 @@ import org.streamrune.integration.tck.MultiReadModelStoreScenario.ContractEventT
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
 import org.streamrune.runtime.MultiProjectionRunner;
+import org.streamrune.runtime.PollingEventSubscription;
+import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SseEventFeed;
+import org.streamrune.runtime.SseEventPublisher;
 import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.InMemoryOffsetStore;
 
 /**
  * The wiring rules the Spring, Quarkus and Micronaut integrations keep alike, as tests that run in
@@ -1132,6 +1144,190 @@ public abstract class IntegrationWiringContract {
           0L,
           stores.offsetStore().getLastOffset(name).value(),
           "the subscription checkpoint must hold no position for a projection routed to a store");
+    }
+  }
+
+  /** Runners and a feed that poll so seldom that what they receive in a test woke them. */
+  private static final Map<String, String> WOKEN_ONLY =
+      Map.of(
+          "streamrune.polling-interval", "1h",
+          "streamrune.polling-jitter", "0ms",
+          "streamrune.sse.enabled", "true",
+          "streamrune.sse.polling-interval", "1h");
+
+  /**
+   * The application's {@code AppendSignal} bean is the backend's ({@code
+   * BackendStores.appendSignal()}). On SQLite a committed append wakes the projection runner, a
+   * saga subscription built on a {@code SagaRunner} bean, and the SSE feed: all three poll once an
+   * hour here, and each receives every event of a series, of which its first poll can have read the
+   * first one only.
+   *
+   * <p>On a backend that serves several instances the signal is {@code NOOP}, since another process
+   * may append: the subscriptions read on their interval, and the rest of the rule is left out.
+   */
+  @Test
+  public void anAppendWakesTheSubscriptionsOfASingleInstanceBackend() throws InterruptedException {
+    try (Application application =
+        start(
+            database(),
+            WOKEN_ONLY,
+            Set.of(
+                ContractEventTypes.class,
+                DefaultAliasProjection.class,
+                ContractCommandRegistration.class,
+                UngatedSagaRunner.class,
+                IdentifiedCallers.class))) {
+      assertStarted(application);
+      AppendSignal signal = application.bean(AppendSignal.class);
+      BackendStores stores = application.bean(BackendStores.class);
+      assertSame(stores.appendSignal(), signal, "the append signal is the backend's");
+      if (supportsMultiInstance()) {
+        assertSame(AppendSignal.NOOP, signal, "another process may append: nothing signals here");
+        return;
+      }
+      assertNotSame(AppendSignal.NOOP, signal, "the backend signals its appends");
+
+      EventStore events = application.bean(EventStore.class);
+      OffsetStore projected = stores.defaultReadModelStore().checkpoints();
+      InMemoryOffsetStore handled = new InMemoryOffsetStore();
+      List<Long> sent = new CopyOnWriteArrayList<>();
+      application
+          .bean(SseEventPublisher.class)
+          .subscribe(
+              contractStream("wake-1"), envelope -> sent.add(envelope.globalOffset().value()));
+      SagaRunner<?> sagaRunner = application.bean(SagaRunner.class);
+      try (PollingEventSubscription saga =
+          PollingEventSubscription.builder()
+              .subscriptionName(SubscriptionName.of("contract-woken-saga"))
+              .eventStore(events)
+              .offsetStore(handled)
+              .config(SubscriptionConfig.pollingOnly(Duration.ofHours(1)))
+              .sagaRunner(sagaRunner)
+              .build()) {
+        saga.start();
+        for (int append = 1; append <= 3; append++) {
+          application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("wake-1"));
+          long offset = events.lastGlobalOffset().value();
+          await(
+              () ->
+                  projected.getLastOffset(ProjectionName.of(DefaultAliasProjection.NAME)).value()
+                      >= offset,
+              "append " + append + " must wake the projection runner");
+          await(
+              () ->
+                  handled.getLastOffset(ProjectionName.of("contract-woken-saga")).value() >= offset,
+              "append " + append + " must wake the saga's subscription");
+          await(() -> sent.contains(offset), "append " + append + " must wake the SSE feed");
+        }
+      }
+    }
+  }
+
+  /**
+   * On SQLite a committed append wakes the idle outbox relay: the integration hands its {@code
+   * AppendSignal} bean to the relay it builds. The flush interval is an hour here, and the relay
+   * delivers the entry of every command of a series, of which its first poll can have claimed the
+   * first one only. On a backend that serves several instances the signal is {@code NOOP} and the
+   * relay polls on its interval, so the rule is left out.
+   */
+  @Test
+  public void anAppendWakesTheOutboxRelayOfASingleInstanceBackend() throws InterruptedException {
+    if (supportsMultiInstance()) {
+      return;
+    }
+    try (Application application =
+        start(
+            database(),
+            Map.of(
+                "streamrune.outbox.enabled", "true",
+                "streamrune.outbox.flush-interval", "1h"),
+            Set.of(
+                ContractEventTypes.class,
+                BackendOutboxStore.class,
+                ContractOutboxMapper.class,
+                AcceptingOutboxPublisher.class,
+                ContractCommandRegistration.class))) {
+      assertStarted(application);
+      OutboxStore outbox = application.bean(OutboxStore.class);
+      VirtualThreadCommandBus bus = application.bean(VirtualThreadCommandBus.class);
+      for (int append = 1; append <= 3; append++) {
+        String command = "relayed-" + append;
+        bus.execute(new ContractCommand(command));
+        await(
+            () ->
+                outbox.findById(ContractOutboxMapper.entryId(command)).orElseThrow().status()
+                    == OutboxStatus.DELIVERED,
+            "append " + append + " must wake the outbox relay");
+      }
+    }
+  }
+
+  /**
+   * An application's own {@code AppendSignal} bean replaces the backend's: it is the signal the
+   * application resolves, and the projection runner, a saga subscription built on a {@code
+   * SagaRunner} bean, the SSE feed and the outbox relay wait on it. This is how an application
+   * turns the wake-up off, with {@code AppendSignal.NOOP}; the bean here signals nothing either,
+   * and records who waits on it, which {@code NOOP} cannot. Every interval is an hour, so each of
+   * them reaches its first idle wait after its first read.
+   */
+  @Test
+  public void anApplicationsAppendSignalReplacesTheBackends() throws InterruptedException {
+    ApplicationAppendSignal.reset();
+    Map<String, String> properties = new HashMap<>(WOKEN_ONLY);
+    properties.put("streamrune.outbox.enabled", "true");
+    properties.put("streamrune.outbox.flush-interval", "1h");
+    try (Application application =
+        start(
+            database(),
+            properties,
+            Set.of(
+                ContractEventTypes.class,
+                DefaultAliasProjection.class,
+                ContractCommandRegistration.class,
+                UngatedSagaRunner.class,
+                IdentifiedCallers.class,
+                BackendOutboxStore.class,
+                ContractOutboxMapper.class,
+                AcceptingOutboxPublisher.class,
+                ApplicationAppendSignal.class))) {
+      assertStarted(application);
+      AppendSignal signal = application.bean(AppendSignal.class);
+      assertSame(
+          ApplicationAppendSignal.Recording.class,
+          signal.getClass(),
+          "the application's append signal is the one resolved");
+
+      application
+          .bean(SseEventPublisher.class)
+          .subscribe(contractStream("own-signal-1"), envelope -> {});
+      String saga = "contract-own-signal-saga";
+      try (PollingEventSubscription subscription =
+          PollingEventSubscription.builder()
+              .subscriptionName(SubscriptionName.of(saga))
+              .eventStore(application.bean(EventStore.class))
+              .offsetStore(new InMemoryOffsetStore())
+              .config(SubscriptionConfig.pollingOnly(Duration.ofHours(1)))
+              .sagaRunner(application.bean(SagaRunner.class))
+              .build()) {
+        subscription.start();
+        Map<String, Predicate<String>> consumers = new LinkedHashMap<>();
+        consumers.put(
+            "the projection runner",
+            name ->
+                name.startsWith("streamrune-poll-") && name.contains(DefaultAliasProjection.NAME));
+        consumers.put("the saga's subscription", ("streamrune-poll-" + saga)::equals);
+        consumers.put(
+            "the SSE feed", ("streamrune-poll-" + SseEventFeed.SUBSCRIPTION_NAME.value())::equals);
+        consumers.put("the outbox relay", "outbox-poller"::equals);
+        for (var consumer : consumers.entrySet()) {
+          await(
+              () -> ApplicationAppendSignal.waiters().stream().anyMatch(consumer.getValue()),
+              () ->
+                  consumer.getKey()
+                      + " must wait on the application's append signal; its waiters: "
+                      + ApplicationAppendSignal.waiters());
+        }
+      }
     }
   }
 

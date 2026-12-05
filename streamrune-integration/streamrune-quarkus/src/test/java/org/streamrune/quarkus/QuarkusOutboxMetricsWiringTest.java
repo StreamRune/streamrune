@@ -71,7 +71,8 @@ class QuarkusOutboxMetricsWiringTest {
             TestProperties.of(Map.of("streamrune.outbox.enabled", "true")),
             satisfied(sentinel),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied());
     assertSame(sentinel, metricsOf(poller), "the produced poller must carry the metrics bean");
   }
 
@@ -84,7 +85,8 @@ class QuarkusOutboxMetricsWiringTest {
             TestProperties.of(Map.of("streamrune.outbox.enabled", "true")),
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied());
     assertSame(StreamRuneMetrics.NOOP, metricsOf(poller));
   }
 
@@ -103,7 +105,8 @@ class QuarkusOutboxMetricsWiringTest {
                     "streamrune.outbox.retry-backoff-multiplier", "3.0")),
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied());
     RetryPolicy rp = retryPolicyOf(poller);
     assertEquals(7, rp.maxAttempts());
     assertEquals(Duration.ofMillis(250), rp.initialDelay());
@@ -142,7 +145,8 @@ class QuarkusOutboxMetricsWiringTest {
             TestProperties.of(Map.of("streamrune.outbox.enabled", "true")),
             satisfied(metrics),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied());
     assertSame(
         metrics, metricsOf(poller), "the poller records into the produced Micrometer adapter");
     assertNotNull(registry.find("streamrune.outbox.blocked_aggregates").gauge());

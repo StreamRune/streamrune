@@ -38,6 +38,7 @@ import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorClassifier;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -231,7 +232,8 @@ public class ProjectionFactory {
       @Nullable SubscriptionHealthContributor healthContributor,
       StreamRuneMicronautProperties properties,
       Environment env,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      @Nullable AppendSignal appendSignal) {
 
     var entries = discover(projections, env, ProjectionConfig.Mode.CONTINUOUS);
     if (entries.isEmpty()) {
@@ -252,6 +254,8 @@ public class ProjectionFactory {
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(subscriptionConfig)
+            // A backend that signals its appends (SQLite) wakes each projection's subscription.
+            .appendSignal(appendSignal != null ? appendSignal : AppendSignal.NOOP)
             // Each projection's batches start projection/{name}/process.
             .tracing(tracing);
 

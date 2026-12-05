@@ -206,6 +206,12 @@ class ProjectionProducerTest {
     return instance;
   }
 
+  private static Instance<org.streamrune.core.subscription.AppendSignal> noAppendSignal() {
+    Instance<org.streamrune.core.subscription.AppendSignal> instance = mock(Instance.class);
+    when(instance.isUnsatisfied()).thenReturn(true);
+    return instance;
+  }
+
   private static Instance<org.streamrune.core.projection.ProjectionErrorClassifier> noClassifier() {
     Instance<org.streamrune.core.projection.ProjectionErrorClassifier> instance =
         mock(Instance.class);
@@ -245,7 +251,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             defaultConfig(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     assertNotNull(runner);
     runner.close();
@@ -281,7 +288,8 @@ class ProjectionProducerTest {
                     noHealth(),
                     TestProperties.defaults(),
                     defaultConfig(),
-                    org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                    org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                    noAppendSignal()));
     assertTrue(ex.getMessage().contains("Duplicate"));
   }
 
@@ -308,7 +316,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             configWith("streamrune.projections.auto-discovery.enabled", "false"),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
     assertNull(
         runner, "auto-discovery.enabled=false must suppress the framework MultiProjectionRunner");
   }
@@ -339,7 +348,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             configWith("streamrune.projections.auto-discovery.enabled", value),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
     assertNotNull(runner, "auto-discovery.enabled=" + value + " must leave the factory enabled");
   }
 
@@ -365,7 +375,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             configWith("streamrune.projections.auto-discovery.enabled", value),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
     assertNull(runner, "auto-discovery.enabled=" + value + " must disable the factory");
   }
 
@@ -419,7 +430,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             defaultConfig(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     assertNull(runner);
   }
@@ -448,7 +460,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             defaultConfig(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     assertNull(runner);
   }
@@ -698,7 +711,8 @@ class ProjectionProducerTest {
                 noHealth(),
                 TestProperties.defaults(),
                 defaultConfig(),
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                noAppendSignal()));
   }
 
   // --- Tests: per-projection enabled flag ---
@@ -732,7 +746,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             config,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     assertNull(runner);
   }
@@ -773,7 +788,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             config,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     assertNotNull(runner);
     runner.close();
@@ -809,7 +825,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             config,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     assertNull(runner);
   }
@@ -846,7 +863,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             config,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     assertNotNull(runner);
     runner.close();
@@ -890,7 +908,8 @@ class ProjectionProducerTest {
                 noHealth(),
                 TestProperties.defaults(),
                 defaultConfig(),
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                noAppendSignal()));
   }
 
   // --- Tests: CDI proxy hierarchy walk ---
@@ -922,7 +941,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             defaultConfig(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     assertNotNull(runner);
     runner.close();
@@ -968,7 +988,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             defaultConfig(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     assertNotNull(runner);
     runner.close();
@@ -1143,7 +1164,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             defaultConfig(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
   }
 
   private static MultiProjectionRunner multi(
@@ -1562,7 +1584,8 @@ class ProjectionProducerTest {
                         noHealth(),
                         TestProperties.defaults(),
                         configWith("streamrune.projections.allow-at-least-once", "true"),
-                        org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                        org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                        noAppendSignal()));
     assertTrue(ex.getMessage().contains("does not write through"), ex.getMessage());
   }
 
@@ -1630,7 +1653,8 @@ class ProjectionProducerTest {
                     "streamrune.polling-interval", "PT0.123S",
                     "streamrune.polling-jitter", "PT0.045S")),
             defaultConfig(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     var field = MultiProjectionRunner.class.getDeclaredField("subscriptionConfig");
     field.setAccessible(true);
@@ -1673,7 +1697,8 @@ class ProjectionProducerTest {
                 noHealth(),
                 TestProperties.defaults(),
                 config,
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                noAppendSignal()));
   }
 
   // --- Tests: metrics wiring ---
@@ -1704,7 +1729,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             defaultConfig(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     var field = MultiProjectionRunner.class.getDeclaredField("metrics");
     field.setAccessible(true);
@@ -1739,7 +1765,8 @@ class ProjectionProducerTest {
             noHealth(),
             TestProperties.defaults(),
             defaultConfig(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            noAppendSignal());
 
     var field = MultiProjectionRunner.class.getDeclaredField("metrics");
     field.setAccessible(true);
