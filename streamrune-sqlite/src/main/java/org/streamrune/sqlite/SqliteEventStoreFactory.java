@@ -31,10 +31,11 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * EventStore store = new SqliteEventStoreFactory(database, typeRegistry).create();
  * }</pre>
  *
- * <p>The setters mirror {@code PostgresEventStoreFactory}'s, with two differences. There is no
+ * <p>The setters mirror {@code PostgresEventStoreFactory}'s, with three differences. There is no
  * statement timeout: SQLite has none, and a write waits for the write lock for at most the
- * connection's {@code busy_timeout}. And {@link #clock(Clock)} sets the clock that stamps {@code
- * created_at}, which on Postgres the database's clock stamps.
+ * connection's {@code busy_timeout}. There is no limit of appends in flight: SQLite writes one at a
+ * time. And {@link #clock(Clock)} sets the clock that stamps {@code created_at}, which on Postgres
+ * the database's clock stamps.
  *
  * <p>The outbox, the command inbox and the event audit store are this backend's own stores ({@link
  * SqliteOutboxStore}, {@link SqliteCommandInbox}, {@link SqliteEventAuditStore}), built over the

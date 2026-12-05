@@ -100,11 +100,12 @@ class ConfigurationDocsTest {
                     "\n",
                     "Each store: `streamrune.<store>.retention-max-age`.",
                     "Each switch: `streamrune.outbox.<switch>`.",
-                    "No such keys: `streamrune.<store>.time-out`, `streamrune.<a>.<b>.<c>.<d>`.")));
+                    "No such keys: `streamrune.<store>.time-out`, `streamrune.<a>.<b>.<c>.<d>.<e>`.")));
 
     assertEquals(
         List.of(
-            "guide.md:3: streamrune.<store>.time-out", "guide.md:3: streamrune.<a>.<b>.<c>.<d>"),
+            "guide.md:3: streamrune.<store>.time-out",
+            "guide.md:3: streamrune.<a>.<b>.<c>.<d>.<e>"),
         docs.unknown(ORACLE));
     // A placeholder name documents no key: each key is named on its own.
     assertEquals(5, docs.undocumented(ORACLE).size(), docs.undocumented(ORACLE).toString());

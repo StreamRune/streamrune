@@ -1,5 +1,6 @@
 package org.streamrune.core;
 
+import java.time.Duration;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
@@ -183,8 +184,8 @@ public interface StreamRuneMetrics {
   default void recordEventReplayed() {}
 
   /**
-   * Records the duration of one event-store append that carried events — the round trip a p99
-   * append-latency alert is written against. Emitted by the command bus around {@code
+   * Records the duration of one event-store append that carried events, its waits included — what a
+   * p99 append-latency alert is written against. Emitted by the command bus around {@code
    * EventStore.append}/{@code appendWithKey}, on both the success and the failure path (a slow
    * failing append is exactly the degradation such an alert must catch). A keyed ZERO-event append
    * writes only the inbox claim and is not sampled. See {@link
@@ -193,6 +194,25 @@ public interface StreamRuneMetrics {
    * @param durationNanos duration in nanoseconds
    */
   default void recordEventAppendDuration(long durationNanos) {}
+
+  /**
+   * Records how long an append waited for a permit of its event store before it borrowed a
+   * connection, also when it gave up. Emitted by an event store that bounds its concurrent appends;
+   * an append that is sent again waits, and is recorded, each time. See {@link
+   * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_PERMIT_WAIT}.
+   *
+   * @param wait the time waited
+   */
+  default void recordAppendPermitWait(Duration wait) {}
+
+  /**
+   * Records that an append was refused because another transaction held a lock it needs. It is sent
+   * again after a pause, unless it gives up in the pause. See {@link
+   * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_RETRIES}.
+   *
+   * @param reason the lock: {@code "key"} (the idempotency key's) or {@code "fence"} (the saga's)
+   */
+  default void recordAppendRetry(String reason) {}
 
   /**
    * Records a snapshot written to the event store. Emitted by the command bus once {@code

@@ -44,6 +44,8 @@ contract and the emitted series cannot drift. The core meters:
 | `streamrune.events.appended` | Counter | Events appended to store |
 | `streamrune.events.replayed` | Counter | Events folded into aggregate state on load (the events after the snapshot, or the whole stream without one) |
 | `streamrune.events.duration` | Timer | Event-store append latency |
+| `streamrune.events.append.permit.wait` | Timer | Time an append waited for a permit of its PostgreSQL event store; one sample per flight |
+| `streamrune.events.append.retries` | Counter | Flights of a PostgreSQL append refused because another transaction held its key's or its saga's lock (`reason`) |
 | `streamrune.projections.processed` | Counter | Events processed by projections |
 | `streamrune.projections.failed` | Counter | Projection failures |
 | `streamrune.projections.duration` | Timer | Projection processing time |
@@ -56,6 +58,7 @@ a `StreamRuneMetrics` is passed to its builder's `metrics(...)`:
 
 - `VirtualThreadCommandBus` records the command meters and `events.appended`, `events.replayed` and
   `events.duration`.
+- `PostgresEventStore` records `events.append.permit.wait` and `events.append.retries`.
 - `ContinuousProjectionRunner`, `PollingProjectionRunner` and `ScheduledProjectionRunner` record
   `projections.*`.
 - `PollingEventSubscription` and `StreamEventSubscription` record `subscriptions.events.received`
@@ -64,7 +67,7 @@ a `StreamRuneMetrics` is passed to its builder's `metrics(...)`:
   `crypto.encrypt_self_check_failed` and `crypto.decrypt_retried`.
 
 The Spring, Quarkus and Micronaut integrations pass their `StreamRuneMetrics` bean to the command bus,
-the projection runners and the crypto engines they build.
+the event store, the projection runners and the crypto engines they build.
 
 ## Requirements
 

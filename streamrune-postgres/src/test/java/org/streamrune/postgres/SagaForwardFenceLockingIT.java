@@ -12,6 +12,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -24,6 +25,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStore.IdempotentAppendResult;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrigin;
@@ -45,6 +48,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.EventStoreFixture;
+import org.streamrune.test.RecordingStreamRuneMetrics;
 import org.streamrune.test.SagaForwardFenceContract;
 import org.streamrune.test.SagaForwardFenceContract.FenceEvent;
 import org.streamrune.test.SagaForwardFenceContract.FenceState;
@@ -57,13 +61,13 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * How a saga's forward append orders against a write that takes the saga out of its forward phase,
  * on a real PostgreSQL.
  *
- * <p>The {@code rawSql_…} methods test PostgreSQL itself with the statements the stores run: the
- * append's shared saga fence lock and its read of the saga row, against the exclusive lock and the
- * claim's stamping {@code UPDATE}. The other methods run the same orders through {@link
- * PostgresEventStore} and {@link PostgresSagaStore}; an append is frozen after its fence read and
- * before its commit by a helper transaction that holds the offset counter's row. Every wait is
- * observed on the server ({@code pg_blocking_pids}, {@code pg_stat_activity}) rather than inferred
- * from a sleep.
+ * <p>The {@code rawSql_…} methods test PostgreSQL itself: the append's shared saga fence lock and
+ * its read of the saga row, against the exclusive lock and the claim's stamping {@code UPDATE}.
+ * They wait for the shared lock, where the event store only tries it; the lock and what it excludes
+ * are the same. The other methods run the same orders through {@link PostgresEventStore} and {@link
+ * PostgresSagaStore}; an append is frozen after its fence read and before its commit by a helper
+ * transaction that holds the offset counter's row. Every wait is observed on the server ({@code
+ * pg_blocking_pids}, {@code pg_stat_activity}) rather than inferred from a sleep.
  */
 @Testcontainers
 class SagaForwardFenceLockingIT {
@@ -94,7 +98,7 @@ class SagaForwardFenceLockingIT {
           + SagaFenceLock.objectId(TYPE, ID)
           + ")";
 
-  /** The fence read, as the event store runs it once the shared lock is granted. */
+  /** The fence read: the predicate the event store reads once the shared lock is granted. */
   private static final String FENCE_READ =
       "SELECT episode_version IS NULL AND status NOT IN ('COMPLETED', 'COMPENSATED', 'FAILED')"
           + " AS forward FROM saga_state WHERE saga_id = ? AND saga_type = ?";
@@ -110,6 +114,7 @@ class SagaForwardFenceLockingIT {
           + " AND status NOT IN ('COMPLETED', 'COMPENSATED', 'FAILED')";
 
   private final List<Connection> opened = new ArrayList<>();
+  private final RecordingStreamRuneMetrics metrics = new RecordingStreamRuneMetrics();
   private ExecutorService pool;
   private PostgresEventStore events;
   private PostgresSagaStore sagas;
@@ -150,6 +155,7 @@ class SagaForwardFenceLockingIT {
             .dataSource(dataSource)
             .typeRegistry(typeRegistry)
             .commandInbox(new PostgresCommandInbox(dataSource))
+            .metrics(metrics)
             .build();
     resetTables();
   }
@@ -494,8 +500,10 @@ class SagaForwardFenceLockingIT {
   }
 
   /**
-   * A fenced append that arrives while a claim holds the exclusive fence lock waits, then reads the
-   * claimed row and is refused: nothing of the command is stored and its key stays unclaimed.
+   * A fenced append that arrives while a claim holds the exclusive fence lock is sent again until
+   * the claim commits, holding nothing meanwhile: no backend waits for the claim, and its key and
+   * the counter are free. Then it reads the claimed row and is refused: nothing of the command is
+   * stored and its key stays unclaimed.
    */
   @Test
   void aFencedAppendBehindAnOpenClaimIsRefused() throws Exception {
@@ -506,12 +514,24 @@ class SagaForwardFenceLockingIT {
 
     IdempotencyKey key = IdempotencyKey.of("fwd-behind-claim");
     Future<IdempotentAppendResult> appended = pool.submit(() -> fencedAppend(TARGET, key, 0));
-    awaitAnyBlockedBy(claimPid);
+    Awaitility.await()
+        .atMost(Duration.ofSeconds(30))
+        .until(() -> metrics.total(MetricNames.EVENTS_APPEND_RETRIES) >= 3);
     assertFalse(appended.isDone());
+    assertEquals(
+        0L,
+        count(
+            "SELECT count(*) FROM pg_stat_activity WHERE "
+                + claimPid
+                + " = ANY(pg_blocking_pids(pid))"),
+        "no append waits on the server");
 
     claim.commit();
     var failure = assertThrows(ExecutionException.class, () -> appended.get(30, TimeUnit.SECONDS));
     assertInstanceOf(SagaForwardFencedException.class, failure.getCause());
+    assertEquals(
+        metrics.total(MetricNames.EVENTS_APPEND_RETRIES),
+        metrics.count(MetricNames.EVENTS_APPEND_RETRIES, MetricNames.TAG_REASON, "fence"));
     assertEquals(0L, count("SELECT count(*) FROM event_stream"), "no event is stored");
     assertEquals(0L, count("SELECT count(*) FROM command_inbox"), "the key is not claimed");
   }

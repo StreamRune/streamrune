@@ -488,6 +488,20 @@ class SqliteBackendTest {
     }
   }
 
+  /** SQLite writes one at a time: the limit of appends in flight is ignored, whatever its value. */
+  @Test
+  void theMaxConcurrentAppendsIsIgnored() {
+    BackendStores stores = open("appends.db");
+    for (Integer limit : new Integer[] {null, 1, 8, 0, -3}) {
+      assertThatCode(
+              () ->
+                  stores.eventStoreFactory(
+                      new EventStoreOptions(
+                          REGISTRY, List.of(), List.of(), null, null, null, null, null, limit)))
+          .doesNotThrowAnyException();
+    }
+  }
+
   @Test
   void userDeclaredSqliteStoresAreAcceptedAndWrittenInTheAppend() throws Exception {
     Path file = dir.resolve("declared.db");
@@ -581,6 +595,7 @@ class SqliteBackendTest {
             SimpleEventTypeRegistry.builder().registerEvent("Secret", Secret.class).build(),
             List.of(),
             List.of(),
+            null,
             null,
             null,
             null,
@@ -848,7 +863,7 @@ class SqliteBackendTest {
       EventAuditStore audit,
       Duration statementTimeout) {
     return new EventStoreOptions(
-        REGISTRY, List.of(), List.of(), outbox, mapper, inbox, audit, statementTimeout);
+        REGISTRY, List.of(), List.of(), outbox, mapper, inbox, audit, statementTimeout, null);
   }
 
   private static StreamId stream(String id) {

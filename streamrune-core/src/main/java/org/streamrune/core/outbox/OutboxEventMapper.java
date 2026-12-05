@@ -12,9 +12,9 @@ import org.streamrune.core.EventEnvelope;
  * downstream consumers to see. This is where integration-event selection, transformation, and PII
  * redaction happen.
  *
- * <p><b>Contract:</b> implementations run inside the append transaction and MUST be fast,
- * side-effect-free, and total — a thrown exception fails the append (no event and no entry are
- * persisted). Do no I/O. Publish only data verified free of personal data.
+ * <p><b>Contract:</b> implementations run on the append's path, before its transaction opens, and
+ * MUST be fast, side-effect-free, and total — a thrown exception fails the append (no event and no
+ * entry are persisted). Do no I/O. Publish only data verified free of personal data.
  *
  * <p><b>Ordering contract.</b> On a {@link OutboxOrderingMode#STRICT_PER_AGGREGATE} channel every
  * returned entry carries a non-null {@code streamId}; a {@code null} one fails the append with

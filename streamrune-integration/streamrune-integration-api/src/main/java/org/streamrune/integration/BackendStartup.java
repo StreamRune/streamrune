@@ -17,9 +17,10 @@ import org.streamrune.core.types.LogSanitizer;
  * The startup checks of the selected storage backend that the Spring, Quarkus and Micronaut
  * integrations share, in one place so the three refuse or warn alike: opening the backend's stores
  * ({@link #open}), the pool size SQLite needs ({@link #requireSqlitePoolSize}), the statement
- * timeout SQLite ignores ({@link #statementTimeoutIgnored}) and the key-store engine of the other
- * backend ({@link #requireKeyStoreEngineOfBackend}). The leadership default of SQLite lives in
- * {@link SingleActiveConsumerSetting}, which every reader of that property goes through.
+ * timeout and the append limit SQLite ignores ({@link #statementTimeoutIgnored}, {@link
+ * #maxConcurrentAppendsIgnored}) and the key-store engine of the other backend ({@link
+ * #requireKeyStoreEngineOfBackend}). The leadership default of SQLite lives in {@link
+ * SingleActiveConsumerSetting}, which every reader of that property goes through.
  *
  * @hidden
  */
@@ -29,6 +30,10 @@ public final class BackendStartup {
   /** The statement-timeout property of the event store, {@value}. */
   public static final String STATEMENT_TIMEOUT_PROPERTY =
       "streamrune.event-store.statement-timeout";
+
+  /** The limit of appends in flight of the event store, {@value}. */
+  public static final String MAX_CONCURRENT_APPENDS_PROPERTY =
+      "streamrune.event-store.max-concurrent-appends";
 
   /** The switch of the PostgreSQL key-store engine, {@value}. */
   public static final String POSTGRES_KEY_STORE_PROPERTY = "streamrune.crypto.postgres.enabled";
@@ -125,6 +130,29 @@ public final class BackendStartup {
             + LogSanitizer.sanitizeForLog(configured)
             + " is ignored on SQLite: SQLite has no statement timeout. Waiting for the write lock"
             + " stays bounded by the connection's busy_timeout; remove the property.";
+    LOG.warn(message);
+    return Optional.of(message);
+  }
+
+  /**
+   * Logs one WARN when the limit of appends in flight is configured for a backend that has none:
+   * SQLite runs one write at a time, so the value is ignored there.
+   *
+   * @param backend the parsed backend name
+   * @param configured the property's value as the application configured it, or {@code null} when
+   *     it is not set (its default applies, and nothing is logged)
+   * @return the WARN text when one was logged
+   */
+  public static Optional<String> maxConcurrentAppendsIgnored(String backend, String configured) {
+    if (!SQLITE.equals(backend) || configured == null) {
+      return Optional.empty();
+    }
+    String message =
+        MAX_CONCURRENT_APPENDS_PROPERTY
+            + "="
+            + LogSanitizer.sanitizeForLog(configured)
+            + " is ignored on SQLite: SQLite runs one write at a time and has no limit of appends"
+            + " in flight; remove the property.";
     LOG.warn(message);
     return Optional.of(message);
   }

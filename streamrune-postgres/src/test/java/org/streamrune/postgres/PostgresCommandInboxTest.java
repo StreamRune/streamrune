@@ -3,13 +3,11 @@ package org.streamrune.postgres;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import java.sql.Connection;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -269,36 +267,11 @@ class PostgresCommandInboxTest {
   }
 
   @Test
-  void tryClaimReturnsTrueFirstTimeFalseSecondTime() throws Exception {
-    IdempotencyKey key = IdempotencyKey.of("cmd-1");
-    StreamId streamId = TestStreams.stream("stream-1");
-    Version finalVersion = new Version(1);
-
-    try (Connection conn = dataSource.getConnection()) {
-      conn.setAutoCommit(false);
-      boolean first = inbox.tryClaim(key, "TestCommand", streamId, finalVersion, 1, conn);
-      conn.commit();
-      assertTrue(first, "First claim should succeed");
-    }
-
-    try (Connection conn = dataSource.getConnection()) {
-      conn.setAutoCommit(false);
-      boolean second = inbox.tryClaim(key, "TestCommand", streamId, finalVersion, 1, conn);
-      conn.commit();
-      assertFalse(second, "Second claim for same key should fail");
-    }
-  }
-
-  @Test
   void aKeyClaimedForATypedStream_isFoundBackWithTheTypedPair() throws Exception {
     IdempotencyKey key = IdempotencyKey.of("cmd-typed");
     StreamId product = StreamId.of(AggregateType.of("product"), AggregateId.of("x"));
 
-    try (Connection conn = dataSource.getConnection()) {
-      conn.setAutoCommit(false);
-      assertTrue(inbox.tryClaim(key, "CreateProduct", product, new Version(1), 0, conn));
-      conn.commit();
-    }
+    store.appendWithKey(product, events(product, 1), new Version(0), key, "CreateProduct");
 
     InboxResult found = inbox.find(key).orElseThrow();
     assertEquals(product, found.streamId());
@@ -322,11 +295,7 @@ class PostgresCommandInboxTest {
     StreamId product = StreamId.of(AggregateType.of("product"), AggregateId.of("x"));
     StreamId inventory = StreamId.of(AggregateType.of("inventory"), AggregateId.of("x"));
 
-    try (Connection conn = dataSource.getConnection()) {
-      conn.setAutoCommit(false);
-      inbox.tryClaim(key, "CreateProduct", product, new Version(1), 0, conn);
-      conn.commit();
-    }
+    store.appendWithKey(product, events(product, 1), new Version(0), key, "CreateProduct");
 
     InboxResult found = inbox.find(key).orElseThrow();
     found.requireBoundTo("CreateProduct", product);

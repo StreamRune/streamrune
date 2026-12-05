@@ -142,6 +142,13 @@ final class PostgresBackendStores implements BackendStores {
         throw new BackendOptionException("statementTimeout", e.getMessage(), e);
       }
     }
+    if (options.maxConcurrentAppends() != null) {
+      try {
+        factory.maxConcurrentAppends(options.maxConcurrentAppends());
+      } catch (IllegalArgumentException e) {
+        throw new BackendOptionException("maxConcurrentAppends", e.getMessage(), e);
+      }
+    }
     if (context.cryptoEngine() != null) {
       factory.cryptoEngine(context.cryptoEngine());
     }

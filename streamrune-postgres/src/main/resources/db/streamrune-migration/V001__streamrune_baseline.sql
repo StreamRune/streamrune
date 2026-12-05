@@ -43,7 +43,9 @@ CREATE INDEX idx_event_type ON event_stream (event_type);
 -- ===========================================================================================
 CREATE TABLE global_offset_sequence (
     id          smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),   -- exactly one row
-    next_value  bigint   NOT NULL                                -- highest offset handed out so far
+    -- Highest offset handed out so far. The CHECK refuses an append from a counter that was set
+    -- below zero: its offsets would be negative, which no reader accepts.
+    next_value  bigint   NOT NULL CHECK (next_value >= 0)
 );
 
 -- The counter row must exist before the first append; an empty store starts at 0.
@@ -396,3 +398,26 @@ CREATE INDEX idx_saga_dead_letters_faulted_at
 -- Retention sweep: prunes and orders by the first-fault anchor.
 CREATE INDEX idx_saga_dead_letters_retention
     ON saga_dead_letters (first_faulted_at);
+
+
+-- ===========================================================================================
+-- streamrune_raise — raises a server error with a chosen SQLSTATE, message and detail.
+-- ===========================================================================================
+-- The append sends its checks and its inserts as one multi-statement text; a failed check has to
+-- abort that text with a state the client can tell apart, which plain SQL cannot do. Called as
+-- SELECT streamrune_raise(...) from a statement that evaluates it only when the check fails. It
+-- never returns: the boolean result only lets it stand wherever a boolean is expected. A NULL detail is left
+-- out of the error. Created unqualified, like the tables, so it lands in the connection's current
+-- schema and is found through the same search_path.
+CREATE FUNCTION streamrune_raise(p_state text, p_message text, p_detail text)
+    RETURNS boolean
+    LANGUAGE plpgsql
+    VOLATILE
+AS $$
+BEGIN
+    IF p_detail IS NULL THEN
+        RAISE EXCEPTION USING ERRCODE = p_state, MESSAGE = p_message;
+    END IF;
+    RAISE EXCEPTION USING ERRCODE = p_state, MESSAGE = p_message, DETAIL = p_detail;
+END;
+$$;

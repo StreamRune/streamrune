@@ -155,6 +155,20 @@ class BackendStartupTest {
   }
 
   @Test
+  void aConfiguredMaxConcurrentAppendsIsIgnoredOnSqliteWithOneWarning() {
+    assertThat(BackendStartup.maxConcurrentAppendsIgnored("sqlite", "8"))
+        .hasValue(
+            "streamrune.event-store.max-concurrent-appends=8 is ignored on SQLite: SQLite runs one"
+                + " write at a time and has no limit of appends in flight; remove the property.");
+  }
+
+  @Test
+  void anUnsetMaxConcurrentAppendsOrPostgresWarnsNothing() {
+    assertThat(BackendStartup.maxConcurrentAppendsIgnored("sqlite", null)).isEmpty();
+    assertThat(BackendStartup.maxConcurrentAppendsIgnored("postgres", "8")).isEmpty();
+  }
+
+  @Test
   void theKeyStoreEngineMustBeTheSelectedBackends() {
     BackendStartup.requireKeyStoreEngineOfBackend("postgres", true, false);
     BackendStartup.requireKeyStoreEngineOfBackend("sqlite", false, true);

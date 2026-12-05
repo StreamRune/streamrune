@@ -46,7 +46,8 @@ The schema ships with the module as one Flyway baseline, `V001__streamrune_basel
 own migrations, and every object is created unqualified in the connection's current schema. The
 baseline creates `event_stream`, `global_offset_sequence`, `snapshot_store`, `subscription_checkpoint`,
 `subscription_leases`, `projection_dead_letters`, `command_inbox`, `dead_letter_queue`,
-`audit_log`, `event_audit_log`, `outbox_events`, `saga_state` and `saga_dead_letters`. Read the
+`audit_log`, `event_audit_log`, `outbox_events`, `saga_state` and `saga_dead_letters`, and the function
+`streamrune_raise(text, text, text)`, through which the append reports a failed check. Read the
 file itself for the column definitions.
 
 `PostgresEventStoreFactory.create()` applies it by default (`autoInitializeSchema(true)`); it
@@ -69,11 +70,12 @@ image that probe sees only the classes registered for reflection, so its outcome
 the rest of the image.
 
 `create()` then validates the schema with `SchemaValidator` (`validateSchema(true)` by default):
-a missing required table or column, a missing `global_offset_sequence` row, or a
-`flyway_schema_history_streamrune` version behind the one this build ships fails with
-`SchemaValidationException`; a missing history table only logs a warning. To manage the schema
-yourself, call `autoInitializeSchema(false)` and apply the same migration location with your own
-tooling.
+a missing required table or column, a missing `global_offset_sequence` row or `CHECK (next_value >=
+0)`, a `streamrune_raise` function that is missing, not a `VOLATILE` function returning `boolean` or
+not executable by the connected role (`EXECUTE`), or a `flyway_schema_history_streamrune` version
+behind the one this build ships fails with `SchemaValidationException`; a missing history table only
+logs a warning. To manage the schema yourself, call `autoInitializeSchema(false)` and apply the same
+migration location with your own tooling.
 
 ## Usage
 
@@ -81,7 +83,8 @@ tooling.
 PostgresEventStoreFactory factory = new PostgresEventStoreFactory(dataSource, typeRegistry)
     .cryptoEngine(cryptoEngine)                  // optional
     .upcasters(upcasters)                        // optional
-    .statementTimeout(Duration.ofSeconds(30));   // optional, the default
+    .statementTimeout(Duration.ofSeconds(30))    // optional, the default
+    .maxConcurrentAppends(4);                    // optional, the default
 EventStore store = factory.create(); // applies + validates the schema
 ```
 
@@ -96,7 +99,21 @@ An append transaction carries it as `SET LOCAL statement_timeout`, which also co
 inbox and audit rows written in that transaction; every other statement carries it as its JDBC
 query timeout. Neither touches the connection's session, so the next borrower sees your own
 `statement_timeout` again. A statement past the bound fails with SQLState `57014`, reported as an
-`EventStoreException`.
+`EventStoreException`. An append transaction as a whole is bounded one second above it
+(`transaction_timeout`, SQLState `25P04`).
+
+An append is one multi-statement batch that ends with its own `COMMIT`. At most
+`maxConcurrentAppends` appends of a store are in the database at a time; further ones wait for a
+permit without a connection. An append whose idempotency key or saga another transaction holds is
+refused by the server and sent again after a pause, in which it holds neither permit nor connection.
+All waits of one append together take at most one statement timeout, then it fails with an
+`EventStoreException` caused by SQLState `57014`; nothing is stored. The [production
+guide](../docs/guide/production.md#write-capacity-one-global-write-lane) has the sizing, the
+failures and the driver and server settings (`socketTimeout`, `preferQueryMode`,
+`log_min_error_statement`). Where the server logs slow statements or runs `auto_explain`, set
+`log_parameter_max_length = 0` and `auto_explain.log_parameter_max_length = 0` for the application's
+role, or the log holds the payloads of appends that waited for the counter; leave
+`log_parameter_max_length_on_error` at `0`. One append must stay below 1 GB.
 
 ## JSONB Event Format
 
@@ -130,7 +147,7 @@ up to 271 characters; every other event holds the caller's own, which the reques
 | `HybridEventSubscription` | Combines polling + notifications |
 | `PostgresDeadLetterQueue` | Dead letter queue for failed commands |
 | `LeaseBasedLeadership` | Single-active-consumer leadership: a database-clocked lease with a fencing epoch |
-| `SchemaValidator` | Checks required tables, columns and the schema history version |
+| `SchemaValidator` | Checks required tables, columns, the offset counter (row, `CHECK`, position), the `streamrune_raise` function and the schema history version |
 | `PostgresServerVersion` | The supported server floor (PostgreSQL 17) and its startup check, `requireSupported(dataSource)`; `UnsupportedServerVersionException` is what an older server gets |
 
 ## Requirements
@@ -142,14 +159,27 @@ up to 271 characters; every other event holds the caller's own, which the reques
 
 ## Best Practices
 
-- **Size the pools** — the factory pools its own connections (see Usage). `PgAdvisoryLocker` holds a lock connection for the whole command while the store borrows another, so prefer `PgAdvisoryLocker.withDedicatedPool(jdbcUrl, username, password, maxPoolSize)` over sharing the event-store pool; `withDedicatedPool(jdbcUrl, username, password, maxPoolSize, metricsTrackerFactory)` lets you observe that pool, named `streamrune-advisory-lock` (`new MicrometerMetricsTrackerFactory(registry)` gives `hikaricp.connections.*`), whose saturation otherwise shows only as failed lock acquisitions (a `LockException` after the pool's 10-second connection timeout). `PgAdvisoryLocker.withDedicatedPool(pool)` takes a `DataSource` you built for the locker alone with any pool library; the locker closes it when it is `AutoCloseable`.
+- **Size the pools** — the store borrows from the pool you give it (see Usage), which should have at
+  least `maxConcurrentAppends` plus one connections for appends and their `NOTIFY`, plus what
+  everything else uses. `PgAdvisoryLocker` holds a lock connection for the whole command while the store
+  borrows another, so prefer `PgAdvisoryLocker.withDedicatedPool(jdbcUrl, username, password,
+  maxPoolSize)` over sharing the event-store pool; `withDedicatedPool(jdbcUrl, username, password,
+  maxPoolSize, metricsTrackerFactory)` lets you observe that pool, named `streamrune-advisory-lock`
+  (`new MicrometerMetricsTrackerFactory(registry)` gives `hikaricp.connections.*`), whose saturation
+  otherwise shows only as failed lock acquisitions (a `LockException` after the pool's 10-second
+  connection timeout). `PgAdvisoryLocker.withDedicatedPool(pool)` takes a `DataSource` you built for
+  the locker alone with any pool library; the locker closes it when it is `AutoCloseable`.
 - **Let the factory own the schema** — keep `autoInitializeSchema` on unless you apply `db/streamrune-migration` yourself; keep `validateSchema` on either way.
 - **Use `HybridEventSubscription` for live delivery** — LISTEN/NOTIFY push plus a polling fallback; its javadoc names it the recommended subscription for production.
 - **Combine with `PgAdvisoryLocker`** — for distributed deployments, use advisory locks instead of `LocalStripedLocker`.
 
 ## Known Limitations
 
-- **One write lane** — every append reserves its global offsets from the single-row `global_offset_sequence` counter and holds that row lock until it commits, so appends to unrelated streams serialize. This is the price of gap-free, commit-ordered global offsets: write throughput does not grow with application instances (see the `PostgresEventStore` class javadoc). Reads and projections never touch the counter.
+- **One write lane** — every append reserves its global offsets from the single-row
+  `global_offset_sequence` counter and holds that row lock until it commits, so appends to unrelated
+  streams serialize. No client round trip happens while the lock is held. This is the price of
+  gap-free, commit-ordered global offsets: write throughput does not grow with application instances
+  (see the `PostgresEventStore` class javadoc). Reads and projections never touch the counter.
 - **Single writable primary** — no multi-master replication; use primary/standby failover (e.g. Patroni) for HA.
 - **NOTIFY is best-effort** — it is sent after the append returned its connection, at most once every 20 ms per event store, and carries only the newest committed global offset; events are always read from `event_stream`. A lost notification is recovered by the subscriptions' polling fallback.
 - **No embedded mode** — requires a running PostgreSQL instance. Use `InMemoryEventStore` for development without Docker.

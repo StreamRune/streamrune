@@ -34,6 +34,19 @@ class StatementTimeoutTest {
   }
 
   @Test
+  void theTransactionBoundIsOneSecondAboveTheStatementBound() {
+    assertEquals(
+        "SET LOCAL transaction_timeout = 31000",
+        StatementTimeout.of(StatementTimeout.DEFAULT).transactionSql());
+    assertEquals(
+        "SET LOCAL transaction_timeout = 2147483647",
+        StatementTimeout.of(Duration.ofMillis(Integer.MAX_VALUE - 1000L)).transactionSql());
+    assertEquals(
+        "SET LOCAL transaction_timeout = 2147483647",
+        StatementTimeout.of(Duration.ofMillis(Integer.MAX_VALUE)).transactionSql());
+  }
+
+  @Test
   void aNullNegativeOrSubMillisecondBoundIsRefused() {
     assertThrows(IllegalArgumentException.class, () -> StatementTimeout.of(null));
     assertThrows(IllegalArgumentException.class, () -> StatementTimeout.of(Duration.ofMillis(-1)));

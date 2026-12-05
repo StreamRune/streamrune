@@ -49,34 +49,29 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * <p><b>What it measures.</b> Every append reserves its global offsets from the single row of
  * {@code global_offset_sequence} and holds that row's lock until its transaction commits (see the
  * class javadoc of {@link PostgresEventStore}), so two appends to unrelated streams serialize, and
- * the store's append rate has a ceiling that more threads do not raise. The lock is held from the
- * reserving {@code UPDATE} to the end of the {@code COMMIT}, across the client round trips of the
- * statements between them:
+ * the store's append rate has a ceiling that more threads do not raise. An append is one
+ * multi-statement batch that ends with its own {@code COMMIT}: the lock is held from the reserving
+ * {@code UPDATE} to the end of that {@code COMMIT}, with no client round trip between them. It
+ * spans the rest of one statement, which writes the events and the outbox and audit rows, and the
+ * commit's WAL flush; a keyed append claims its inbox row before it, outside the lock.
  *
- * <ul>
- *   <li>{@code plain}: three (the stream's head check, the batch insert, the commit);
- *   <li>{@code withKey}: the same three (the keyed append claims its inbox row before the
- *       reservation, outside the lock);
- *   <li>{@code outbox}, {@code audit}: four (one more: the outbox batch or the audit batch);
- *   <li>{@code all}: five.
- * </ul>
- *
- * <p>The ceiling is therefore about one append per (round trips under the lock × round-trip time +
- * statement execution + the commit's WAL flush, which {@code synchronous_commit=off} takes out of
- * the lock). It moves with the network between client and server and with the server's disk, not
- * with the number of appending threads. {@link PostgresEventStoreBenchmark} times one append on one
- * thread and cannot show it; this benchmark runs the same append on several threads in throughput
- * mode, so the operations per second of the four methods, read side by side, are the store's
- * scaling curve, and the probes give the round-trip time and the commit latency to read them
- * against.
+ * <p>The ceiling is therefore about one append per (execution of that statement + the WAL flush,
+ * which {@code synchronous_commit=off} takes out of the lock). It moves with the server's CPU and
+ * disk, not with the network and not with the number of appending threads; one thread alone adds a
+ * round trip to every append. The store admits four appends at a time, its default limit; with 16
+ * and 32 threads the others wait for a permit, without a connection. {@link
+ * PostgresEventStoreBenchmark} times one append on one thread and cannot show it; this benchmark
+ * runs the same append on several threads in throughput mode, so the operations per second of the
+ * four methods, read side by side, are the store's scaling curve, and the probes give the
+ * round-trip time and the commit latency to read them against.
  *
  * <p><b>Why every thread has streams of its own.</b> Each operation appends to a new stream whose
  * aggregate id names the thread ({@code writer-<thread>-<n>}), so no two threads ever append to the
  * same stream and no append fails its optimistic-concurrency check. The threads share nothing but
  * the store, the pool and the database; a loss of scaling between one thread and many is the
- * appends queueing on the counter row for the time described above, not contention on a stream. The
- * pool has one connection per thread ({@link BenchmarkDatabase#open(int, String)}), so a thread
- * never waits for a connection.
+ * appends queueing on the counter row and for permits, not contention on a stream. The pool has one
+ * connection per thread ({@link BenchmarkDatabase#open(int, String)}), so a thread never waits for
+ * a connection.
  *
  * <p><b>Parameters.</b>
  *
@@ -99,9 +94,9 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * round-trip time. {@code probeCommit} is one single-row {@code UPDATE} in auto-commit: a round
  * trip, the update and, with {@code synchronousCommit=on}, the commit's WAL flush. {@code
  * probeCommit} with {@code synchronousCommit=on} minus {@code probeCommit} with {@code off} is the
- * flush (none for the {@code off} rows); the round trips under the lock times {@code
- * probeSelectOne}, plus that flush, predict how long an append holds the lock, and what remains
- * between that prediction and the measured ceiling is statement execution. Both run on one thread
+ * flush (none for the {@code off} rows). That flush is the floor of the time an append holds the
+ * lock, and what remains between it and the measured ceiling is statement execution; {@code
+ * probeSelectOne} plus the flush is the floor of one append on one thread. Both run on one thread
  * and report microseconds per operation, in the same results file as the appends.
  *
  * <p><b>Where numbers mean something.</b> The database is described in {@link BenchmarkDatabase}:
@@ -240,6 +235,7 @@ public class PostgresAppendContentionBenchmark {
               writes.outbox ? new OrderOutboxMapper() : null,
               writes.keyed ? stores.commandInbox() : null,
               writes.audit ? stores.eventAuditStore() : null,
+              null,
               null);
       store = stores.eventStoreFactory(options).create();
     }

@@ -5,6 +5,7 @@ import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -158,6 +159,7 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
   private final Counter eventsAppended;
   private final Counter eventsReplayed;
   private final Timer eventAppendDuration;
+  private final Timer eventAppendPermitWait;
 
   private final Counter projectionsProcessed;
   private final Counter projectionsFailed;
@@ -308,6 +310,10 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
     this.eventAppendDuration =
         Timer.builder(meter(MetricNames.EVENTS_DURATION))
             .description("Event append duration")
+            .register(registry);
+    this.eventAppendPermitWait =
+        Timer.builder(meter(MetricNames.EVENTS_APPEND_PERMIT_WAIT))
+            .description("Time an append waited for a permit of its event store")
             .register(registry);
 
     // All four projection meters carry projection.name. The three
@@ -705,6 +711,20 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
   @Override
   public void recordEventAppendDuration(long durationNanos) {
     eventAppendDuration.record(durationNanos, TimeUnit.NANOSECONDS);
+  }
+
+  @Override
+  public void recordAppendPermitWait(Duration wait) {
+    eventAppendPermitWait.record(wait);
+  }
+
+  @Override
+  public void recordAppendRetry(String reason) {
+    Counter.builder(meter(MetricNames.EVENTS_APPEND_RETRIES))
+        .tag(MetricNames.TAG_REASON, reason)
+        .description("Flights of appends refused because another transaction held a lock they need")
+        .register(registry)
+        .increment();
   }
 
   @Override

@@ -11,7 +11,8 @@ import javax.sql.DataSource;
 
 /**
  * Validates that the database schema matches the expected StreamRune schema. Checks required
- * tables, critical columns, and Flyway migration version.
+ * tables, critical columns, the {@code CHECK} of the offset counter, the {@code streamrune_raise}
+ * function and its EXECUTE privilege, and Flyway migration version.
  */
 public final class SchemaValidator {
 
@@ -48,11 +49,11 @@ public final class SchemaValidator {
           Map.entry("subscription_checkpoint", Set.of("projection_name", "last_offset", "epoch")),
           Map.entry(
               "subscription_leases", Set.of("consumer_name", "holder_id", "epoch", "lease_until")),
-          // PostgresEventStore reserves every global offset from this single-row
-          // counter (RESERVE_OFFSETS), so a self-managed schema that lacks it (or a restore
-          // that missed the row) must fail validation, not fail 100% of appends at runtime. Table
-          // presence is checked here; the id=1 row is checked separately (present-but-empty also
-          // breaks appends).
+          // Every append takes its global offsets from this single-row counter, so a self-managed
+          // schema that lacks it (or a restore that missed the row) must fail validation here and
+          // not let 100% of appends fail at runtime. Table presence is checked here; the id=1 row
+          // is checked separately, because a table that is present but empty also breaks every
+          // append.
           Map.entry("global_offset_sequence", Set.of("id", "next_value")),
           Map.entry(
               "saga_state",
@@ -241,6 +242,9 @@ public final class SchemaValidator {
   private static final Map<String, Set<String>> READ_MODEL_REQUIRED_COLUMNS =
       Map.of("readmodel_checkpoint", Set.of("projection_name", "last_offset", "epoch"));
 
+  /** The function the append raises its failed checks through. */
+  private static final String RAISE_FUNCTION = "streamrune_raise";
+
   private SchemaValidator() {}
 
   /**
@@ -295,6 +299,17 @@ public final class SchemaValidator {
       // .global_offset), which fails every append just as totally and far less legibly.
       if (tableExists(meta, schema, "global_offset_sequence")) {
         checkGlobalOffsetSequenceRow(conn, tableExists(meta, schema, "event_stream"), issues);
+        checkGlobalOffsetSequenceCheck(conn, schema, issues);
+      }
+
+      // The append raises its failed checks through streamrune_raise. It is looked up by its exact
+      // signature in the current schema, where the baseline creates it beside the tables: a
+      // function of the same name in another schema does not count. It must also be callable by
+      // this role, because PostgreSQL checks EXECUTE when a statement starts, not when the call is
+      // reached.
+      String raiseProblem = raiseFunctionProblem(conn, schema);
+      if (raiseProblem != null) {
+        issues.add(new SchemaIssue(SchemaIssue.Severity.ERROR, RAISE_FUNCTION, raiseProblem));
       }
 
       // Check Flyway version
@@ -590,6 +605,86 @@ public final class SchemaValidator {
         + " streamrune-postgres-crypto/README.md)";
   }
 
+  /**
+   * Checks that the counter carries its {@code CHECK (next_value >= 0)}: without it an append from
+   * a counter below zero commits offsets that cannot be read back.
+   */
+  private static void checkGlobalOffsetSequenceCheck(
+      java.sql.Connection conn, String schema, List<SchemaIssue> issues) throws SQLException {
+    try (var stmt =
+        conn.prepareStatement(
+            "SELECT quote_ident(?) || '.global_offset_sequence' WHERE NOT EXISTS ("
+                + "SELECT 1 FROM pg_constraint k"
+                + " WHERE k.conrelid = to_regclass(quote_ident(?) || '.global_offset_sequence')"
+                + " AND k.contype = 'c'"
+                + " AND pg_get_constraintdef(k.oid) LIKE 'CHECK ((next_value >= 0))%'"
+                + " AND pg_get_constraintdef(k.oid) NOT LIKE '%NOT ENFORCED%')")) {
+      stmt.setString(1, schema);
+      stmt.setString(2, schema);
+      try (ResultSet rs = stmt.executeQuery()) {
+        if (rs.next()) {
+          issues.add(
+              new SchemaIssue(
+                  SchemaIssue.Severity.ERROR,
+                  "global_offset_sequence",
+                  "Missing CHECK (next_value >= 0) — a counter below zero would commit events at"
+                      + " offsets that cannot be read back; add it: ALTER TABLE "
+                      + rs.getString(1)
+                      + " ADD CHECK (next_value >= 0)"));
+        }
+      }
+    }
+  }
+
+  /**
+   * The problem with {@code streamrune_raise(text, text, text)} in the given schema, or {@code
+   * null} when it is a volatile boolean function this role may execute. Volatile is what the
+   * baseline declares and what a function that raises is: an {@code IMMUTABLE} one is evaluated
+   * when a statement that calls it with constant arguments is planned, so a check that passes would
+   * raise too. A {@code STABLE} one is not, and is refused as another declaration than the
+   * baseline's.
+   */
+  private static String raiseFunctionProblem(java.sql.Connection conn, String schema)
+      throws SQLException {
+    String signature = RAISE_FUNCTION + "(text, text, text)";
+    try (var stmt =
+        conn.prepareStatement(
+            "SELECT p.prokind = 'f' AND p.prorettype = 'boolean'::regtype AND p.provolatile = 'v',"
+                + " has_function_privilege(p.oid, 'EXECUTE'),"
+                + " p.pronamespace::regnamespace::text,"
+                + " quote_ident(current_user)"
+                + " FROM pg_proc p"
+                + " WHERE p.oid = to_regprocedure(quote_ident(?) || '.' || ?)")) {
+      stmt.setString(1, schema);
+      stmt.setString(2, signature);
+      try (ResultSet rs = stmt.executeQuery()) {
+        if (!rs.next()) {
+          return "Required function missing: "
+              + signature
+              + " — re-create it from the CREATE FUNCTION statement of"
+              + " db/streamrune-migration/V001__streamrune_baseline.sql in this schema";
+        }
+        if (!rs.getBoolean(1)) {
+          return "Function "
+              + signature
+              + " must be a volatile function returning boolean — re-create it from the CREATE FUNCTION"
+              + " statement of db/streamrune-migration/V001__streamrune_baseline.sql";
+        }
+        if (!rs.getBoolean(2)) {
+          return "Function "
+              + signature
+              + " cannot be executed by the connected role — GRANT EXECUTE ON FUNCTION "
+              + rs.getString(3)
+              + "."
+              + signature
+              + " TO "
+              + rs.getString(4);
+        }
+        return null;
+      }
+    }
+  }
+
   private static boolean tableExists(DatabaseMetaData meta, String schema, String table)
       throws SQLException {
     try (ResultSet rs = meta.getTables(null, schema, table, new String[] {"TABLE"})) {
@@ -613,9 +708,9 @@ public final class SchemaValidator {
    * next_value} must not have fallen behind {@code max(event_stream.global_offset)}.
    *
    * <p>A behind counter makes {@code PostgresEventStore.append} reserve offsets that are already
-   * committed, so {@code INSERT_EVENT} — which writes {@code global_offset} explicitly — violates
-   * {@code event_stream_pkey} on EVERY command. The reservation rolls back with the failed append,
-   * so it never catches up on its own and no retry can resolve it. Reachable by restoring {@code
+   * committed, so its insert — which writes {@code global_offset} explicitly — violates {@code
+   * event_stream_pkey} on EVERY command. The reservation rolls back with the failed append, so it
+   * never catches up on its own and no retry can resolve it. Reachable by restoring {@code
    * event_stream} from a newer dump than the counter, promoting a logical replica whose two tables
    * replicated with different lag, or importing event rows directly (which never advances this
    * counter). Failing boot here is strictly better than failing every append.

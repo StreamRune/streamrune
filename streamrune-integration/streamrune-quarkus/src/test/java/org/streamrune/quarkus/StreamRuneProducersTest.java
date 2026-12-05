@@ -94,6 +94,38 @@ class StreamRuneProducersTest {
         ex.getMessage().startsWith("streamrune.event-store.statement-timeout"), ex.getMessage());
   }
 
+  @Test
+  void postgresEventStoreFactoryTakesTheConfiguredMaxConcurrentAppends() throws Exception {
+    var producers = new StreamRuneProducers();
+    for (var entry : Map.of("4", 4, "8", 8).entrySet()) {
+      EventStoreFactory factory =
+          eventStoreFactoryWith(
+              producers,
+              TestProperties.of(
+                  Map.of("streamrune.event-store.max-concurrent-appends", entry.getKey())));
+      var field = factory.getClass().getDeclaredField("maxConcurrentAppends");
+      field.setAccessible(true);
+      assertEquals(entry.getValue(), field.get(factory));
+    }
+    EventStoreFactory byDefault = eventStoreFactoryWith(producers, TestProperties.defaults());
+    var field = byDefault.getClass().getDeclaredField("maxConcurrentAppends");
+    field.setAccessible(true);
+    assertEquals(4, field.get(byDefault));
+  }
+
+  @Test
+  void postgresEventStoreFactoryRefusesAMaxConcurrentAppendsBelowOneNamingTheProperty() {
+    var producers = new StreamRuneProducers();
+    var properties =
+        TestProperties.of(Map.of("streamrune.event-store.max-concurrent-appends", "0"));
+    var ex =
+        assertThrows(
+            IllegalStateException.class, () -> eventStoreFactoryWith(producers, properties));
+    assertTrue(
+        ex.getMessage().startsWith("streamrune.event-store.max-concurrent-appends"),
+        ex.getMessage());
+  }
+
   private static EventStoreFactory eventStoreFactoryWith(
       StreamRuneProducers producers, StreamRuneQuarkusProperties properties) {
     return producers.postgresEventStoreFactory(

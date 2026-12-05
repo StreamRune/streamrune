@@ -84,6 +84,7 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   private boolean validateSchema = true;
   private Duration statementTimeout = StatementTimeout.DEFAULT;
   private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
+  private int maxConcurrentAppends = AppendPermits.DEFAULT;
 
   /**
    * Creates a new factory.
@@ -240,6 +241,21 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   }
 
   /**
+   * Sets how many appends of the created event store, plain and keyed, may be in the database at a
+   * time. Default is 4; further calls wait for a permit before they borrow a connection, at most
+   * one {@link #statementTimeout(Duration) statement timeout} — see {@link
+   * PostgresEventStore.Builder#maxConcurrentAppends(int)}.
+   *
+   * @param permits the number of concurrent appends, at least 1
+   * @return this factory for method chaining
+   * @throws IllegalArgumentException if permits is less than 1
+   */
+  public PostgresEventStoreFactory maxConcurrentAppends(int permits) {
+    this.maxConcurrentAppends = AppendPermits.requireValid(permits);
+    return this;
+  }
+
+  /**
    * The tracing the store starts its spans through when its {@link TracingArea#EVENT_STORE} area is
    * on (see {@link PostgresEventStore.Builder#tracing(StreamRuneTracing)}). Optional; defaults to
    * {@link StreamRuneTracing#NOOP}, which traces nothing.
@@ -259,10 +275,11 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   }
 
   /**
-   * Sets the {@link StreamRuneMetrics} collector threaded into the event store's {@code
-   * CryptoShreddingModule}, so a mass crypto-redaction on the replay/projection decrypt path emits
-   * {@code streamrune.crypto.subject_redacted} / systemic-failure signals instead of being silent.
-   * Optional; defaults to {@link StreamRuneMetrics#NOOP}.
+   * Sets the {@link StreamRuneMetrics} collector. The event store records its appends' waits for a
+   * permit ({@link #maxConcurrentAppends(int)}) and their refused flights, and its {@code
+   * CryptoShreddingModule} the {@code streamrune.crypto.subject_redacted} / systemic-failure
+   * signals of a mass crypto-redaction on the replay/projection decrypt path. Optional; defaults to
+   * {@link StreamRuneMetrics#NOOP}.
    *
    * @param metrics the metrics collector; not {@code null}
    * @return this factory for method chaining
@@ -394,6 +411,7 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
         .outboxEventMapper(outboxEventMapper)
         .commandInbox(commandInbox)
         .statementTimeout(statementTimeout)
+        .maxConcurrentAppends(maxConcurrentAppends)
         .tracing(GuardedTracing.of(tracing, metrics))
         .buildAfterCryptoCheck();
   }

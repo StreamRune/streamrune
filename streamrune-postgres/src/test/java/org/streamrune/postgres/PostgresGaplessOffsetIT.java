@@ -249,8 +249,8 @@ class PostgresGaplessOffsetIT {
 
   @Test
   void rolledBackReservation_isReusedByNextAppend() throws Exception {
-    // Emulates a version-conflict rollback deterministically: manually reserve via
-    // RESERVE_OFFSETS-equivalent SQL on a raw connection, then ROLLBACK — the reservation must be
+    // Emulates a version-conflict rollback deterministically: manually reserve as an append does,
+    // on a raw connection, then ROLLBACK — the reservation must be
     // undone so the next real append reuses the same offset instead of leaving a hole.
     try (var conn = dataSource.getConnection()) {
       conn.setAutoCommit(false);
@@ -277,18 +277,15 @@ class PostgresGaplessOffsetIT {
 
   @Test
   void multiEventConflict_throwsOptimisticLock_andBurnsNoOffset() throws Exception {
-    // Real aggregates emit 2+ events. On a version conflict the FIRST row of the batch
-    // hits UNIQUE (aggregate_type, aggregate_id, version); pgjdbc surfaces the whole executeBatch
-    // failure as a
-    // BatchUpdateException. The store must map it to OptimisticLockException (retryable — the bus
-    // retries it) NOT EventStoreException (which the bus dead-letters, and an unkeyed DLQ replay
-    // then re-appends DUPLICATE domain events). Every pre-existing conflict test used a SINGLE
-    // event; this locks the multi-event batch path.
+    // Real aggregates emit 2+ events. A version conflict of several events must map to
+    // OptimisticLockException (retryable — the bus retries it) NOT EventStoreException (which the
+    // bus dead-letters, and an unkeyed DLQ replay then re-appends DUPLICATE domain events), and it
+    // takes no offset at all: the head check refuses the batch before the counter is updated.
     StreamId s = TestStreams.stream("multi-conflict-append");
     // Seed the stream to version 1 (offset 1).
     store.append(s, List.of(envelope(s, "v1")), Version.initial());
 
-    // A 3-event batch at the SAME expectedVersion=initial: its first row (version 1) collides.
+    // 3 events at the SAME expectedVersion=initial: the head check refuses them.
     assertThrows(
         OptimisticLockException.class,
         () ->
@@ -298,7 +295,8 @@ class PostgresGaplessOffsetIT {
                 Version.initial()),
         "a multi-event batch conflict must map to OptimisticLockException, not EventStoreException");
 
-    // The failed batch reserved 3 offsets then rolled back — they must be REUSED, no hole burned.
+    // The head check refused the batch before the counter was updated, so nothing was reserved —
+    // no hole is burned.
     // A fresh append to another stream must get offset 2, and the global stream is dense 1,2.
     StreamId other = TestStreams.stream("multi-conflict-other");
     AppendResult next = store.append(other, List.of(envelope(other, "v1")), Version.initial());

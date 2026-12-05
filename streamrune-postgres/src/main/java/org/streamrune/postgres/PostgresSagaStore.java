@@ -87,17 +87,17 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * five seconds: a write waits at most that long for the saga's fence lock — held by a forward
  * append in flight — and then for the row's lock. Past it the driver cancels the statement
  * (SQLState {@code 57014}, surfaced as {@link EventStoreException}, so the caller retries: the
- * timeout runner on its next poll, a delivery on its redelivery). A forward append that went silent
- * holds the fence lock for at most the event store's statement timeout (its transaction's idle
- * bound), so a claim behind it is made by a poll at most that long later. A fence-changing write's
- * own transaction carries the same five seconds as its idle bound ({@code SET LOCAL
- * idle_in_transaction_session_timeout}, in the round trip of its lock statement): a writer that
- * goes silent between its lock and its commit has its session ended by the server and releases the
- * fence lock and the row. On a pool that hands out {@code autoCommit=false} connections every
- * single-statement write — an insert included — runs in a transaction the store commits one round
- * trip after the statement, and that transaction sets the same idle bound first. {@code
- * PostgresSagaDeadLetterStore} bounds its {@code saga_state} statements and the transactions that
- * hold a saga row the same way. Behind a transaction-pooling PgBouncer the cancel request is
+ * timeout runner on its next poll, a delivery on its redelivery). A forward append whose client
+ * went silent holds the fence lock for at most the event store's statement timeout and one second
+ * (the bound of its transaction), so a claim behind it is made by a poll at most that long later. A
+ * fence-changing write's own transaction carries the same five seconds as its idle bound ({@code
+ * SET LOCAL idle_in_transaction_session_timeout}, in the round trip of its lock statement): a
+ * writer that goes silent between its lock and its commit has its session ended by the server and
+ * releases the fence lock and the row. On a pool that hands out {@code autoCommit=false}
+ * connections every single-statement write — an insert included — runs in a transaction the store
+ * commits one round trip after the statement, and that transaction sets the same idle bound first.
+ * {@code PostgresSagaDeadLetterStore} bounds its {@code saga_state} statements and the transactions
+ * that hold a saga row the same way. Behind a transaction-pooling PgBouncer the cancel request is
  * forwarded to the server connection the client is linked to. Reads and inserts carry no bound of
  * the store's own: {@code SELECT … FOR UPDATE SKIP LOCKED} never waits, and an insert that does
  * nothing on conflict waits only for an uncommitted insert of the same id.
@@ -863,10 +863,10 @@ public final class PostgresSagaStore implements SagaStore {
    * statement runs in a transaction that first takes the saga's exclusive fence lock ({@link
    * SagaFenceLock#lockExclusive}): it waits for every forward append of the saga in flight (each
    * holds the shared lock from before its read of the row until its commit), and every forward
-   * append that arrives later waits for this transaction and then reads the row it wrote. Each
-   * forward append of the saga therefore commits wholly before this write or reads its result. When
-   * it is false the statement cannot change the fence's verdict and runs alone, as every other
-   * write of this store does.
+   * append that arrives later is refused the lock, sent again until this transaction ended, and
+   * then reads the row it wrote. Each forward append of the saga therefore commits wholly before
+   * this write or reads its result. When it is false the statement cannot change the fence's
+   * verdict and runs alone, as every other write of this store does.
    *
    * <p>The transaction is pinned to READ COMMITTED by its first statement, for the reason {@code
    * PostgresEventStore} pins its append transaction: the compare-and-swap must evaluate {@code

@@ -19,6 +19,8 @@ public final class org.streamrune.integration.MicrometerStreamRuneMetrics implem
   public static final java.lang.String DEFAULT_PREFIX = "streamrune"
   public static final java.lang.String UNKNOWN_TAG_VALUE = "unknown"
   public static org.streamrune.integration.MicrometerStreamRuneMetrics$Builder builder()
+  public void recordAppendPermitWait(java.time.Duration)
+  public void recordAppendRetry(java.lang.String)
   public void recordCommandAsyncRejected()
   public void recordCommandDispatched()
   public void recordCommandDispatched(java.lang.String)

@@ -256,12 +256,9 @@ class PostgresEventStoreTest {
         "one character more cannot form a stream, so it never reaches the column");
   }
 
-  // CONTRACT CHANGE: before this fix, an expectedVersion beyond the
-  // current head succeeded and left a permanent version gap (the store only detected a conflict
-  // via the (aggregate_type, aggregate_id, version) unique constraint, which a future version never
-  // collides with).
-  // insertEvents now reads the actual head — under the SAME global_offset_sequence counter lock
-  // that already serializes every append — and rejects any mismatch, naming both values.
+  // An expectedVersion beyond the current head would leave a permanent version gap: the
+  // (aggregate_type, aggregate_id, version) unique constraint never collides with a future version.
+  // The append reads the actual head and rejects any mismatch, naming both values.
   @Test
   void optimisticLockFailsOnFutureVersion() {
     StreamId streamId = TestStreams.stream("stream-future");
@@ -308,7 +305,7 @@ class PostgresEventStoreTest {
 
   @Test
   void eventStreamCreatedAtIsNotNull() throws Exception {
-    // INSERT_EVENT leaves created_at to its DEFAULT and nothing updates it, so the baseline
+    // An append leaves created_at to its DEFAULT and nothing updates it, so the baseline
     // declares it NOT NULL: a reader (the Spring health indicator's lastEventTimestamp) never
     // meets a NULL commit instant.
     try (var conn = dataSource.getConnection();
@@ -1021,18 +1018,15 @@ class PostgresEventStoreTest {
   }
 
   /**
-   * The {@code events.isEmpty()} early return fired BEFORE any transaction was opened, so {@code
-   * outboxStore.saveAll} never ran: caller-supplied outbox entries were silently discarded while
-   * the call returned a normal success {@code AppendResult} — no exception, no log, no DLQ, no
-   * metric, and nothing converges later because no row exists to retry. The store-presence guard
-   * two lines above already throws loudly for the OTHER misuse of the same parameter, proving
-   * {@code outboxEntries} is first-class input rather than a hint that may be dropped.
+   * Outbox entries passed with no events are refused. An early return would discard them silently
+   * while the call returns a normal success {@code AppendResult} — no exception, no log, no DLQ, no
+   * metric, and nothing converges later because no row exists to retry.
    *
-   * <p>Entries are now refused instead. {@code outbox_events} rows are self-contained (no event or
-   * offset reference), so they CAN stand alone — but not through this method, whose whole contract
-   * is atomic co-commit with the events. Persisting them here in a private transaction would
-   * silently hand the caller a weaker guarantee than the one the method promises; the supported
-   * standalone path is {@code OutboxStore.save}/{@code saveAll} in the caller's own transaction.
+   * <p>{@code outbox_events} rows are self-contained (no event or offset reference), so they CAN
+   * stand alone — but not through this method, whose whole contract is atomic co-commit with the
+   * events. Persisting them here in a private transaction would silently hand the caller a weaker
+   * guarantee than the one the method promises; the supported standalone path is {@code
+   * OutboxStore.save}.
    */
   @Test
   void appendRefusesOutboxEntriesWithoutEvents() throws Exception {
