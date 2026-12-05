@@ -156,6 +156,18 @@ iterations in one fork. Like every `jmh` run it writes its results as JSON to
 the table at the end. Run it on an otherwise idle machine; with `STREAMRUNE_BENCH_JDBC_URL` unset
 every fork starts its own container.
 
+On a host without the sources, such as a load generator next to the database server, the
+benchmarks run from one self-contained jar. `./gradlew :streamrune-postgres:jmhJar` writes
+`streamrune-postgres/build/libs/streamrune-postgres-<version>-jmh.jar`; its `META-INF/services` files
+hold the providers of every library in it, so the PostgreSQL driver and Flyway's database support
+load from it. On that host, with a JDK 25 and the three variables set, JMH's own options pick the
+benchmarks and parameters:
+
+```bash
+java -jar streamrune-postgres-1.0.0-alpha-SNAPSHOT-jmh.jar 'PostgresAppendContentionBenchmark.appendThreads16' \
+  -p maxConcurrentAppends=1,4,16 -p appendWrites=plain -p synchronousCommit=on -rf json -rff results.json
+```
+
 `-PjmhIncludes` is a regular expression over the benchmark names, so it also picks thread counts of
 the contention benchmark, for example only its one- and sixteen-thread methods and the probes:
 
