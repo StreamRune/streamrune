@@ -724,13 +724,13 @@ public final class PollingEventSubscription
     AppendWait.await(wakeable ? signal : AppendSignal.NOOP, servedSignal, interval);
   }
 
-  /** Whether a poll would read: without a lease always, with one while this process holds it. */
+  /**
+   * Whether a poll would read: without a lease always, with one while this process holds it. A
+   * local read of the lease, safe off the poll serialisation: the anchor's own checks, which log a
+   * change of role, stay with the polls.
+   */
   private boolean mayDeliver() {
-    if (!lease.isGated()) {
-      return true;
-    }
-    SubscriptionLease.Anchor anchor = currentAnchor();
-    return anchor != null && anchor.stillLeads();
+    return lease.isLeadingHere();
   }
 
   private Duration intervalWithJitter() {
@@ -894,8 +894,8 @@ public final class PollingEventSubscription
 
     /**
      * The signal of the event store's appends: the subscription then polls when an append is
-     * signalled, on its own polling thread, and on its interval as before (see the class javadoc).
-     * Pass the signal of the store given to {@link #eventStore}: {@code
+     * signalled, on its own polling thread, and still on its polling interval (see the class
+     * javadoc). Pass the signal of the store given to {@link #eventStore}: {@code
      * BackendStores.appendSignal()} of the backend that built it. Optional; without one a
      * subscription built with {@link #sagaRunner} takes the signal an integration supplied to the
      * runner, and any other polls on its interval alone, as with {@link AppendSignal#NOOP}.
