@@ -104,13 +104,18 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
    * whose head cannot be read (a proxy replaced the driver's exception), which is still a retryable
    * conflict.
    *
+   * <p>A missing counter row keeps the server's error as its cause. It is an operator's fault that
+   * no retry resolves until the row is seeded again, and the cause is what marks it as one of the
+   * database: a saga's forward command that meets it is retried later rather than compensated, so
+   * the saga goes on once the row is back.
+   *
    * @param e the failure
    * @param stream the stream appended to
    * @param expected the version the append expected
    */
   static RuntimeException refusal(SQLException e, StreamId stream, Version expected) {
     if (hasSqlState(e, AppendFlight.COUNTER_MISSING)) {
-      return new EventStoreException("global_offset_sequence row missing");
+      return new EventStoreException("global_offset_sequence row missing", e);
     }
     OptionalLong head = headOf(e);
     if (head.isEmpty()) {

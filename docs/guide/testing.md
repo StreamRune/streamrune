@@ -377,7 +377,7 @@ older server is refused at startup — so the image below is `postgres:17-alpine
 ```kotlin
 testImplementation("org.testcontainers:testcontainers-junit-jupiter:2.0.5")
 testImplementation("org.testcontainers:testcontainers-postgresql:2.0.5")
-testImplementation("org.postgresql:postgresql:42.7.4")
+testImplementation("org.postgresql:postgresql:42.7.10")
 ```
 
 ### Test class skeleton

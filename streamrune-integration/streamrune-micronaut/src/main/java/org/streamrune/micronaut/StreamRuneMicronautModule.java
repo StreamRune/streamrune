@@ -335,8 +335,8 @@ public class StreamRuneMicronautModule {
             eventAuditStore,
             // The store borrows from the application DataSource as given and bounds its own
             // statements per transaction or per statement; the bound and the limit of appends in
-            // flight are the two knobs it needs from configuration. An explicit null keeps the
-            // factory's default.
+            // flight are the two knobs it needs from configuration. A statement timeout of null
+            // keeps the factory's default; the limit is bound with its default of 4.
             properties.eventStoreStatementTimeout(),
             properties.eventStoreMaxConcurrentAppends());
     try {

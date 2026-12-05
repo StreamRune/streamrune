@@ -217,7 +217,9 @@ Unreleased changes to the PostgreSQL append:
   retried, not compensated.
 - **Transaction bound.** `transaction_timeout`, one second above the statement timeout, bounds
   an append transaction as a whole (SQLState `25P04`), so a silent client holds a saga's fence lock
-  at most that long. Keep the driver's `socketTimeout` above it.
+  at most that long. Keep the driver's `socketTimeout` above it: the event store logs a WARN at
+  startup when a borrowed connection's network timeout is 0 or not above the statement timeout
+  plus one second.
 - **Interrupts.** An interrupt does not cut a sent append off. On a virtual thread the flight is
   executed by a helper virtual thread, where the caller's thread locals (`MDC`, the parent of a JDBC
   span) are not visible.
@@ -227,7 +229,10 @@ Unreleased changes to the PostgreSQL append:
   The statement that waits for the counter carries the events' data as its parameters, so a server
   that logs slow statements or runs `auto_explain` logs them too: set `log_parameter_max_length = 0`
   and `auto_explain.log_parameter_max_length = 0` for the role, and leave
-  `log_parameter_max_length_on_error` at `0`.
+  `log_parameter_max_length_on_error` at `0`. Two appends to one stream that pass the version check
+  together end in a `23505` for the later one, whose `DETAIL` line names the stream's key;
+  `log_error_verbosity = 'terse'` for the role leaves `DETAIL`, `HINT`, `QUERY` and `CONTEXT` out
+  of the log.
 
 Unreleased changes to how the integrations open their stores (Changed):
 

@@ -326,7 +326,9 @@ dependencies {
 # application.yml
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:5432/orders
+    # socketTimeout (seconds) ends a read on a dead connection; it must be above the event store's
+    # statement timeout (30s) plus one second, and above the longest statement on this pool.
+    url: jdbc:postgresql://localhost:5432/orders?socketTimeout=32
     username: orders
     password: ${DB_PASSWORD}
 

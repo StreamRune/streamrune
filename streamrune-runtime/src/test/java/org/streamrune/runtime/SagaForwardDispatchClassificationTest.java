@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.fasterxml.jackson.databind.JsonMappingException;
+import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
@@ -228,6 +229,20 @@ class SagaForwardDispatchClassificationTest {
           return new EventStoreException(
               message, new SQLTimeoutException(message, "57014", new InterruptedException()));
         });
+  }
+
+  /**
+   * The store's counter row is missing: an operator's fault that fails every append until the row
+   * is seeded again. Both stores report it with the server's or their own {@code SQLException} as
+   * the cause, so the saga waits for the row instead of being undone.
+   */
+  @Test
+  void aMissingCounterRow_propagates() {
+    assertForwardFailurePropagates(
+        () ->
+            new EventStoreException(
+                "global_offset_sequence row missing",
+                new SQLException("ERROR: global_offset_sequence row missing", "SR414")));
   }
 
   /** Without SQL evidence a store failure is not provably retriable. */
