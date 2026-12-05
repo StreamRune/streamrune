@@ -125,8 +125,9 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * <p><b>Append signal.</b> An append that stored events gives the database file's {@link
  * SqliteDatabase#appendSignal()} after its commit and after the write lock is released, so a
  * polling subscription reads at once. The signal only unparks waiting threads: it runs no listener
- * and no read on the appending thread, and cannot fail the append. A process that stops between the
- * commit and the signal loses the signal alone; the subscriptions read when it starts again.
+ * and no read on the appending thread; an exception or a lack of memory in it does not fail the
+ * append. A process that stops between the commit and the signal loses the signal alone; the
+ * subscriptions read when it starts again.
  *
  * <p><b>The saga forward fence.</b> {@link #appendWithKey(StreamId, List, Version, IdempotencyKey,
  * String, SagaOrigin)} with a saga origin reads the saga's {@code saga_state} row inside the

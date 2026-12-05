@@ -31,7 +31,7 @@ final class SqliteAppendSignal implements AppendSignal {
   /**
    * The waiting threads: one per idle subscription, so few, and changed only when one goes idle.
    */
-  private final CopyOnWriteArrayList<Thread> waiting = new CopyOnWriteArrayList<>();
+  private final CopyOnWriteArrayList<Thread> waiting;
 
   private final Consumer<Thread> unpark;
 
@@ -41,25 +41,42 @@ final class SqliteAppendSignal implements AppendSignal {
 
   /** For tests, which make the unpark of a thread fail. */
   SqliteAppendSignal(Consumer<Thread> unpark) {
+    this(unpark, new CopyOnWriteArrayList<>());
+  }
+
+  /** For tests, which also make the walk over the waiting threads fail. */
+  SqliteAppendSignal(Consumer<Thread> unpark, CopyOnWriteArrayList<Thread> waiting) {
     this.unpark = unpark;
+    this.waiting = waiting;
   }
 
   /**
    * Counts one committed append and wakes the waiting threads. The append it follows is committed
    * and must not be reported as failed for a wake-up, so a {@link RuntimeException} or an {@link
-   * OutOfMemoryError} of waking one thread is logged and the next thread is still woken; a thread
-   * that cannot be woken reads at its polling interval. Any other {@link Error} propagates, as an
-   * {@code Error} of the append's own cleanup after the commit does, and as the PostgreSQL event
-   * store's wake-up after a commit lets it.
+   * OutOfMemoryError} of waking one thread is logged and the next thread is still woken, and a lack
+   * of memory in the walk over the threads is logged too; a thread that is not woken reads at its
+   * polling interval. Any other {@link Error} propagates, as an {@code Error} of the append's own
+   * cleanup after the commit does, and as the PostgreSQL event store's wake-up after a commit lets
+   * it.
    */
   void signal() {
     appends.incrementAndGet();
-    for (Thread thread : waiting) {
-      try {
-        unpark.accept(thread);
-      } catch (RuntimeException | OutOfMemoryError e) {
-        reportQuietly(e);
+    // The loop itself allocates (its iterator): a lack of memory there is dropped too.
+    try {
+      for (Thread thread : waiting) {
+        wake(thread);
       }
+    } catch (OutOfMemoryError e) {
+      reportQuietly(e);
+    }
+  }
+
+  /** Wakes one waiting thread; what keeps it from waking is logged, and the next one is woken. */
+  private void wake(Thread thread) {
+    try {
+      unpark.accept(thread);
+    } catch (RuntimeException | OutOfMemoryError e) {
+      reportQuietly(e);
     }
   }
 
@@ -67,7 +84,8 @@ final class SqliteAppendSignal implements AppendSignal {
   private static void reportQuietly(Throwable failure) {
     try {
       log.warn(
-          "Could not signal a committed append; the subscriptions read it at their polling interval",
+          "Could not wake a subscription for a committed append; it reads the append at its"
+              + " polling interval",
           failure);
     } catch (RuntimeException | OutOfMemoryError _) {
       // Nothing may follow the commit as a failure of the append.

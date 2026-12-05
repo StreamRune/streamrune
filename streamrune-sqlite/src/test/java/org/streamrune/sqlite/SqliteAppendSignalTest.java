@@ -6,7 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -192,6 +194,23 @@ class SqliteAppendSignalTest {
     assertThat(broken.current()).isEqualTo(1);
     waiting.interrupt();
     assertThat(waiting.join(LONG)).isTrue();
+  }
+
+  @Test
+  void aLackOfMemoryOutsideTheWakingOfAThreadIsDroppedToo() {
+    CopyOnWriteArrayList<Thread> unwalkable =
+        new CopyOnWriteArrayList<>() {
+          @Override
+          public Iterator<Thread> iterator() {
+            throw new OutOfMemoryError("injected");
+          }
+        };
+    SqliteAppendSignal broken =
+        new SqliteAppendSignal(java.util.concurrent.locks.LockSupport::unpark, unwalkable);
+
+    assertThatCode(broken::signal).doesNotThrowAnyException();
+
+    assertThat(broken.current()).isEqualTo(1);
   }
 
   static Stream<Throwable> errors() {
