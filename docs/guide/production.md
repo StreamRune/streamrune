@@ -1667,7 +1667,10 @@ stored, and one with its key is answered from the recorded result.
   off while the server still waits for the counter and then commits, so the append's outcome is
   unknown. Do set one: an append on a dead connection holds its permit until the driver gives up,
   and as many hung flights as there are permits (four by default) stop the store's appends until
-  then. Without `socketTimeout` that is TCP's own limit.
+  then. Without `socketTimeout` that is TCP's own limit. With a statement timeout, the event store
+  logs one WARN at startup when a borrowed connection's network timeout
+  (`Connection.getNetworkTimeout()`, which the driver answers with its `socketTimeout`) is 0 or not
+  above the statement timeout plus one second; the start goes on.
 - **`log_min_error_statement`.** The store learns of a refusal through a server error (`SR409` to
   `SR414`: a version conflict, a claimed key, an ended saga, a held key or fence lock, a missing
   counter row). At PostgreSQL's default setting the server logs the whole text of the failed

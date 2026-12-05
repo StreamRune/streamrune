@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.PrintWriter;
@@ -138,6 +140,58 @@ class PostgresEventStoreFactoryDataSourceTest {
     assertEquals(prepareThreshold, ds.getPrepareThreshold());
     assertEquals(cacheQueries, ds.getPreparedStatementCacheQueries());
     assertEquals(cacheSizeMiB, ds.getPreparedStatementCacheSizeMiB());
+  }
+
+  // ---------------------------------------------------------------- the network timeout
+
+  @Test
+  void aDataSourceWithoutASocketTimeoutIsWarnedOfOnceAtCreate() {
+    try (LogCapture logs = LogCapture.attach(PostgresEventStoreFactory.class)) {
+      new PostgresEventStoreFactory(plainDataSource(), REGISTRY).create();
+
+      assertThat(networkTimeoutWarnings(logs))
+          .singleElement()
+          .asString()
+          .startsWith("The event store's connections have no network timeout:")
+          .endsWith(
+              "Set the driver's socketTimeout above 31000 ms, the statement timeout plus one"
+                  + " second.");
+    }
+  }
+
+  @Test
+  void aSocketTimeoutAboveTheBoundPlusOneSecondIsNotWarnedOf() {
+    PGSimpleDataSource ds = plainDataSource();
+    ds.setSocketTimeout(60);
+    try (LogCapture logs = LogCapture.attach(PostgresEventStoreFactory.class)) {
+      new PostgresEventStoreFactory(ds, REGISTRY).create();
+      new PostgresEventStoreFactory(plainDataSource(), REGISTRY)
+          .statementTimeout(Duration.ZERO)
+          .create();
+
+      assertThat(networkTimeoutWarnings(logs)).isEmpty();
+    }
+  }
+
+  @Test
+  void aSocketTimeoutNotAboveTheBoundPlusOneSecondIsWarnedOf() {
+    PGSimpleDataSource ds = plainDataSource();
+    ds.setSocketTimeout(31);
+    try (LogCapture logs = LogCapture.attach(PostgresEventStoreFactory.class)) {
+      new PostgresEventStoreFactory(ds, REGISTRY).create();
+
+      assertThat(networkTimeoutWarnings(logs))
+          .singleElement()
+          .asString()
+          .startsWith("The event store's connections have a network timeout of 31000 ms,");
+    }
+  }
+
+  private static List<String> networkTimeoutWarnings(LogCapture logs) {
+    return logs.events(Level.WARN).stream()
+        .map(ILoggingEvent::getFormattedMessage)
+        .filter(message -> message.contains("network timeout"))
+        .toList();
   }
 
   // ---------------------------------------------------------------- the statement bound

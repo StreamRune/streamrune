@@ -84,7 +84,8 @@ license.
   closing — has its session ended by the server at that bound (SQLState `25P04`), which releases the
   command's key, a saga's shared fence lock and the global offset counter. Transaction-scoped, so it
   works behind a transaction-pooling PgBouncer. A statement bound of zero sets neither bound. Keep
-  the driver's `socketTimeout` above this bound.
+  the driver's `socketTimeout` above this bound; the event store logs a WARN at startup when a
+  borrowed connection's network timeout is 0 or not above it.
 - Store writes commit correctly on a pool configured with `auto-commit=false` as well as with the
   default: the store commits after its statement and rolls back on failure, leaving the pool's
   setting untouched. This covers the outbox, offsets, snapshots, dead letters, saga state, leases,

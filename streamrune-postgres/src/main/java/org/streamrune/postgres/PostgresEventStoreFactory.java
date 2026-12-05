@@ -1,5 +1,7 @@
 package org.streamrune.postgres;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -15,6 +17,7 @@ import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEventMapper;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TracingArea;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
@@ -43,6 +46,13 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
  * every statement the store runs, per transaction or per statement, never on the session — see
  * {@link PostgresEventStore.Builder#statementTimeout(Duration)}.
  *
+ * <p><b>Network timeout.</b> With a statement bound, {@link #create()} reads the standard {@link
+ * Connection#getNetworkTimeout()} of one borrowed connection and logs a WARN when it is 0 or not
+ * above the bound plus one second. The server's timeouts cannot end a read on a connection whose
+ * peer is gone, so without a network timeout an append on a dead connection holds its permit until
+ * TCP gives up; a shorter one cuts the client off while the server may still commit. The check
+ * never fails the start.
+ *
  * <p><b>final by design.</b> Like every other concrete adapter in this package, this factory is not
  * an extension point: configuration goes through its fluent setters, and behaviour that varies per
  * deployment (crypto engine, upcasters, snapshot migrations, outbox/inbox/audit stores) is injected
@@ -52,6 +62,12 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
 public final class PostgresEventStoreFactory implements EventStoreFactory {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresEventStoreFactory.class);
+
+  /**
+   * What a connection's network timeout must exceed the statement bound by: the append's {@code
+   * transaction_timeout} is this much above the bound.
+   */
+  static final Duration NETWORK_TIMEOUT_MARGIN = Duration.ofSeconds(1);
 
   /**
    * Classpath location of the event-store migration series. Deliberately NOT Flyway's default
@@ -343,8 +359,9 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
 
   /**
    * Creates the event store: validates the crypto configuration, checks the server version,
-   * migrates and validates the schema (each unless switched off), and builds the store on the
-   * DataSource as given, with the configured statement bound.
+   * migrates and validates the schema (each unless switched off), warns of a network timeout too
+   * short for the statement bound, and builds the store on the DataSource as given, with the
+   * configured statement bound.
    *
    * @throws IllegalStateException if no crypto engine is set and a registered event or state type
    *     carries {@code @Encrypted} — checked before the database is touched
@@ -399,6 +416,8 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       }
     }
 
+    warnOfAShortNetworkTimeout(dataSource, statementTimeout);
+
     return PostgresEventStore.builder()
         .dataSource(dataSource)
         .typeRegistry(typeRegistry)
@@ -414,6 +433,49 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
         .maxConcurrentAppends(maxConcurrentAppends)
         .tracing(GuardedTracing.of(tracing, metrics))
         .buildAfterCryptoCheck();
+  }
+
+  /**
+   * Logs a WARN when the network timeout of a connection borrowed from {@code dataSource} is 0 or
+   * not above {@code statementTimeout} plus {@link #NETWORK_TIMEOUT_MARGIN}; nothing when {@code
+   * statementTimeout} is zero, which sets no bound of the store's own. The timeout is read through
+   * the standard {@link Connection#getNetworkTimeout()}, which the PostgreSQL driver answers with
+   * its {@code socketTimeout}. A failure to read it is logged at DEBUG and never fails the start.
+   *
+   * @param dataSource the application's DataSource
+   * @param statementTimeout the store's statement bound
+   */
+  static void warnOfAShortNetworkTimeout(DataSource dataSource, Duration statementTimeout) {
+    if (statementTimeout.isZero()) {
+      return;
+    }
+    int networkTimeout;
+    try (Connection connection = dataSource.getConnection()) {
+      networkTimeout = connection.getNetworkTimeout();
+    } catch (SQLException | RuntimeException e) {
+      log.debug(
+          "Could not read the network timeout of the event store's connections: {}",
+          LogSanitizer.sanitizeForLog(e.getMessage()));
+      return;
+    }
+    long needed = statementTimeout.plus(NETWORK_TIMEOUT_MARGIN).toMillis();
+    if (networkTimeout == 0) {
+      log.warn(
+          "The event store's connections have no network timeout: an append on a dead connection"
+              + " holds its permit until TCP gives up, and as many such appends as there are"
+              + " permits stop every append. Set the driver's socketTimeout above {} ms, the"
+              + " statement timeout plus one second.",
+          needed);
+    } else if (networkTimeout <= needed) {
+      log.warn(
+          "The event store's connections have a network timeout of {} ms, not above {} ms, the"
+              + " statement timeout plus one second: the client can give up on an append the"
+              + " server still commits, and its outcome is unknown. Set the driver's socketTimeout"
+              + " above {} ms.",
+          networkTimeout,
+          needed,
+          needed);
+    }
   }
 
   /**

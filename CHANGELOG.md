@@ -217,7 +217,9 @@ Unreleased changes to the PostgreSQL append:
   retried, not compensated.
 - **Transaction bound.** `transaction_timeout`, one second above the statement timeout, bounds
   an append transaction as a whole (SQLState `25P04`), so a silent client holds a saga's fence lock
-  at most that long. Keep the driver's `socketTimeout` above it.
+  at most that long. Keep the driver's `socketTimeout` above it: the event store logs a WARN at
+  startup when a borrowed connection's network timeout is 0 or not above the statement timeout
+  plus one second.
 - **Interrupts.** An interrupt does not cut a sent append off. On a virtual thread the flight is
   executed by a helper virtual thread, where the caller's thread locals (`MDC`, the parent of a JDBC
   span) are not visible.
