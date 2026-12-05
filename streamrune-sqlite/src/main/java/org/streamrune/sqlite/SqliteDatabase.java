@@ -270,6 +270,11 @@ public final class SqliteDatabase implements AutoCloseable {
    * PollingEventSubscription.Builder.appendSignal}), so that they read at once instead of at their
    * next polling interval.
    *
+   * <p>The signal lives as long as one handle of the file is open. Once the last one is closed, a
+   * handle opened later on the same file has a new signal: an event store kept from the earlier
+   * handle, which still writes (see {@link #close()}), signals the earlier one, and subscriptions
+   * given the new signal read its appends at their polling interval.
+   *
    * @return the append signal of the file
    */
   public AppendSignal appendSignal() {
