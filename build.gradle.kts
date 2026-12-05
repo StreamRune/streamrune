@@ -4,10 +4,8 @@ import java.lang.module.FindException
 import java.lang.module.ModuleFinder
 import java.nio.file.FileSystems
 import java.nio.file.Files
-import java.nio.file.attribute.FileTime
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
-import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -875,10 +873,12 @@ subprojects {
             "jmhRuntimeOnly"("org.junit.platform:junit-platform-launcher")
         }
 
-        // The fat jar keeps one copy of each path, so the META-INF/services files of its inputs
-        // shadow one another: run with `java -jar`, a benchmark finds no JDBC driver and Flyway no
-        // database support. After the copy, each services file in the jar holds the union of that
-        // file's provider lines across every input the jar was built from.
+        // The fat jar copies every input's files, and of a path that several inputs carry, a reader
+        // of the jar sees one copy: the META-INF/services files of the libraries shadow one another,
+        // and run with `java -jar` a benchmark finds no JDBC driver and Flyway no database support.
+        // After the copy, each services file in the jar holds the union of that file's provider
+        // lines across every input the jar was built from. Rewriting the jar keeps one entry per
+        // path, the copy a reader saw before; the check after it fails the task if an entry is lost.
         tasks.named<Jar>("jmhJar") {
             notCompatibleWithConfigurationCache(
                 "me.champeau.jmh's jmhJar holds a Project reference; benchmarks are an on-demand task")
@@ -894,13 +894,18 @@ subprojects {
                             .forEach { lines.add(it) }
                     }
                 }
-                val entryTime = FileTime.fromMillis(GregorianCalendar(1980, 1, 1).timeInMillis)
-                FileSystems.newFileSystem(archiveFile.get().asFile.toPath()).use { jar ->
+                val archive = archiveFile.get().asFile
+                fun entryNames() = ZipFile(archive).use { zip -> zip.entries().asSequence().map { it.name }.toSet() }
+                val namesBefore = entryNames()
+                FileSystems.newFileSystem(archive.toPath()).use { jar ->
                     providersByService.forEach { (service, providers) ->
                         val entry = jar.getPath("META-INF/services", service)
                         Files.writeString(entry, providers.joinToString("\n", postfix = "\n"))
-                        Files.setLastModifiedTime(entry, entryTime)
                     }
+                }
+                val lost = namesBefore - entryNames()
+                if (lost.isNotEmpty()) {
+                    throw GradleException("Merging the service files lost ${lost.size} entries of $archive: ${lost.take(5)}")
                 }
             }
         }

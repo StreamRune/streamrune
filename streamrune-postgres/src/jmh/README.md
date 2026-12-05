@@ -161,11 +161,13 @@ benchmarks run from one self-contained jar. `./gradlew :streamrune-postgres:jmhJ
 `streamrune-postgres/build/libs/streamrune-postgres-<version>-jmh.jar`; its `META-INF/services` files
 hold the providers of every library in it, so the PostgreSQL driver and Flyway's database support
 load from it. On that host, with a JDK 25 and the three variables set, JMH's own options pick the
-benchmarks and parameters:
+benchmarks and parameters, `-p` included, and `-foe true` makes a failed trial end the run with a
+non-zero exit code, as the Gradle `jmh` task does:
 
 ```bash
-java -jar streamrune-postgres-*-jmh.jar 'PostgresAppendContentionBenchmark.appendThreads16' \
-  -p maxConcurrentAppends=1,4,16 -p appendWrites=plain -p synchronousCommit=on -rf json -rff results.json
+java -jar streamrune-postgres-<version>-jmh.jar 'PostgresAppendContentionBenchmark.appendThreads16' \
+  -p maxConcurrentAppends=1,4,16 -p appendWrites=plain -p synchronousCommit=on \
+  -foe true -rf json -rff results.json
 ```
 
 `-PjmhIncludes` is a regular expression over the benchmark names, so it also picks thread counts of
@@ -175,8 +177,9 @@ the contention benchmark, for example only its one- and sixteen-thread methods a
 ./gradlew :streamrune-postgres:jmh '-PjmhIncludes=PostgresAppendContentionBenchmark.(appendThreads(01|16)|probe)'
 ```
 
-`-PjmhIncludes` cannot set a parameter. For another limit, change the `@Param` of
-`maxConcurrentAppends` in `PostgresAppendContentionBenchmark` for that run.
+`-PjmhIncludes` cannot set a parameter. For another limit, run the jar with `-p maxConcurrentAppends`
+as above, or change the `@Param` of `maxConcurrentAppends` in `PostgresAppendContentionBenchmark` for
+that Gradle run.
 
 `-PbenchCi`, the nightly settings and the results file are described in
 `streamrune-runtime/src/jmh/README.md`. Under `-PbenchCi` the contention benchmark reports average
