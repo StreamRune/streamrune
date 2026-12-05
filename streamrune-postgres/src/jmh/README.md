@@ -164,7 +164,7 @@ load from it. On that host, with a JDK 25 and the three variables set, JMH's own
 benchmarks and parameters:
 
 ```bash
-java -jar streamrune-postgres-1.0.0-alpha-SNAPSHOT-jmh.jar 'PostgresAppendContentionBenchmark.appendThreads16' \
+java -jar streamrune-postgres-*-jmh.jar 'PostgresAppendContentionBenchmark.appendThreads16' \
   -p maxConcurrentAppends=1,4,16 -p appendWrites=plain -p synchronousCommit=on -rf json -rff results.json
 ```
 
