@@ -1600,7 +1600,10 @@ Capacity implications an operator **must** plan for:
 - **At most `streamrune.event-store.max-concurrent-appends` appends of one event store are in the
   database at a time** (default `4`; `maxConcurrentAppends` on the factory). The others wait for a
   permit in the order they came, without a connection, so a burst does not take the pool. Keep it
-  small: more appends in the database only queue on the counter row, each with a connection. Size
+  small: once the counter row is busy, more appends in the database only queue on it, each with a
+  connection. The default keeps the row busy while an append's round trip is shorter than about
+  three times the time the lock is held; with a distant database the limit sets the rate instead,
+  and a higher one is faster. Size
   the pool for at least this number plus one (the `NOTIFY`), plus what everything else uses: the
   read that answers an append whose key is already claimed is not under a permit. A smaller pool
   works, with fewer appends in flight. Each application instance has permits of its own.
