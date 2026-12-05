@@ -134,20 +134,22 @@ class OutboxPollerWakeUpTest {
     assertThat(publisher.published).containsExactly("a-1", "b-1", "b-2");
   }
 
-  /** A wake-up that a cycle has served is not served again: the next wait is a real wait. */
+  /**
+   * A wake-up that a cycle has served is not served again: the next wait is a real wait. The test
+   * signal counts a waiter only while it is parked on the value it was given, so the relay parks
+   * after exactly one claim that found the entry and one that found nothing.
+   */
   @Test
   void theRelayIsIdleAgainAfterTheWakeUpItServed() throws Exception {
     started(b -> b);
     signal.awaitIdle(1);
     appendAndSignal("a", "a-1");
     awaitDelivered("a-1");
+
     signal.awaitIdle(1);
-    int claims = store.claims.get();
 
-    Thread.sleep(100);
-
-    assertThat(signal.waiting()).isEqualTo(1);
-    assertThat(store.claims).hasValue(claims);
+    assertThat(store.claims).hasValue(3);
+    assertThat(signal.waits()).isEqualTo(2);
   }
 
   @Test
@@ -295,14 +297,13 @@ class OutboxPollerWakeUpTest {
     started(b -> b);
     awaitAsleep();
 
+    assertThat(signal.waits()).as("asleep, and not on the signal").isZero();
     for (int n = 2; n <= 20; n++) {
       appendAndSignal("c" + n, "c-" + n);
     }
-    Thread.sleep(100);
 
     assertThat(publisher.batches).hasValue(1);
     assertThat(store.claims).hasValue(1);
-    assertThat(signal.waits()).isZero();
   }
 
   /** An append committed and signalled while the publish that fails is running. */
@@ -314,10 +315,9 @@ class OutboxPollerWakeUpTest {
 
     started(b -> b);
     awaitAsleep();
-    Thread.sleep(100);
 
+    assertThat(signal.waits()).as("asleep, and not on the signal").isZero();
     assertThat(publisher.batches).hasValue(1);
-    assertThat(signal.waits()).isZero();
   }
 
   /** A failing broker is attempted once per interval under a steady stream of appends. */
@@ -372,13 +372,39 @@ class OutboxPollerWakeUpTest {
     store.failClaims = true;
     started(b -> b);
     await().atMost(PATIENCE).until(() -> relays.getFirst().consecutiveFailures() == 1);
+    awaitRelayAsleep();
 
+    assertThat(signal.waits()).as("asleep, and not on the signal").isZero();
     for (int n = 1; n <= 20; n++) {
       appendAndSignal("a", "a-" + n);
     }
-    Thread.sleep(100);
-
     assertThat(store.claims).hasValue(1);
+  }
+
+  /**
+   * A claim that failed is the store's failure, not the transport's: once a claim returns, appends
+   * wake the relay again.
+   */
+  @Test
+  void aFailedClaimDoesNotKeepTheRelayOnItsInterval() {
+    store.failingClaims.set(1);
+
+    started(b -> b.pollInterval(Duration.ofMillis(20)));
+
+    await().atMost(PATIENCE).until(() -> signal.waits() > 0);
+    assertThat(store.claims.get()).isGreaterThanOrEqualTo(2);
+  }
+
+  /** A publish that threw is a failure of delivery: the relay stays on its interval. */
+  @Test
+  void aPublishThatThrowsKeepsTheRelayOnItsInterval() {
+    publisher.throwing = true;
+    append("a", "a-1");
+
+    started(b -> b.pollInterval(Duration.ofMillis(20)));
+
+    await().atMost(PATIENCE).until(() -> store.claims.get() >= 6);
+    assertThat(publisher.batches).hasValue(1);
     assertThat(signal.waits()).isZero();
   }
 
@@ -393,11 +419,9 @@ class OutboxPollerWakeUpTest {
     awaitDelivered("a-1");
     awaitAsleep();
 
+    assertThat(signal.waits()).as("asleep, and not on the signal").isZero();
     appendAndSignal("b", "b-1");
-    Thread.sleep(100);
-
     assertThat(publisher.batches).hasValue(1);
-    assertThat(signal.waits()).isZero();
   }
 
   /** The second batch claimed again the entry the first one failed: its retry is due at once. */
@@ -411,11 +435,9 @@ class OutboxPollerWakeUpTest {
     awaitDelivered("a-1", "a-2");
     awaitAsleep();
 
+    assertThat(signal.waits()).as("asleep, and not on the signal").isZero();
     appendAndSignal("b", "b-1");
-    Thread.sleep(100);
-
     assertThat(publisher.batches).hasValue(2);
-    assertThat(signal.waits()).isZero();
   }
 
   /** An entry whose retry time has not come is not attempted by the cycles appends wake. */
@@ -454,11 +476,10 @@ class OutboxPollerWakeUpTest {
     assertTimeoutPreemptively(PATIENCE, relay::close);
 
     assertThat(signal.waiting()).isZero();
+    assertThat(relay.isAlive()).isFalse();
     int claims = store.claims.get();
     appendAndSignal("a", "a-1");
-    Thread.sleep(50);
     assertThat(store.claims).hasValue(claims);
-    assertThat(relay.isAlive()).isFalse();
   }
 
   /** The stop arrives while a batch is published and appends are signalled. */
@@ -635,7 +656,16 @@ class OutboxPollerWakeUpTest {
   /** Waits until the relay has published a batch and sleeps. */
   private void awaitAsleep() {
     await().atMost(PATIENCE).until(() -> publisher.batches.get() > 0);
-    Thread relay = publisher.thread.get();
+    awaitRelayAsleep();
+  }
+
+  /**
+   * Waits until the relay's thread, the one that claims, sleeps: in a plain sleep, or on the test
+   * signal, which {@code signal.waits()} then tells.
+   */
+  private void awaitRelayAsleep() {
+    await().atMost(PATIENCE).until(() -> store.thread.get() != null);
+    Thread relay = store.thread.get();
     await().atMost(PATIENCE).until(() -> relay.getState() == Thread.State.TIMED_WAITING);
   }
 
@@ -675,6 +705,8 @@ class OutboxPollerWakeUpTest {
   private static final class ClaimCountingStore extends ForwardingOutboxStore {
     final AtomicInteger claims = new AtomicInteger();
     final List<Long> claimedAt = new CopyOnWriteArrayList<>();
+    final AtomicReference<Thread> thread = new AtomicReference<>();
+    final AtomicInteger failingClaims = new AtomicInteger();
     volatile boolean failClaims;
     volatile Runnable afterFirstEmptyClaim;
 
@@ -686,7 +718,8 @@ class OutboxPollerWakeUpTest {
     public List<OutboxEntry> loadPending(int limit) {
       claimedAt.add(System.nanoTime());
       claims.incrementAndGet();
-      if (failClaims) {
+      thread.set(Thread.currentThread());
+      if (failClaims || failingClaims.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
         throw new EventStoreException("store down");
       }
       List<OutboxEntry> claimed = super.loadPending(limit);
@@ -705,6 +738,7 @@ class OutboxPollerWakeUpTest {
     final AtomicInteger batches = new AtomicInteger();
     final AtomicReference<Thread> thread = new AtomicReference<>();
     volatile Trouble trouble;
+    volatile boolean throwing;
     volatile String rejected;
     volatile Runnable duringFirstBatch;
     volatile Runnable onBatch;
@@ -726,6 +760,9 @@ class OutboxPollerWakeUpTest {
       Runnable every = onBatch;
       if (every != null) {
         every.run();
+      }
+      if (throwing) {
+        throw new IllegalStateException("publisher broken");
       }
       Trouble now = trouble;
       if (now != null) {

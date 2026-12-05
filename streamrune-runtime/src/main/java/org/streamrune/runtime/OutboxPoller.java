@@ -98,9 +98,11 @@ import org.streamrune.core.types.StreamId;
  * after a failed cycle, a retry delay of an entry, or the pause after a cycle that used its drain
  * budget. After a cycle that ended on a failure (a transport failure, an in-flight or interrupted
  * hand-off, a publish cut short by its deadline, a batch that delivered nothing, a retry due at
- * once) the relay waits whole intervals until a cycle delivers again, so appends never drive it
- * against a failing transport. The gauges of a woken relay are sampled at most once per {@code
- * pollInterval}.
+ * once, a batch whose publish or outcome threw) the relay waits whole intervals until a cycle
+ * delivers again, so appends never drive it against a failing transport. A claim that threw is
+ * followed by the poll loop's backoff; it says nothing about the transport, so the first cycle
+ * after it that ends empty lets appends wake the relay again unless a failure of delivery came
+ * before it. The gauges of a woken relay are sampled at most once per {@code pollInterval}.
  *
  * <p><b>Testing:</b> {@link #pollCycle()} is package-private to allow tests to invoke one poll
  * cycle synchronously without starting a background thread.
@@ -258,7 +260,8 @@ public final class OutboxPoller implements AutoCloseable {
   private volatile long servedSignal;
   // Whether an append may end the next idle wait (see settle).
   private volatile boolean wakeable = true;
-  // Whether the last cycle that claimed something, or failed, ended on a failure.
+  // Whether the last cycle that claimed something, or failed with a batch in hand, ended on a
+  // failure.
   private volatile boolean deliveryTroubled;
   // Whether an append ended the last idle wait.
   private volatile boolean wokenByAppend;
@@ -554,7 +557,11 @@ public final class OutboxPoller implements AutoCloseable {
    * on. It may after a cycle that delivered everything it claimed and stopped for want of more;
    * never after one that ended on a failure, nor while the cycles since such a one claimed nothing
    * (an idle cycle says nothing about the transport: during an outage the entries sit in their
-   * backoff), nor after one that used its drain budget, whose pause is the point.
+   * backoff), nor after one that used its drain budget, whose pause is the point. A cycle whose
+   * claim threw is followed by the poll loop's backoff and leaves the state of delivery as it was:
+   * a failing claim is the store's, not the transport's, so the next cycle that ends empty is
+   * wakeable again unless delivery was failing before. A batch in hand whose publish or outcome
+   * threw counts as a failure of delivery.
    */
   private void settle(CycleEnd end, Drain drain) {
     switch (end) {
@@ -577,6 +584,10 @@ public final class OutboxPoller implements AutoCloseable {
       }
       // The relay stops; what the next start finds decides.
       case STOP -> wakeable = false;
+      case FAILED -> {
+        deliveryTroubled = deliveryTroubled || drain.batchInHand;
+        wakeable = false;
+      }
       default -> {
         deliveryTroubled = true;
         wakeable = false;
@@ -663,6 +674,9 @@ public final class OutboxPoller implements AutoCloseable {
 
     /** The append signal's value before the claim before that. */
     private long signalBeforePreviousClaim;
+
+    /** Whether a claimed batch is being published or its outcome stored. */
+    private boolean batchInHand;
   }
 
   /**
@@ -737,10 +751,12 @@ public final class OutboxPoller implements AutoCloseable {
         break;
       }
     }
+    drain.batchInHand = true;
     BatchOutcome outcome =
         traced
             ? publishTraced(pending, claimBase, lease, interrupts)
             : publishAndRecord(pending, claimBase, lease, interrupts);
+    drain.batchInHand = false;
     // The batch's outcome is stored: the relay works, whatever the outcome was. Clearing the
     // failure count now, rather than when the cycle returns, keeps health and the degradation
     // gauge (which the poll loop updates on every change) from reading degraded through a whole
