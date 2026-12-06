@@ -9,10 +9,12 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.Param;
@@ -48,29 +50,30 @@ class PostgresAppendContentionBenchmarkSmokeTest {
   private final PostgresAppendContentionBenchmark benchmark =
       new PostgresAppendContentionBenchmark();
 
-  @ParameterizedTest(name = "appendWrites {0}")
-  @EnumSource(Writes.class)
-  @DisplayName("concurrent writers append a whole batch to new streams of their own in every mode")
-  void concurrentWritersAppend(Writes writes) throws Exception {
-    concurrentWritersAppend(writes, "single-flight");
+  static Stream<Arguments> writesAndModes() {
+    return Arrays.stream(Writes.values())
+        .flatMap(
+            writes ->
+                Stream.of("single-flight", "group-commit")
+                    .map(appendMode -> Arguments.of(writes, appendMode)));
   }
 
-  @ParameterizedTest(name = "appendMode {0}")
-  @ValueSource(strings = {"single-flight", "group-commit"})
-  @DisplayName("concurrent writers append a whole batch in each append mode")
-  void concurrentWritersAppendInEveryAppendMode(String appendMode) throws Exception {
-    concurrentWritersAppend(Writes.ALL, appendMode);
+  @ParameterizedTest(name = "appendWrites {0}, appendMode {1}")
+  @MethodSource("writesAndModes")
+  @DisplayName("concurrent writers append a whole batch to new streams of their own in every mode")
+  void concurrentWritersAppend(Writes writes, String appendMode) throws Exception {
+    concurrentWritersAppendIn(writes, appendMode);
   }
 
   @Test
-  @DisplayName("appendMode is a parameter of the two modes, single-flight first")
-  void appendModeParameterListsBothModes() throws Exception {
+  @DisplayName("appendMode is a parameter of one value, single-flight, the store's default")
+  void appendModeParameterIsTheDefaultMode() throws Exception {
     String[] values = AppendState.class.getField("appendMode").getAnnotation(Param.class).value();
 
-    assertThat(values).containsExactly("single-flight", "group-commit");
+    assertThat(values).containsExactly("single-flight");
   }
 
-  private void concurrentWritersAppend(Writes writes, String appendMode) throws Exception {
+  private void concurrentWritersAppendIn(Writes writes, String appendMode) throws Exception {
     var state = new AppendState();
     state.appendMode = appendMode;
     state.synchronousCommit = "off";
@@ -79,6 +82,10 @@ class PostgresAppendContentionBenchmarkSmokeTest {
     state.maxConcurrentAppends = DEFAULT_LIMIT;
     state.openDatabase(WRITERS);
     try {
+      var store = (PostgresEventStore) state.store;
+      assertThat(store.appendPath())
+          .isInstanceOf(
+              appendMode.equals("group-commit") ? GroupCommitPath.class : SingleFlightPath.class);
       assertThat(state.database.openConnections()).isEqualTo(Math.max(WRITERS, DEFAULT_LIMIT + 1));
       assertThat(state.database.setting("fsync")).isEqualTo("on");
       state.startIteration();
@@ -104,6 +111,7 @@ class PostgresAppendContentionBenchmarkSmokeTest {
     } finally {
       state.closeDatabase();
     }
+    assertThat(((PostgresEventStore) state.store).isClosed()).isTrue();
   }
 
   @ParameterizedTest(name = "maxConcurrentAppends {0}")
@@ -111,6 +119,7 @@ class PostgresAppendContentionBenchmarkSmokeTest {
   @DisplayName("the store admits the appends the parameter names, on a pool that never limits them")
   void storeAdmitsTheConfiguredAppends(int limit) throws Exception {
     var state = new AppendState();
+    state.appendMode = "single-flight";
     state.synchronousCommit = "off";
     state.batchSize = 1;
     state.appendWrites = Writes.PLAIN.param;
@@ -138,6 +147,7 @@ class PostgresAppendContentionBenchmarkSmokeTest {
   @DisplayName("every append method appends on a pool that sets synchronous_commit")
   void everyAppendMethodAppends(String synchronousCommit) throws Exception {
     var state = new AppendState();
+    state.appendMode = "single-flight";
     state.synchronousCommit = synchronousCommit;
     state.batchSize = 1;
     state.appendWrites = Writes.PLAIN.param;

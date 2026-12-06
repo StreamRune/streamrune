@@ -100,7 +100,8 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  *       appends, handed to it through the event store options. {@code single-flight} is the default
  *       mode, where appends take turns on the counter row; {@code group-commit} hands the appends
  *       to one batcher that commits many of them in one transaction, so concurrent appends share a
- *       lock hold and a WAL flush. Read the two modes side by side at 16 and 32 threads.
+ *       lock hold and a WAL flush. Only {@code single-flight} is listed; pass {@code -p
+ *       appendMode=single-flight,group-commit} to run both and read them side by side.
  *   <li>{@code maxConcurrentAppends} (4): the store's limit on appends in flight at once, in {@code
  *       single-flight} mode only (the group-commit store is given none, as it would log it as
  *       ignored; the value then only sizes the pool), handed to the store through the event store
@@ -216,11 +217,10 @@ public class PostgresAppendContentionBenchmark {
     @Param({"4"})
     public int maxConcurrentAppends;
 
-    @Param({"single-flight", "group-commit"})
-    public String appendMode = "single-flight";
+    @Param({"single-flight"})
+    public String appendMode;
 
     Writes writes;
-    AppendMode mode;
     BenchmarkDatabase database;
     BackendStores stores;
     EventStore store;
@@ -239,7 +239,7 @@ public class PostgresAppendContentionBenchmark {
      */
     void openDatabase(int writers) {
       writes = Writes.of(appendWrites);
-      mode = AppendMode.parse(appendMode);
+      AppendMode mode = AppendMode.parse(appendMode);
       database = BenchmarkDatabase.open(poolSize(writers, maxConcurrentAppends), synchronousCommit);
       stores =
           new PostgresBackend()
@@ -290,13 +290,6 @@ public class PostgresAppendContentionBenchmark {
 
     @TearDown(Level.Trial)
     public void closeDatabase() {
-      if (store instanceof AutoCloseable closeable) {
-        try {
-          closeable.close();
-        } catch (Exception e) {
-          throw new IllegalStateException("Cannot close the event store", e);
-        }
-      }
       stores.close();
       database.close();
     }
