@@ -825,7 +825,7 @@ class AppendBatcherTest {
     // The leader was sent: its outcome is unknown. Its follower was never sent.
     assertEnded(thrown(queued.get(0)), Ended.UNKNOWN, "XX000").hasCause(defect);
     assertEnded(thrown(queued.get(1)), Ended.UNEXPECTED, "XX000").hasCause(defect);
-    assertThat(counts.unknowns).containsExactly(1);
+    await().untilAsserted(() -> assertThat(counts.unknowns).containsExactly(1));
     assertThat(sender.named()).containsExactly("blocker", "h");
     assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().decided()).isNotNull();
   }
@@ -1130,7 +1130,7 @@ class AppendBatcherTest {
       // The sender threw once the batch was handed to it: the batch may have committed.
       assertEnded(thrown.getLast(), Ended.UNKNOWN, "XX000").hasCause(defect);
     }
-    assertThat(counts.unknowns).containsExactly(2);
+    await().untilAsserted(() -> assertThat(counts.unknowns).containsExactly(2));
     // Each caller gets an exception of its own.
     assertThat(thrown.get(0)).isNotSameAs(thrown.get(1));
     assertThat(connections.rolledBack()).isEqualTo(1);
