@@ -125,17 +125,43 @@ public final class PostgresOutboxStore implements OutboxStore {
           + "VALUES (?, ?::jsonb, ?, ?, ?, ?, ?, 'PENDING', 0, NULL, NOW(), NULL) "
           + "ON CONFLICT (entry_id) DO NOTHING";
 
-  // INSERT over arrays, for AppendFlight. It reads from c, the append's counter update, so seq is
-  // drawn while the append holds the counter row. The columns and their values are INSERT's.
-  private static final String FLIGHT_FRAGMENT =
+  // INSERT over arrays, for AppendFlight and GroupCommitFlight. It reads from c, the counter update
+  // of the append or the batch, so seq is drawn while it holds the counter row. The columns and
+  // their values are INSERT's.
+  private static final String FRAGMENT_INSERT =
       ", ob AS (INSERT INTO outbox_events (entry_id, payload, payload_type, aggregate_type,"
           + " aggregate_id, trace_id, span_id, status, attempts, last_error, created_at,"
           + " processed_at)"
           + " SELECT u.id, u.pl::jsonb, u.pt, u.agt, u.agi, u.tr, u.sp, 'PENDING', 0, NULL, NOW(),"
           + " NULL"
-          + " FROM c, unnest(?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[],"
-          + " ?::text[]) WITH ORDINALITY AS u(id, pl, pt, agt, agi, tr, sp, ord) ORDER BY u.ord"
-          + " ON CONFLICT (entry_id) DO NOTHING)";
+          + " FROM c, unnest(";
+
+  private static final String FRAGMENT_ARRAYS =
+      "?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[]";
+
+  private static final String FRAGMENT_COLUMNS = "id, pl, pt, agt, agi, tr, sp";
+
+  private static final String FRAGMENT_END = " ORDER BY u.ord ON CONFLICT (entry_id) DO NOTHING)";
+
+  private static final String FLIGHT_FRAGMENT =
+      FRAGMENT_INSERT
+          + FRAGMENT_ARRAYS
+          + ") WITH ORDINALITY AS u("
+          + FRAGMENT_COLUMNS
+          + ", ord)"
+          + FRAGMENT_END;
+
+  // Each entry carries the 1-based index of its append in the batch; the entries of an append the
+  // batch did not store are left out.
+  private static final String BATCH_FRAGMENT =
+      FRAGMENT_INSERT
+          + "?::int[], "
+          + FRAGMENT_ARRAYS
+          + ") WITH ORDINALITY AS u(item, "
+          + FRAGMENT_COLUMNS
+          + ", ord) WHERE "
+          + GroupCommitFlight.stored("u.item")
+          + FRAGMENT_END;
 
   // Per-stream claim, one statement per OutboxOrderingMode (claimPendingSql). Invariant: at any
   // instant, for any non-null stream (aggregate_type, aggregate_id), at most ONE entry is
@@ -514,6 +540,26 @@ public final class PostgresOutboxStore implements OutboxStore {
    */
   static String flightFragment() {
     return FLIGHT_FRAGMENT;
+  }
+
+  /**
+   * The part of {@link GroupCommitFlight}'s statement that writes the outbox entries of the stored
+   * appends: a CTE that follows the statement's own and reads its {@code c} and {@code w}.
+   */
+  static String batchFragment() {
+    return BATCH_FRAGMENT;
+  }
+
+  /**
+   * Binds the parameters of {@link #batchFragment()} from {@code index} on, the entries of {@code
+   * items} in queue order, and returns the next index. The stored values are those of {@link
+   * #bindFlight}.
+   */
+  static int bindBatch(PreparedStatement ps, int index, List<AppendFlight.Input> items)
+      throws SQLException {
+    List<OutboxEntry> entries =
+        GroupCommitFlight.bindItems(ps, index, items, AppendFlight.Input::outbox);
+    return bindFlight(ps, index + 1, entries);
   }
 
   /**

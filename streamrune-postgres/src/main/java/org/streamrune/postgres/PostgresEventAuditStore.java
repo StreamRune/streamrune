@@ -35,19 +35,42 @@ public final class PostgresEventAuditStore implements EventAuditStore {
           + "correlation_id, causation_id, user_id, occurred_at) "
           + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-  // INSERT over arrays, for AppendFlight. It reads from n, the count of the append's written
-  // events, so an append whose events are refused reaches no audit row. occurred_at travels as
-  // epoch microseconds; whole seconds and the rest are added apart, each an exact interval.
-  private static final String FLIGHT_FRAGMENT =
+  // INSERT over arrays, for AppendFlight and GroupCommitFlight. It reads from n, the count of the
+  // written events of the append or the batch, so one whose events are refused reaches no audit
+  // row. occurred_at travels as epoch microseconds; whole seconds and the rest are added apart,
+  // each an exact interval.
+  private static final String FRAGMENT_INSERT =
       ", au AS (INSERT INTO event_audit_log (event_id, event_type, aggregate_type, aggregate_id,"
           + " version, command_id, correlation_id, causation_id, user_id, occurred_at)"
           + " SELECT u.id, u.et, u.agt, u.agi, u.v, u.cmd, u.cor, u.cau, u.usr,"
           + " TIMESTAMPTZ 'epoch' + (u.at / 1000000) * INTERVAL '1 second'"
           + " + (u.at % 1000000) * INTERVAL '1 microsecond'"
-          + " FROM n, unnest(?::text[], ?::text[], ?::text[], ?::text[], ?::bigint[], ?::text[],"
-          + " ?::text[], ?::text[], ?::text[], ?::bigint[])"
-          + " WITH ORDINALITY AS u(id, et, agt, agi, v, cmd, cor, cau, usr, at, ord)"
-          + " WHERE n.written > 0 ORDER BY u.ord)";
+          + " FROM n, unnest(";
+
+  private static final String FRAGMENT_ARRAYS =
+      "?::text[], ?::text[], ?::text[], ?::text[], ?::bigint[], ?::text[],"
+          + " ?::text[], ?::text[], ?::text[], ?::bigint[]";
+
+  private static final String FRAGMENT_COLUMNS = "id, et, agt, agi, v, cmd, cor, cau, usr, at";
+
+  private static final String FLIGHT_FRAGMENT =
+      FRAGMENT_INSERT
+          + FRAGMENT_ARRAYS
+          + ") WITH ORDINALITY AS u("
+          + FRAGMENT_COLUMNS
+          + ", ord) WHERE n.written > 0 ORDER BY u.ord)";
+
+  // Each entry carries the 1-based index of its append in the batch; the entries of an append the
+  // batch did not store are left out.
+  private static final String BATCH_FRAGMENT =
+      FRAGMENT_INSERT
+          + "?::int[], "
+          + FRAGMENT_ARRAYS
+          + ") WITH ORDINALITY AS u(item, "
+          + FRAGMENT_COLUMNS
+          + ", ord) WHERE n.written > 0 AND "
+          + GroupCommitFlight.stored("u.item")
+          + " ORDER BY u.ord)";
 
   private final DataSource dataSource;
 
@@ -120,6 +143,26 @@ public final class PostgresEventAuditStore implements EventAuditStore {
    */
   static String flightFragment() {
     return FLIGHT_FRAGMENT;
+  }
+
+  /**
+   * The part of {@link GroupCommitFlight}'s statement that writes the audit entries of the stored
+   * appends: a CTE that follows the statement's own and reads its {@code n} and {@code w}.
+   */
+  static String batchFragment() {
+    return BATCH_FRAGMENT;
+  }
+
+  /**
+   * Binds the parameters of {@link #batchFragment()} from {@code index} on, the entries of {@code
+   * items} in queue order, and returns the next index. The stored values are those of {@link
+   * #bindFlight}.
+   */
+  static int bindBatch(PreparedStatement ps, int index, List<AppendFlight.Input> items)
+      throws SQLException {
+    List<EventAuditEntry> entries =
+        GroupCommitFlight.bindItems(ps, index, items, AppendFlight.Input::audit);
+    return bindFlight(ps, index + 1, entries);
   }
 
   /**

@@ -121,13 +121,11 @@ final class AppendFlight {
           + raise(FENCE_BUSY, "saga fence busy")
           + " END AS locked";
 
-  // No row reads as NULL, which is refused like a row out of its forward phase. A stamp is never
-  // cleared and a terminal status never left, so the predicate only ever turns from true to false
-  // (a row created later turns it from false to true, which admits nothing that was refused).
+  // No row reads as NULL, which is refused like a row out of its forward phase (forward(...)).
   private static final String READ_FENCE =
-      "SELECT NULL::bigint AS none, CASE WHEN (SELECT episode_version IS NULL"
-          + " AND status NOT IN ('COMPLETED', 'COMPENSATED', 'FAILED')"
-          + " FROM saga_state WHERE saga_id = ? AND saga_type = ?) THEN true ELSE "
+      "SELECT NULL::bigint AS none, CASE WHEN "
+          + forward("?", "?")
+          + " THEN true ELSE "
           + raise(SAGA_NOT_FORWARD, "saga not in its forward phase")
           + " END AS forward";
 
@@ -149,12 +147,15 @@ final class AppendFlight {
           + " WITH ORDINALITY AS u(et, pl, md, sv, ord) ORDER BY u.ord RETURNING 1),"
           + " n AS (SELECT count(*) AS written FROM ev)";
 
+  /** The message of {@link #COUNTER_MISSING}. */
+  static final String COUNTER_MISSING_MESSAGE = "global_offset_sequence row missing";
+
   // Scalar columns: the driver can bound the size of the answer, so it never has to read it before
   // it sends the rest of the text.
   private static final String LAST_OFFSET =
       " SELECT (SELECT next_value FROM c) AS last_offset,"
           + " CASE WHEN EXISTS (SELECT 1 FROM c) THEN true ELSE "
-          + raise(COUNTER_MISSING, "global_offset_sequence row missing")
+          + raise(COUNTER_MISSING, COUNTER_MISSING_MESSAGE)
           + " END AS counted";
 
   /**
@@ -247,13 +248,7 @@ final class AppendFlight {
    *     ones included, for the transaction. Disabled, the transaction sets no bound
    */
   static AppendFlight of(Shape shape, StatementTimeout bound) {
-    List<String> statements = new ArrayList<>();
-    statements.add(PIN_READ_COMMITTED);
-    if (bound.enabled()) {
-      statements.add(bound.setLocalSql());
-      statements.add(StatementTimeout.STOP_TRANSACTION_TIMER_SQL);
-      statements.add(bound.transactionSql());
-    }
+    List<String> statements = settings(bound);
     if (shape.keyed()) {
       statements.add(LOCK_KEY);
       statements.add(CLAIM_KEY);
@@ -271,6 +266,39 @@ final class AppendFlight {
     }
     statements.add("COMMIT");
     return new AppendFlight(shape, statements);
+  }
+
+  /**
+   * The first statements of a flight's transaction: the isolation pin and, when {@code bound} is
+   * enabled, the statement bound and the transaction bound one second above it (see {@link #of}).
+   * Returns a list the caller may add to.
+   */
+  static List<String> settings(StatementTimeout bound) {
+    List<String> statements = new ArrayList<>();
+    statements.add(PIN_READ_COMMITTED);
+    if (bound.enabled()) {
+      statements.add(bound.setLocalSql());
+      statements.add(StatementTimeout.STOP_TRANSACTION_TIMER_SQL);
+      statements.add(bound.transactionSql());
+    }
+    return statements;
+  }
+
+  /**
+   * Whether the saga is in its forward phase, as a boolean expression over {@code sagaId} and
+   * {@code sagaType} (parameters or columns): true or false from the saga's row, {@code NULL} when
+   * it has no row, which a flight refuses like a row out of its forward phase. A stamp is never
+   * cleared and a terminal status never left, so the predicate only ever turns from true to false
+   * (a row created later turns it from false to true, which admits nothing that was refused).
+   */
+  static String forward(String sagaId, String sagaType) {
+    return "(SELECT episode_version IS NULL"
+        + " AND status NOT IN ('COMPLETED', 'COMPENSATED', 'FAILED')"
+        + " FROM saga_state WHERE saga_id = "
+        + sagaId
+        + " AND saga_type = "
+        + sagaType
+        + ")";
   }
 
   /**
@@ -416,7 +444,7 @@ final class AppendFlight {
   }
 
   /** The call that raises {@code state}, as a boolean expression. */
-  private static String raise(String state, String message) {
+  static String raise(String state, String message) {
     return "streamrune_raise('" + state + "', '" + message + "', NULL)";
   }
 }

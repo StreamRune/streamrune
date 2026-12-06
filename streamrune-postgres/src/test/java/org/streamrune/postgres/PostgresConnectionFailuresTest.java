@@ -84,4 +84,21 @@ class PostgresConnectionFailuresTest {
       assertThat(PostgresConnectionFailures.CLASSIFIER.isConnectionFailure(timeout)).isFalse();
     }
   }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"08000", "08003", "08006", "08P01", "25P04", "57P01", "57P02", "57P03"})
+  void aLostSessionLeavesTheOutcomeUnknown(String state) {
+    assertThat(PostgresConnectionFailures.outcomeUnknown(new SQLException("x", state))).isTrue();
+  }
+
+  @Test
+  void aFailureWithoutSqlStateLeavesTheOutcomeUnknown() {
+    assertThat(PostgresConnectionFailures.outcomeUnknown(new SQLException("x"))).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"23505", "40001", "40P01", "57014", "53300", "SR409", "SR414"})
+  void anErrorOfALiveSessionProvesThatNothingWasCommitted(String state) {
+    assertThat(PostgresConnectionFailures.outcomeUnknown(new SQLException("x", state))).isFalse();
+  }
 }
