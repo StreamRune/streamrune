@@ -242,6 +242,39 @@ class GroupCommitFlightIT {
     assertEquals(auditRows(), audit);
   }
 
+  /** As with a single-flight append: a command without events does not consult the head. */
+  @Test
+  void anAppendWithoutEvents_doesNotConsultTheHead() throws SQLException {
+    String id = UUID.randomUUID().toString();
+    StreamId stream = TestStreams.stream("eventless-" + id);
+    List<Input> items =
+        List.of(
+            new Input(
+                stream,
+                new Version(5),
+                List.of(),
+                new Claim(IdempotencyKey.of("eventless-" + id), "PlaceOrder"),
+                null,
+                List.of(),
+                List.of()),
+            plain(TestStreams.stream("beside-" + id), 3, rows(3, 1)));
+    try (Connection conn = connect()) {
+      Sent sent = send(conn, items);
+      assertIdle(conn);
+
+      assertThat(sent.items())
+          .containsExactly(new Decided(STORED, 0), new Decided(VERSION_CONFLICT, 0));
+      assertThat(sent.offsetsOf(0, items)).isEmpty();
+      assertEquals(OptionalLong.empty(), sent.last());
+    }
+    assertThat(
+            query(
+                "SELECT idempotency_key, command_type, aggregate_id, final_version, event_count"
+                    + " FROM command_inbox"))
+        .containsExactly(inboxRow("eventless-" + id, "eventless-" + id, 5, 0));
+    assertThat(column("SELECT count(*) FROM event_stream")).containsExactly(0L);
+  }
+
   @Test
   void heldKeyAndFence_areBusy_andStoreNothing() throws SQLException {
     String id = UUID.randomUUID().toString();

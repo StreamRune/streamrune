@@ -41,12 +41,14 @@ import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
  *
  * <p><b>The decision</b> of an append, in the order of {@link AppendFlight}'s checks: its key's
  * lock was not granted; its key is claimed (a {@code command_inbox} row exists); its saga's fence
- * lock was not granted; its saga is not in its forward phase ({@link AppendFlight#forward}); the
- * head of its stream is not the expected version; otherwise it is stored. The head is read before
- * the counter is taken, so another transaction can overtake the check; {@code
- * event_stream_stream_version_key} then refuses the batch as a whole. The decisions are taken on
- * one snapshot, so the appends of a batch name distinct streams and distinct keys: two appends of
- * one stream would be decided on the same head.
+ * lock was not granted; its saga is not in its forward phase ({@link AppendFlight#forward}); it has
+ * events and the head of its stream is not the expected version; otherwise it is stored. An append
+ * without events, which only claims its key, does not consult the head, as in {@link AppendFlight}:
+ * its claim records the expected version as its final one. The head is read before the counter is
+ * taken, so another transaction can overtake the check; {@code event_stream_stream_version_key}
+ * then refuses the batch as a whole. The decisions are taken on one snapshot, so the appends of a
+ * batch name distinct streams and distinct keys: two appends of one stream would be decided on the
+ * same head.
  *
  * <p><b>The writes.</b> The counter moves once, by the events of the stored appends, and only when
  * there are any: a batch in which every append lost takes no counter row. The events take the
@@ -188,7 +190,10 @@ final class GroupCommitFlight {
     FENCE_BUSY,
     /** Its saga is not in its forward phase, or has no row; it wrote nothing. */
     NOT_FORWARD,
-    /** The head of its stream is not the expected version; it wrote nothing. */
+    /**
+     * It has events and the head of its stream is not the expected version; it wrote nothing. An
+     * append without events does not consult the head.
+     */
     VERSION_CONFLICT
   }
 
@@ -330,7 +335,8 @@ final class GroupCommitFlight {
           "it.sid IS NOT NULL AND " + AppendFlight.forward("it.sid", "it.sty") + " IS NOT TRUE",
           Decision.NOT_FORWARD);
     }
-    when(d, "it.head <> it.ex", Decision.VERSION_CONFLICT);
+    // As in AppendFlight, only an append with events checks the head.
+    when(d, "it.cnt > 0 AND it.head <> it.ex", Decision.VERSION_CONFLICT);
     return d.append(" ELSE ")
         .append(Decision.STORED.ordinal())
         .append(" END AS r FROM it)")
