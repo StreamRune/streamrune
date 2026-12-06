@@ -1859,9 +1859,12 @@ and whether single flight's rate at your flush is enough. Single flight's own ra
   batcher's process, more than once over while it encodes them; single flight holds the values of as
   many appends as it has permits, four by default. With payloads of some hundred kB and many clients
   a batch can take hundreds of MB at once. Size the heap for 128 of your largest appends, or keep
-  large data out of the events. A batch the driver refuses for its size is split; an
-  `OutOfMemoryError` while a batch is bound fails all its appends, nothing stored (the caller table
-  above).
+  large data out of the events. A batch the driver refuses for its size is split. An
+  `OutOfMemoryError` while a batch is bound fails all its appends: nothing of the batch reached the
+  server, but the batcher binds as part of sending and cannot tell that failure from one after the
+  send, so their callers get the unknown outcome of the caller table above (`A batch of appends
+  failed after it was sent; …`), counted in `streamrune.events.append.outcome.unknown`. Repeat them
+  as any append whose outcome is unknown.
 - **A thread per event store**, held until the store is closed, and one connection the batcher holds
   while a batch is in flight (see the pool below).
 - **A stopped batcher stops the store's appends.** The batcher survives a failure of its own (a

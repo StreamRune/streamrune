@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.awaitility.Awaitility.await;
 
 import ch.qos.logback.classic.Level;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
@@ -1014,6 +1015,57 @@ class AppendBatcherTest {
         .hasNoCause();
     assertThat(sender.named()).doesNotContain("y");
     batcher.close();
+  }
+
+  /**
+   * A checked exception that a sender, a connection or a driver wrapper lets out undeclared ends
+   * the batcher's thread past its own handling: the batcher stops all the same. The append it was
+   * sending ends with an unknown outcome, the queued one and every later one are refused, and the
+   * ERROR carries the exception.
+   */
+  @Test
+  void anUndeclaredCheckedException_stopsTheBatcher() throws Exception {
+    IOException undeclared = new IOException("a wrapper's checked exception");
+    sender.answer =
+        items -> {
+          if (items.stream().anyMatch(in -> in.stream().aggregateId().value().equals("x"))) {
+            throw AppendBatcherTest.<RuntimeException>undeclared(undeclared);
+          }
+          return sender.storeAll(items);
+        };
+    List<Future<Outcome>> queued;
+    LogCapture log = LogCapture.attach(PostgresEventStore.class);
+    try (log) {
+      queued =
+          whileABatchIsInFlight(
+              () ->
+                  List.of(
+                      batcher.submit(plain("x", 0, 1), NO_DEADLINE),
+                      batcher.submit(plain("x", 1, 1), NO_DEADLINE)));
+      awaitAll(queued);
+      batcher.thread().join(5_000);
+    }
+
+    assertThat(queued.get(0).get()).isSameAs(Outcome.STOPPED_IN_FLIGHT);
+    assertThat(queued.get(1).get()).isSameAs(Outcome.STOPPED);
+    assertThat(batcher.thread().isAlive()).isFalse();
+    assertThat(batcher.submit(plain("y", 0, 1), NO_DEADLINE).get(5, TimeUnit.SECONDS))
+        .isSameAs(Outcome.STOPPED);
+    assertThat(log.events(Level.ERROR))
+        .filteredOn(event -> event.getFormattedMessage().startsWith("The append batcher"))
+        .singleElement()
+        .satisfies(
+            event ->
+                assertThat(event.getThrowableProxy().getClassName())
+                    .isEqualTo(IOException.class.getName()));
+    assertThat(sender.named()).doesNotContain("y");
+    batcher.close();
+  }
+
+  /** Throws {@code failure} past the compiler's check of checked exceptions. */
+  @SuppressWarnings("unchecked")
+  private static <T extends Throwable> RuntimeException undeclared(Throwable failure) throws T {
+    throw (T) failure;
   }
 
   @Test

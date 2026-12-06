@@ -95,9 +95,10 @@ import org.streamrune.runtime.jdbc.CommittedWrites;
  * whose flight had been handed to the database when it was thrown ends with {@link Ended#UNKNOWN}
  * and is counted as an unknown outcome, since its batch may have committed; every other one, never
  * sent, ends with {@link Ended#UNEXPECTED}. Should the thread still end otherwise (the handling of
- * such a failure failing in turn), it stops for good: every append it holds or has queued fails,
- * new appends are refused, and one ERROR is logged with the failure that ended the thread; the
- * event store must be built again. An interrupt of the batcher's thread is cleared before each
+ * such a failure failing in turn, or a checked exception that a {@code DataSource}, a connection or
+ * a driver wrapper lets out undeclared), it stops for good: every append it holds or has queued
+ * fails, new appends are refused, and one ERROR is logged with the failure that ended the thread;
+ * the event store must be built again. An interrupt of the batcher's thread is cleared before each
  * borrow, so that it does not fail the borrow of a connection.
  *
  * <p>The batcher never sleeps and never sends an append again for a lock another transaction holds:
@@ -463,9 +464,10 @@ final class AppendBatcher {
   private void run() {
     try {
       batches();
-    } catch (RuntimeException | Error death) {
-      // The top of the batcher's thread: its appends get their outcome, then the failure that
-      // ended the thread is logged with the stop.
+    } catch (Throwable death) {
+      // The top of the batcher's thread, whatever ended it: also a checked exception that a
+      // DataSource, a connection or a driver wrapper let out undeclared. Its appends get their
+      // outcome, then the failure is logged with the stop.
       stop(death);
     }
   }
@@ -727,11 +729,17 @@ final class AppendBatcher {
       metrics.recordAppendBatch(batch.size());
       return;
     }
-    sending = List.of();
     if (PostgresConnectionFailures.outcomeUnknown(failure)) {
+      // The flight stays in sending until its appends have this outcome: should applying it
+      // throw, they still end as unknown, never as not stored.
       fail(batch, failure, false);
+      sending = List.of();
       metrics.recordAppendOutcomeUnknown(batch.size());
-    } else if (endsTheBatch(failure)) {
+      return;
+    }
+    // A refusal with the session alive: nothing of the flight was committed.
+    sending = List.of();
+    if (endsTheBatch(failure)) {
       fail(batch, failure, true);
     } else if (raced(failure) && !redecided) {
       metrics.recordAppendBatchRedecided();
