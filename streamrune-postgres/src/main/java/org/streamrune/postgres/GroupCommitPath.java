@@ -16,10 +16,13 @@ import org.streamrune.postgres.GroupCommitFlight.Decided;
  * for the outcome of the batch that took it. An append that is refused for a busy key or saga comes
  * back as a refusal, so its caller pauses and sends it again as with a single-flight append.
  *
- * <p>While its append is queued, the caller leaves on an interrupt (its interrupt status stays set)
- * or at its deadline, and the append is never sent. Once a batch took it, the caller waits for its
- * outcome whatever happens, so that an append is never reported as failed while it may commit; an
- * interrupt during that wait is set again when it returns.
+ * <p>An interrupt the thread already carries when it appends is held back, as {@link
+ * AppendInterrupts} holds it for a single-flight append: the append is queued and sent, and the
+ * interrupt status is set again when this returns. While its append is queued, the caller leaves on
+ * an interrupt that arrives then (its interrupt status stays set) or at its deadline, and the
+ * append is never sent. Once a batch took it, the caller waits for its outcome whatever happens, so
+ * that an append is never reported as failed while it may commit; an interrupt during that wait is
+ * set again when it returns.
  */
 final class GroupCommitPath implements AppendPath {
 
@@ -45,7 +48,14 @@ final class GroupCommitPath implements AppendPath {
    */
   @Override
   public Flown fly(Input in, AppendDeadline deadline, String shownStream) throws SQLException {
-    return flown(await(batcher.submit(in, deadline), deadline, shownStream), in, shownStream);
+    boolean held = Thread.interrupted();
+    try {
+      return flown(await(batcher.submit(in, deadline), deadline, shownStream), in, shownStream);
+    } finally {
+      if (held) {
+        Thread.currentThread().interrupt();
+      }
+    }
   }
 
   /** Waits for {@code pending}; leaves while it is queued, as the class javadoc describes. */

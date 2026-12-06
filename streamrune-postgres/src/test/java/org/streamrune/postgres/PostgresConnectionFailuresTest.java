@@ -96,6 +96,38 @@ class PostgresConnectionFailuresTest {
     assertThat(PostgresConnectionFailures.outcomeUnknown(new SQLException("x"))).isTrue();
   }
 
+  /** The driver's own out of memory comes after it read on to the end of the text. */
+  @Test
+  void anOutOfMemoryTheServerDidNotReportLeavesTheOutcomeUnknown() {
+    assertThat(
+            PostgresConnectionFailures.outcomeUnknown(
+                new org.postgresql.util.PSQLException(
+                    "Ran out of memory retrieving query results.",
+                    org.postgresql.util.PSQLState.OUT_OF_MEMORY)))
+        .isTrue();
+    assertThat(PostgresConnectionFailures.outcomeUnknown(new SQLException("x", "53200"))).isTrue();
+  }
+
+  @Test
+  void theServersOutOfMemoryProvesThatNothingWasCommitted() {
+    var server =
+        new org.postgresql.util.PSQLException(
+            new org.postgresql.util.ServerErrorMessage("SERROR\0C53200\0Mout of memory\0"));
+    assertThat(server.getSQLState()).isEqualTo("53200");
+    assertThat(PostgresConnectionFailures.outcomeUnknown(server)).isFalse();
+  }
+
+  /** A loss anywhere in the chains of the failure counts, as the batch's other rules read them. */
+  @Test
+  void aWrappedLossLeavesTheOutcomeUnknown() {
+    SQLException wrapped = new SQLException("x", "XX000", new SQLException("lost", "08006"));
+    SQLException next = new SQLException("x", "XX000");
+    next.setNextException(new SQLException("ended", "57P01"));
+
+    assertThat(PostgresConnectionFailures.outcomeUnknown(wrapped)).isTrue();
+    assertThat(PostgresConnectionFailures.outcomeUnknown(next)).isTrue();
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"23505", "40001", "40P01", "57014", "53300", "SR409", "SR414"})
   void anErrorOfALiveSessionProvesThatNothingWasCommitted(String state) {

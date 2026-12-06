@@ -52,8 +52,10 @@ import org.streamrune.runtime.jdbc.CommittedWrites;
  *   <li>a race with another writer ({@code 40P01}, {@code 40001}, or {@code 23505} on {@code
  *       event_stream_stream_version_key} or {@code command_inbox_pkey}) sends the same batch once
  *       more, decided again on a new snapshot; when that fails too, the batch is split in halves;
- *   <li>a statement that ran into its bound ({@code 57014}) or a missing counter row ({@code
- *       SR414}) is the outcome of every append of the batch;
+ *   <li>a statement that ran into its bound ({@code 57014}), a lock wait that ran into the
+ *       session's {@code lock_timeout} ({@code 55P03}), a missing counter row ({@code SR414}) or a
+ *       desynchronized counter ({@code 23505} on {@code event_stream_pkey}) is the outcome of every
+ *       append of the batch: sending it again, whole or in halves, would only meet it again;
  *   <li>any other refusal splits the batch in halves, so an append the server refuses costs at most
  *       {@code log2(n) + 1} flights; a single append ends with its refusal.
  * </ul>
@@ -61,9 +63,16 @@ import org.streamrune.runtime.jdbc.CommittedWrites;
  * <p>Each flight borrows a connection of its own. A failure after which the batch may be durable
  * ({@link PostgresConnectionFailures#outcomeUnknown}) is the outcome of every append of the batch,
  * which is not sent again, and so is a failure to borrow the connection. The transaction is rolled
- * back, or the connection aborted, as {@link SingleFlightPath} does it. A {@code RuntimeException}
- * or an {@code Error} that a batch throws fails its appends with an {@link EventStoreException}
- * that has it as its cause, and the batcher goes on.
+ * back, or the connection aborted, as {@link SingleFlightPath} does it.
+ *
+ * <p><b>The batcher's own failures.</b> A {@code RuntimeException} or an {@code Error} that taking
+ * or sending a batch throws fails the appends of that batch, and the one being looked at when it
+ * was taken, with an {@link EventStoreException} that has it as its cause; the batcher goes on with
+ * the next batch. Should the thread still end otherwise (the handling of such a failure failing in
+ * turn), it stops for good: every append it holds or has queued fails with an {@link
+ * EventStoreException}, new appends are refused, and one ERROR is logged; the event store must be
+ * built again. An interrupt of the batcher's thread is cleared before each borrow, so that it does
+ * not fail the borrow of a connection.
  *
  * <p>The batcher never sleeps and never sends an append again for a lock another transaction holds:
  * such an append is completed as {@link Decision#KEY_BUSY} or {@link Decision#FENCE_BUSY}, and its
@@ -93,6 +102,10 @@ final class AppendBatcher {
   private static final String TRANSACTION = "batch of appends";
 
   private static final String CLOSED = "The event store is closed";
+
+  private static final String STOPPED =
+      "The append batcher of this event store stopped after a failure of its own; build the event"
+          + " store again";
 
   /** The 23505 on the primary key of {@code command_inbox}: another claim of a key. */
   private static final String INBOX_KEY = "command_inbox_pkey";
@@ -153,8 +166,20 @@ final class AppendBatcher {
   /** The appends waiting for a batch, in arrival order; guarded by {@link #lock}. */
   private final ArrayDeque<Ticket> queue = new ArrayDeque<>();
 
-  /** Guarded by {@link #lock}. */
-  private boolean closed;
+  /**
+   * Why new appends are refused: {@link #CLOSED} or {@link #STOPPED}; {@code null} while they are
+   * taken. Guarded by {@link #lock}.
+   */
+  private String refusal;
+
+  /**
+   * The appends of the batch being taken or sent, every one a batch took included; read and written
+   * by the batcher's thread only.
+   */
+  private List<Ticket> current = List.of();
+
+  /** The queued append the walk of {@link #takeQueued} is looking at; batcher's thread only. */
+  private Ticket examined;
 
   private final Thread thread;
 
@@ -182,7 +207,9 @@ final class AppendBatcher {
         Thread.ofPlatform()
             .name(THREAD_NAME + THREADS.incrementAndGet())
             .daemon(true)
+            .inheritInheritableThreadLocals(false)
             .unstarted(this::run);
+    thread.setContextClassLoader(AppendBatcher.class.getClassLoader());
     thread.start();
   }
 
@@ -202,14 +229,17 @@ final class AppendBatcher {
    * then leaves the queue and is never sent; once a batch took it, its outcome is awaited.
    *
    * @param deadline the append's; no batch takes it after it
-   * @throws EventStoreException if the batcher is closed
+   * @throws EventStoreException if the batcher is closed, or stopped after a failure of its own
    */
   Future<Outcome> submit(Input in, AppendDeadline deadline) {
-    Ticket ticket = new Ticket(in, deadline);
+    Ticket ticket =
+        new Ticket(
+            Objects.requireNonNull(in, "in is required"),
+            Objects.requireNonNull(deadline, "deadline is required"));
     lock.lock();
     try {
-      if (closed) {
-        throw new EventStoreException(CLOSED);
+      if (refusal != null) {
+        throw new EventStoreException(refusal);
       }
       queue.addLast(ticket);
       arrived.signal();
@@ -228,15 +258,8 @@ final class AppendBatcher {
   void close() {
     lock.lock();
     try {
-      if (!closed) {
-        closed = true;
-        for (Ticket ticket : queue) {
-          if (ticket.take()) {
-            ticket.complete(Outcome.failed(new EventStoreException(CLOSED)));
-          }
-        }
-        queue.clear();
-        arrived.signalAll();
+      if (refusal == null) {
+        refuse(CLOSED);
       }
     } finally {
       lock.unlock();
@@ -277,28 +300,90 @@ final class AppendBatcher {
     }
   }
 
-  private void run() {
-    List<Ticket> batch;
-    while ((batch = take()) != null) {
-      try {
-        attempt(batch, false);
-      } catch (RuntimeException | Error unexpected) {
-        // The top of the batcher's thread: every append of the batch gets an outcome, and the
-        // thread goes on with the next batch.
-        log.error("A batch of appends failed unexpectedly; its appends fail", unexpected);
-        for (Ticket ticket : batch) {
-          ticket.complete(
-              Outcome.failed(new EventStoreException("A batch of appends failed", unexpected)));
-        }
+  /** Refuses new appends and fails the queued ones; under {@link #lock}. */
+  private void refuse(String why) {
+    refusal = why;
+    EventStoreException failure = new EventStoreException(why);
+    for (Ticket ticket : queue) {
+      if (ticket.take()) {
+        ticket.complete(Outcome.failed(failure));
       }
     }
+    queue.clear();
+    arrived.signalAll();
+  }
+
+  /**
+   * The batcher's thread. It ends normally only once the batcher is closed; ended any other way, it
+   * stops the batcher for good (the class javadoc).
+   */
+  private void run() {
+    boolean closed = false;
+    try {
+      batches();
+      closed = true;
+    } finally {
+      if (!closed) {
+        stop();
+      }
+    }
+  }
+
+  /** Takes and sends batches until the batcher is closed. */
+  private void batches() {
+    while (true) {
+      try {
+        List<Ticket> batch = take();
+        if (batch == null) {
+          return;
+        }
+        attempt(batch, false);
+      } catch (RuntimeException | Error unexpected) {
+        // The top of the batcher's thread: the appends get their outcome first, then the failure
+        // is logged, and the thread goes on with the next batch.
+        failHeld(new EventStoreException("A batch of appends failed", unexpected));
+        log.error("A batch of appends failed unexpectedly; its appends fail", unexpected);
+      }
+      // Not in a finally: when the handling above fails, stop() still reaches these appends.
+      current = List.of();
+      examined = null;
+    }
+  }
+
+  /** Fails every append the batcher's thread holds: its batch, and the one it looked at. */
+  private void failHeld(EventStoreException failure) {
+    for (Ticket ticket : current) {
+      ticket.take();
+      ticket.complete(Outcome.failed(failure));
+    }
+    Ticket looked = examined;
+    if (looked != null) {
+      looked.take();
+      looked.complete(Outcome.failed(failure));
+    }
+  }
+
+  /** Stops the batcher after its thread ended without a close (the class javadoc). */
+  private void stop() {
+    failHeld(new EventStoreException(STOPPED));
+    lock.lock();
+    try {
+      if (refusal == null) {
+        refuse(STOPPED);
+      }
+    } finally {
+      lock.unlock();
+    }
+    log.error(
+        "The append batcher of an event store stopped after a failure of its own: its appends"
+            + " failed, and the store refuses new appends until it is built again");
   }
 
   /** Waits for appends and takes a batch; {@code null} once the batcher is closed. */
   private List<Ticket> take() {
     lock.lock();
     try {
-      while (!closed) {
+      while (refusal == null) {
         List<Ticket> batch = takeQueued();
         if (!batch.isEmpty()) {
           return batch;
@@ -311,19 +396,26 @@ final class AppendBatcher {
     }
   }
 
-  /** The next batch from the queue, as the class javadoc describes; under {@link #lock}. */
+  /**
+   * The next batch from the queue, as the class javadoc describes; under {@link #lock}. Every
+   * append the walk looks at is in {@link #examined} and every one it takes is in {@link #current}
+   * before it leaves the queue, so a failure of the walk reaches each of them.
+   */
   private List<Ticket> takeQueued() {
     List<Ticket> batch = new ArrayList<>();
+    current = batch;
     Set<StreamId> streams = new HashSet<>();
     Set<IdempotencyKey> keys = new HashSet<>();
     int events = 0;
     Iterator<Ticket> queued = queue.iterator();
     while (queued.hasNext() && batch.size() < MAX_APPENDS && events < MAX_EVENTS) {
       Ticket ticket = queued.next();
-      if (ticket.left()) {
+      if (!ticket.waiting()) {
+        // Its caller left, or a failure of an earlier walk failed it.
         queued.remove();
         continue;
       }
+      examined = ticket;
       Input in = ticket.in;
       IdempotencyKey key = in.claim() == null ? null : in.claim().key();
       if (streams.contains(in.stream())
@@ -335,16 +427,20 @@ final class AppendBatcher {
       if (!batch.isEmpty() && events + count > MAX_EVENTS) {
         break;
       }
+      batch.add(ticket);
       queued.remove();
       if (ticket.take()) {
-        batch.add(ticket);
         streams.add(in.stream());
         if (key != null) {
           keys.add(key);
         }
         events += count;
+      } else {
+        // Its caller left just now.
+        batch.removeLast();
       }
     }
+    examined = null;
     return batch;
   }
 
@@ -356,6 +452,9 @@ final class AppendBatcher {
    */
   private void attempt(List<Ticket> batch, boolean redecided) {
     List<Input> items = batch.stream().map(ticket -> ticket.in).toList();
+    // Nobody is to interrupt this thread; an interrupt that reached it anyway would fail every
+    // borrow that waits for a connection (HikariCP), so it is cleared before each one.
+    Thread.interrupted();
     Connection conn;
     try {
       conn = dataSource.getConnection();
@@ -429,15 +528,28 @@ final class AppendBatcher {
         CommittedWrites.cleanupFailed(
             log, TRANSACTION, CommittedWrites.Cleanup.CLOSE, closeFailure);
       } else {
-        CommittedWrites.closeFailedAfterRollback(log, TRANSACTION, closeFailure);
+        // Rolled back, aborted, or lost with its outcome unknown: the batch's own failure says
+        // which, and is what its appends get.
+        log.warn(
+            "Closing the connection of a batch of appends that did not commit failed: {}",
+            closeFailure.toString());
       }
     }
   }
 
-  /** Whether {@code failure} is the outcome of every append: its bound, or the counter row. */
+  /**
+   * Whether {@code failure} is the outcome of every append: its bound, a lock wait the session
+   * bounds, or the counter row, missing or behind the stored offsets.
+   */
   private static boolean endsTheBatch(SQLException failure) {
-    return PostgresAppendFailures.hasSqlState(failure, "57014")
-        || PostgresAppendFailures.hasSqlState(failure, AppendFlight.COUNTER_MISSING);
+    if (PostgresAppendFailures.hasSqlState(failure, "57014")
+        || PostgresAppendFailures.hasSqlState(failure, "55P03")
+        || PostgresAppendFailures.hasSqlState(failure, AppendFlight.COUNTER_MISSING)) {
+      return true;
+    }
+    String constraint = PostgresAppendFailures.constraintOf(failure);
+    return constraint != null
+        && PostgresAppendFailures.names(constraint, PostgresAppendFailures.GLOBAL_OFFSET_KEY);
   }
 
   /** Whether another writer overtook the batch's decisions, so a new snapshot decides it anew. */
@@ -506,8 +618,9 @@ final class AppendBatcher {
       return state.compareAndSet(WAITING, TAKEN);
     }
 
-    boolean left() {
-      return state.get() == LEFT;
+    /** Whether the append waits in the queue: neither taken nor left. */
+    boolean waiting() {
+      return state.get() == WAITING;
     }
 
     /** Leaves the queue, unless a batch took the append: then it returns {@code false}. */

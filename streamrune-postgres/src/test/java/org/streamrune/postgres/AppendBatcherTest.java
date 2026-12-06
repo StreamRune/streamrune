@@ -32,6 +32,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.util.PSQLException;
+import org.postgresql.util.PSQLState;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.StreamRuneMetrics;
@@ -376,10 +378,14 @@ class AppendBatcherTest {
     assertThatThrownBy(() -> flown(queued.get(5).get(), plain("i5", 0, 1))).isSameAs(refused);
   }
 
+  /** A bound, a session's lock_timeout, a missing or desynchronized counter: one flight. */
   @ParameterizedTest
-  @ValueSource(strings = {"57014", "SR414"})
+  @ValueSource(strings = {"57014", "55P03", "SR414", "event_stream_pkey"})
   void timeout57014_failsTheWholeBatch(String state) throws Exception {
-    SQLException refusal = new SQLException("ERROR: canceling statement", state);
+    SQLException refusal =
+        state.startsWith("event_stream")
+            ? new SQLException(RACE_MESSAGE.formatted(state), "23505")
+            : new SQLException("ERROR: canceling statement", state);
     sender.answer = refusing(in -> in.stream().aggregateId().value().startsWith("t"), refusal);
     List<Future<Outcome>> queued = whileABatchIsInFlight(() -> submitAll("t", 3, 1));
     awaitAll(queued);
@@ -414,7 +420,138 @@ class AppendBatcherTest {
     assertThatThrownBy(() -> flown(queued.getFirst().get(), plain("u0", 0, 1))).isSameAs(lost);
   }
 
+  /**
+   * The driver runs out of memory while it reads the batch's result: it reads on to the end of the
+   * text, whose COMMIT may have run, and raises 53200 itself. Never sent again.
+   */
+  @Test
+  void driverOutOfMemory_everyAppendUnknown_neverResent() throws Exception {
+    SQLException lost =
+        new PSQLException("Ran out of memory retrieving query results.", PSQLState.OUT_OF_MEMORY);
+    sender.answer =
+        items -> {
+          if (items.stream().anyMatch(in -> in.stream().aggregateId().value().startsWith("m"))) {
+            sender.storeAll(items);
+            throw lost;
+          }
+          return sender.storeAll(items);
+        };
+    List<Future<Outcome>> queued = whileABatchIsInFlight(() -> submitAll("m", 4, 1));
+    awaitAll(queued);
+
+    assertThat(sender.sizes()).containsExactly(1, 4);
+    for (Future<Outcome> future : queued) {
+      assertThat(future.get().failure()).isSameAs(lost);
+    }
+  }
+
   // ---------------------------------------------------------------- the batcher's own failures
+
+  /** A failure while a batch is taken fails the appends it reached; the batcher goes on. */
+  @Test
+  void aFailureWhileTakingABatch_failsItsAppends_batcherContinues() throws Exception {
+    IllegalStateException defect = new IllegalStateException("rows unreadable");
+    List<EventRow> unreadable =
+        new ArrayList<>() {
+          @Override
+          public int size() {
+            throw defect;
+          }
+        };
+    Input hostile =
+        new Input(
+            TestStreams.stream("hostile"),
+            new Version(0),
+            unreadable,
+            null,
+            null,
+            List.of(),
+            List.of());
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(plain("before", 0, 1), NO_DEADLINE),
+                    batcher.submit(hostile, NO_DEADLINE),
+                    batcher.submit(plain("after", 0, 1), NO_DEADLINE)));
+    awaitAll(queued);
+
+    for (Future<Outcome> future : queued.subList(0, 2)) {
+      assertThat(future.get().failure())
+          .isExactlyInstanceOf(EventStoreException.class)
+          .hasMessage("A batch of appends failed")
+          .hasCause(defect);
+    }
+    assertThat(queued.get(2).get().failure()).isNull();
+    assertThat(sender.named()).containsExactly("blocker", "after");
+    assertThat(batcher.queued()).isZero();
+    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().failure()).isNull();
+  }
+
+  /**
+   * When handling a failure fails too, the thread ends: the batcher stops for good, every append it
+   * holds or has queued fails, and new ones are refused.
+   */
+  @Test
+  void aFailureOfTheFailureHandling_stopsTheBatcher_failingEveryAppend() throws Exception {
+    Error unprintable =
+        new Error("unprintable") {
+          @Override
+          public StackTraceElement[] getStackTrace() {
+            throw new IllegalStateException("no stack trace");
+          }
+        };
+    sender.answer =
+        items -> {
+          if (items.stream().anyMatch(in -> in.stream().aggregateId().value().equals("x"))) {
+            throw unprintable;
+          }
+          return sender.storeAll(items);
+        };
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(plain("x", 0, 1), NO_DEADLINE),
+                    batcher.submit(plain("x", 1, 1), NO_DEADLINE)));
+    awaitAll(queued);
+    batcher.thread().join(5_000);
+
+    assertThat(queued.getFirst().get().failure())
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("A batch of appends failed")
+        .hasCause(unprintable);
+    String stopped =
+        "The append batcher of this event store stopped after a failure of its own; build the"
+            + " event store again";
+    assertThat(queued.get(1).get().failure())
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage(stopped);
+    assertThat(batcher.thread().isAlive()).isFalse();
+    assertThatThrownBy(() -> batcher.submit(plain("y", 0, 1), NO_DEADLINE))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage(stopped);
+    batcher.close();
+  }
+
+  @Test
+  void aNullArgumentFailsItsCaller_notTheBatcher() throws Exception {
+    assertThatThrownBy(() -> batcher.submit(null, NO_DEADLINE))
+        .isExactlyInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> batcher.submit(plain("a", 0, 1), null))
+        .isExactlyInstanceOf(NullPointerException.class);
+
+    assertThat(batcher.submit(plain("a", 0, 1), NO_DEADLINE).get().failure()).isNull();
+  }
+
+  /** An interrupt that reached the batcher's thread does not fail the borrows after it. */
+  @Test
+  void anInterruptOfTheBatcherThread_failsNoBorrow() throws Exception {
+    batcher.thread().interrupt();
+
+    assertThat(batcher.submit(plain("a", 0, 1), NO_DEADLINE).get(5, TimeUnit.SECONDS).failure())
+        .isNull();
+  }
 
   @Test
   void borrowFails_everyAppendFails_nextBatchWorks() throws Exception {
@@ -524,6 +661,34 @@ class AppendBatcherTest {
     assertThat(sender.batches).hasSize(1);
   }
 
+  /** An interrupt the thread brings along is held back: the append is sent, the flag kept. */
+  @Test
+  void alreadyInterruptedCaller_isSent_flagKept() throws Exception {
+    AtomicReference<Flown> flown = new AtomicReference<>();
+    AtomicReference<Boolean> flag = new AtomicReference<>();
+    AtomicReference<Thread> caller = new AtomicReference<>();
+    whileABatchIsInFlight(
+        () -> {
+          caller.set(
+              Thread.ofPlatform()
+                  .start(
+                      () -> {
+                        Thread.currentThread().interrupt();
+                        flown.set(fly(plain("interrupted", 0, 2), NO_DEADLINE));
+                        flag.set(Thread.currentThread().isInterrupted());
+                      }));
+          await().until(() -> batcher.queued() == 1);
+          Thread.sleep(50);
+          assertThat(caller.get().isAlive()).isTrue();
+          return List.of();
+        });
+    caller.get().join();
+
+    assertThat(flown.get().stored()).isTrue();
+    assertThat(flag.get()).isTrue();
+    assertThat(sender.named()).containsExactly("blocker", "interrupted");
+  }
+
   @Test
   void interruptInFlight_waitsForOutcome_flagKept() throws Exception {
     sender.close();
@@ -574,13 +739,13 @@ class AppendBatcherTest {
   @Test
   void deadlineInFlight_waitsForOutcome() throws Exception {
     sender.close();
-    StatementTimeout bound = StatementTimeout.of(Duration.ofMillis(50));
+    StatementTimeout bound = StatementTimeout.of(Duration.ofMillis(500));
     AtomicReference<Flown> flown = new AtomicReference<>();
     Thread caller =
         Thread.ofPlatform()
             .start(() -> flown.set(fly(plain("slow", 0, 1), AppendDeadline.start(bound))));
     sender.entered.acquire();
-    Thread.sleep(150);
+    Thread.sleep(700);
     assertThat(caller.isAlive()).isTrue();
 
     sender.open();
@@ -927,6 +1092,10 @@ class AppendBatcherTest {
         if (!refusals.isEmpty()) {
           throw refusals.removeFirst();
         }
+      }
+      if (Thread.currentThread().isInterrupted()) {
+        // As HikariCP's borrow that has to wait.
+        throw new SQLException("Interrupted during connection acquisition", "08000");
       }
       borrowed.incrementAndGet();
       boolean[] autoCommit = {true};

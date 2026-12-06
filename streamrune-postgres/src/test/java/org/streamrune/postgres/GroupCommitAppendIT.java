@@ -473,14 +473,21 @@ class GroupCommitAppendIT {
         .containsExactly(
             "maxConcurrentAppends does not apply in group-commit mode: the store's appends are"
                 + " committed by one batcher, one batch at a time");
-    PostgresEventStore fromFactory =
-        (PostgresEventStore)
-            new PostgresEventStoreFactory(real, TYPES)
-                .maxConcurrentAppends(8)
-                .appendMode(AppendMode.GROUP_COMMIT)
-                .create();
-    keep(fromFactory);
-    assertThat(fromFactory.appendPath()).isInstanceOf(GroupCommitPath.class);
+    PostgresEventStore[] fromFactory = new PostgresEventStore[1];
+    assertThat(
+            warningsOf(
+                () ->
+                    fromFactory[0] =
+                        keep(
+                            (PostgresEventStore)
+                                new PostgresEventStoreFactory(real, TYPES)
+                                    .maxConcurrentAppends(8)
+                                    .appendMode(AppendMode.GROUP_COMMIT)
+                                    .create())))
+        .containsExactly(
+            "maxConcurrentAppends does not apply in group-commit mode: the store's appends are"
+                + " committed by one batcher, one batch at a time");
+    assertThat(fromFactory[0].appendPath()).isInstanceOf(GroupCommitPath.class);
   }
 
   // ---------------------------------------------------------------- helpers
