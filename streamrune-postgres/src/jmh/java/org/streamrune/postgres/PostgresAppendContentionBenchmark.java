@@ -26,6 +26,7 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.backend.BackendContext;
 import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.backend.EventStoreOptions;
@@ -95,12 +96,20 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  *       outbox, which also writes one {@code outbox_events} row per event), {@code audit} (a store
  *       with the event audit, which also writes one {@code event_audit_log} row per event) and
  *       {@code all} (the three together, keyed).
- *   <li>{@code maxConcurrentAppends} (4): the store's limit on appends in flight at once, handed to
- *       the store through the event store options. With the default limit, 16 and 32 threads commit
- *       at about the rate of four: the surplus threads queue for permits in the JVM instead of on
- *       the counter row, and that wait shows in the time per append, which throughput mode does not
- *       report. With a limit at or above the thread count no thread waits for a permit; all of them
- *       queue on the counter row, which is no faster once the row is busy.
+ *   <li>{@code appendMode} {@code single-flight} / {@code group-commit}: how the store commits
+ *       appends, handed to it through the event store options. {@code single-flight} is the default
+ *       mode, where appends take turns on the counter row; {@code group-commit} hands the appends
+ *       to one batcher that commits many of them in one transaction, so concurrent appends share a
+ *       lock hold and a WAL flush. Only {@code single-flight} is listed; pass {@code -p
+ *       appendMode=single-flight,group-commit} to run both and read them side by side.
+ *   <li>{@code maxConcurrentAppends} (4): the store's limit on appends in flight at once, in {@code
+ *       single-flight} mode only (the group-commit store is given none, as it would log it as
+ *       ignored; the value then only sizes the pool), handed to the store through the event store
+ *       options. With the default limit, 16 and 32 threads commit at about the rate of four: the
+ *       surplus threads queue for permits in the JVM instead of on the counter row, and that wait
+ *       shows in the time per append, which throughput mode does not report. With a limit at or
+ *       above the thread count no thread waits for a permit; all of them queue on the counter row,
+ *       which is no faster once the row is busy.
  * </ul>
  *
  * <p><b>The probes.</b> {@code probeSelectOne} is one {@code SELECT 1} on a pooled connection: the
@@ -208,6 +217,9 @@ public class PostgresAppendContentionBenchmark {
     @Param({"4"})
     public int maxConcurrentAppends;
 
+    @Param({"single-flight"})
+    public String appendMode;
+
     Writes writes;
     BenchmarkDatabase database;
     BackendStores stores;
@@ -227,6 +239,7 @@ public class PostgresAppendContentionBenchmark {
      */
     void openDatabase(int writers) {
       writes = Writes.of(appendWrites);
+      AppendMode mode = AppendMode.parse(appendMode);
       database = BenchmarkDatabase.open(poolSize(writers, maxConcurrentAppends), synchronousCommit);
       stores =
           new PostgresBackend()
@@ -255,8 +268,8 @@ public class PostgresAppendContentionBenchmark {
               writes.keyed ? stores.commandInbox() : null,
               writes.audit ? stores.eventAuditStore() : null,
               null,
-              maxConcurrentAppends,
-              null);
+              mode == AppendMode.GROUP_COMMIT ? null : maxConcurrentAppends,
+              mode);
       store = stores.eventStoreFactory(options).create();
     }
 

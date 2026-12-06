@@ -92,12 +92,36 @@ on one thread.
 | `synchronousCommit` | `on`, `off` | `synchronous_commit` of every pooled connection (set with HikariCP's `connectionInitSql`), not of the server; appends and probes |
 | `batchSize` | 1, 10 | events per append; events per second are operations per second times the batch |
 | `appendWrites` | `plain`, `withKey`, `outbox`, `audit`, `all` | what the append writes in its transaction: the events only; `appendWithKey`, which also claims the idempotency key in `command_inbox`; a store with the transactional outbox (one `outbox_events` row per event); a store with the event audit (one `event_audit_log` row per event); the three together, keyed |
-| `maxConcurrentAppends` | `4` | the store's limit on appends in flight at once, passed to the store in the event store options; the pool is the thread count, or the limit plus one when that is larger |
+| `maxConcurrentAppends` | `4` | the store's limit on appends in flight at once, passed to the store in the event store options; the pool is the thread count, or the limit plus one when that is larger. Ignored when `appendMode` is `group-commit`: that store is given no limit, so the store does not warn that the limit is ignored, and the parameter only sizes the pool |
+| `appendMode` | `single-flight` (the other value, `group-commit`, with `-p`) | how the store commits appends, passed in the event store options: `single-flight` takes turns on the counter row; `group-commit` hands appends to one batcher that commits many in one transaction |
 
 The store is built through the PostgreSQL backend as an integration builds it: `PostgresBackend`
 opens the store bundle on the pool, its own inbox, outbox (default claim lease, per-aggregate
 ordering) and audit stores go into the event store options, and the backend's event store factory
 creates the store. The outbox mapper turns every event into one JSON message ordered on its stream.
+
+### Reading the two append modes
+
+Run the same threads and parameters in both modes and read the rows side by side:
+
+```bash
+java -jar streamrune-postgres-<version>-jmh.jar 'PostgresAppendContentionBenchmark.appendThreads(16|32)' \
+  -p appendMode=single-flight,group-commit -p appendWrites=plain -p synchronousCommit=on \
+  -foe true -rf json -rff results.json
+```
+
+`appendMode` lists only `single-flight`, so a run that does not set it, and the nightly subset,
+measure that mode; `-p appendMode=group-commit` measures group commit alone. The jar and its
+environment are described below.
+
+In `single-flight` mode the rate has a ceiling that more threads do not raise: appends take turns,
+each holding the counter row for its statement and its WAL flush. In `group-commit` mode the
+appends that arrive while a batch commits wait for it and then commit together, so one lock hold and
+one flush serve many appends. With one thread there is nothing to share. Look for where the two
+curves separate as the thread count grows past the limit of four, at 16 and 32 threads. How far
+they separate depends on the flush: read your own ratio against `probeCommit`, which a run of
+`'PostgresAppendContentionBenchmark.(appendThreads(16|32)|probe)'` records in the same file. The
+guide's "Group commit (opt-in)" section lists local measurements of both modes against flush times.
 
 ### Where the numbers mean something
 
@@ -189,7 +213,7 @@ with `appendWrites` `plain` and `all` and `synchronousCommit=on`. The probes are
 framework code runs on their path, so the nightly would judge the runner's network and disk.
 `PostgresEventStoreBenchmarkSmokeTest` runs every method twice outside the harness in
 `jmhSmokeTest`, part of `check`, against a Testcontainers PostgreSQL;
-`PostgresAppendContentionBenchmarkSmokeTest` runs every `appendWrites` mode with four writer
-threads, on the pool the benchmark opens for four threads. It checks the rows each mode writes,
+`PostgresAppendContentionBenchmarkSmokeTest` runs every `appendWrites` mode in each of the two `appendMode` values (`single-flight` and
+`group-commit`) with four writer threads, on the pool the benchmark opens for four threads. It checks the rows each mode writes, that the store runs the append path the mode names,
 `fsync` and the pool size, and that the `maxConcurrentAppends` parameter reaches the store as its
 permits. It also checks that each `appendThreadsNN` method runs on NN threads, and calls each probe.
