@@ -128,7 +128,7 @@ implementation("org.streamrune:streamrune-runtime:1.0.0")
   `PostgresOffsetStore` (the event store's `subscription_checkpoint`): the runner would re-read
   batches the processor already committed and halt. An `AT_LEAST_ONCE_IDEMPOTENT` projection that
   writes elsewhere runs on `PostgresOffsetStore#subscriptionCheckpoint()` instead.
-- **Close on shutdown** — call `streamRune.close()` to stop projections, close the command bus and close an `AutoCloseable` factory passed via `eventStoreFactory(EventStoreFactory)` or produced by `eventStoreFactoryProvider(...)`. A store passed via `eventStore(EventStore)` is not closed. `PostgresEventStoreFactory` owns nothing to close: the event store borrows from your `DataSource`, which you close yourself.
+- **Close on shutdown** — call `streamRune.close()` to stop projections, close the command bus, close the event store the facade created from a factory when it is `AutoCloseable` (a PostgreSQL store in group-commit mode holds its batcher thread until then), and close an `AutoCloseable` factory passed via `eventStoreFactory(EventStoreFactory)` or produced by `eventStoreFactoryProvider(...)`. A store passed via `eventStore(EventStore)` is not closed: close it yourself after the facade. `PostgresEventStoreFactory` owns nothing to close: the event store borrows from your `DataSource`, which you close yourself.
 
 ## Known Limitations
 

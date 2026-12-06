@@ -9,7 +9,6 @@ import java.util.function.Consumer;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SnapshotMigration;
@@ -32,7 +31,9 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
  *
  * <pre>{@code
  * var factory = new PostgresEventStoreFactory(dataSource, typeRegistry);
- * EventStore store = factory.create(); // applies + validates the schema
+ * PostgresEventStore store = factory.create(); // applies + validates the schema
+ * // ...
+ * store.close(); // before the DataSource is closed
  * }</pre>
  *
  * <p><b>The DataSource is used as given.</b> The store borrows one connection from {@code
@@ -42,7 +43,11 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
  * statement threshold, auto-commit, timeouts — are the ones in force. Hand the factory a pooled
  * DataSource: a plain driver DataSource such as {@code PGSimpleDataSource} opens a new physical
  * connection for every operation. The factory owns nothing that needs closing; closing the
- * DataSource stays with the application that created it.
+ * DataSource stays with the application that created it. Each store it creates is closed by its
+ * owner, before the DataSource: a store in {@link AppendMode#GROUP_COMMIT group-commit mode} holds
+ * its batcher thread until then, and {@link PostgresEventStore#close()} costs nothing in {@link
+ * AppendMode#SINGLE_FLIGHT single-flight mode}. The {@code StreamRune} facade and the Spring,
+ * Quarkus and Micronaut integrations close the stores they create.
  *
  * <p><b>Statement bound.</b> {@link #statementTimeout(Duration)} (30 seconds by default) bounds
  * every statement the store runs, per transaction or per statement, never on the session — see
@@ -402,10 +407,11 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
    * @throws UnsupportedServerVersionException if the PostgreSQL server is older than {@link
    *     PostgresServerVersion#MINIMUM_MAJOR_VERSION} — checked before anything is migrated, and not
    *     switchable with {@link #autoInitializeSchema(boolean)} or {@link #validateSchema(boolean)}
+   * @return the event store; its owner closes it ({@link PostgresEventStore#close()})
    * @throws SchemaValidationException if schema validation finds an ERROR-severity issue
    */
   @Override
-  public EventStore create() {
+  public PostgresEventStore create() {
     // Fail fast, before touching the database, if any registered event/state type has an
     // @Encrypted field but no CryptoEngine was configured — otherwise Jackson would silently
     // serialize that field as plaintext (CryptoShreddingModule is only registered on the

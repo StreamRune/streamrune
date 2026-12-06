@@ -206,7 +206,7 @@ public static final class org.streamrune.postgres.PostgresEventStore$Builder
 
 public final class org.streamrune.postgres.PostgresEventStoreFactory implements org.streamrune.core.EventStoreFactory
   public <init>(javax.sql.DataSource, org.streamrune.core.EventTypeRegistry)
-  public org.streamrune.core.EventStore create()
+  public org.streamrune.postgres.PostgresEventStore create()
   public org.streamrune.postgres.PostgresEventStoreFactory appendMode(org.streamrune.core.backend.AppendMode)
   public org.streamrune.postgres.PostgresEventStoreFactory autoInitializeSchema(boolean)
   public org.streamrune.postgres.PostgresEventStoreFactory commandInbox(org.streamrune.postgres.PostgresCommandInbox)
