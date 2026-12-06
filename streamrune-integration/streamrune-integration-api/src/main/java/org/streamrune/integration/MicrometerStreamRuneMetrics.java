@@ -331,15 +331,18 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
     this.eventAppendBatchRedecided =
         Counter.builder(meter(MetricNames.EVENTS_APPEND_BATCH_REDECIDED))
             .description(
-                "Batches decided again on a new snapshot after another writer overtook them")
+                "Batches decided again on the database's current state after another writer"
+                    + " overtook them")
             .register(registry);
     this.eventAppendBatchSplit =
         Counter.builder(meter(MetricNames.EVENTS_APPEND_BATCH_SPLIT))
-            .description("Batches the server refused, sent again in halves")
+            .description(
+                "Batches the server refused, or another writer overtook twice, sent again in halves")
             .register(registry);
     this.eventAppendOutcomeUnknown =
         Counter.builder(meter(MetricNames.EVENTS_APPEND_OUTCOME_UNKNOWN))
-            .description("Appends whose batch lost its connection around the commit")
+            .description(
+                "Appends of a group-commit batch that lost its connection around the commit")
             .register(registry);
 
     // All four projection meters carry projection.name. The three

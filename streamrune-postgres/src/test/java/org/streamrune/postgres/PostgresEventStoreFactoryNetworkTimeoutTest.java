@@ -35,9 +35,9 @@ class PostgresEventStoreFactoryNetworkTimeoutTest {
           .containsExactly(
               "The event store's connections have no network timeout: an append on a dead"
                   + " connection can wait for the server's answer for good (the PostgreSQL JDBC"
-                  + " driver's TCP keep-alive is off by default), holding its permit, and as many"
-                  + " such appends as there are permits stop every append. Set a network timeout"
-                  + " of at least 32 s (socketTimeout=32 on the PostgreSQL JDBC driver), above the"
+                  + " driver's TCP keep-alive is off by default): as many such appends as there"
+                  + " are permits stop every append, and in group-commit mode one such batch does."
+                  + " Set a network timeout of at least 32 s (socketTimeout=32 on the PostgreSQL JDBC driver), above the"
                   + " statement timeout plus one second; it bounds every statement on that pool, so"
                   + " keep it above the longest of them too.");
     }
@@ -107,8 +107,8 @@ class PostgresEventStoreFactoryNetworkTimeoutTest {
               "The event store's connections have no network timeout and the store sets no"
                   + " statement timeout: an append on a dead connection can wait for the server's"
                   + " answer for good (the PostgreSQL JDBC driver's TCP keep-alive is off by"
-                  + " default), holding its permit, and appends that wait for a permit wait with"
-                  + " it. Set a network timeout (socketTimeout on the PostgreSQL JDBC driver) above"
+                  + " default), and the appends that wait for its permit, or in group-commit mode"
+                  + " for its batch, wait with it. Set a network timeout (socketTimeout on the PostgreSQL JDBC driver) above"
                   + " the longest statement on that pool.");
     }
     verify(connection).close();
