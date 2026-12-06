@@ -143,11 +143,12 @@ An application you wire by hand has to stop everything itself. A JVM shutdown ho
 3. Your subscriptions, then an `SseEventFeed` and its `SseEventPublisher`.
 4. The other background runners: `DeadLetterRetryRunner` (it dispatches commands), the retention sweepers, `OutboxPoller` and the projection runners. With the `StreamRune` facade, `streamRune.stopProjections()` stops the facade's projections here.
 5. `SubscriptionLeadership`. Closing it resigns the held leases, so it comes after everything that works under one.
-6. The `VirtualThreadCommandBus`. It refuses new commands and waits for those in flight. With the facade, `streamRune.close()` takes this place: it closes the facade's command bus, and the event store factory when the facade retains a closeable one.
-7. A `BackendStores` bundle, if you opened one. It closes every `AutoCloseable` it built and releases what it holds itself, such as the guard on a SQLite file. A leadership that `stores.leadership(...)` gave you is one of those: step 5 has then closed it early, which is harmless.
-8. What all of the above used: the outbox publisher's client, a crypto engine, a locker that owns its pool, and last the connection pool behind the `DataSource`.
+6. The `VirtualThreadCommandBus`. It refuses new commands and waits for those in flight. With the facade, `streamRune.close()` takes this place and the next: it closes the facade's command bus, then the event store it created from a factory, and the event store factory when the facade retains a closeable one.
+7. The event store, when you built it yourself: `PostgresEventStore.close()`. In group-commit mode it fails the appends still queued, waits for the batch in flight and ends the batcher thread; in single-flight mode it releases nothing. A store a `BackendStores` bundle created is closed with the bundle.
+8. A `BackendStores` bundle, if you opened one. It closes every `AutoCloseable` it built and releases what it holds itself, such as the guard on a SQLite file. A leadership that `stores.leadership(...)` gave you is one of those: step 5 has then closed it early, which is harmless.
+9. What all of the above used: the outbox publisher's client, a crypto engine, a locker that owns its pool, and last the connection pool behind the `DataSource`.
 
-The hook below closes one component per call. Here `commandBus` is the `VirtualThreadCommandBus` (the `CommandBus` interface has no `close()`), `pool` is the connection pool itself, such as a `HikariDataSource` (`javax.sql.DataSource` has none either), and `httpServer` is the JDK's `HttpServer`:
+The hook below closes one component per call. Here `commandBus` is the `VirtualThreadCommandBus` (the `CommandBus` interface has no `close()`), `eventStore` is the `PostgresEventStore` that `PostgresEventStoreFactory.create()` returned (the `EventStore` interface has none either; leave the line out when the bundle created the store), `pool` is the connection pool itself, such as a `HikariDataSource` (`javax.sql.DataSource` has none either), and `httpServer` is the JDK's `HttpServer`:
 
 ```java
 Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -160,8 +161,9 @@ Runtime.getRuntime().addShutdownHook(new Thread(() -> {
     close("projections", projectionRunner::close);                    // 4
     close("subscription leadership", leadership::close);              // 5
     close("command bus", commandBus::close);                          // 6
-    close("backend stores", stores::close);                           // 7
-    close("connection pool", pool::close);                            // 8
+    close("event store", eventStore::close);                          // 7
+    close("backend stores", stores::close);                           // 8
+    close("connection pool", pool::close);                            // 9
 }));
 ```
 

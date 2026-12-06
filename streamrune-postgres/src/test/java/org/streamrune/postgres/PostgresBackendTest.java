@@ -37,6 +37,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.backend.BackendContext;
 import org.streamrune.core.backend.BackendOptionException;
 import org.streamrune.core.backend.BackendStores;
@@ -149,12 +150,17 @@ class PostgresBackendTest {
       org.streamrune.core.audit.EventAuditStore audit,
       Duration statementTimeout) {
     return new EventStoreOptions(
-        REGISTRY, List.of(), List.of(), outbox, mapper, inbox, audit, statementTimeout, null);
+        REGISTRY, List.of(), List.of(), outbox, mapper, inbox, audit, statementTimeout, null, null);
+  }
+
+  private static EventStoreOptions optionsWithAppendMode(AppendMode appendMode) {
+    return new EventStoreOptions(
+        REGISTRY, List.of(), List.of(), null, null, null, null, null, null, appendMode);
   }
 
   private static EventStoreOptions optionsWithMaxConcurrentAppends(Integer maxConcurrentAppends) {
     return new EventStoreOptions(
-        REGISTRY, List.of(), List.of(), null, null, null, null, null, maxConcurrentAppends);
+        REGISTRY, List.of(), List.of(), null, null, null, null, null, maxConcurrentAppends, null);
   }
 
   // ---------------------------------------------------------------- naming, opening
@@ -499,6 +505,49 @@ class PostgresBackendTest {
     assertThat(counting.connections()).isZero();
   }
 
+  @Test
+  void theAppendModeReachesTheFactoryAndNullIsSingleFlight() throws Exception {
+    BackendStores stores = open(dataSource);
+    assertThat(appendModeOf(stores.eventStoreFactory(optionsWithAppendMode(null))))
+        .isEqualTo(AppendMode.SINGLE_FLIGHT);
+    assertThat(
+            appendModeOf(stores.eventStoreFactory(optionsWithAppendMode(AppendMode.SINGLE_FLIGHT))))
+        .isEqualTo(AppendMode.SINGLE_FLIGHT);
+    assertThat(
+            appendModeOf(stores.eventStoreFactory(optionsWithAppendMode(AppendMode.GROUP_COMMIT))))
+        .isEqualTo(AppendMode.GROUP_COMMIT);
+  }
+
+  private static Object appendModeOf(EventStoreFactory factory) throws Exception {
+    var field = factory.getClass().getDeclaredField("appendMode");
+    field.setAccessible(true);
+    return field.get(factory);
+  }
+
+  @Test
+  void closingTheBundleClosesTheEventStoresItBuilt() {
+    BackendStores stores = new PostgresBackend().open(context(dataSource, null));
+    EventStoreFactory factory = stores.eventStoreFactory(options());
+    PostgresEventStore first = (PostgresEventStore) factory.create();
+    PostgresEventStore second = (PostgresEventStore) factory.create();
+    assertThat(first.isClosed()).isFalse();
+
+    stores.close();
+
+    assertThat(first.isClosed()).isTrue();
+    assertThat(second.isClosed()).isTrue();
+    assertThat(((PostgresEventStore) factory.create()).isClosed()).isTrue();
+    stores.close();
+  }
+
+  @Test
+  void aBundleThatBuiltNoEventStoreClosesWithoutOne() {
+    BackendStores stores = new PostgresBackend().open(context(dataSource, null));
+    stores.eventStoreFactory(options());
+
+    assertThatCode(stores::close).doesNotThrowAnyException();
+  }
+
   /** The limit the event store the factory creates runs with. */
   private static int permitsOf(EventStoreFactory factory) {
     return ((PostgresEventStore) factory.create()).appendPermits().available();
@@ -590,6 +639,7 @@ class PostgresBackendTest {
             SimpleEventTypeRegistry.builder().registerEvent("Secret", Secret.class).build(),
             List.of(),
             List.of(),
+            null,
             null,
             null,
             null,

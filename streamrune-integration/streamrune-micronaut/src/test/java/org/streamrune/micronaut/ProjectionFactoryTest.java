@@ -164,7 +164,8 @@ class ProjectionFactoryTest {
             null,
             "4",
             "postgres",
-            4);
+            4,
+            "single-flight");
 
     MultiProjectionRunner runner =
         factory.multiProjectionRunner(

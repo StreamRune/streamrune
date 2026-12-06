@@ -690,6 +690,55 @@ class SagaForwardDispatchClassificationTest {
         org.slf4j.LoggerFactory.getLogger("test"));
   }
 
+  /**
+   * The failures an event store throws when it refuses or fails an append on its own side, shaped
+   * as the PostgreSQL store makes them: an {@link EventStoreException} over an {@link
+   * SQLException}. A store that is closed or whose append thread stopped ({@code 55000}), a failure
+   * of that thread ({@code XX000}, with what it threw), and a deadline that passed while the append
+   * waited ({@code 57014}) leave the saga alone until the next delivery; only a failure that proves
+   * the command wrong, an {@link IllegalArgumentException} in the chain, ends the retries. A bare
+   * {@link EventStoreException} proves nothing and keeps the compensate contract.
+   */
+  @Test
+  void aStoreThatFailsAnAppendOnItsOwnSide_isRetryLater() {
+    assertThat(
+            SagaCommandDispatch.isRetryLater(
+                new EventStoreException(
+                    "The event store is closed",
+                    new SQLException("The event store is closed", "55000"))))
+        .isTrue();
+    assertThat(
+            SagaCommandDispatch.isRetryLater(
+                new EventStoreException(
+                    "A batch of appends failed",
+                    new SQLException(
+                        "A batch of appends failed", "XX000", new OutOfMemoryError("heap")))))
+        .isTrue();
+    assertThat(
+            SagaCommandDispatch.isRetryLater(
+                new EventStoreException(
+                    "A batch of appends failed",
+                    new SQLException(
+                        "A batch of appends failed", "XX000", new IllegalStateException("pool")))))
+        .isTrue();
+    assertThat(
+            SagaCommandDispatch.isRetryLater(
+                new EventStoreException("gave up", new SQLTimeoutException("gave up", "57014"))))
+        .isTrue();
+
+    assertThat(
+            SagaCommandDispatch.isRetryLater(
+                new EventStoreException(
+                    "A batch of appends failed",
+                    new SQLException(
+                        "A batch of appends failed",
+                        "XX000",
+                        new IllegalArgumentException("a defect of the command")))))
+        .as("permanent evidence in the chain outranks the store's marker")
+        .isFalse();
+    assertThat(SagaCommandDispatch.isRetryLater(new EventStoreException("no cause"))).isFalse();
+  }
+
   /** Every marker the forward classifier keys on, and the unprovable default. */
   @Test
   void isRetryLater_provesOnlyTheDirectionThatChangesBehaviour() {

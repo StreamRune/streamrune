@@ -107,6 +107,8 @@ behave differently there:
   the connection's `busy_timeout`.
 - `streamrune.event-store.max-concurrent-appends` is ignored, because SQLite runs one write at a
   time; setting it logs one WARN at startup asking to remove it.
+- `streamrune.event-store.append-mode=group-commit` fails the start, because SQLite has one writer
+  and group commit needs a PostgreSQL event store; `single-flight`, the default, is accepted.
 - `streamrune.crypto.sqlite.enabled` switches on the SQLite key-store engine, which needs
   `streamrune.backend=sqlite`; `streamrune.crypto.postgres.enabled` needs `postgres`. Enabling the
   key-store engine of the other backend fails the start.
@@ -139,6 +141,7 @@ The connection settings, the instance guard and everything else that differs are
 | `streamrune.read-model.schema.auto-initialize` | — | Whether the default read-model store applies the read-model migration series (`db/readmodel-migration` on `postgres`, `db/sqlite-readmodel-migration` on `sqlite`: `readmodel_checkpoint`, where projections committed with their read models keep their checkpoints) at startup; unset, it follows `streamrune.event-store.schema.auto-initialize`. |
 | `streamrune.event-store.statement-timeout` | `30s` | Bound on every statement of the event store, and on the waits of one append before it is sent; an append's transaction is bounded one second above it. `0s` sets none of its own. Ignored on `sqlite`, which has no statement timeout: a value set there logs one WARN at startup. |
 | `streamrune.event-store.max-concurrent-appends` | `4` | How many appends may be in flight at once on one event store of this instance; at least `1`, a lower value fails the start. Further appends wait without a connection, at most one `statement-timeout`. Size the connection pool for at least this value plus one (see [Write capacity](production.md#write-capacity-one-global-write-lane)). Ignored on `sqlite`, which runs one write at a time: a value set there logs one WARN at startup. |
+| `streamrune.event-store.append-mode` | `single-flight` | How appends reach the database: `single-flight`, or `group-commit`, which commits the appends that queued while the previous batch ran as one transaction. Case does not matter; any other value fails the start. PostgreSQL only: `group-commit` on `sqlite` fails the start. With `group-commit`, `max-concurrent-appends` does not apply and a value you set logs one WARN. When it pays off, what it costs (an unknown outcome covers a whole batch) and why it is not the default: [Group commit](production.md#group-commit-opt-in). |
 | `streamrune.polling-interval` | `5s` | Catch-up polling interval of the auto-configured projection subscriptions; at least `1ms`. On `sqlite` an append wakes them, and the interval is the safety net. |
 | `streamrune.polling-jitter` | `1s` | Random jitter added to that interval; `0s` disables it, a positive value below `1ms` fails the start. |
 | `streamrune.projections.auto-discovery.enabled` | `true` | Whether the integration builds and starts the runners of the `@ProjectionConfig` projections. |

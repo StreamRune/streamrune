@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.AggregateState;
@@ -1081,6 +1082,120 @@ class StreamRuneBuilderTest {
         "StreamRune.close() must close the AutoCloseable EventStoreFactory a "
             + "ConfiguredEventStoreFactoryProvider produced, exactly like the plain "
             + "eventStoreFactory(EventStoreFactory) form");
+  }
+
+  @Test
+  void closeShouldCloseTheEventStoreItCreated_afterTheBusAndBeforeTheFactory() {
+    var order = new java.util.concurrent.CopyOnWriteArrayList<String>();
+    var factory =
+        new RecordingCloseableEventStoreFactory() {
+          @Override
+          public EventStore create() {
+            return closeable(new InMemoryEventStore(TYPES), () -> order.add("store"));
+          }
+
+          @Override
+          public void close() {
+            order.add("factory");
+            super.close();
+          }
+        };
+    var streamRune =
+        StreamRune.builder()
+            .eventStoreFactory(factory)
+            .projectionRunner(new RecordingCloseableProjectionRunner(order))
+            .registerProjection(
+                ProjectionName.of("p"), (Projection) batch -> {}, AT_LEAST_ONCE_IDEMPOTENT)
+            .build();
+    assertEquals(List.of(), order, "nothing is closed before close()");
+
+    streamRune.close();
+
+    assertEquals(List.of("projections", "store", "factory"), order);
+  }
+
+  @Test
+  void closeShouldCloseTheEventStoreOfEverySettingsThreadedForm() {
+    var order = new java.util.concurrent.CopyOnWriteArrayList<String>();
+    StreamRune.builder()
+        .eventStoreFactory(
+            settings -> closeable(new InMemoryEventStore(TYPES), () -> order.add("lambda")))
+        .build()
+        .close();
+    StreamRune.builder()
+        .eventStoreFactoryProvider(
+            settings -> () -> closeable(new InMemoryEventStore(TYPES), () -> order.add("provider")))
+        .build()
+        .close();
+
+    assertEquals(List.of("lambda", "provider"), order);
+  }
+
+  @Test
+  void closeShouldNotCloseAnEventStorePassedPreBuilt() {
+    var closed = new AtomicBoolean();
+    var streamRune =
+        StreamRune.builder()
+            .eventStore(closeable(new InMemoryEventStore(TYPES), () -> closed.set(true)))
+            .build();
+
+    streamRune.close();
+
+    assertFalse(closed.get(), "a pre-built event store stays with the code that built it");
+  }
+
+  @Test
+  void aFailedBuildClosesTheEventStoreItCreated() {
+    var closed = new AtomicBoolean();
+    var builder =
+        StreamRune.builder()
+            .eventStoreFactory(
+                settings -> closeable(new InMemoryEventStore(TYPES), () -> closed.set(true)))
+            .registerProjection(
+                ProjectionName.of("p"), (Projection) batch -> {}, AT_LEAST_ONCE_IDEMPOTENT);
+
+    assertThrows(IllegalStateException.class, builder::build);
+    assertTrue(closed.get(), "no facade owns the store, so the failed build closes it");
+  }
+
+  @Test
+  void aFailureToCloseTheEventStoreIsThrown_andTheFactoryIsClosedStill() {
+    var factory =
+        new RecordingCloseableEventStoreFactory() {
+          @Override
+          public EventStore create() {
+            return closeable(
+                new InMemoryEventStore(TYPES),
+                () -> {
+                  throw new IllegalStateException("store close failed");
+                });
+          }
+        };
+    var streamRune = StreamRune.builder().eventStoreFactory(factory).build();
+
+    var thrown = assertThrows(IllegalStateException.class, streamRune::close);
+
+    assertEquals("store close failed", thrown.getMessage());
+    assertTrue(factory.closed, "the factory is closed after a failed store close");
+  }
+
+  /** {@code store}, also {@link AutoCloseable}: its {@code close()} runs {@code onClose}. */
+  static EventStore closeable(EventStore store, Runnable onClose) {
+    return (EventStore)
+        java.lang.reflect.Proxy.newProxyInstance(
+            StreamRuneBuilderTest.class.getClassLoader(),
+            new Class<?>[] {EventStore.class, AutoCloseable.class},
+            (proxy, method, args) -> {
+              if (method.getName().equals("close") && method.getParameterCount() == 0) {
+                onClose.run();
+                return null;
+              }
+              try {
+                return method.invoke(store, args);
+              } catch (java.lang.reflect.InvocationTargetException e) {
+                throw e.getCause();
+              }
+            });
   }
 
   static class NoOpProjectionRunner implements ProjectionRunner {

@@ -46,6 +46,11 @@ contract and the emitted series cannot drift. The core meters:
 | `streamrune.events.duration` | Timer | Event-store append latency |
 | `streamrune.events.append.permit.wait` | Timer | Time an append waited for a permit of its PostgreSQL event store; one sample per flight |
 | `streamrune.events.append.retries` | Counter | Flights of a PostgreSQL append refused because another transaction held its key's or its saga's lock (`reason`) |
+| `streamrune.events.append.batch.size` | DistributionSummary | Appends sent in one batch of a PostgreSQL event store in group-commit mode; one sample per batch that committed |
+| `streamrune.events.append.batch.deferred` | Counter | Appends a group-commit batch left for the next batch because their stream or key is already in it |
+| `streamrune.events.append.batch.redecided` | Counter | Group-commit batches decided again after another writer overtook them |
+| `streamrune.events.append.batch.split` | Counter | Group-commit batches the database refused, sent again in halves |
+| `streamrune.events.append.outcome.unknown` | Counter | Appends of a group-commit batch that lost its connection around the commit, so they may be stored |
 | `streamrune.projections.processed` | Counter | Events processed by projections |
 | `streamrune.projections.failed` | Counter | Projection failures |
 | `streamrune.projections.duration` | Timer | Projection processing time |
@@ -58,7 +63,8 @@ a `StreamRuneMetrics` is passed to its builder's `metrics(...)`:
 
 - `VirtualThreadCommandBus` records the command meters and `events.appended`, `events.replayed` and
   `events.duration`.
-- `PostgresEventStore` records `events.append.permit.wait` and `events.append.retries`.
+- `PostgresEventStore` records `events.append.permit.wait` and `events.append.retries`, and in
+  group-commit mode `events.append.batch.*` and `events.append.outcome.unknown`.
 - `ContinuousProjectionRunner`, `PollingProjectionRunner` and `ScheduledProjectionRunner` record
   `projections.*`.
 - `PollingEventSubscription` and `StreamEventSubscription` record `subscriptions.events.received`

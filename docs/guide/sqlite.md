@@ -467,6 +467,11 @@ to remove the property. Waiting for the write lock stays bounded by `busy_timeou
 write at a time, so there is no number of appends in flight to cap. When it is set, the integrations
 log one WARN at startup and ask to remove the property.
 
+`streamrune.event-store.append-mode=group-commit` fails the start: SQLite has one writer, and
+[group commit](production.md#group-commit-opt-in) needs a PostgreSQL event store. `single-flight`,
+the default, is accepted. Without an integration, the event store factory of `SqliteBackend`
+refuses `AppendMode.GROUP_COMMIT` with a `BackendOptionException` whose option is `appendMode`.
+
 ### No in-memory databases
 
 In-memory and temporary databases are refused at startup (see
@@ -618,7 +623,8 @@ EventStore eventStore = stores.eventStoreFactory(new EventStoreOptions(
         typeRegistry, List.of(), List.of(), outbox, outboxEventMapper, inbox,
         null,     // no event audit store
         null,     // statement timeout: ignored on SQLite
-        null))    // appends in flight: ignored on SQLite
+        null,     // appends in flight: ignored on SQLite
+        null))    // append mode: single flight; SQLite refuses group commit
     .create();
 
 // 4. The command bus takes the same inbox.

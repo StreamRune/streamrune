@@ -532,6 +532,11 @@ public static final record org.streamrune.core.StreamRuneContext$RequestContext
   public static org.streamrune.core.StreamRuneContext$RequestContext fromRequest(org.streamrune.core.types.TraceId, org.streamrune.core.types.UserId, org.streamrune.core.types.CorrelationId, java.time.Instant, java.util.Map<java.lang.String, java.lang.String>)
 
 public interface org.streamrune.core.StreamRuneMetrics
+  public default void recordAppendBatch(int)
+  public default void recordAppendBatchDeferred()
+  public default void recordAppendBatchRedecided()
+  public default void recordAppendBatchSplit()
+  public default void recordAppendOutcomeUnknown(int)
   public default void recordAppendPermitWait(java.time.Duration)
   public default void recordAppendRetry(java.lang.String)
   public default void recordCommandAsyncRejected()
@@ -761,6 +766,14 @@ public interface org.streamrune.core.audit.EventAuditStore
   public abstract void save(org.streamrune.core.audit.EventAuditEntry)
   public abstract void saveAll(java.util.List<org.streamrune.core.audit.EventAuditEntry>)
 
+public enum org.streamrune.core.backend.AppendMode
+  constants SINGLE_FLIGHT, GROUP_COMMIT
+  public static final org.streamrune.core.backend.AppendMode GROUP_COMMIT
+  public static final org.streamrune.core.backend.AppendMode SINGLE_FLIGHT
+  public static org.streamrune.core.backend.AppendMode parse(java.lang.String)
+  public static org.streamrune.core.backend.AppendMode valueOf(java.lang.String)
+  public static org.streamrune.core.backend.AppendMode[] values()
+
 public final record org.streamrune.core.backend.BackendContext
   public <init>(javax.sql.DataSource, org.streamrune.core.crypto.CryptoEngine, java.time.Clock, org.streamrune.core.StreamRuneMetrics, org.streamrune.core.tracing.StreamRuneTracing, boolean, boolean, boolean)
   public boolean migrateReadModelSchema()
@@ -803,7 +816,7 @@ public interface org.streamrune.core.backend.BackendStores extends java.lang.Aut
   public default void releaseConnections()
 
 public final record org.streamrune.core.backend.EventStoreOptions
-  public <init>(org.streamrune.core.EventTypeRegistry, java.util.List<org.streamrune.core.upcasting.EventUpcaster>, java.util.List<org.streamrune.core.SnapshotMigration>, org.streamrune.core.outbox.OutboxStore, org.streamrune.core.outbox.OutboxEventMapper, org.streamrune.core.CommandInbox, org.streamrune.core.audit.EventAuditStore, java.time.Duration, java.lang.Integer)
+  public <init>(org.streamrune.core.EventTypeRegistry, java.util.List<org.streamrune.core.upcasting.EventUpcaster>, java.util.List<org.streamrune.core.SnapshotMigration>, org.streamrune.core.outbox.OutboxStore, org.streamrune.core.outbox.OutboxEventMapper, org.streamrune.core.CommandInbox, org.streamrune.core.audit.EventAuditStore, java.time.Duration, java.lang.Integer, org.streamrune.core.backend.AppendMode)
   public final boolean equals(java.lang.Object)
   public final int hashCode()
   public final java.lang.String toString()
@@ -814,6 +827,7 @@ public final record org.streamrune.core.backend.EventStoreOptions
   public org.streamrune.core.CommandInbox commandInbox()
   public org.streamrune.core.EventTypeRegistry typeRegistry()
   public org.streamrune.core.audit.EventAuditStore eventAuditStore()
+  public org.streamrune.core.backend.AppendMode appendMode()
   public org.streamrune.core.outbox.OutboxEventMapper outboxEventMapper()
   public org.streamrune.core.outbox.OutboxStore outboxStore()
 
@@ -909,6 +923,11 @@ public final class org.streamrune.core.metrics.MetricNames
   public static final java.lang.String DLQ_STALE_REPLAY_BLOCKED = "streamrune.dlq.stale_replay_blocked"
   public static final java.lang.String DLQ_SWEPT_ROWS = "streamrune.dlq.swept_rows"
   public static final java.lang.String EVENTS_APPENDED = "streamrune.events.appended"
+  public static final java.lang.String EVENTS_APPEND_BATCH_DEFERRED = "streamrune.events.append.batch.deferred"
+  public static final java.lang.String EVENTS_APPEND_BATCH_REDECIDED = "streamrune.events.append.batch.redecided"
+  public static final java.lang.String EVENTS_APPEND_BATCH_SIZE = "streamrune.events.append.batch.size"
+  public static final java.lang.String EVENTS_APPEND_BATCH_SPLIT = "streamrune.events.append.batch.split"
+  public static final java.lang.String EVENTS_APPEND_OUTCOME_UNKNOWN = "streamrune.events.append.outcome.unknown"
   public static final java.lang.String EVENTS_APPEND_PERMIT_WAIT = "streamrune.events.append.permit.wait"
   public static final java.lang.String EVENTS_APPEND_RETRIES = "streamrune.events.append.retries"
   public static final java.lang.String EVENTS_DURATION = "streamrune.events.duration"

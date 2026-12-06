@@ -301,6 +301,7 @@ public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$DeadL
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$EventStoreConfig
   public abstract int maxConcurrentAppends()
+  public abstract java.lang.String appendMode()
   public abstract java.time.Duration statementTimeout()
   public abstract org.streamrune.quarkus.StreamRuneQuarkusProperties$EventStoreConfig$SchemaConfig schema()
 

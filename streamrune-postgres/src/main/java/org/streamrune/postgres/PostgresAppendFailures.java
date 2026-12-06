@@ -187,6 +187,11 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
     }
   }
 
+  /** Whether {@code test} accepts {@code e}, or a link of its two chains ({@link #find}). */
+  static boolean anyLink(SQLException e, Predicate<SQLException> test) {
+    return find(e, test) != null;
+  }
+
   /** Whether {@code e}, or a link of its two chains, carries {@code state}. */
   static boolean hasSqlState(SQLException e, String state) {
     return find(e, link -> state.equals(link.getSQLState())) != null;

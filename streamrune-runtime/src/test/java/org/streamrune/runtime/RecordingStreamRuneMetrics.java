@@ -112,6 +112,31 @@ final class RecordingStreamRuneMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordAppendBatch(int appends) {
+    inc("event.appendBatch");
+  }
+
+  @Override
+  public void recordAppendBatchDeferred() {
+    inc("event.appendBatchDeferred");
+  }
+
+  @Override
+  public void recordAppendBatchRedecided() {
+    inc("event.appendBatchRedecided");
+  }
+
+  @Override
+  public void recordAppendBatchSplit() {
+    inc("event.appendBatchSplit");
+  }
+
+  @Override
+  public void recordAppendOutcomeUnknown(int appends) {
+    inc("event.appendOutcomeUnknown");
+  }
+
+  @Override
   public void recordSnapshotCreated() {
     inc("snapshot.created");
   }

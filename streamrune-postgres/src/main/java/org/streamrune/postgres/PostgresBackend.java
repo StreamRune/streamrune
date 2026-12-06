@@ -53,13 +53,19 @@ import org.streamrune.core.backend.StreamRuneBackend;
  * maxConcurrentAppends} below 1 is refused the same way, with the option {@code
  * "maxConcurrentAppends"} and the message {@link
  * PostgresEventStoreFactory#maxConcurrentAppends(int)} reports; {@code null} keeps the factory's
- * default.
+ * default. The {@code appendMode} is handed to {@link
+ * PostgresEventStoreFactory#appendMode(org.streamrune.core.backend.AppendMode)}; {@code null} keeps
+ * single flight. In group-commit mode {@code maxConcurrentAppends} does not apply, and each event
+ * store the factory creates holds its batcher thread until it is closed.
  *
  * <p>Opening the bundle runs no SQL; only {@code defaultReadModelStore()} (which migrates and
  * validates the read-model series), the event store factory's {@code create()} and the stores' own
  * operations reach the database. {@link BackendStores#close()} closes every leadership the bundle
- * built and is idempotent; a leadership asked for after {@code close()} is handed back closed, so
- * it never renews. The backend is stateless and thread-safe; so is the bundle.
+ * built and every event store its factories created, which stops a group-commit store's batcher,
+ * and is idempotent. A leadership asked for after {@code close()} is handed back closed, so it
+ * never renews; an event store created after it is closed at once, which in group-commit mode
+ * refuses every append and in single-flight mode, whose {@code close()} releases nothing, changes
+ * nothing. The backend is stateless and thread-safe; so is the bundle.
  */
 public final class PostgresBackend implements StreamRuneBackend {
 

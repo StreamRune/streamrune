@@ -75,6 +75,9 @@ streamrune:
     # appends in flight at once on one event store (PostgreSQL only); the pool should have at least
     # this value plus one connections
     max-concurrent-appends: 4
+    # how appends reach the database: single-flight (default), or group-commit, which commits the
+    # appends that queue while a batch runs as one transaction (PostgreSQL only; SQLite refuses it)
+    append-mode: single-flight
 ```
 
 The event store borrows its connections from your `DataSource` bean as given — Boot's HikariCP pool

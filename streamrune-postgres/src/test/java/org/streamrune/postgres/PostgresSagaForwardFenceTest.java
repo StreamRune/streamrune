@@ -10,12 +10,16 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Collection;
 import java.util.List;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxEventMapper;
@@ -33,8 +37,14 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * The forward fence of {@link PostgresEventStore} against the {@code saga_state} rows of a {@link
  * PostgresSagaStore} over the same {@code DataSource}. The event store writes outbox and audit rows
  * in its append transaction, so a refusal is shown to leave none of them either.
+ *
+ * <p>Each case runs with the event store in each {@link AppendMode}: in group-commit mode the batch
+ * decides the fence in a statement of its own, and every case holds there as well. The store of a
+ * case is closed after it, so that no batcher outlives its case.
  */
 @Testcontainers
+@ParameterizedClass
+@EnumSource(AppendMode.class)
 class PostgresSagaForwardFenceTest extends SagaForwardFenceContract {
 
   @Container
@@ -54,8 +64,13 @@ class PostgresSagaForwardFenceTest extends SagaForwardFenceContract {
                   envelope.eventType().value(),
                   envelope.streamId()));
 
+  private final AppendMode mode;
   private PostgresEventStore events;
   private PostgresSagaStore rows;
+
+  PostgresSagaForwardFenceTest(AppendMode mode) {
+    this.mode = mode;
+  }
 
   @BeforeAll
   static void initSchema() {
@@ -100,7 +115,13 @@ class PostgresSagaForwardFenceTest extends SagaForwardFenceContract {
             .eventAuditStore(new PostgresEventAuditStore(dataSource))
             .outboxStore(new PostgresOutboxStore(dataSource))
             .outboxEventMapper(EVERY_EVENT)
+            .appendMode(mode)
             .build();
+  }
+
+  @AfterEach
+  void closeTheStore() {
+    events.close();
   }
 
   @Override

@@ -1648,6 +1648,78 @@ class StreamRuneMicronautModuleTest {
         ex.getMessage());
   }
 
+  @Test
+  void postgresEventStoreFactory_appliesTheConfiguredAppendMode() throws Exception {
+    var module = new StreamRuneMicronautModule();
+    var properties = mock(StreamRuneMicronautProperties.class);
+    when(properties.eventStoreStatementTimeout()).thenReturn(java.time.Duration.ofSeconds(30));
+    when(properties.eventStoreMaxConcurrentAppends()).thenReturn(4);
+
+    when(properties.eventStoreAppendMode()).thenReturn("single-flight");
+    assertEquals(
+        org.streamrune.core.backend.AppendMode.SINGLE_FLIGHT,
+        appendModeOf(eventStoreFactoryWith(module, properties)));
+    for (var value : List.of("group-commit", "GROUP-COMMIT")) {
+      when(properties.eventStoreAppendMode()).thenReturn(value);
+      assertEquals(
+          org.streamrune.core.backend.AppendMode.GROUP_COMMIT,
+          appendModeOf(eventStoreFactoryWith(module, properties)));
+    }
+  }
+
+  @Test
+  void postgresEventStoreFactory_refusesAnUnknownAppendModeNamingThePropertyAndBothValues() {
+    var module = new StreamRuneMicronautModule();
+    var properties = mock(StreamRuneMicronautProperties.class);
+    when(properties.eventStoreStatementTimeout()).thenReturn(java.time.Duration.ofSeconds(30));
+    when(properties.eventStoreMaxConcurrentAppends()).thenReturn(4);
+    when(properties.eventStoreAppendMode()).thenReturn("batch");
+    var ex =
+        assertThrows(IllegalStateException.class, () -> eventStoreFactoryWith(module, properties));
+    assertTrue(ex.getMessage().startsWith("streamrune.event-store.append-mode"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("single-flight"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("group-commit"), ex.getMessage());
+  }
+
+  @Test
+  void postgresEventStoreFactory_handsGroupCommitALimitOnlyWhenTheApplicationSetIt()
+      throws Exception {
+    var module = new StreamRuneMicronautModule();
+    var properties = mock(StreamRuneMicronautProperties.class);
+    when(properties.eventStoreStatementTimeout()).thenReturn(java.time.Duration.ofSeconds(30));
+    when(properties.eventStoreMaxConcurrentAppends()).thenReturn(4);
+    when(properties.eventStoreAppendMode()).thenReturn("group-commit");
+    assertNull(maxConcurrentAppendsOf(eventStoreFactoryWith(module, properties)));
+
+    var environment = mock(io.micronaut.context.env.Environment.class);
+    when(environment.getProperty(
+            org.streamrune.integration.BackendStartup.MAX_CONCURRENT_APPENDS_PROPERTY,
+            String.class))
+        .thenReturn(java.util.Optional.of("4"));
+    when(environment.getProperty(
+            org.streamrune.integration.BackendStartup.STATEMENT_TIMEOUT_PROPERTY, String.class))
+        .thenReturn(java.util.Optional.empty());
+    var factory =
+        module.postgresEventStoreFactory(
+            TestBackends.stores(mock(DataSource.class)),
+            module.eventTypeRegistry(),
+            properties,
+            List.of(),
+            List.of(),
+            null,
+            null,
+            null,
+            null,
+            environment);
+    assertEquals(4, maxConcurrentAppendsOf(factory));
+  }
+
+  private static Object appendModeOf(EventStoreFactory factory) throws Exception {
+    var field = factory.getClass().getDeclaredField("appendMode");
+    field.setAccessible(true);
+    return field.get(factory);
+  }
+
   private static Object maxConcurrentAppendsOf(EventStoreFactory factory) throws Exception {
     var field = factory.getClass().getDeclaredField("maxConcurrentAppends");
     field.setAccessible(true);

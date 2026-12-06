@@ -69,6 +69,7 @@ class CatchThrowableRatchetTest {
           entry(
               "streamrune-integration/streamrune-spring/src/main/java/org/streamrune/spring/SseController.java",
               3),
+          entry("streamrune-postgres/src/main/java/org/streamrune/postgres/AppendBatcher.java", 2),
           entry(
               "streamrune-postgres/src/main/java/org/streamrune/postgres/LeaseBasedLeadership.java",
               1),

@@ -15,7 +15,9 @@ import org.streamrune.core.audit.CommandAuditQuery;
 import org.streamrune.core.audit.ComplianceReportQuery;
 import org.streamrune.core.audit.EventAuditQuery;
 import org.streamrune.core.audit.EventAuditStore;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.backend.BackendContext;
+import org.streamrune.core.backend.BackendOptionException;
 import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.backend.EventStoreOptions;
 import org.streamrune.core.backend.OutboxOptions;
@@ -124,9 +126,16 @@ final class SqliteBackendStores implements BackendStores {
   /**
    * Configures the factory as the Postgres bundle configures its own. Runs no SQL; the database is
    * reached only by the factory's {@code create()}. Neither the statement timeout nor the number of
-   * appends in flight is read: SQLite has no statement timeout and writes one at a time.
+   * appends in flight is read: SQLite has no statement timeout and writes one at a time. Single
+   * flight is all SQLite does, so that mode is accepted; group commit is refused.
+   *
+   * @throws BackendOptionException if the options ask for group commit
    */
   private SqliteEventStoreFactory configure(EventStoreOptions options) {
+    if (options.appendMode() == AppendMode.GROUP_COMMIT) {
+      throw new BackendOptionException(
+          "appendMode", "SQLite has one writer; group commit needs a PostgreSQL event store");
+    }
     SqliteOutboxStore outbox = narrow(options.outboxStore(), SqliteOutboxStore.class, "outbox");
     SqliteCommandInbox inbox =
         narrow(options.commandInbox(), SqliteCommandInbox.class, "command inbox");

@@ -182,7 +182,8 @@ class StreamRuneMicronautPropertiesTest {
             null,
             "4",
             "postgres",
-            4);
+            4,
+            "single-flight");
     assertEquals(10, p.snapshotEveryNEvents());
     assertEquals(1, p.retryMaxAttempts());
     assertEquals(Duration.ofMillis(1), p.retryInitialDelay());
@@ -326,6 +327,22 @@ class StreamRuneMicronautPropertiesTest {
             java.util.Map.of("streamrune.event-store.max-concurrent-appends", "8"))) {
       assertEquals(
           8, ctx.getBean(StreamRuneMicronautProperties.class).eventStoreMaxConcurrentAppends());
+    }
+  }
+
+  @Test
+  void eventStoreAppendModeDefaultsToSingleFlightAndBindsTheDocumentedKey() {
+    assertEquals(
+        "single-flight", StreamRuneMicronautProperties.withDefaults().eventStoreAppendMode());
+    try (var ctx = io.micronaut.context.ApplicationContext.run()) {
+      assertEquals(
+          "single-flight", ctx.getBean(StreamRuneMicronautProperties.class).eventStoreAppendMode());
+    }
+    try (var ctx =
+        io.micronaut.context.ApplicationContext.run(
+            java.util.Map.of("streamrune.event-store.append-mode", "group-commit"))) {
+      assertEquals(
+          "group-commit", ctx.getBean(StreamRuneMicronautProperties.class).eventStoreAppendMode());
     }
   }
 

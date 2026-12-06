@@ -62,7 +62,7 @@ class BackendTypesTest {
       List<SnapshotMigration> migrations,
       Duration statementTimeout) {
     return new EventStoreOptions(
-        REGISTRY, upcasters, migrations, null, null, null, null, statementTimeout, null);
+        REGISTRY, upcasters, migrations, null, null, null, null, statementTimeout, null, null);
   }
 
   // ── BackendContext ──────────────────────────────────────────────────────────
@@ -134,7 +134,8 @@ class BackendTypesTest {
   @Test
   void eventStoreOptionsAcceptsNullForEveryNullableComponent() {
     EventStoreOptions options =
-        new EventStoreOptions(REGISTRY, List.of(), List.of(), null, null, null, null, null, null);
+        new EventStoreOptions(
+            REGISTRY, List.of(), List.of(), null, null, null, null, null, null, null);
 
     assertThat(options.typeRegistry()).isSameAs(REGISTRY);
     assertThat(options.upcasters()).isEmpty();
@@ -145,6 +146,7 @@ class BackendTypesTest {
     assertThat(options.eventAuditStore()).isNull();
     assertThat(options.statementTimeout()).isNull();
     assertThat(options.maxConcurrentAppends()).isNull();
+    assertThat(options.appendMode()).isNull();
   }
 
   @Test
@@ -164,7 +166,8 @@ class BackendTypesTest {
             inbox,
             audit,
             Duration.ofSeconds(5),
-            8);
+            8,
+            AppendMode.GROUP_COMMIT);
 
     assertThat(options.upcasters()).containsExactly(UPCASTER);
     assertThat(options.snapshotMigrations()).containsExactly(MIGRATION);
@@ -174,6 +177,7 @@ class BackendTypesTest {
     assertThat(options.eventAuditStore()).isSameAs(audit);
     assertThat(options.statementTimeout()).isEqualTo(Duration.ofSeconds(5));
     assertThat(options.maxConcurrentAppends()).isEqualTo(8);
+    assertThat(options.appendMode()).isEqualTo(AppendMode.GROUP_COMMIT);
   }
 
   @Test
@@ -214,7 +218,7 @@ class BackendTypesTest {
     assertThatThrownBy(
             () ->
                 new EventStoreOptions(
-                    null, List.of(), List.of(), null, null, null, null, null, null))
+                    null, List.of(), List.of(), null, null, null, null, null, null, null))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("typeRegistry");
   }

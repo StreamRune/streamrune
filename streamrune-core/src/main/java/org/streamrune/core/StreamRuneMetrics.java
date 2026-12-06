@@ -215,6 +215,47 @@ public interface StreamRuneMetrics {
   default void recordAppendRetry(String reason) {}
 
   /**
+   * Records a batch of appends that an event store in group-commit mode committed in one flight. It
+   * is recorded once the appends of the batch have their outcomes; a batch that the server refused
+   * is not recorded until the flight that commits it. See {@link
+   * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_BATCH_SIZE}.
+   *
+   * @param appends how many appends the flight sent; an append that follows another append of the
+   *     batch is not sent, and not counted
+   */
+  default void recordAppendBatch(int appends) {}
+
+  /**
+   * Records an append that a batch of an event store in group-commit mode left for the next batch
+   * because its stream or its idempotency key is already in the batch. See {@link
+   * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_BATCH_DEFERRED}.
+   */
+  default void recordAppendBatchDeferred() {}
+
+  /**
+   * Records a batch of an event store in group-commit mode that another writer overtook, and that
+   * is decided again on the database's current state and sent again. See {@link
+   * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_BATCH_REDECIDED}.
+   */
+  default void recordAppendBatchRedecided() {}
+
+  /**
+   * Records a batch of an event store in group-commit mode that the server refused, or that another
+   * writer overtook twice in a row, and that is sent again in two halves. See {@link
+   * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_BATCH_SPLIT}.
+   */
+  default void recordAppendBatchSplit() {}
+
+  /**
+   * Records appends of an event store in group-commit mode whose outcome is unknown: their batch
+   * lost its connection around the commit, so it may be stored. They are not sent again. See {@link
+   * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_OUTCOME_UNKNOWN}.
+   *
+   * @param appends how many appends got the unknown outcome
+   */
+  default void recordAppendOutcomeUnknown(int appends) {}
+
+  /**
    * Records a snapshot written to the event store. Emitted by the command bus once {@code
    * SnapshotPolicy.EveryNEvents} fires and the store accepted the write — the series to watch when
    * verifying that snapshotting is actually happening. See {@link

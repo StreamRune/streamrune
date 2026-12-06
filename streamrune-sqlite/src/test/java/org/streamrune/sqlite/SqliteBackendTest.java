@@ -39,7 +39,9 @@ import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.audit.EventAuditStore;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.backend.BackendContext;
+import org.streamrune.core.backend.BackendOptionException;
 import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.backend.EventStoreOptions;
 import org.streamrune.core.backend.OutboxOptions;
@@ -497,9 +499,32 @@ class SqliteBackendTest {
               () ->
                   stores.eventStoreFactory(
                       new EventStoreOptions(
-                          REGISTRY, List.of(), List.of(), null, null, null, null, null, limit)))
+                          REGISTRY, List.of(), List.of(), null, null, null, null, null, limit,
+                          null)))
           .doesNotThrowAnyException();
     }
+  }
+
+  /**
+   * SQLite has one writer: single flight is all it does, so it is accepted; group commit is not.
+   */
+  @Test
+  void groupCommitIsRefusedAndSingleFlightAccepted() {
+    BackendStores stores = open("append-mode.db");
+    for (AppendMode accepted : new AppendMode[] {null, AppendMode.SINGLE_FLIGHT}) {
+      assertThatCode(() -> stores.eventStoreFactory(optionsWithAppendMode(accepted)))
+          .doesNotThrowAnyException();
+    }
+    assertThatThrownBy(
+            () -> stores.eventStoreFactory(optionsWithAppendMode(AppendMode.GROUP_COMMIT)))
+        .isExactlyInstanceOf(BackendOptionException.class)
+        .hasMessage("SQLite has one writer; group commit needs a PostgreSQL event store")
+        .satisfies(e -> assertThat(((BackendOptionException) e).option()).isEqualTo("appendMode"));
+  }
+
+  private static EventStoreOptions optionsWithAppendMode(AppendMode appendMode) {
+    return new EventStoreOptions(
+        REGISTRY, List.of(), List.of(), null, null, null, null, null, null, appendMode);
   }
 
   @Test
@@ -595,6 +620,7 @@ class SqliteBackendTest {
             SimpleEventTypeRegistry.builder().registerEvent("Secret", Secret.class).build(),
             List.of(),
             List.of(),
+            null,
             null,
             null,
             null,
@@ -863,7 +889,7 @@ class SqliteBackendTest {
       EventAuditStore audit,
       Duration statementTimeout) {
     return new EventStoreOptions(
-        REGISTRY, List.of(), List.of(), outbox, mapper, inbox, audit, statementTimeout, null);
+        REGISTRY, List.of(), List.of(), outbox, mapper, inbox, audit, statementTimeout, null, null);
   }
 
   private static StreamId stream(String id) {

@@ -346,6 +346,32 @@ public final class GuardedMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordAppendBatch(int appends) {
+    sampleLong("recordAppendBatch", appends, (m, n) -> m.recordAppendBatch((int) n));
+  }
+
+  @Override
+  public void recordAppendBatchDeferred() {
+    sample("recordAppendBatchDeferred", StreamRuneMetrics::recordAppendBatchDeferred);
+  }
+
+  @Override
+  public void recordAppendBatchRedecided() {
+    sample("recordAppendBatchRedecided", StreamRuneMetrics::recordAppendBatchRedecided);
+  }
+
+  @Override
+  public void recordAppendBatchSplit() {
+    sample("recordAppendBatchSplit", StreamRuneMetrics::recordAppendBatchSplit);
+  }
+
+  @Override
+  public void recordAppendOutcomeUnknown(int appends) {
+    sampleLong(
+        "recordAppendOutcomeUnknown", appends, (m, n) -> m.recordAppendOutcomeUnknown((int) n));
+  }
+
+  @Override
   public void recordSnapshotCreated() {
     sample("recordSnapshotCreated", StreamRuneMetrics::recordSnapshotCreated);
   }

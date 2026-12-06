@@ -69,13 +69,13 @@ final class SagaFenceLock {
    * #objectId(SagaType, SagaId)}. It is false behind an exclusive holder and behind an exclusive
    * request that waits: it does not jump the queue.
    */
-  static final String TRY_LOCK_SHARED = "pg_try_advisory_xact_lock_shared(" + CLASS_ID + ", ?)";
+  static final String TRY_LOCK_SHARED = tryLockShared("?");
 
   /**
    * The expression that tries an idempotency key's lock for the transaction; its parameter is
    * {@link #objectId(IdempotencyKey)}.
    */
-  static final String TRY_LOCK_KEY = "pg_try_advisory_xact_lock(" + INBOX_CLASS_ID + ", ?)";
+  static final String TRY_LOCK_KEY = tryLockKey("?");
 
   /** The isolation pin; the first statement of a fence-changing write's transaction. */
   private static final String PIN_READ_COMMITTED = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
@@ -84,6 +84,22 @@ final class SagaFenceLock {
   private static final String LOCK_EXCLUSIVE = "SELECT pg_advisory_xact_lock(%d, %d)";
 
   private SagaFenceLock() {}
+
+  /**
+   * {@link #TRY_LOCK_SHARED} with {@code objectId} for its parameter: a parameter or a column that
+   * holds {@link #objectId(SagaType, SagaId)}.
+   */
+  static String tryLockShared(String objectId) {
+    return "pg_try_advisory_xact_lock_shared(" + CLASS_ID + ", " + objectId + ")";
+  }
+
+  /**
+   * {@link #TRY_LOCK_KEY} with {@code objectId} for its parameter: a parameter or a column that
+   * holds {@link #objectId(IdempotencyKey)}.
+   */
+  static String tryLockKey(String objectId) {
+    return "pg_try_advisory_xact_lock(" + INBOX_CLASS_ID + ", " + objectId + ")";
+  }
 
   /** The second key of the saga's fence lock: CRC-32C of the type, a line feed, and the id. */
   static int objectId(SagaType sagaType, SagaId sagaId) {

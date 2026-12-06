@@ -500,8 +500,12 @@ shows all three frameworks wired end to end.
 shutdown:
 
 ```java
-streamRune.close();   // stops projections, closes the command bus, releases threads
+streamRune.close();   // stops projections, closes the command bus and the event store it created
 ```
+
+The facade closes the event store it created from a factory (a PostgreSQL store in group-commit
+mode holds a thread until then), but not one you passed it with `eventStore(...)`: close that
+yourself after the facade.
 
 This applies to the programmatic facade. When you use one of the framework integrations you do
 not build or close `StreamRune` yourself — the integration owns the lifecycle of the command bus

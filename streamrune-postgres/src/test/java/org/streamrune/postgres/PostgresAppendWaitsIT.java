@@ -3,6 +3,7 @@ package org.streamrune.postgres;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -38,6 +40,7 @@ import org.streamrune.core.EventStore.IdempotentAppendResult;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.saga.SagaId;
@@ -60,9 +63,18 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * An append whose idempotency key or saga fence another transaction holds waits outside the
  * database: it backs off without a permit and without a connection, and is sent again until the
  * lock is free or its deadline has passed.
+ *
+ * <p>Each case runs in each {@link AppendMode}. In group-commit mode there are no permits, and the
+ * connection is the batcher's: an append that waits holds none, and the batcher holds at most one,
+ * for the batch in flight. What differs by design is said where a case expects it: an append whose
+ * deadline passes, or that is interrupted, while it is queued for its batch leaves unsent, and its
+ * message says it waited for its batch; a second append of one store waits in the queue behind the
+ * batch in flight.
  */
 @Testcontainers
 @Timeout(120)
+@ParameterizedClass
+@EnumSource(AppendMode.class)
 class PostgresAppendWaitsIT {
 
   @Container
@@ -85,6 +97,9 @@ class PostgresAppendWaitsIT {
       SimpleEventTypeRegistry.builder()
           .registerEvent(SagaForwardFenceContract.EVENT_TYPE, FenceEvent.class)
           .build();
+
+  /** What a group-commit append that leaves its queue waited for. */
+  private static final String BATCH = "its batch";
 
   /** What the appends of a test wait for. */
   private enum Lock {
@@ -128,11 +143,17 @@ class PostgresAppendWaitsIT {
 
   static PGSimpleDataSource real;
 
+  private final AppendMode mode;
+  private final List<PostgresEventStore> stores = new ArrayList<>();
   private HikariDataSource pool;
   private RecordingDataSource recorder;
   private RecordingStreamRuneMetrics metrics;
   private PostgresEventStore store;
   private ExecutorService threads;
+
+  PostgresAppendWaitsIT(AppendMode mode) {
+    this.mode = mode;
+  }
 
   @BeforeAll
   static void schema() {
@@ -165,8 +186,14 @@ class PostgresAppendWaitsIT {
   @AfterEach
   void nothingIsLeft() {
     threads.close();
-    assertThat(store.appendPermits().available()).isEqualTo(PERMITS);
+    if (mode == AppendMode.SINGLE_FLIGHT) {
+      assertThat(store.appendPermits().available()).isEqualTo(PERMITS);
+    }
     assertThat(recorder.openConnections()).isZero();
+    stores.forEach(PostgresEventStore::close);
+    assertThat(stores)
+        .filteredOn(each -> each.appendPath() instanceof GroupCommitPath)
+        .noneMatch(each -> ((GroupCommitPath) each.appendPath()).batcher().thread().isAlive());
     pool.close();
   }
 
@@ -215,16 +242,22 @@ class PostgresAppendWaitsIT {
     assertStored(80 + stored, stored);
   }
 
-  /** Each append has returned its connection, and its permit, before it waits. */
+  /**
+   * Each append has returned its connection, and its permit, before it waits. In group-commit mode
+   * the connections are the batcher's: the waiting appends borrow none, and the batcher holds at
+   * most one at a time.
+   */
   @ParameterizedTest
   @EnumSource(Lock.class)
   void waitingHoldsNeitherPermitNorConnection(Lock lock) throws Exception {
     Map<Thread, Integer> borrowed = new ConcurrentHashMap<>();
+    Map<Thread, Integer> mostHeld = new ConcurrentHashMap<>();
     DataSource counted =
         Borrowing.forAppends(
             recorder,
             source -> {
-              borrowed.merge(Thread.currentThread(), 1, Integer::sum);
+              int held = borrowed.merge(Thread.currentThread(), 1, Integer::sum);
+              mostHeld.merge(Thread.currentThread(), held, Math::max);
               return Borrowing.onClose(
                   source.getConnection(),
                   () -> borrowed.merge(Thread.currentThread(), -1, Integer::sum));
@@ -232,17 +265,18 @@ class PostgresAppendWaitsIT {
     List<Integer> heldAtTheRetry = new ArrayList<>();
     PostgresEventStore[] counting = new PostgresEventStore[1];
     counting[0] =
-        builder(counted, BOUND)
-            .metrics(
-                new RecordingStreamRuneMetrics() {
-                  @Override
-                  public void recordAppendRetry(String reason) {
-                    synchronized (heldAtTheRetry) {
-                      heldAtTheRetry.add(borrowed.get(Thread.currentThread()));
-                    }
-                  }
-                })
-            .build();
+        keep(
+            builder(counted, BOUND)
+                .metrics(
+                    new RecordingStreamRuneMetrics() {
+                      @Override
+                      public void recordAppendRetry(String reason) {
+                        synchronized (heldAtTheRetry) {
+                          heldAtTheRetry.add(borrowed.getOrDefault(Thread.currentThread(), 0));
+                        }
+                      }
+                    })
+                .build());
 
     List<Future<IdempotentAppendResult>> waiting = new ArrayList<>();
     try (Connection holder = lock.hold()) {
@@ -263,14 +297,24 @@ class PostgresAppendWaitsIT {
           .until(
               () ->
                   recorder.openConnections() == 0
-                      && counting[0].appendPermits().available() == PERMITS);
+                      && (mode == AppendMode.GROUP_COMMIT
+                          || counting[0].appendPermits().available() == PERMITS));
       assertThat(waiting).noneMatch(Future::isDone);
     }
     for (Future<IdempotentAppendResult> append : waiting) {
       append.get(10, TimeUnit.SECONDS);
     }
     assertThat(heldAtTheRetry).containsOnly(0);
-    assertThat(counting[0].appendPermits().available()).isEqualTo(PERMITS);
+    assertThat(mostHeld)
+        .as("connections a thread held at a time")
+        .allSatisfy((_, n) -> assertThat(n).isOne());
+    if (mode == AppendMode.SINGLE_FLIGHT) {
+      assertThat(counting[0].appendPermits().available()).isEqualTo(PERMITS);
+    } else {
+      assertThat(mostHeld.keySet())
+          .as("the batcher borrowed the flights' connections")
+          .anyMatch(thread -> thread.getName().startsWith(AppendBatcher.THREAD_NAME));
+    }
   }
 
   // ---------------------------------------------------------------- the key
@@ -351,18 +395,23 @@ class PostgresAppendWaitsIT {
     assertStored(0, 1);
   }
 
-  /** Two keys of one hash share a lock: the later append waits for the earlier, then both stand. */
+  /**
+   * Two keys of one hash share a lock: the later append waits for the earlier, then both stand. In
+   * group-commit mode a second append of one store waits in its queue behind the batch in flight,
+   * so the later append is sent by another instance, whose batcher finds the lock held.
+   */
   @Test
   void collidingKeys_bothSucceed() throws Exception {
     IdempotencyKey[] colliding = collidingKeys();
     StreamId first = TestStreams.stream("first");
     StreamId second = TestStreams.stream("second");
+    PostgresEventStore later = mode == AppendMode.SINGLE_FLIGHT ? store : store(BOUND);
     Future<IdempotentAppendResult> one;
     Future<IdempotentAppendResult> other;
     try (Connection holder = counterHeld()) {
       one = threads.submit(() -> append(store, first, colliding[0], null));
       awaitALockWait();
-      other = threads.submit(() -> append(store, second, colliding[1], null));
+      other = threads.submit(() -> append(later, second, colliding[1], null));
       awaitRetries(Lock.KEY, 2);
     }
 
@@ -474,6 +523,10 @@ class PostgresAppendWaitsIT {
 
   // ---------------------------------------------------------------- the deadline
 
+  /**
+   * In group-commit mode the deadline can also pass while the append, sent again after a pause, is
+   * queued for its batch: it then leaves unsent, and says it waited for its batch.
+   */
   @ParameterizedTest
   @EnumSource(Lock.class)
   void deadline_namesWhatItWaitedFor(Lock lock) throws Exception {
@@ -484,16 +537,26 @@ class PostgresAppendWaitsIT {
       Throwable thrown = catchThrowable(() -> lock.append(bounded, 0));
       Duration took = Duration.ofNanos(System.nanoTime() - start);
 
+      assertThat(thrown).isExactlyInstanceOf(EventStoreException.class);
+      assertThat(thrown.getMessage())
+          .isIn(
+              waitedFor(lock).stream()
+                  .map(
+                      waited ->
+                          "Append to stream '"
+                              + stream
+                              + "' gave up after 1000 ms waiting for "
+                              + waited)
+                  .toList());
       assertThat(thrown)
-          .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage(
-              "Append to stream '" + stream + "' gave up after 1000 ms waiting for " + lock.shown)
           .cause()
           .isExactlyInstanceOf(SQLTimeoutException.class)
           .hasFieldOrPropertyWithValue("SQLState", "57014")
           .hasNoCause();
       assertThat(took).isBetween(Duration.ofSeconds(1), Duration.ofMillis(1_500));
-      assertThat(bounded.appendPermits().available()).isEqualTo(PERMITS);
+      if (mode == AppendMode.SINGLE_FLIGHT) {
+        assertThat(bounded.appendPermits().available()).isEqualTo(PERMITS);
+      }
       assertThat(recorder.openConnections()).isZero();
       assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isZero();
     }
@@ -504,8 +567,9 @@ class PostgresAppendWaitsIT {
   /** The wait for a permit after a pause ends at the deadline of the append's first wait. */
   @Test
   void oneDeadlineForPausesAndPermits() throws Exception {
+    assumeTrue(mode == AppendMode.SINGLE_FLIGHT, "permits are single flight's");
     PostgresEventStore bounded =
-        builder(recorder, Duration.ofSeconds(2)).maxConcurrentAppends(1).build();
+        keep(builder(recorder, Duration.ofSeconds(2)).maxConcurrentAppends(1).build());
     AppendPermits permits = bounded.appendPermits();
     Future<Throwable> appended;
     Duration took;
@@ -527,6 +591,40 @@ class PostgresAppendWaitsIT {
     assertThat(took).isBetween(Duration.ofMillis(1_950), Duration.ofMillis(2_800));
     assertThat(permits.available()).isEqualTo(1);
     assertStored(0, 0);
+  }
+
+  /**
+   * The wait for the batch after a pause ends at the deadline of the append's first wait: the
+   * batcher is busy with an append of the same stream, frozen on the offset counter, which is never
+   * batched with the keyed one.
+   */
+  @Test
+  void oneDeadlineForPausesAndTheQueue() throws Exception {
+    assumeTrue(mode == AppendMode.GROUP_COMMIT, "the queue is group commit's");
+    PostgresEventStore bounded = store(Duration.ofSeconds(2));
+    Future<Throwable> appended;
+    Future<?> frozen;
+    Duration took;
+    try (Connection holder = Lock.KEY.hold()) {
+      long start = System.nanoTime();
+      appended = threads.submit(() -> catchThrowable(() -> append(bounded, X, K, null)));
+      awaitRetries(Lock.KEY, 1);
+      Thread.sleep(1_200);
+      try (Connection counter = counterHeld()) {
+        frozen = threads.submit(() -> plainAppend(bounded, X, 0));
+        awaitALockWait();
+        Throwable thrown = appended.get(10, TimeUnit.SECONDS);
+        took = Duration.ofNanos(System.nanoTime() - start);
+
+        assertThat(thrown)
+            .isExactlyInstanceOf(EventStoreException.class)
+            .hasMessage("Append to stream 'test:x' gave up after 2000 ms waiting for " + BATCH);
+        assertThat(frozen).isNotDone();
+      }
+    }
+    frozen.get(10, TimeUnit.SECONDS);
+    assertThat(took).isBetween(Duration.ofMillis(1_950), Duration.ofMillis(2_800));
+    assertStored(1, 0);
   }
 
   /** Without the bound an append waits as long as the lock is held, at the longest pause. */
@@ -565,10 +663,14 @@ class PostgresAppendWaitsIT {
 
       append.thread.interrupt();
 
-      append.assertGaveUp(lock);
+      // In group-commit mode the interrupt can find the append queued for its batch, sent again
+      // after a pause: it leaves unsent, and says it waited for its batch.
+      append.assertGaveUp(lock, waitedFor(lock));
     }
     assertStored(0, 0);
-    assertThat(unbounded.appendPermits().available()).isEqualTo(PERMITS);
+    if (mode == AppendMode.SINGLE_FLIGHT) {
+      assertThat(unbounded.appendPermits().available()).isEqualTo(PERMITS);
+    }
   }
 
   @ParameterizedTest
@@ -600,7 +702,7 @@ class PostgresAppendWaitsIT {
                 Thread.currentThread().interrupt();
                 return lock.append(store, 0);
               })
-          .assertGaveUp(lock);
+          .assertGaveUp(lock, List.of(lock.shown));
       assertThat(retries(lock)).isEqualTo(1);
     }
     assertStored(0, 0);
@@ -669,12 +771,19 @@ class PostgresAppendWaitsIT {
       assertThat(thread.join(Duration.ofSeconds(30))).isTrue();
     }
 
-    void assertGaveUp(Lock lock) throws InterruptedException {
+    /** The append gave up, interrupted while it waited for one of {@code waitedFor}. */
+    void assertGaveUp(Lock lock, List<String> waitedFor) throws InterruptedException {
       join();
       String stream = lock == Lock.KEY ? "test:x" : "test:fenced-0";
+      assertThat(thrown).isExactlyInstanceOf(EventStoreException.class);
+      assertThat(thrown.getMessage())
+          .isIn(
+              waitedFor.stream()
+                  .map(
+                      waited ->
+                          "Append to stream '" + stream + "' was interrupted waiting for " + waited)
+                  .toList());
       assertThat(thrown)
-          .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("Append to stream '" + stream + "' was interrupted waiting for " + lock.shown)
           .cause()
           .isExactlyInstanceOf(SQLTimeoutException.class)
           .hasFieldOrPropertyWithValue("SQLState", "57014")
@@ -693,14 +802,15 @@ class PostgresAppendWaitsIT {
   void aRefusedFlightWhoseRollbackFails_keepsNoLock() throws Exception {
     AtomicInteger rollbacks = new AtomicInteger();
     PostgresEventStore failing =
-        builder(
-                Borrowing.forAppends(
-                    recorder,
-                    source ->
-                        Borrowing.refusingRollback(
-                            source.getConnection(), () -> rollbacks.incrementAndGet() == 1)),
-                BOUND)
-            .build();
+        keep(
+            builder(
+                    Borrowing.forAppends(
+                        recorder,
+                        source ->
+                            Borrowing.refusingRollback(
+                                source.getConnection(), () -> rollbacks.incrementAndGet() == 1)),
+                    BOUND)
+                .build());
     Future<IdempotentAppendResult> appended;
     try (Connection holder = Lock.FENCE.hold()) {
       appended = threads.submit(() -> append(failing, X, K, FORWARD));
@@ -737,20 +847,41 @@ class PostgresAppendWaitsIT {
   // ----------------------------------------------------------------
 
   private PostgresEventStore store(Duration bound) {
-    return builder(recorder, bound).build();
+    return keep(builder(recorder, bound).build());
   }
 
+  /** {@code store}, closed after the case. */
+  private PostgresEventStore keep(PostgresEventStore store) {
+    stores.add(store);
+    return store;
+  }
+
+  /** A store of the case's mode; with {@value #PERMITS} permits in single-flight mode. */
   private PostgresEventStore.Builder builder(DataSource source, Duration bound) {
-    return PostgresEventStore.builder()
-        .dataSource(source)
-        .typeRegistry(TYPES)
-        .commandInbox(new PostgresCommandInbox(source))
-        .maxConcurrentAppends(PERMITS)
-        .statementTimeout(bound)
-        .metrics(metrics);
+    PostgresEventStore.Builder builder =
+        PostgresEventStore.builder()
+            .dataSource(source)
+            .typeRegistry(TYPES)
+            .commandInbox(new PostgresCommandInbox(source))
+            .statementTimeout(bound)
+            .metrics(metrics)
+            .appendMode(mode);
+    return mode == AppendMode.SINGLE_FLIGHT ? builder.maxConcurrentAppends(PERMITS) : builder;
+  }
+
+  /**
+   * What an append that gives up a wait for {@code lock} says it waited for: the lock, or in
+   * group-commit mode also its batch, when the deadline or the interrupt finds it queued.
+   */
+  private List<String> waitedFor(Lock lock) {
+    return mode == AppendMode.SINGLE_FLIGHT ? List.of(lock.shown) : List.of(lock.shown, BATCH);
   }
 
   private void plainAppend(StreamId stream, long expected) {
+    plainAppend(store, stream, expected);
+  }
+
+  private static void plainAppend(PostgresEventStore store, StreamId stream, long expected) {
     store.append(
         stream,
         List.of(

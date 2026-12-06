@@ -5,14 +5,15 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SnapshotMigration;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEventMapper;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -30,7 +31,9 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
  *
  * <pre>{@code
  * var factory = new PostgresEventStoreFactory(dataSource, typeRegistry);
- * EventStore store = factory.create(); // applies + validates the schema
+ * PostgresEventStore store = factory.create(); // applies + validates the schema
+ * // ...
+ * store.close(); // before the DataSource is closed
  * }</pre>
  *
  * <p><b>The DataSource is used as given.</b> The store borrows one connection from {@code
@@ -40,7 +43,11 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
  * statement threshold, auto-commit, timeouts — are the ones in force. Hand the factory a pooled
  * DataSource: a plain driver DataSource such as {@code PGSimpleDataSource} opens a new physical
  * connection for every operation. The factory owns nothing that needs closing; closing the
- * DataSource stays with the application that created it.
+ * DataSource stays with the application that created it. Each store it creates is closed by its
+ * owner, before the DataSource: a store in {@link AppendMode#GROUP_COMMIT group-commit mode} holds
+ * its batcher thread until then, and {@link PostgresEventStore#close()} costs nothing in {@link
+ * AppendMode#SINGLE_FLIGHT single-flight mode}. The {@code StreamRune} facade and the Spring,
+ * Quarkus and Micronaut integrations close the stores they create.
  *
  * <p><b>Statement bound.</b> {@link #statementTimeout(Duration)} (30 seconds by default) bounds
  * every statement the store runs, per transaction or per statement, never on the session — see
@@ -52,7 +59,8 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
  * cannot end the client's read on a connection whose peer is gone, and the PostgreSQL driver's TCP
  * keep-alive is off by default: a read that waits for the server's answer after the server
  * acknowledged the batch has nothing TCP would send again, so without a network timeout it may
- * never end, and the append holds its permit as long. A shorter one cuts the client off while the
+ * never end, and the append holds its permit as long; in group-commit mode the store's one batcher
+ * waits as long, and every append of the store with it. A shorter one cuts the client off while the
  * server may still commit. The check never fails the start.
  *
  * <p><b>final by design.</b> Like every other concrete adapter in this package, this factory is not
@@ -102,7 +110,14 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   private boolean validateSchema = true;
   private Duration statementTimeout = StatementTimeout.DEFAULT;
   private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
-  private int maxConcurrentAppends = AppendPermits.DEFAULT;
+
+  /** {@code null} until set: the store's default. */
+  private Integer maxConcurrentAppends;
+
+  private AppendMode appendMode = AppendMode.SINGLE_FLIGHT;
+
+  /** Told of every store {@link #create()} builds. */
+  private Consumer<PostgresEventStore> created = store -> {};
 
   /**
    * Creates a new factory.
@@ -274,6 +289,26 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   }
 
   /**
+   * Sets how the created event store sends its appends to the database; default is {@link
+   * AppendMode#SINGLE_FLIGHT}. See {@link PostgresEventStore.Builder#appendMode(AppendMode)}: in
+   * {@link AppendMode#GROUP_COMMIT group-commit mode} the store holds a thread until it is closed,
+   * and {@link #maxConcurrentAppends(int)} does not apply.
+   *
+   * @param appendMode the mode; not {@code null}
+   * @return this factory for method chaining
+   */
+  public PostgresEventStoreFactory appendMode(AppendMode appendMode) {
+    this.appendMode = Objects.requireNonNull(appendMode, "appendMode is required");
+    return this;
+  }
+
+  /** Has {@code listener} told of every store {@link #create()} builds, once it is built. */
+  PostgresEventStoreFactory whenCreated(Consumer<PostgresEventStore> listener) {
+    this.created = Objects.requireNonNull(listener, "listener is required");
+    return this;
+  }
+
+  /**
    * The tracing the store starts its spans through when its {@link TracingArea#EVENT_STORE} area is
    * on (see {@link PostgresEventStore.Builder#tracing(StreamRuneTracing)}). Optional; defaults to
    * {@link StreamRuneTracing#NOOP}, which traces nothing.
@@ -372,10 +407,11 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
    * @throws UnsupportedServerVersionException if the PostgreSQL server is older than {@link
    *     PostgresServerVersion#MINIMUM_MAJOR_VERSION} — checked before anything is migrated, and not
    *     switchable with {@link #autoInitializeSchema(boolean)} or {@link #validateSchema(boolean)}
+   * @return the event store; its owner closes it ({@link PostgresEventStore#close()})
    * @throws SchemaValidationException if schema validation finds an ERROR-severity issue
    */
   @Override
-  public EventStore create() {
+  public PostgresEventStore create() {
     // Fail fast, before touching the database, if any registered event/state type has an
     // @Encrypted field but no CryptoEngine was configured — otherwise Jackson would silently
     // serialize that field as plaintext (CryptoShreddingModule is only registered on the
@@ -420,34 +456,42 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
 
     warnOfAShortNetworkTimeout(dataSource, statementTimeout);
 
-    return PostgresEventStore.builder()
-        .dataSource(dataSource)
-        .typeRegistry(typeRegistry)
-        .cryptoEngine(cryptoEngine)
-        .metrics(metrics)
-        .upcasters(upcasters)
-        .migrations(snapshotMigrations)
-        .eventAuditStore(eventAuditStore)
-        .outboxStore(outboxStore)
-        .outboxEventMapper(outboxEventMapper)
-        .commandInbox(commandInbox)
-        .statementTimeout(statementTimeout)
-        .maxConcurrentAppends(maxConcurrentAppends)
-        .tracing(GuardedTracing.of(tracing, metrics))
-        .buildAfterCryptoCheck();
+    PostgresEventStore.Builder builder =
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .typeRegistry(typeRegistry)
+            .cryptoEngine(cryptoEngine)
+            .metrics(metrics)
+            .upcasters(upcasters)
+            .migrations(snapshotMigrations)
+            .eventAuditStore(eventAuditStore)
+            .outboxStore(outboxStore)
+            .outboxEventMapper(outboxEventMapper)
+            .commandInbox(commandInbox)
+            .statementTimeout(statementTimeout)
+            .appendMode(appendMode)
+            .tracing(GuardedTracing.of(tracing, metrics));
+    // Only a value set here reaches the builder, so that its WARN for group commit sees only an
+    // explicit one.
+    if (maxConcurrentAppends != null) {
+      builder.maxConcurrentAppends(maxConcurrentAppends);
+    }
+    PostgresEventStore store = builder.buildAfterCryptoCheck();
+    created.accept(store);
+    return store;
   }
 
   /**
    * Logs a WARN when the network timeout of a connection borrowed from {@code dataSource} is 0, or
    * not above {@code statementTimeout} plus {@link #NETWORK_TIMEOUT_MARGIN}. A {@code
    * statementTimeout} of zero sets no bound of the store's own: an append then has no deadline
-   * either, so appends that wait for a permit behind a hung one wait as long as it does, and only
-   * the missing network timeout is warned of, without a number. The timeout is read through the
-   * standard {@link Connection#getNetworkTimeout()}, which the PostgreSQL driver answers with its
-   * {@code socketTimeout}. The line names the smallest whole number of seconds above the bound plus
-   * the margin, since the driver's {@code socketTimeout} is set in seconds; it also says that the
-   * setting bounds every statement on the pool. A failure to read the timeout is logged at DEBUG
-   * with the exception's type and never fails the start.
+   * either, so appends that wait for a permit, or for the batcher, behind a hung one wait as long
+   * as it does, and only the missing network timeout is warned of, without a number. The timeout is
+   * read through the standard {@link Connection#getNetworkTimeout()}, which the PostgreSQL driver
+   * answers with its {@code socketTimeout}. The line names the smallest whole number of seconds
+   * above the bound plus the margin, since the driver's {@code socketTimeout} is set in seconds; it
+   * also says that the setting bounds every statement on the pool. A failure to read the timeout is
+   * logged at DEBUG with the exception's type and never fails the start.
    *
    * @param dataSource the application's DataSource
    * @param statementTimeout the store's statement bound
@@ -468,8 +512,8 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
             "The event store's connections have no network timeout and the store sets no"
                 + " statement timeout: an append on a dead connection can wait for the server's"
                 + " answer for good (the PostgreSQL JDBC driver's TCP keep-alive is off by"
-                + " default), holding its permit, and appends that wait for a permit wait with it."
-                + " Set a network timeout (socketTimeout on the PostgreSQL JDBC driver) above the"
+                + " default), and the appends that wait for its permit, or in group-commit mode for"
+                + " its batch, wait with it. Set a network timeout (socketTimeout on the PostgreSQL JDBC driver) above the"
                 + " longest statement on that pool.");
       }
       return;
@@ -480,8 +524,9 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       log.warn(
           "The event store's connections have no network timeout: an append on a dead connection"
               + " can wait for the server's answer for good (the PostgreSQL JDBC driver's TCP"
-              + " keep-alive is off by default), holding its permit, and as many such appends as"
-              + " there are permits stop every append. Set a network timeout of at least {} s"
+              + " keep-alive is off by default): as many such appends as there are permits stop"
+              + " every append, and in group-commit mode one such batch does. Set a network"
+              + " timeout of at least {} s"
               + " (socketTimeout={} on the PostgreSQL JDBC driver), above the statement timeout"
               + " plus one second; it bounds every statement on that pool, so keep it above the"
               + " longest of them too.",

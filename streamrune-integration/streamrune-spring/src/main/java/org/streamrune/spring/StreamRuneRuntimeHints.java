@@ -24,6 +24,7 @@ import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditOutcome;
 import org.streamrune.core.audit.ComplianceReport;
 import org.streamrune.core.audit.EventAuditEntry;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.backend.BackendContext;
 import org.streamrune.core.backend.EventStoreOptions;
 import org.streamrune.core.backend.OutboxOptions;
@@ -218,10 +219,11 @@ public class StreamRuneRuntimeHints implements RuntimeHintsRegistrar {
           SpanKind.class,
           SpanLink.class,
           TracingArea.class,
-          // Top-level core records of the backend SPI (3). Configuration records an
+          // Top-level core records and enum of the backend SPI (4). Configuration an
           // integration builds and hands to a backend; StreamRune never serializes them.
           // Registered because the exhaustive scan in NativeReflectionTypes demands every
-          // top-level public core record and deliberately has no opt-out list.
+          // top-level public core record and enum and deliberately has no opt-out list.
+          AppendMode.class,
           BackendContext.class,
           EventStoreOptions.class,
           OutboxOptions.class);

@@ -13,6 +13,7 @@ import java.util.function.Function;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.backend.BackendContext;
 import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.backend.StreamRuneBackend;
@@ -166,6 +167,38 @@ class BackendStartupTest {
   void anUnsetMaxConcurrentAppendsOrPostgresWarnsNothing() {
     assertThat(BackendStartup.maxConcurrentAppendsIgnored("sqlite", null)).isEmpty();
     assertThat(BackendStartup.maxConcurrentAppendsIgnored("postgres", "8")).isEmpty();
+  }
+
+  @Test
+  void theAppendModeIsParsedInAnyCaseAndAnUnsetOneIsSingleFlight() {
+    assertThat(BackendStartup.appendMode(null)).isEqualTo(AppendMode.SINGLE_FLIGHT);
+    assertThat(BackendStartup.appendMode("single-flight")).isEqualTo(AppendMode.SINGLE_FLIGHT);
+    assertThat(BackendStartup.appendMode("group-commit")).isEqualTo(AppendMode.GROUP_COMMIT);
+    assertThat(BackendStartup.appendMode("GROUP-COMMIT")).isEqualTo(AppendMode.GROUP_COMMIT);
+  }
+
+  @Test
+  void anUnknownAppendModeFailsNamingThePropertyAndBothValues() {
+    assertThatThrownBy(() -> BackendStartup.appendMode("batch"))
+        .isExactlyInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("streamrune.event-store.append-mode: ")
+        .hasMessageContaining("single-flight")
+        .hasMessageContaining("group-commit")
+        .hasMessageContaining("batch")
+        .hasCauseExactlyInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> BackendStartup.appendMode(""))
+        .isExactlyInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void theAppendLimitReachesTheStoreInGroupCommitModeOnlyWhenTheApplicationSetIt() {
+    assertThat(BackendStartup.maxConcurrentAppendsFor(AppendMode.SINGLE_FLIGHT, 4, null))
+        .isEqualTo(4);
+    assertThat(BackendStartup.maxConcurrentAppendsFor(AppendMode.SINGLE_FLIGHT, 8, "8"))
+        .isEqualTo(8);
+    assertThat(BackendStartup.maxConcurrentAppendsFor(AppendMode.GROUP_COMMIT, 4, null)).isNull();
+    assertThat(BackendStartup.maxConcurrentAppendsFor(AppendMode.GROUP_COMMIT, 8, "8"))
+        .isEqualTo(8);
   }
 
   @Test

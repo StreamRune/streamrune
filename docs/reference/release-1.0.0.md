@@ -69,6 +69,20 @@ license.
   deadline, the statement bound, covers all waits; past it, or interrupted in a wait, the append
   fails with an `EventStoreException` caused by SQLState `57014` and has stored nothing. Meters:
   `events.append.permit.wait` and `events.append.retries{reason}`.
+- **Group commit (opt-in).** `appendMode(AppendMode.GROUP_COMMIT)`
+  (`streamrune.event-store.append-mode=group-commit`; `single-flight` is the default) has one thread
+  of the store, `streamrune-append-batcher-<n>`, commit the appends that queued while its previous
+  batch ran as one transaction with one flush: at most 128 appends or 4,096 events, no timer, one
+  pool connection at a time, no permits. Each append is decided on its own and gets the outcome,
+  offsets and exceptions of single flight. When a batch loses its session around the commit, every
+  append of the batch fails with an unknown outcome and the batch is not sent again: keyed appends
+  replay, unkeyed ones carry the single-flight risk for up to 128 appends at once. The store is
+  `AutoCloseable` (`PostgresEventStoreFactory.create()` returns `PostgresEventStore`), and the
+  integrations, the `StreamRune` facade and a `BackendStores` bundle close it on shutdown; SQLite
+  refuses the mode at startup.
+  Meters: `events.append.batch.size`, `events.append.batch.deferred`,
+  `events.append.batch.redecided`, `events.append.batch.split` and `events.append.outcome.unknown`.
+  When it pays off and what it costs: [Group commit](../guide/production.md#group-commit-opt-in).
 - **The application's `DataSource` is used as given.** The factory builds no connection pool of its
   own, changes no setting of the `DataSource` and owns nothing that needs closing; the store borrows
   one connection per operation, and the append's `NOTIFY` one more. Hand it a pooled `DataSource`,
@@ -1491,7 +1505,9 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
     `commands.retried`, `commands.short.circuited`, `commands.async.rejected`, `commands.in_flight`,
     `locks.wait`
   - events and snapshots: `events.appended`, `events.replayed`, `events.duration`,
-    `events.append.permit.wait`, `events.append.retries{reason}`,
+    `events.append.permit.wait`, `events.append.retries{reason}`, `events.append.batch.size`,
+    `events.append.batch.deferred`, `events.append.batch.redecided`, `events.append.batch.split`,
+    `events.append.outcome.unknown`,
     `snapshots.created`, `snapshots.loaded`, `snapshots.discarded{reason}`
   - command DLQ and inbox: `dlq.published`, `dlq.exhausted`, `dlq.pending`, `dlq.swept_rows`,
     `dlq.retry.consecutive_failures`, `inbox.replay_hits`, `inbox.swept_rows`

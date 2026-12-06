@@ -86,11 +86,17 @@ public final class StreamRune implements CommandBus, AutoCloseable {
   // inside a settings-lambda cannot be retained here. Null when not applicable.
   private final AutoCloseable eventStoreFactory;
 
+  // The event store the facade created from one of the three factory forms, when it is
+  // AutoCloseable (a PostgreSQL store, whose group-commit mode holds a thread until it is closed).
+  // Null for a store passed to Builder#eventStore(EventStore), which stays its owner's.
+  private final AutoCloseable createdEventStore;
+
   private StreamRune(
       VirtualThreadCommandBus commandBus,
       List<ProjectionRegistration> projections,
       ProjectionRunner projectionRunner,
       List<ProjectionRunner> projectionRunnersByRegistration,
+      AutoCloseable createdEventStore,
       AutoCloseable eventStoreFactory) {
     this.commandBus = commandBus;
     this.projections = List.copyOf(projections);
@@ -99,6 +105,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
         projectionRunnersByRegistration == null
             ? null
             : List.copyOf(projectionRunnersByRegistration);
+    this.createdEventStore = createdEventStore;
     this.eventStoreFactory = eventStoreFactory;
   }
 
@@ -288,23 +295,30 @@ public final class StreamRune implements CommandBus, AutoCloseable {
   }
 
   /**
-   * Stops projections, closes the command bus, and — when the facade retains one (see {@link
+   * Stops projections, closes the command bus, closes the event store the facade created when it is
+   * {@link AutoCloseable}, and — when the facade retains one (see {@link
    * ConfiguredEventStoreFactory}'s javadoc for when it does not) — closes the {@link AutoCloseable}
    * event store factory passed to {@link Builder#eventStoreFactory(EventStoreFactory)} or produced
    * by {@link Builder#eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)}.
    *
+   * <p>The facade created the event store when it came from any of the three factory forms ({@link
+   * Builder#eventStoreFactory(EventStoreFactory)}, {@link
+   * Builder#eventStoreFactory(ConfiguredEventStoreFactory)}, {@link
+   * Builder#eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)}): a PostgreSQL store in
+   * group-commit mode holds its batcher thread until it is closed.
+   *
    * <p>The steps are exception-isolated: a failure in one must not skip the others or leave a later
-   * resource open behind a "closed" facade. The event store factory is closed LAST, after the
-   * command bus has drained its in-flight commands — closing its connection pool first could pull
-   * it out from under a command still in flight. The first failure is thrown; every later failure
-   * is attached to it as a suppressed exception.
+   * resource open behind a "closed" facade. The event store is closed after the command bus has
+   * drained its in-flight commands, and the event store factory LAST — closing its connection pool
+   * first could pull it out from under a command still in flight. The first failure is thrown;
+   * every later failure is attached to it as a suppressed exception.
    *
    * <p><b>What this does NOT close.</b> An {@link EventStore} passed directly via {@link
-   * Builder#eventStore(EventStore)} — the interface carries no close/lifecycle contract — and a
-   * factory constructed INSIDE a {@link Builder#eventStoreFactory(ConfiguredEventStoreFactory)}
-   * lambda, which is invisible to the facade (the lambda returns only the constructed {@link
-   * EventStore}). See {@link ConfiguredEventStoreFactory}'s javadoc for the pattern that does get
-   * automatic cleanup.
+   * Builder#eventStore(EventStore)}, which stays with the code that built it, and a factory
+   * constructed INSIDE a {@link Builder#eventStoreFactory(ConfiguredEventStoreFactory)} lambda,
+   * which is invisible to the facade (the lambda returns only the constructed {@link EventStore},
+   * which the facade does close). See {@link ConfiguredEventStoreFactory}'s javadoc for the pattern
+   * that gets the factory closed too.
    */
   @Override
   public void close() {
@@ -323,23 +337,35 @@ public final class StreamRune implements CommandBus, AutoCloseable {
         failure.addSuppressed(e);
       }
     }
-    if (eventStoreFactory != null) {
-      try {
-        eventStoreFactory.close();
-      } catch (Exception e) {
-        RuntimeException wrapped =
-            e instanceof RuntimeException re
-                ? re
-                : new RuntimeException("Failed to close event store factory", e);
-        if (failure == null) {
-          failure = wrapped;
-        } else {
-          failure.addSuppressed(wrapped);
-        }
-      }
-    }
+    failure = closeIsolated(createdEventStore, "event store", failure);
+    failure = closeIsolated(eventStoreFactory, "event store factory", failure);
     if (failure != null) {
       throw failure;
+    }
+  }
+
+  /**
+   * Closes {@code resource} when there is one, and returns the first failure of {@link #close()}:
+   * {@code failure}, with a failure of this close suppressed in it, or this close's failure.
+   */
+  private static RuntimeException closeIsolated(
+      AutoCloseable resource, String what, RuntimeException failure) {
+    if (resource == null) {
+      return failure;
+    }
+    try {
+      resource.close();
+      return failure;
+    } catch (Exception e) {
+      RuntimeException wrapped =
+          e instanceof RuntimeException re
+              ? re
+              : new RuntimeException("Failed to close " + what, e);
+      if (failure == null) {
+        return wrapped;
+      }
+      failure.addSuppressed(wrapped);
+      return failure;
     }
   }
 
@@ -392,7 +418,8 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    * retained, and {@link StreamRune#close()} does NOT close it. If the factory owns resources (a
    * connection pool it built, for instance), closing it is the caller's responsibility. {@code
    * PostgresEventStoreFactory} owns none: its store borrows from the application's {@code
-   * DataSource}, which the application closes.
+   * DataSource}, which the application closes. The store the lambda returns is the facade's: {@link
+   * StreamRune#close()} closes it when it is {@link AutoCloseable}.
    *
    * <p>When the type registry, crypto engine or upcasters must be accumulated through {@link
    * Builder#registerEventType(String, Class)} / {@link Builder#registerStateType(String, Class)} /
@@ -534,11 +561,12 @@ public final class StreamRune implements CommandBus, AutoCloseable {
 
     /**
      * Sets an event store factory that receives the builder's {@link EventStoreSettings} (type
-     * registry, crypto engine, upcasters) so it can apply them when constructing the store. The
-     * constructed {@link EventStore} is not retained by the facade — see {@link
+     * registry, crypto engine, upcasters) so it can apply them when constructing the store. A
+     * factory object constructed inside the lambda is not retained by the facade — see {@link
      * ConfiguredEventStoreFactory}'s javadoc for why, and for {@link
-     * #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)} when automatic cleanup is
-     * needed too.
+     * #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)} when the factory needs
+     * closing too; the constructed {@link EventStore} is closed by {@link StreamRune#close()} when
+     * it is {@link AutoCloseable}.
      */
     public Builder eventStoreFactory(ConfiguredEventStoreFactory factory) {
       this.configuredEventStoreFactory = factory;
@@ -992,14 +1020,24 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       busBuilder.requireAuthorizationEnforcement();
       ResolvedEventStore resolvedEventStore = resolveEventStore();
       EventStore eventStore = resolvedEventStore.store();
-      busBuilder.eventStore(eventStore);
-      ResolvedProjectionRunners runners = resolveProjectionRunners(eventStore);
-      return new StreamRune(
-          busBuilder.build(),
-          tracedProjections(),
-          runners.shared(),
-          runners.perRegistration(),
-          resolvedEventStore.retainedFactory());
+      try {
+        busBuilder.eventStore(eventStore);
+        ResolvedProjectionRunners runners = resolveProjectionRunners(eventStore);
+        return new StreamRune(
+            busBuilder.build(),
+            tracedProjections(),
+            runners.shared(),
+            runners.perRegistration(),
+            resolvedEventStore.created(),
+            resolvedEventStore.retainedFactory());
+      } catch (RuntimeException refused) {
+        // No facade owns the store it created: nobody else can reach it to close it.
+        RuntimeException closing = closeIsolated(resolvedEventStore.created(), "event store", null);
+        if (closing != null) {
+          refused.addSuppressed(closing);
+        }
+        throw refused;
+      }
     }
 
     /** The registered projections, each decorated with the projection span when traced. */
@@ -1016,14 +1054,25 @@ public final class StreamRune implements CommandBus, AutoCloseable {
     }
 
     /**
-     * {@code retainedFactory} is the {@link AutoCloseable} {@link EventStoreFactory} {@link
-     * StreamRune#close()} must close — from the plain {@link #eventStoreFactory(EventStoreFactory)}
-     * form, or the one {@link #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)}
-     * produced. {@code null} for a pre-built {@link #eventStore(EventStore)} or the settings-lambda
-     * {@link #eventStoreFactory(ConfiguredEventStoreFactory)} form, which the facade never sees a
-     * factory object for at all (see that interface's javadoc).
+     * {@code created} is the store when the facade created it from a factory and it is {@link
+     * AutoCloseable}; {@code null} for a pre-built {@link #eventStore(EventStore)}, which stays its
+     * owner's. {@code retainedFactory} is the {@link AutoCloseable} {@link EventStoreFactory}
+     * {@link StreamRune#close()} must close — from the plain {@link
+     * #eventStoreFactory(EventStoreFactory)} form, or the one {@link
+     * #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)} produced. {@code null} for a
+     * pre-built {@link #eventStore(EventStore)} or the settings-lambda {@link
+     * #eventStoreFactory(ConfiguredEventStoreFactory)} form, which the facade never sees a factory
+     * object for at all (see that interface's javadoc).
      */
-    private record ResolvedEventStore(EventStore store, AutoCloseable retainedFactory) {}
+    private record ResolvedEventStore(
+        EventStore store, AutoCloseable created, AutoCloseable retainedFactory) {
+
+      /** A store the facade created from a factory: closed with the facade when it can be. */
+      static ResolvedEventStore created(EventStore store, AutoCloseable retainedFactory) {
+        return new ResolvedEventStore(
+            store, store instanceof AutoCloseable closeable ? closeable : null, retainedFactory);
+      }
+    }
 
     private ResolvedEventStore resolveEventStore() {
       int sources = 0;
@@ -1068,7 +1117,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
           throw new IllegalStateException("EventStoreFactory returned null");
         }
         AutoCloseable retained = factory instanceof AutoCloseable closeable ? closeable : null;
-        return new ResolvedEventStore(store, retained);
+        return ResolvedEventStore.created(store, retained);
       }
 
       if (configuredEventStoreFactory != null) {
@@ -1078,7 +1127,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
         if (store == null) {
           throw new IllegalStateException("ConfiguredEventStoreFactory returned null");
         }
-        return new ResolvedEventStore(store, null);
+        return ResolvedEventStore.created(store, null);
       }
 
       // Pre-built store or no-settings factory: the facade cannot thread these settings into the
@@ -1102,9 +1151,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
         // AutoCloseable (a factory that owns resources, such as a pool it built).
         AutoCloseable retained =
             eventStoreFactory instanceof AutoCloseable closeable ? closeable : null;
-        return new ResolvedEventStore(eventStoreFactory.create(), retained);
+        return ResolvedEventStore.created(eventStoreFactory.create(), retained);
       }
-      return new ResolvedEventStore(busBuilder.eventStore(), null);
+      return new ResolvedEventStore(busBuilder.eventStore(), null, null);
     }
 
     /**

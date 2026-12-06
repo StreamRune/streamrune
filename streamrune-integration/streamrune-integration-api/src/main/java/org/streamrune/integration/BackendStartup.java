@@ -8,6 +8,7 @@ import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.Internal;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.backend.BackendContext;
 import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.backend.StreamRuneBackend;
@@ -18,8 +19,9 @@ import org.streamrune.core.types.LogSanitizer;
  * integrations share, in one place so the three refuse or warn alike: opening the backend's stores
  * ({@link #open}), the pool size SQLite needs ({@link #requireSqlitePoolSize}), the statement
  * timeout and the append limit SQLite ignores ({@link #statementTimeoutIgnored}, {@link
- * #maxConcurrentAppendsIgnored}) and the key-store engine of the other backend ({@link
- * #requireKeyStoreEngineOfBackend}). The leadership default of SQLite lives in {@link
+ * #maxConcurrentAppendsIgnored}), the append mode ({@link #appendMode}) and the append limit handed
+ * on with it ({@link #maxConcurrentAppendsFor}), and the key-store engine of the other backend
+ * ({@link #requireKeyStoreEngineOfBackend}). The leadership default of SQLite lives in {@link
  * SingleActiveConsumerSetting}, which every reader of that property goes through.
  *
  * @hidden
@@ -34,6 +36,9 @@ public final class BackendStartup {
   /** The limit of appends in flight of the event store, {@value}. */
   public static final String MAX_CONCURRENT_APPENDS_PROPERTY =
       "streamrune.event-store.max-concurrent-appends";
+
+  /** The append-mode property of the event store, {@value}. */
+  public static final String APPEND_MODE_PROPERTY = "streamrune.event-store.append-mode";
 
   /** The switch of the PostgreSQL key-store engine, {@value}. */
   public static final String POSTGRES_KEY_STORE_PROPERTY = "streamrune.crypto.postgres.enabled";
@@ -155,6 +160,45 @@ public final class BackendStartup {
             + " in flight; remove the property.";
     LOG.warn(message);
     return Optional.of(message);
+  }
+
+  /**
+   * The append mode a configured {@value #APPEND_MODE_PROPERTY} names: {@code single-flight} or
+   * {@code group-commit}, in any case; {@code null} (not configured) is {@link
+   * AppendMode#SINGLE_FLIGHT}.
+   *
+   * @param configured the property's value, or {@code null}
+   * @return the mode it names
+   * @throws IllegalStateException if the value names neither mode; the message names the property
+   *     and both values
+   */
+  public static AppendMode appendMode(String configured) {
+    if (configured == null) {
+      return AppendMode.SINGLE_FLIGHT;
+    }
+    try {
+      return AppendMode.parse(configured);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalStateException(
+          APPEND_MODE_PROPERTY + ": " + LogSanitizer.sanitizeFreeText(e.getMessage()), e);
+    }
+  }
+
+  /**
+   * The limit of appends in flight to hand to the backend. Group commit has no such limit: its
+   * batcher runs one batch at a time, so a limit the application did not set is not passed on, and
+   * the store logs its one WARN only for a limit the application did set.
+   *
+   * @param mode the append mode
+   * @param configured the bound value of the property, its default when the application did not set
+   *     it
+   * @param explicit the property's value as the application configured it, or {@code null} when it
+   *     is not set
+   * @return {@code configured}, or {@code null} in group-commit mode when the application did not
+   *     set the property
+   */
+  public static Integer maxConcurrentAppendsFor(AppendMode mode, int configured, String explicit) {
+    return mode == AppendMode.GROUP_COMMIT && explicit == null ? null : configured;
   }
 
   /**
