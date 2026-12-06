@@ -31,13 +31,13 @@ import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
  *
  * <ol>
  *   <li>the transaction's settings, as {@link AppendFlight#settings}: READ COMMITTED, and the
- *       statement and transaction bounds; then {@value #ONE_PLAN} ({@link #ONE_PLAN});
+ *       statement and transaction bounds; then {@value #ONE_PLAN} ({@link #ONE_PLAN}); then, when
+ *       an append is keyed or fenced, {@value #READ_BY_INDEX} ({@link #READ_BY_INDEX});
  *   <li>when an append is keyed: the advisory lock of every key ({@link
  *       SagaFenceLock#TRY_LOCK_KEY}), tried and never waited for. The appends whose lock was not
  *       granted are listed in the transaction-local setting {@value #KEY_BUSY_SETTING};
  *   <li>when an append is fenced: the shared fence lock of every saga ({@link
  *       SagaFenceLock#TRY_LOCK_SHARED}) the same way, into {@value #FENCE_BUSY_SETTING};
- *   <li>when an append is keyed: {@value #READ_BY_INDEX} ({@link #READ_BY_INDEX});
  *   <li>one statement that decides every append and writes the stored ones. It is a statement of
  *       its own, so its snapshot is taken after the locks were granted and contains every write the
  *       locks exclude, as the fence read of {@link AppendFlight} does;
@@ -75,7 +75,10 @@ import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
  * ({@code bigint}). The locks' statements return them as {@code NULL}. Fixed-width columns let the
  * driver bound the size of every answer, so it sends the whole text before it reads one, and the
  * same columns everywhere keep a driver that describes the text from taking the columns of one
- * statement for another's (see {@link AppendFlight}).
+ * statement for another's (see {@link AppendFlight}). Every statement without rows (the settings)
+ * comes before every statement with rows, the {@code COMMIT} after them: a driver that describes
+ * the text matches the answers to the statements through one queue, and a statement without rows
+ * between two with rows would be given the columns of the next one.
  *
  * <p>An instance is immutable and serves every batch of its shape or a narrower one.
  */
@@ -98,12 +101,13 @@ final class GroupCommitFlight {
   private static final String ONE_PLAN = "SET LOCAL plan_cache_mode = force_generic_plan";
 
   /**
-   * Has the planner read {@code command_inbox} through its primary key, whatever its statistics
-   * say. The decision looks each append's key up on its own, so no plan can read the whole inbox
-   * once for the batch; but a plan made while the inbox was empty or nearly so reads the whole
-   * table for every append instead, and the server keeps that plan for the batches after the inbox
-   * grew until the next {@code ANALYZE}. Every read of the text is of rows by their key (the head
-   * of a stream, a saga's row, the counter row), so the setting only rules out reading a whole
+   * Has the planner read {@code command_inbox} and {@code saga_state} through their primary keys,
+   * whatever their statistics say; set for a batch with a keyed or a fenced append. The decision
+   * looks each append's key and saga up on its own, so no plan can read the whole table once for
+   * the batch; but a plan made while the table was empty or nearly so reads the whole table for
+   * every append instead, and the server keeps that plan for the batches after the table grew until
+   * the next {@code ANALYZE}. Every read of the text is of rows by their key (the head of a stream,
+   * a key's claim, a saga's row, the counter row), so the setting only rules out reading a whole
    * table.
    */
   private static final String READ_BY_INDEX = "SET LOCAL enable_seqscan = off";
@@ -306,14 +310,14 @@ final class GroupCommitFlight {
   static GroupCommitFlight of(Shape shape, StatementTimeout bound) {
     List<String> statements = AppendFlight.settings(bound);
     statements.add(ONE_PLAN);
+    if (shape.keyed() || shape.fenced()) {
+      statements.add(READ_BY_INDEX);
+    }
     if (shape.keyed()) {
       statements.add(tryLocks(KEY_BUSY_SETTING, SagaFenceLock.tryLockKey("t.lock_id")));
     }
     if (shape.fenced()) {
       statements.add(tryLocks(FENCE_BUSY_SETTING, SagaFenceLock.tryLockShared("t.lock_id")));
-    }
-    if (shape.keyed()) {
-      statements.add(READ_BY_INDEX);
     }
     statements.add(
         ITEMS
