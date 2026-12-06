@@ -52,7 +52,27 @@ class PostgresAppendContentionBenchmarkSmokeTest {
   @EnumSource(Writes.class)
   @DisplayName("concurrent writers append a whole batch to new streams of their own in every mode")
   void concurrentWritersAppend(Writes writes) throws Exception {
+    concurrentWritersAppend(writes, "single-flight");
+  }
+
+  @ParameterizedTest(name = "appendMode {0}")
+  @ValueSource(strings = {"single-flight", "group-commit"})
+  @DisplayName("concurrent writers append a whole batch in each append mode")
+  void concurrentWritersAppendInEveryAppendMode(String appendMode) throws Exception {
+    concurrentWritersAppend(Writes.ALL, appendMode);
+  }
+
+  @Test
+  @DisplayName("appendMode is a parameter of the two modes, single-flight first")
+  void appendModeParameterListsBothModes() throws Exception {
+    String[] values = AppendState.class.getField("appendMode").getAnnotation(Param.class).value();
+
+    assertThat(values).containsExactly("single-flight", "group-commit");
+  }
+
+  private void concurrentWritersAppend(Writes writes, String appendMode) throws Exception {
     var state = new AppendState();
+    state.appendMode = appendMode;
     state.synchronousCommit = "off";
     state.batchSize = BATCH_SIZE;
     state.appendWrites = writes.param;
