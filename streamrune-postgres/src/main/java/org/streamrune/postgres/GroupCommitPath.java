@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.saga.SagaForwardFencedException;
+import org.streamrune.postgres.AppendBatcher.Ended;
 import org.streamrune.postgres.AppendBatcher.Outcome;
 import org.streamrune.postgres.AppendFlight.Input;
 import org.streamrune.postgres.GroupCommitFlight.Decided;
@@ -26,11 +27,38 @@ import org.streamrune.postgres.GroupCommitFlight.Decided;
  * set again when it returns. A follower that its batch sends back to the queue, never sent ({@link
  * AppendBatcher}), is queued again: its caller can leave on an interrupt once more, and at its
  * deadline the batcher ends it, so that it fails as an append whose deadline passed while queued.
+ *
+ * <p>An append the batcher ended ({@link AppendBatcher.Ended}) fails with an {@link
+ * EventStoreException} whose cause is an {@link SQLException}, as the failure of a single-flight
+ * append whose pool is closed or whose statement failed has one: every classifier reads it as a
+ * failure on the database's side, not of the command, so a saga's forward command is tried again at
+ * the next delivery and its flow is not undone. None of these SQLStates is of a lost connection
+ * ({@link org.streamrune.core.ConnectionFailureClassifier}): the database is reachable.
+ *
+ * <ul>
+ *   <li>The store closed or the batcher stopped: {@code 55000}, the store is not in a state to take
+ *       appends. Nothing was sent.
+ *   <li>The batcher's own failure ({@link AppendBatcher.Ended#UNEXPECTED} and {@link
+ *       AppendBatcher.Ended#UNKNOWN}): {@code XX000}, an internal error, with what the batcher
+ *       threw as its cause. Most such failures are of the batch, not of the append (a heap
+ *       exhausted by a large batch, a pool that throws), so the command is tried again; a failure
+ *       that proves the command wrong (an {@link IllegalArgumentException} in the chain) still ends
+ *       its retries. An unknown outcome is never sent again by the store; a keyed retry is answered
+ *       by the stored claim, a plain one by its expected version.
+ *   <li>A follower whose deadline passed in the queue: the cause of a deadline ({@link
+ *       AppendGaveUp#expired}), as for any append that gave up waiting for its batch.
+ * </ul>
  */
 final class GroupCommitPath implements AppendPath {
 
   /** What a queued append waits for, in a message. */
   private static final String WAITING_FOR = "its batch";
+
+  /** The SQLState of an append the closed store or the stopped batcher refused. */
+  static final String NOT_TAKING_APPENDS = "55000";
+
+  /** The SQLState of an append that a failure of the batcher's own ended. */
+  static final String BATCHER_FAILED = "XX000";
 
   private final AppendBatcher batcher;
 
@@ -46,18 +74,15 @@ final class GroupCommitPath implements AppendPath {
   /**
    * Queues the append, waits for its outcome and returns it as a single-flight append returns it.
    *
-   * @throws org.streamrune.core.EventStoreException if the store is closed, or the caller left
-   *     while the append was queued ({@link AppendGaveUp})
+   * @throws EventStoreException if the batcher ended the append (the class javadoc), or the caller
+   *     left while the append was queued ({@link AppendGaveUp})
    */
   @Override
   public Flown fly(Input in, AppendDeadline deadline, String shownStream) throws SQLException {
     boolean held = Thread.interrupted();
     try {
       Outcome outcome = await(batcher.submit(in, deadline), deadline, shownStream);
-      if (outcome.ended() == AppendBatcher.Ended.EXPIRED) {
-        throw AppendGaveUp.expired(deadline, shownStream, WAITING_FOR);
-      }
-      return flown(outcome, in, shownStream);
+      return flown(outcome, in, deadline, shownStream);
     } finally {
       if (held) {
         Thread.currentThread().interrupt();
@@ -101,9 +126,11 @@ final class GroupCommitPath implements AppendPath {
 
   /**
    * The append's outcome as {@link AppendPath#fly} returns it: a stored or refused flight, or the
-   * exception a single-flight append throws for it.
+   * exception a single-flight append throws for it, or for an append the batcher ended, the
+   * exception of {@link #ended}.
    */
-  Flown flown(Outcome outcome, Input in, String shownStream) throws SQLException {
+  Flown flown(Outcome outcome, Input in, AppendDeadline deadline, String shownStream)
+      throws SQLException {
     if (outcome.failure() instanceof SQLException failure) {
       RuntimeException mapped = PostgresAppendFailures.ofAppend(failure, in, shownStream);
       if (mapped != null) {
@@ -112,8 +139,7 @@ final class GroupCommitPath implements AppendPath {
       throw failure;
     }
     if (outcome.ended() != null) {
-      // Made here, on the caller's thread: an exception of its own, with its own stack.
-      throw new EventStoreException(outcome.ended().message, outcome.cause());
+      throw ended(outcome, deadline, shownStream);
     }
     Decided decided = outcome.decided();
     return switch (decided.decision()) {
@@ -125,6 +151,21 @@ final class GroupCommitPath implements AppendPath {
       case VERSION_CONFLICT ->
           throw PostgresAppendFailures.versionConflict(in.stream(), in.expected(), decided.head());
     };
+  }
+
+  /**
+   * The exception of an append the batcher ended, as the class javadoc describes. Made on the
+   * caller's thread, so that every caller gets an exception of its own, with its own stack.
+   */
+  static EventStoreException ended(Outcome outcome, AppendDeadline deadline, String shownStream) {
+    Ended ended = outcome.ended();
+    if (ended == Ended.EXPIRED) {
+      return AppendGaveUp.expired(deadline, shownStream, WAITING_FOR);
+    }
+    String state =
+        ended == Ended.CLOSED || ended == Ended.STOPPED ? NOT_TAKING_APPENDS : BATCHER_FAILED;
+    return new EventStoreException(
+        ended.message, new SQLException(ended.message, state, outcome.cause()));
   }
 
   /** Closes the batcher ({@link AppendBatcher#close()}). */

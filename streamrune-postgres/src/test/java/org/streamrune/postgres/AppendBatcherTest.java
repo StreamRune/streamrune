@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.awaitility.Awaitility.await;
 
+import ch.qos.logback.classic.Level;
 import java.io.PrintWriter;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
@@ -820,12 +821,10 @@ class AppendBatcherTest {
                     batcher.submit(plain("h", 0, 1), NO_DEADLINE)));
     awaitAll(queued);
 
-    for (Future<Outcome> future : queued) {
-      assertThat(thrown(future))
-          .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("A batch of appends failed")
-          .hasCause(defect);
-    }
+    // The leader was sent: its outcome is unknown. Its follower was never sent.
+    assertEnded(thrown(queued.get(0)), Ended.UNKNOWN, "XX000").hasCause(defect);
+    assertEnded(thrown(queued.get(1)), Ended.UNEXPECTED, "XX000").hasCause(defect);
+    assertThat(counts.unknowns).containsExactly(1);
     assertThat(sender.named()).containsExactly("blocker", "h");
     assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().decided()).isNotNull();
   }
@@ -952,11 +951,9 @@ class AppendBatcherTest {
     awaitAll(queued);
 
     for (Future<Outcome> future : queued.subList(0, 2)) {
-      assertThat(thrown(future))
-          .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("A batch of appends failed")
-          .hasCause(defect);
+      assertEnded(thrown(future), Ended.UNEXPECTED, "XX000").hasCause(defect);
     }
+    assertThat(counts.unknowns).as("nothing of the failed batch was sent").isEmpty();
     assertThat(queued.get(2).get().decided()).isNotNull();
     assertThat(sender.named()).containsExactly("blocker", "after");
     assertThat(batcher.queued()).isZero();
@@ -983,31 +980,39 @@ class AppendBatcherTest {
           }
           return sender.storeAll(items);
         };
-    List<Future<Outcome>> queued =
-        whileABatchIsInFlight(
-            () ->
-                List.of(
-                    batcher.submit(plain("x", 0, 1), NO_DEADLINE),
-                    batcher.submit(plain("x", 1, 1), NO_DEADLINE)));
-    awaitAll(queued);
-    batcher.thread().join(5_000);
+    List<Future<Outcome>> queued;
+    LogCapture log = LogCapture.attach(PostgresEventStore.class);
+    try (log) {
+      queued =
+          whileABatchIsInFlight(
+              () ->
+                  List.of(
+                      batcher.submit(plain("x", 0, 1), NO_DEADLINE),
+                      batcher.submit(plain("x", 1, 1), NO_DEADLINE)));
+      awaitAll(queued);
+      batcher.thread().join(5_000);
+    }
 
-    assertThat(thrown(queued.getFirst()))
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("A batch of appends failed")
-        .hasCause(unprintable);
-    String stopped =
-        "The append batcher of this event store stopped after a failure of its own; build the"
-            + " event store again";
+    // The ERROR of the stop carries the failure that ended the thread: here the failure to log
+    // the batch's own failure.
+    assertThat(log.events(Level.ERROR))
+        .filteredOn(event -> event.getFormattedMessage().startsWith("The append batcher"))
+        .singleElement()
+        .satisfies(
+            event ->
+                assertThat(event.getThrowableProxy().getClassName())
+                    .isEqualTo(IllegalStateException.class.getName()));
+    assertEnded(thrown(queued.getFirst()), Ended.UNKNOWN, "XX000").hasCause(unprintable);
     assertThat(queued.get(1).get()).isSameAs(Outcome.STOPPED);
-    assertThat(thrown(queued.get(1)))
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage(stopped)
-        .hasNoCause();
+    assertEnded(thrown(queued.get(1)), Ended.STOPPED, "55000").hasNoCause();
     assertThat(batcher.thread().isAlive()).isFalse();
-    assertThatThrownBy(() -> batcher.submit(plain("y", 0, 1), NO_DEADLINE))
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage(stopped);
+    assertThat(batcher.submit(plain("y", 0, 1), NO_DEADLINE).get()).isSameAs(Outcome.STOPPED);
+    assertEnded(
+            catchThrowable(() -> path.fly(plain("y", 0, 1), NO_DEADLINE, "test:y")),
+            Ended.STOPPED,
+            "55000")
+        .hasNoCause();
+    assertThat(sender.named()).doesNotContain("y");
     batcher.close();
   }
 
@@ -1026,10 +1031,10 @@ class AppendBatcherTest {
   void anInterruptOfTheBatcherThread_failsNoBorrow() throws Exception {
     batcher.thread().interrupt();
 
-    assertThat(
-            (Throwable)
-                batcher.submit(plain("a", 0, 1), NO_DEADLINE).get(5, TimeUnit.SECONDS).failure())
-        .isNull();
+    Outcome outcome = batcher.submit(plain("a", 0, 1), NO_DEADLINE).get(5, TimeUnit.SECONDS);
+
+    assertThat(outcome.decided()).isEqualTo(new Decided(Decision.STORED, 0));
+    assertThat(outcome.ended()).isNull();
   }
 
   @Test
@@ -1070,11 +1075,10 @@ class AppendBatcherTest {
     List<Throwable> thrown = new ArrayList<>();
     for (Future<Outcome> future : queued) {
       thrown.add(thrown(future));
-      assertThat(thrown.getLast())
-          .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("A batch of appends failed")
-          .hasCause(defect);
+      // The sender threw once the batch was handed to it: the batch may have committed.
+      assertEnded(thrown.getLast(), Ended.UNKNOWN, "XX000").hasCause(defect);
     }
+    assertThat(counts.unknowns).containsExactly(2);
     // Each caller gets an exception of its own.
     assertThat(thrown.get(0)).isNotSameAs(thrown.get(1));
     assertThat(connections.rolledBack()).isEqualTo(1);
@@ -1143,6 +1147,34 @@ class AppendBatcherTest {
         .hasMessage("Append to stream 'test:queued' was interrupted waiting for its batch");
     assertThat(flag.get()).isTrue();
     assertThat(sender.batches).hasSize(1);
+  }
+
+  /**
+   * A caller that leaves takes its append out of the queue at once, while the batch before it is
+   * still in flight; a walk never meets it.
+   */
+  @Test
+  void aCallerThatLeaves_takesItsAppendOutOfTheQueueAtOnce() throws Exception {
+    StatementTimeout bound = StatementTimeout.of(Duration.ofMillis(50));
+    whileABatchIsInFlight(
+        () -> {
+          Thread interrupted =
+              Thread.ofPlatform()
+                  .start(
+                      () ->
+                          catchThrowable(
+                              () -> path.fly(plain("interrupted", 0, 1), NO_DEADLINE, "test")));
+          await().until(() -> batcher.queued() == 1);
+          interrupted.interrupt();
+          interrupted.join();
+          assertThat(batcher.queued()).isZero();
+
+          catchThrowable(() -> path.fly(plain("late", 0, 1), AppendDeadline.start(bound), "test"));
+          assertThat(batcher.queued()).isZero();
+          return List.of();
+        });
+
+    assertThat(sender.named()).containsExactly("blocker");
   }
 
   /** An interrupt the thread brings along is held back: the append is sent, the flag kept. */
@@ -1252,9 +1284,7 @@ class AppendBatcherTest {
     for (Future<Outcome> future : queued) {
       assertThat(future.get(5, TimeUnit.SECONDS)).isSameAs(Outcome.CLOSED);
       thrown.add(thrown(future));
-      assertThat(thrown.getLast())
-          .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("The event store is closed");
+      assertEnded(thrown.getLast(), Ended.CLOSED, "55000").hasNoCause();
     }
     assertThat(thrown.get(0)).isNotSameAs(thrown.get(1));
     assertThat(inFlight.isDone()).isFalse();
@@ -1269,16 +1299,16 @@ class AppendBatcherTest {
   }
 
   @Test
-  void submitAfterClose_fails() {
+  void submitAfterClose_fails() throws Exception {
     batcher.close();
     batcher.close();
 
-    assertThatThrownBy(() -> batcher.submit(plain("a", 0, 1), NO_DEADLINE))
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("The event store is closed");
-    assertThatThrownBy(() -> path.fly(plain("a", 0, 1), NO_DEADLINE, "test:a"))
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("The event store is closed");
+    assertThat(batcher.submit(plain("a", 0, 1), NO_DEADLINE).get()).isSameAs(Outcome.CLOSED);
+    assertEnded(
+            catchThrowable(() -> path.fly(plain("a", 0, 1), NO_DEADLINE, "test:a")),
+            Ended.CLOSED,
+            "55000")
+        .hasNoCause();
     path.close();
     assertThat(batcher.thread().isAlive()).isFalse();
     assertThat(sender.batches).isEmpty();
@@ -1346,11 +1376,46 @@ class AppendBatcherTest {
         .isExactlyInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new Outcome(null, none, null, Ended.STOPPED, cause))
         .isExactlyInstanceOf(IllegalArgumentException.class);
+    assertThat(new Outcome(null, none, null, Ended.UNKNOWN, null).cause()).isNull();
+    assertThat(Outcome.unknown(cause).cause()).isSameAs(cause);
+    assertThat(Outcome.STOPPED_IN_FLIGHT.ended()).isEqualTo(Ended.UNKNOWN);
     assertThat((Throwable) Outcome.failed(failure).failure()).isSameAs(failure);
     assertThat(Outcome.unexpected(cause).cause()).isSameAs(cause);
     assertThat(Outcome.CLOSED.ended()).isEqualTo(Ended.CLOSED);
     assertThat(Outcome.STOPPED.ended()).isEqualTo(Ended.STOPPED);
     assertThat(Outcome.EXPIRED.ended()).isEqualTo(Ended.EXPIRED);
+  }
+
+  /**
+   * Every end the batcher gives an append fails its caller with an SQL cause, so that a saga's
+   * forward command is tried again: {@code 55000} for a closed store or a stopped batcher, {@code
+   * XX000} with what the batcher threw for its own failure, and the deadline's {@code 57014}.
+   */
+  @Test
+  void everyEnd_failsWithAnSqlCause() {
+    IllegalStateException defect = new IllegalStateException("bug");
+    AppendDeadline passed = AppendDeadline.start(StatementTimeout.of(Duration.ofMillis(1)));
+
+    assertEnded(GroupCommitPath.ended(Outcome.CLOSED, passed, "s"), Ended.CLOSED, "55000")
+        .hasNoCause();
+    assertEnded(GroupCommitPath.ended(Outcome.STOPPED, passed, "s"), Ended.STOPPED, "55000")
+        .hasNoCause();
+    assertEnded(
+            GroupCommitPath.ended(Outcome.unexpected(defect), passed, "s"),
+            Ended.UNEXPECTED,
+            "XX000")
+        .hasCause(defect);
+    assertEnded(GroupCommitPath.ended(Outcome.unknown(defect), passed, "s"), Ended.UNKNOWN, "XX000")
+        .hasCause(defect);
+    assertEnded(
+            GroupCommitPath.ended(Outcome.STOPPED_IN_FLIGHT, passed, "s"), Ended.UNKNOWN, "XX000")
+        .hasNoCause();
+    assertThat(GroupCommitPath.ended(Outcome.EXPIRED, passed, "s"))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Append to stream 's' gave up after 1 ms waiting for its batch")
+        .cause()
+        .isInstanceOfSatisfying(
+            SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("57014"));
   }
 
   // ---------------------------------------------------------------- helpers
@@ -1411,7 +1476,23 @@ class AppendBatcherTest {
   }
 
   private Flown flown(Outcome outcome, Input in) throws SQLException {
-    return path.flown(outcome, in, in.stream().value());
+    return path.flown(outcome, in, NO_DEADLINE, in.stream().value());
+  }
+
+  /**
+   * Checks the exception of an append the batcher ended: an {@link EventStoreException} with the
+   * end's message over an {@link SQLException} with {@code state} and the same message, which no
+   * classifier reads as a lost connection. Returns the {@link SQLException} for its cause.
+   */
+  private static org.assertj.core.api.AbstractThrowableAssert<?, ? extends Throwable> assertEnded(
+      Throwable thrown, Ended ended, String state) {
+    assertThat(thrown).isExactlyInstanceOf(EventStoreException.class).hasMessage(ended.message);
+    assertThat(thrown.getCause())
+        .isExactlyInstanceOf(SQLException.class)
+        .hasMessage(ended.message)
+        .satisfies(e -> assertThat(((SQLException) e).getSQLState()).isEqualTo(state));
+    assertThat(PostgresConnectionFailures.CLASSIFIER.isConnectionFailure(thrown)).isFalse();
+    return assertThat(thrown.getCause());
   }
 
   private static Decision decisionNamed(String stream) {
