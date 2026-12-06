@@ -71,7 +71,8 @@ class AppendBatcherTest {
 
   private final Connections connections = new Connections();
   private final FakeSender sender = new FakeSender();
-  private AppendBatcher batcher = new AppendBatcher(connections, BOUND, metrics(), sender);
+  private final CountingMetrics counts = new CountingMetrics();
+  private AppendBatcher batcher = new AppendBatcher(connections, BOUND, counts, sender);
   private final GroupCommitPath path = new GroupCommitPath(batcher);
 
   @AfterEach
@@ -298,6 +299,103 @@ class AppendBatcherTest {
     assertThat(queued.get(1).get().last()).isEmpty();
     assertThat(queued.get(2).get().last()).isEmpty();
     assertThat(queued.get(3).get().last()).isEqualTo(OptionalLong.of(50));
+  }
+
+  // ---------------------------------------------------------------- metrics
+
+  @Test
+  void recordsBatchSizeDeferralsRedecisionsSplitsAndUnknowns() throws Exception {
+    // A deferral: the second append of "x" expects another version, so it waits for a later batch;
+    // the blocker's batch and the two that follow commit one append each.
+    awaitAll(
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(plain("x", 0, 1), NO_DEADLINE),
+                    batcher.submit(plain("x", 1, 1), NO_DEADLINE))));
+    await().untilAsserted(() -> assertThat(counts.batches).containsExactly(1, 1, 1));
+    assertThat(counts.deferred).hasValue(1);
+    assertThat(counts.redecided).hasValue(0);
+    assertThat(counts.splits).hasValue(0);
+    assertThat(counts.unknowns).isEmpty();
+
+    // A race: the batch of four is decided again and commits whole; its refused flight is not a
+    // batch.
+    counts.reset();
+    AtomicInteger calls = new AtomicInteger();
+    sender.answer =
+        items -> {
+          if (calls.incrementAndGet() == 2) {
+            throw raceOf("stream");
+          }
+          return sender.storeAll(items);
+        };
+    awaitAll(whileABatchIsInFlight(() -> submitAll("r", 4, 1)));
+    await().untilAsserted(() -> assertThat(counts.batches).containsExactly(1, 4));
+    assertThat(counts.redecided).hasValue(1);
+    assertThat(counts.splits).hasValue(0);
+
+    // A refusal: the batch of four splits in halves, and the half with the refused append splits
+    // again; the flights that commit are "b" and "cd".
+    counts.reset();
+    sender.answer =
+        refusing(
+            in -> in.stream().aggregateId().value().equals("a"),
+            new SQLException("ERROR: invalid input syntax", "22P02"));
+    awaitAll(
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(plain("a", 0, 1), NO_DEADLINE),
+                    batcher.submit(plain("b", 0, 1), NO_DEADLINE),
+                    batcher.submit(plain("c", 0, 1), NO_DEADLINE),
+                    batcher.submit(plain("d", 0, 1), NO_DEADLINE))));
+    await().untilAsserted(() -> assertThat(counts.batches).containsExactly(1, 1, 2));
+    assertThat(counts.splits).hasValue(2);
+    assertThat(counts.redecided).hasValue(0);
+    assertThat(counts.unknowns).isEmpty();
+
+    // An unknown outcome: five appends, none sent again, no batch committed but the blocker's.
+    counts.reset();
+    sender.answer =
+        refusing(
+            in -> in.stream().aggregateId().value().startsWith("u"),
+            new SQLException("I/O error", "08006"));
+    awaitAll(whileABatchIsInFlight(() -> submitAll("u", 5, 1)));
+    await().untilAsserted(() -> assertThat(counts.unknowns).containsExactly(5));
+    assertThat(counts.batches).containsExactly(1);
+    assertThat(counts.splits).hasValue(0);
+  }
+
+  /** A metrics implementation that throws fails no append and does not stop the batcher. */
+  @Test
+  void throwingMetrics_doNotFailTheBatch() throws Exception {
+    batcher.close();
+    batcher = new AppendBatcher(connections, BOUND, new ThrowingMetrics(), sender);
+    SQLException refused = new SQLException("ERROR: invalid input syntax", "22P02");
+    sender.answer =
+        items -> {
+          if (items.stream().anyMatch(in -> in.stream().aggregateId().value().equals("a"))) {
+            throw refused;
+          }
+          return sender.storeAll(items);
+        };
+
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(plain("a", 0, 1), NO_DEADLINE),
+                    batcher.submit(plain("b", 0, 1), NO_DEADLINE),
+                    batcher.submit(plain("b", 1, 1), NO_DEADLINE)));
+    awaitAll(queued);
+
+    assertThat((Throwable) queued.get(0).get().failure()).isSameAs(refused);
+    assertThat(queued.get(1).get().decided().decision()).isEqualTo(Decision.STORED);
+    assertThat(queued.get(2).get().decided().decision()).isEqualTo(Decision.STORED);
+    assertThat(batcher.thread().isAlive()).isTrue();
+    assertThat(batcher.submit(plain("z", 0, 1), NO_DEADLINE).get(5, TimeUnit.SECONDS).decided())
+        .isNotNull();
   }
 
   // ---------------------------------------------------------------- refusals of the server
@@ -1365,6 +1463,76 @@ class AppendBatcherTest {
 
   private static StreamRuneMetrics metrics() {
     return StreamRuneMetrics.NOOP;
+  }
+
+  /** Counts the batcher's metrics. */
+  private static final class CountingMetrics implements StreamRuneMetrics {
+    final List<Integer> batches = new CopyOnWriteArrayList<>();
+    final List<Integer> unknowns = new CopyOnWriteArrayList<>();
+    final AtomicInteger deferred = new AtomicInteger();
+    final AtomicInteger redecided = new AtomicInteger();
+    final AtomicInteger splits = new AtomicInteger();
+
+    @Override
+    public void recordAppendBatch(int appends) {
+      batches.add(appends);
+    }
+
+    @Override
+    public void recordAppendBatchDeferred() {
+      deferred.incrementAndGet();
+    }
+
+    @Override
+    public void recordAppendBatchRedecided() {
+      redecided.incrementAndGet();
+    }
+
+    @Override
+    public void recordAppendBatchSplit() {
+      splits.incrementAndGet();
+    }
+
+    @Override
+    public void recordAppendOutcomeUnknown(int appends) {
+      unknowns.add(appends);
+    }
+
+    void reset() {
+      batches.clear();
+      unknowns.clear();
+      deferred.set(0);
+      redecided.set(0);
+      splits.set(0);
+    }
+  }
+
+  /** Metrics whose every method throws. */
+  private static final class ThrowingMetrics implements StreamRuneMetrics {
+    @Override
+    public void recordAppendBatch(int appends) {
+      throw new IllegalStateException("metrics");
+    }
+
+    @Override
+    public void recordAppendBatchDeferred() {
+      throw new IllegalStateException("metrics");
+    }
+
+    @Override
+    public void recordAppendBatchRedecided() {
+      throw new IllegalStateException("metrics");
+    }
+
+    @Override
+    public void recordAppendBatchSplit() {
+      throw new IllegalStateException("metrics");
+    }
+
+    @Override
+    public void recordAppendOutcomeUnknown(int appends) {
+      throw new IllegalStateException("metrics");
+    }
   }
 
   private static SQLException raceOf(String race) {

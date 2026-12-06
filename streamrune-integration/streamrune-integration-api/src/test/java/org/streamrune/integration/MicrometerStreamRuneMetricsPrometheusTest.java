@@ -323,6 +323,11 @@ class MicrometerStreamRuneMetricsPrometheusTest {
     metrics.recordEventAppendDuration(1_000L);
     metrics.recordAppendPermitWait(Duration.ofNanos(1_000L));
     metrics.recordAppendRetry("key");
+    metrics.recordAppendBatch(3);
+    metrics.recordAppendBatchDeferred();
+    metrics.recordAppendBatchRedecided();
+    metrics.recordAppendBatchSplit();
+    metrics.recordAppendOutcomeUnknown(2);
 
     metrics.recordProjectionProcessed();
     metrics.recordProjectionProcessed(ProjectionName.of("orders"));

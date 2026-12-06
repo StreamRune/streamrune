@@ -93,6 +93,34 @@ class MicrometerStreamRuneMetricsTest {
   }
 
   @Test
+  void groupCommitBatchMetricsAreRegisteredAndRecorded() {
+    var registry = new SimpleMeterRegistry();
+    var metrics = MicrometerStreamRuneMetrics.builder().registry(registry).build();
+
+    assertNotNull(registry.find("streamrune.events.append.batch.size").summary());
+    assertNotNull(registry.find("streamrune.events.append.batch.deferred").counter());
+    assertNotNull(registry.find("streamrune.events.append.batch.redecided").counter());
+    assertNotNull(registry.find("streamrune.events.append.batch.split").counter());
+    assertNotNull(registry.find("streamrune.events.append.outcome.unknown").counter());
+
+    metrics.recordAppendBatch(3);
+    metrics.recordAppendBatch(5);
+    metrics.recordAppendBatchDeferred();
+    metrics.recordAppendBatchRedecided();
+    metrics.recordAppendBatchSplit();
+    metrics.recordAppendBatchSplit();
+    metrics.recordAppendOutcomeUnknown(7);
+
+    var size = registry.find("streamrune.events.append.batch.size").summary();
+    assertEquals(2L, size.count());
+    assertEquals(8.0, size.totalAmount());
+    assertEquals(1.0, registry.counter("streamrune.events.append.batch.deferred").count());
+    assertEquals(1.0, registry.counter("streamrune.events.append.batch.redecided").count());
+    assertEquals(2.0, registry.counter("streamrune.events.append.batch.split").count());
+    assertEquals(7.0, registry.counter("streamrune.events.append.outcome.unknown").count());
+  }
+
+  @Test
   void subscriptionLagGaugeReflectsLatestValuePerSubscription() {
     var registry = new SimpleMeterRegistry();
     var metrics = MicrometerStreamRuneMetrics.builder().registry(registry).build();
@@ -514,6 +542,11 @@ class MicrometerStreamRuneMetricsTest {
     metrics.recordEventAppendDuration(1_000L);
     metrics.recordAppendPermitWait(Duration.ofNanos(1_000L));
     metrics.recordAppendRetry("key");
+    metrics.recordAppendBatch(3);
+    metrics.recordAppendBatchDeferred();
+    metrics.recordAppendBatchRedecided();
+    metrics.recordAppendBatchSplit();
+    metrics.recordAppendOutcomeUnknown(2);
     metrics.recordSnapshotCreated();
     metrics.recordSnapshotLoaded();
     metrics.recordSnapshotDiscarded("deserialize_failure");

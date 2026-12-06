@@ -160,6 +160,11 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
   private final Counter eventsReplayed;
   private final Timer eventAppendDuration;
   private final Timer eventAppendPermitWait;
+  private final DistributionSummary eventAppendBatchSize;
+  private final Counter eventAppendBatchDeferred;
+  private final Counter eventAppendBatchRedecided;
+  private final Counter eventAppendBatchSplit;
+  private final Counter eventAppendOutcomeUnknown;
 
   private final Counter projectionsProcessed;
   private final Counter projectionsFailed;
@@ -314,6 +319,27 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
     this.eventAppendPermitWait =
         Timer.builder(meter(MetricNames.EVENTS_APPEND_PERMIT_WAIT))
             .description("Time an append waited for a permit of its event store")
+            .register(registry);
+    this.eventAppendBatchSize =
+        DistributionSummary.builder(meter(MetricNames.EVENTS_APPEND_BATCH_SIZE))
+            .description("Appends one group-commit batch sent")
+            .register(registry);
+    this.eventAppendBatchDeferred =
+        Counter.builder(meter(MetricNames.EVENTS_APPEND_BATCH_DEFERRED))
+            .description("Appends left for the next batch for a stream or key already in a batch")
+            .register(registry);
+    this.eventAppendBatchRedecided =
+        Counter.builder(meter(MetricNames.EVENTS_APPEND_BATCH_REDECIDED))
+            .description(
+                "Batches decided again on a new snapshot after another writer overtook them")
+            .register(registry);
+    this.eventAppendBatchSplit =
+        Counter.builder(meter(MetricNames.EVENTS_APPEND_BATCH_SPLIT))
+            .description("Batches the server refused, sent again in halves")
+            .register(registry);
+    this.eventAppendOutcomeUnknown =
+        Counter.builder(meter(MetricNames.EVENTS_APPEND_OUTCOME_UNKNOWN))
+            .description("Appends whose batch lost its connection around the commit")
             .register(registry);
 
     // All four projection meters carry projection.name. The three
@@ -725,6 +751,31 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
         .description("Flights of appends refused because another transaction held a lock they need")
         .register(registry)
         .increment();
+  }
+
+  @Override
+  public void recordAppendBatch(int appends) {
+    eventAppendBatchSize.record(appends);
+  }
+
+  @Override
+  public void recordAppendBatchDeferred() {
+    eventAppendBatchDeferred.increment();
+  }
+
+  @Override
+  public void recordAppendBatchRedecided() {
+    eventAppendBatchRedecided.increment();
+  }
+
+  @Override
+  public void recordAppendBatchSplit() {
+    eventAppendBatchSplit.increment();
+  }
+
+  @Override
+  public void recordAppendOutcomeUnknown(int appends) {
+    eventAppendOutcomeUnknown.increment(appends);
   }
 
   @Override

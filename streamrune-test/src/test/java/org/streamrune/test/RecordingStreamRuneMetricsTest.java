@@ -54,6 +54,11 @@ class RecordingStreamRuneMetricsTest {
           entry("recordEventAppendDuration", MetricNames.EVENTS_DURATION),
           entry("recordAppendPermitWait", MetricNames.EVENTS_APPEND_PERMIT_WAIT),
           entry("recordAppendRetry", MetricNames.EVENTS_APPEND_RETRIES),
+          entry("recordAppendBatch", MetricNames.EVENTS_APPEND_BATCH_SIZE),
+          entry("recordAppendBatchDeferred", MetricNames.EVENTS_APPEND_BATCH_DEFERRED),
+          entry("recordAppendBatchRedecided", MetricNames.EVENTS_APPEND_BATCH_REDECIDED),
+          entry("recordAppendBatchSplit", MetricNames.EVENTS_APPEND_BATCH_SPLIT),
+          entry("recordAppendOutcomeUnknown", MetricNames.EVENTS_APPEND_OUTCOME_UNKNOWN),
           entry("recordSnapshotCreated", MetricNames.SNAPSHOTS_CREATED),
           entry("recordSnapshotLoaded", MetricNames.SNAPSHOTS_LOADED),
           entry("recordSnapshotRefused", MetricNames.SNAPSHOTS_REFUSED),
@@ -194,7 +199,7 @@ class RecordingStreamRuneMetricsTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        StreamRuneMetrics.class, RecordingStreamRuneMetrics.class, 95);
+        StreamRuneMetrics.class, RecordingStreamRuneMetrics.class, 100);
   }
 
   @Test

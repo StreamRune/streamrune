@@ -29,6 +29,7 @@ import org.streamrune.postgres.AppendFlight.Input;
 import org.streamrune.postgres.GroupCommitFlight.Decided;
 import org.streamrune.postgres.GroupCommitFlight.Decision;
 import org.streamrune.postgres.GroupCommitFlight.Sent;
+import org.streamrune.runtime.GuardedMetrics;
 import org.streamrune.runtime.jdbc.CommittedWrites;
 
 /**
@@ -101,6 +102,13 @@ import org.streamrune.runtime.jdbc.CommittedWrites;
  * <p>The batcher never sleeps and never sends an append again for a lock another transaction holds:
  * such an append is completed as {@link Decision#KEY_BUSY} or {@link Decision#FENCE_BUSY}, and its
  * caller pauses and submits it again.
+ *
+ * <p><b>Metrics.</b> A flight that committed records its appends' count once they have their
+ * outcomes; an append the walk leaves for a later batch, a batch decided again, a batch split in
+ * halves, and a batch whose outcome is unknown are recorded as they happen (the last with its
+ * appends' count). The metrics are guarded, so that a failing implementation fails no append and
+ * does not end the batcher; the walk's deferrals are recorded after it, outside the queue's lock,
+ * and a batcher that stops records nothing.
  *
  * <p><b>Close.</b> {@link #close()} refuses new appends, fails the queued ones, and waits for the
  * batch in flight, bounded; the thread then ends.
@@ -228,6 +236,7 @@ final class AppendBatcher {
   private final DataSource dataSource;
   private final StatementTimeout bound;
   private final Sender sender;
+  private final StreamRuneMetrics metrics;
 
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition arrived = lock.newCondition();
@@ -250,6 +259,9 @@ final class AppendBatcher {
   /** The queued append the walk of {@link #takeQueued} is looking at; batcher's thread only. */
   private Ticket examined;
 
+  /** How many appends the last walk of {@link #takeQueued} left for a later batch. */
+  private int deferred;
+
   private final Thread thread;
 
   /**
@@ -257,7 +269,8 @@ final class AppendBatcher {
    *
    * @param ds the pool every batch borrows its connection from
    * @param bound the statement bound of every batch ({@link GroupCommitFlight#of})
-   * @param metrics the store's metrics; not {@code null}
+   * @param metrics the store's metrics, guarded by the batcher unless they already are; not {@code
+   *     null}
    */
   AppendBatcher(DataSource ds, StatementTimeout bound, StreamRuneMetrics metrics) {
     this(ds, bound, metrics, flights(bound));
@@ -270,7 +283,7 @@ final class AppendBatcher {
   AppendBatcher(DataSource ds, StatementTimeout bound, StreamRuneMetrics metrics, Sender sender) {
     this.dataSource = Objects.requireNonNull(ds, "ds is required");
     this.bound = Objects.requireNonNull(bound, "bound is required");
-    Objects.requireNonNull(metrics, "metrics is required");
+    this.metrics = GuardedMetrics.of(Objects.requireNonNull(metrics, "metrics is required"));
     this.sender = Objects.requireNonNull(sender, "sender is required");
     this.thread =
         Thread.ofPlatform()
@@ -408,6 +421,7 @@ final class AppendBatcher {
         if (batch == null) {
           return;
         }
+        recordDeferrals();
         attempt(batch, false);
       } catch (RuntimeException | Error unexpected) {
         // The top of the batcher's thread: the appends get their outcome first, then the failure
@@ -419,6 +433,14 @@ final class AppendBatcher {
       current = List.of();
       examined = null;
     }
+  }
+
+  /** Records the appends the walk that took the batch left for a later one. */
+  private void recordDeferrals() {
+    for (int i = deferred; i > 0; i--) {
+      metrics.recordAppendBatchDeferred();
+    }
+    deferred = 0;
   }
 
   /**
@@ -495,6 +517,7 @@ final class AppendBatcher {
   private List<Ticket> takeQueued() {
     List<Ticket> batch = new ArrayList<>();
     current = batch;
+    deferred = 0;
     Map<StreamId, Ticket> leaders = new HashMap<>();
     Set<IdempotencyKey> keys = new HashSet<>();
     int events = 0;
@@ -522,11 +545,14 @@ final class AppendBatcher {
       if (leader != null) {
         if (follows(in, leader.in)) {
           follow(leader, ticket, queued);
+        } else {
+          deferred++;
         }
         continue;
       }
       IdempotencyKey key = in.claim() == null ? null : in.claim().key();
       if (key != null && keys.contains(key)) {
+        deferred++;
         continue;
       }
       int count = in.rows().size();
@@ -608,15 +634,19 @@ final class AppendBatcher {
     }
     if (failure == null) {
       settle(batch, items, sent);
+      metrics.recordAppendBatch(batch.size());
     } else if (PostgresConnectionFailures.outcomeUnknown(failure)) {
       fail(batch, failure, false);
+      metrics.recordAppendOutcomeUnknown(batch.size());
     } else if (endsTheBatch(failure)) {
       fail(batch, failure, true);
     } else if (raced(failure) && !redecided) {
+      metrics.recordAppendBatchRedecided();
       attempt(batch, true);
     } else if (batch.size() == 1) {
       fail(batch, failure, false);
     } else {
+      metrics.recordAppendBatchSplit();
       int half = batch.size() / 2;
       attempt(batch.subList(0, half), false);
       attempt(batch.subList(half, batch.size()), false);

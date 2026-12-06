@@ -177,6 +177,37 @@ public final class MetricNames {
    */
   public static final String EVENTS_APPEND_RETRIES = "streamrune.events.append.retries";
 
+  /**
+   * Appends per batch of an event store in group-commit mode, one sample per flight that committed;
+   * the count of the distribution is the batches committed, its sum the appends they sent. Appends
+   * that wait on another append of their stream are not sent, and not counted.
+   */
+  public static final String EVENTS_APPEND_BATCH_SIZE = "streamrune.events.append.batch.size";
+
+  /**
+   * Appends that a batch left for the next batch because its stream or its idempotency key is
+   * already in the batch. An append left over by several batches is counted by each.
+   */
+  public static final String EVENTS_APPEND_BATCH_DEFERRED =
+      "streamrune.events.append.batch.deferred";
+
+  /**
+   * Batches that another writer overtook and that were decided again on a new snapshot and sent
+   * again.
+   */
+  public static final String EVENTS_APPEND_BATCH_REDECIDED =
+      "streamrune.events.append.batch.redecided";
+
+  /** Batches that the server refused and that were sent again in two halves. */
+  public static final String EVENTS_APPEND_BATCH_SPLIT = "streamrune.events.append.batch.split";
+
+  /**
+   * Appends whose batch lost its connection around the commit, so they may be stored; they are not
+   * sent again and their callers get the failure.
+   */
+  public static final String EVENTS_APPEND_OUTCOME_UNKNOWN =
+      "streamrune.events.append.outcome.unknown";
+
   // ==================== Projection Metrics ====================
 
   /** Total events processed by projections */

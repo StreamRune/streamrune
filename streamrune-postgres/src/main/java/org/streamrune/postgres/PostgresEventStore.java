@@ -410,7 +410,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
             new EventReadPath.Telemetry(metrics, this.tracing, this.traced, log));
     this.support = new EventAppendSupport(objectMapper, typeRegistry, this.tracing, log);
     // Last: the batcher's thread starts once every other setting is accepted.
-    this.path = pathOf(builder, metrics);
+    this.path = pathOf(builder, this.metrics);
   }
 
   /** The append path of the builder's mode. */

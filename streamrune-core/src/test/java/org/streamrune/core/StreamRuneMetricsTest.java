@@ -30,6 +30,11 @@ class StreamRuneMetricsTest {
           m.recordEventAppendDuration(1000);
           m.recordAppendPermitWait(Duration.ofMillis(1));
           m.recordAppendRetry("key");
+          m.recordAppendBatch(3);
+          m.recordAppendBatchDeferred();
+          m.recordAppendBatchRedecided();
+          m.recordAppendBatchSplit();
+          m.recordAppendOutcomeUnknown(2);
           m.recordSnapshotCreated();
           m.recordSnapshotLoaded();
           m.recordSnapshotRefused();
