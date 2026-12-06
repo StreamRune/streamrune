@@ -861,6 +861,47 @@ class GroupCommitFlightIT {
   }
 
   /**
+   * The server plans the statement that decides a batch once for the batches that follow: a plan
+   * made for one batch's values serves every later batch of the shape, and planning the statement
+   * again for each batch would cost about as much as running it.
+   */
+  @Test
+  void batches_keepOnePlanOfTheDecidingStatement() throws SQLException {
+    try (Connection conn = connect()) {
+      for (int batch = 0; batch < 16; batch++) {
+        List<Input> items = new ArrayList<>();
+        List<SagaOrigin> sagas = new ArrayList<>();
+        for (int item = 0; item < 4; item++) {
+          String id = UUID.randomUUID().toString();
+          SagaOrigin saga = SagaOrigin.dispatchedBy(SAGA_TYPE, SagaId.of("saga-" + id));
+          sagas.add(saga);
+          items.add(
+              new Input(
+                  TestStreams.stream("plan-" + id),
+                  new Version(0),
+                  rows(0, 1),
+                  new Claim(IdempotencyKey.of("key-" + id), "PlaceOrder"),
+                  saga,
+                  List.of(),
+                  List.of()));
+        }
+        runningSagas(sagas);
+        assertThat(send(conn, items).items()).extracting(Decided::decision).containsOnly(STORED);
+      }
+      // The driver prepares the text on the server from its fifth send on.
+      Map<String, Object> plans =
+          query(
+                  conn,
+                  "SELECT generic_plans, custom_plans FROM pg_prepared_statements"
+                      + " WHERE statement LIKE '%WITH it AS MATERIALIZED%'")
+              .getFirst();
+      conn.commit();
+      assertThat((Long) plans.get("generic_plans")).isGreaterThanOrEqualTo(10);
+      assertEquals(0L, plans.get("custom_plans"));
+    }
+  }
+
+  /**
    * Sends {@value #FRESH_KEYS} appends of fresh keys and, when {@code claimed} is given, one of
    * that claimed key, and checks their decisions.
    */
@@ -1211,8 +1252,13 @@ class GroupCommitFlightIT {
   }
 
   private static List<Map<String, Object>> query(String sql) throws SQLException {
-    try (Connection conn = dataSource.getConnection();
-        var st = conn.createStatement();
+    try (Connection conn = dataSource.getConnection()) {
+      return query(conn, sql);
+    }
+  }
+
+  private static List<Map<String, Object>> query(Connection conn, String sql) throws SQLException {
+    try (var st = conn.createStatement();
         var rs = st.executeQuery(sql)) {
       List<Map<String, Object>> rows = new ArrayList<>();
       var meta = rs.getMetaData();

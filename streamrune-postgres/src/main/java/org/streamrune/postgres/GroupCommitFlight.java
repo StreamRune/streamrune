@@ -31,7 +31,7 @@ import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
  *
  * <ol>
  *   <li>the transaction's settings, as {@link AppendFlight#settings}: READ COMMITTED, and the
- *       statement and transaction bounds;
+ *       statement and transaction bounds; then {@value #ONE_PLAN} ({@link #ONE_PLAN});
  *   <li>when an append is keyed: the advisory lock of every key ({@link
  *       SagaFenceLock#TRY_LOCK_KEY}), tried and never waited for. The appends whose lock was not
  *       granted are listed in the transaction-local setting {@value #KEY_BUSY_SETTING};
@@ -88,6 +88,14 @@ final class GroupCommitFlight {
   private static final String FENCE_BUSY_SETTING = "streamrune.fence_busy";
 
   private static final Logger log = LoggerFactory.getLogger(GroupCommitFlight.class);
+
+  /**
+   * Has the server keep one plan of each statement of the text, once the driver prepared it there.
+   * The plans do not depend on the batch's values, which are arrays; left to choose, the server can
+   * judge a plan made for one batch's values cheaper than its plan for every batch and plan the
+   * deciding statement again for each batch, which costs about as much as running it.
+   */
+  private static final String ONE_PLAN = "SET LOCAL plan_cache_mode = force_generic_plan";
 
   /**
    * Has the planner read {@code command_inbox} through its primary key, whatever its statistics
@@ -297,6 +305,7 @@ final class GroupCommitFlight {
    */
   static GroupCommitFlight of(Shape shape, StatementTimeout bound) {
     List<String> statements = AppendFlight.settings(bound);
+    statements.add(ONE_PLAN);
     if (shape.keyed()) {
       statements.add(tryLocks(KEY_BUSY_SETTING, SagaFenceLock.tryLockKey("t.lock_id")));
     }
