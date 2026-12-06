@@ -23,6 +23,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -45,6 +46,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.core.BaseConnection;
 import org.postgresql.core.TransactionState;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.postgresql.jdbc.PreferQueryMode;
 import org.postgresql.util.PSQLException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.audit.EventAuditEntry;
@@ -1002,6 +1004,137 @@ class GroupCommitFlightIT {
                     + counter
                     + " FROM pg_stat_user_tables WHERE relid = 'command_inbox'::regclass")
             .getFirst();
+  }
+
+  // ---------------------------------------------------------------- the stream-head lookup
+
+  /** The appends of one batch of {@link #plainBatch}. */
+  private static final int PLAIN_APPENDS = 16;
+
+  /**
+   * A batch without a key or a saga looks each stream's head up by the index of {@code
+   * event_stream} and never reads the table, whatever the planner's statistics say: never analyzed,
+   * or analyzed while it held a few events and grown since. The batches run on one connection,
+   * often enough for the driver to prepare the text on the server and for the server to keep one
+   * plan for the later batches; with a table analyzed nearly empty, that plan is made before the
+   * table grows and serves the batches after it.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void plainBatch_looksEachHeadUpByTheStreamIndex(boolean analyzedNearlyEmpty) throws SQLException {
+    String id = UUID.randomUUID().toString();
+    // Autovacuum must not analyze the table while the plans are made and used.
+    execute("ALTER TABLE event_stream SET (autovacuum_enabled = false)");
+    try (Connection conn = connect()) {
+      if (analyzedNearlyEmpty) {
+        seedEvents(conn, "early-" + id, 30);
+        execute(conn, "ANALYZE event_stream");
+        conn.commit();
+        for (int batch = 0; batch < 8; batch++) {
+          plainBatch(conn, "warm-" + id + "-" + batch, 1);
+        }
+      }
+      seedEvents(conn, "seed-" + id, 20_000);
+      flushStats(conn);
+      long seqScans = streamScans("seq_scan");
+      long indexScans = streamScans("idx_scan");
+      int batches = 8;
+      for (int batch = 0; batch < batches; batch++) {
+        plainBatch(conn, "probe-" + id + "-" + batch, PLAIN_APPENDS);
+      }
+      flushStats(conn);
+      assertEquals(seqScans, streamScans("seq_scan"), "reads of the whole event_stream");
+      assertThat(streamScans("idx_scan") - indexScans)
+          .isGreaterThanOrEqualTo((long) batches * PLAIN_APPENDS);
+    } finally {
+      execute("ALTER TABLE event_stream RESET (autovacuum_enabled)");
+    }
+  }
+
+  /** Sends {@code appends} plain appends of one event to fresh streams, each stored. */
+  private static void plainBatch(Connection conn, String prefix, int appends) throws SQLException {
+    List<Input> items = new ArrayList<>();
+    for (int i = 0; i < appends; i++) {
+      items.add(plain(TestStreams.stream(prefix + "-" + i), 0, rows(0, 1)));
+    }
+    assertThat(send(conn, items).items()).extracting(Decided::decision).containsOnly(STORED);
+  }
+
+  /** Writes {@code count} events, one per stream, and commits. */
+  private static void seedEvents(Connection conn, String prefix, int count) throws SQLException {
+    try (var ps =
+        conn.prepareStatement(
+            "WITH c AS (UPDATE global_offset_sequence SET next_value = next_value + ?"
+                + " WHERE id = 1 RETURNING next_value)"
+                + " INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
+                + " event_type, payload, metadata, schema_version)"
+                + " SELECT c.next_value - ? + g, ?, ? || '-' || g, 1, 'Seed', '{}', '{}', 1"
+                + " FROM c, generate_series(1, ?) g")) {
+      ps.setInt(1, count);
+      ps.setInt(2, count);
+      ps.setString(3, TestStreams.TYPE.value());
+      ps.setString(4, prefix);
+      ps.setInt(5, count);
+      ps.executeUpdate();
+    }
+    conn.commit();
+  }
+
+  /** A scan counter of {@code event_stream}, as the server's statistics count it. */
+  private static long streamScans(String counter) throws SQLException {
+    return (Long)
+        column(
+                "SELECT "
+                    + counter
+                    + " FROM pg_stat_user_tables WHERE relid = 'event_stream'::regclass")
+            .getFirst();
+  }
+
+  // ---------------------------------------------------------------- the count of the written
+  // events
+
+  /**
+   * The count of a batch's written events is a plan of its own, run once for the batch: the audit
+   * entries read it once each, and a count inlined into their reads would count the events again
+   * for every entry. Read from the generic plan the server keeps for the batches.
+   */
+  @Test
+  void theWrittenEventsAreCountedOncePerBatch() throws Exception {
+    Input plain = plain(TestStreams.stream("count-" + UUID.randomUUID()), 0, rows(0, 1));
+    GroupCommitFlight flight =
+        GroupCommitFlight.of(
+            GroupCommitFlight.Shape.of(List.of(withParts(plain, false, true))), BOUND);
+    String deciding =
+        Arrays.stream(flight.text().split(";\n"))
+            .filter(statement -> statement.startsWith("WITH it AS MATERIALIZED"))
+            .findFirst()
+            .orElseThrow();
+    StringBuilder numbered = new StringBuilder();
+    int parameter = 0;
+    for (char ch : deciding.toCharArray()) {
+      if (ch == '?') {
+        numbered.append('$').append(++parameter);
+      } else {
+        numbered.append(ch);
+      }
+    }
+    String plan;
+    // The simple protocol: the statement goes as it is, its parameters unbound.
+    PGSimpleDataSource simple = dataSource(PG.getJdbcUrl());
+    simple.setPreferQueryMode(PreferQueryMode.SIMPLE);
+    try (Connection conn = connect(simple)) {
+      plan =
+          query(conn, "EXPLAIN (GENERIC_PLAN, FORMAT JSON) " + numbered)
+              .getFirst()
+              .values()
+              .iterator()
+              .next()
+              .toString();
+      conn.rollback();
+    }
+    List<String> subplans = new ArrayList<>();
+    JSON.readTree(plan).findValues("Subplan Name").forEach(name -> subplans.add(name.asText()));
+    assertThat(subplans).containsOnlyOnce("CTE n");
   }
 
   // ---------------------------------------------------------------- the plan of the deciding

@@ -31,8 +31,8 @@ import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
  *
  * <ol>
  *   <li>the transaction's settings, as {@link AppendFlight#settings}: READ COMMITTED, and the
- *       statement and transaction bounds; then {@value #ONE_PLAN} ({@link #ONE_PLAN}); then, when
- *       an append is keyed or fenced, {@value #READ_BY_INDEX} ({@link #READ_BY_INDEX});
+ *       statement and transaction bounds; then {@value #ONE_PLAN} ({@link #ONE_PLAN}) and {@value
+ *       #READ_BY_INDEX} ({@link #READ_BY_INDEX});
  *   <li>when an append is keyed: the advisory lock of every key ({@link
  *       SagaFenceLock#TRY_LOCK_KEY}), tried and never waited for. The appends whose lock was not
  *       granted are listed in the transaction-local setting {@value #KEY_BUSY_SETTING};
@@ -101,13 +101,13 @@ final class GroupCommitFlight {
   private static final String ONE_PLAN = "SET LOCAL plan_cache_mode = force_generic_plan";
 
   /**
-   * Has the planner read {@code command_inbox} and {@code saga_state} through their primary keys,
-   * whatever their statistics say; set for a batch with a keyed or a fenced append. The decision
-   * looks each append's key and saga up on its own, so no plan can read the whole table once for
-   * the batch; but a plan made while the table was empty or nearly so reads the whole table for
-   * every append instead, and the server keeps that plan for the batches after the table grew until
-   * the next {@code ANALYZE}. Every read of the text is of rows by their key (the head of a stream,
-   * a key's claim, a saga's row, the counter row), so the setting only rules out reading a whole
+   * Has the planner read {@code event_stream}, {@code command_inbox} and {@code saga_state} through
+   * their indexes, whatever their statistics say; set for every batch. The batch looks each
+   * append's stream head, key and saga up on its own, so no plan can read a whole table once for
+   * the batch; but a plan made while a table was empty or nearly so reads the whole table for every
+   * append instead, and the server keeps that plan for the batches after the table grew until the
+   * next {@code ANALYZE}. Every read of the text is of rows by their key (the head of a stream, a
+   * key's claim, a saga's row, the counter row), so the setting only rules out reading a whole
    * table.
    */
   private static final String READ_BY_INDEX = "SET LOCAL enable_seqscan = off";
@@ -129,7 +129,8 @@ final class GroupCommitFlight {
 
   // w holds the decisions by index for the filters of u, the claims and the fragments. c runs only
   // when stored events exist; the events read c, so they are written while the batch holds the
-  // counter row.
+  // counter row. n counts the written events once: a fragment that reads it once per entry would,
+  // with the count inlined, count the events again for every entry.
   private static final String WRITE_EVENTS =
       ", w AS MATERIALIZED (SELECT array_agg(d.r ORDER BY d.i) AS rs FROM d),"
           + " u AS MATERIALIZED (SELECT it.agt, it.agi,"
@@ -147,7 +148,7 @@ final class GroupCommitFlight {
           + " version, event_type, payload, metadata, schema_version)"
           + " SELECT c.next_value - (SELECT t FROM tot) + u.rn, u.agt, u.agi, u.ver, u.et,"
           + " u.pl::jsonb, u.md::jsonb, u.sv FROM c, u ORDER BY u.rn RETURNING 1),"
-          + " n AS (SELECT count(*) AS written FROM ev)";
+          + " n AS MATERIALIZED (SELECT count(*) AS written FROM ev)";
 
   // The values of AppendFlight's claim: final_version = expected + count, event_count = count.
   private static final String CLAIM_KEYS =
@@ -294,6 +295,11 @@ final class GroupCommitFlight {
   /** How many statements the text has: one result each, the last one the {@code COMMIT}'s. */
   private final int statements;
 
+  /** The text of the flight, its statements joined by {@code ";\n"}. */
+  String text() {
+    return text;
+  }
+
   private GroupCommitFlight(Shape shape, List<String> statements) {
     this.shape = shape;
     this.text = String.join(";\n", statements);
@@ -310,9 +316,7 @@ final class GroupCommitFlight {
   static GroupCommitFlight of(Shape shape, StatementTimeout bound) {
     List<String> statements = AppendFlight.settings(bound);
     statements.add(ONE_PLAN);
-    if (shape.keyed() || shape.fenced()) {
-      statements.add(READ_BY_INDEX);
-    }
+    statements.add(READ_BY_INDEX);
     if (shape.keyed()) {
       statements.add(tryLocks(KEY_BUSY_SETTING, SagaFenceLock.tryLockKey("t.lock_id")));
     }
