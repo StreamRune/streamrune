@@ -22,6 +22,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -809,6 +810,101 @@ class GroupCommitFlightIT {
     org.awaitility.Awaitility.await()
         .atMost(Duration.ofSeconds(10))
         .until(() -> !column("SELECT 1 FROM pg_locks WHERE NOT granted").isEmpty());
+  }
+
+  // ---------------------------------------------------------------- the inbox lookup
+
+  /**
+   * The appends of fresh keys in a batch of {@link #keyedBatch}: enough that reading the whole
+   * inbox once costs the planner less than looking every key up.
+   */
+  private static final int FRESH_KEYS = 15;
+
+  /**
+   * A keyed batch looks each key up by the primary key of {@code command_inbox} and never reads the
+   * table, whatever the planner's statistics say about the inbox: never analyzed and thousands of
+   * rows long, or analyzed while it was nearly empty and grown since. The batches run on one
+   * connection, often enough for the driver to prepare the text on the server and for the server to
+   * keep one plan for the later batches; with an inbox analyzed nearly empty, that plan is made
+   * before the inbox grows and serves the batches after it.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void keyedBatch_looksEachKeyUpByTheInboxIndex(boolean analyzedNearlyEmpty) throws SQLException {
+    String id = UUID.randomUUID().toString();
+    // Autovacuum must not analyze the inbox while the plans are made and used.
+    execute("ALTER TABLE command_inbox SET (autovacuum_enabled = false)");
+    try (Connection conn = connect()) {
+      if (analyzedNearlyEmpty) {
+        claimKeys(conn, "early-" + id, 1);
+        execute(conn, "ANALYZE command_inbox");
+        conn.commit();
+        for (int batch = 0; batch < 16; batch++) {
+          keyedBatch(conn, "warm-" + id + "-" + batch, null);
+        }
+      }
+      claimKeys(conn, "seed-" + id, 3_000);
+      flushStats(conn);
+      long seqScans = inboxScans("seq_scan");
+      long indexScans = inboxScans("idx_scan");
+      int batches = 16;
+      for (int batch = 0; batch < batches; batch++) {
+        keyedBatch(conn, "probe-" + id + "-" + batch, "seed-" + id + "-" + (batch + 1));
+      }
+      flushStats(conn);
+      assertEquals(seqScans, inboxScans("seq_scan"), "reads of the whole inbox");
+      assertThat(inboxScans("idx_scan") - indexScans)
+          .isGreaterThanOrEqualTo(batches * (FRESH_KEYS + 1L));
+    } finally {
+      execute("ALTER TABLE command_inbox RESET (autovacuum_enabled)");
+    }
+  }
+
+  /**
+   * Sends {@value #FRESH_KEYS} appends of fresh keys and, when {@code claimed} is given, one of
+   * that claimed key, and checks their decisions.
+   */
+  private static void keyedBatch(Connection conn, String prefix, String claimed)
+      throws SQLException {
+    List<Input> items = new ArrayList<>();
+    for (int i = 0; i < FRESH_KEYS; i++) {
+      items.add(keyed(TestStreams.stream(prefix + "-" + i), prefix + "-" + i, 1));
+    }
+    if (claimed != null) {
+      items.add(keyed(TestStreams.stream(prefix + "-claimed"), claimed, 1));
+    }
+    Sent sent = send(conn, items);
+    List<Decision> expected = new ArrayList<>(Collections.nCopies(FRESH_KEYS, STORED));
+    if (claimed != null) {
+      expected.add(KEY_CLAIMED);
+    }
+    assertThat(sent.items()).extracting(Decided::decision).containsExactlyElementsOf(expected);
+  }
+
+  /** Claims the keys {@code prefix}-1 to {@code prefix}-{@code count}, and commits. */
+  private static void claimKeys(Connection conn, String prefix, int count) throws SQLException {
+    try (var ps =
+        conn.prepareStatement(
+            "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type,"
+                + " aggregate_id, final_version, event_count)"
+                + " SELECT ? || '-' || g, 'PlaceOrder', ?, ?, 1, 1 FROM generate_series(1, ?) g")) {
+      ps.setString(1, prefix);
+      ps.setString(2, TestStreams.TYPE.value());
+      ps.setString(3, prefix);
+      ps.setInt(4, count);
+      ps.executeUpdate();
+    }
+    conn.commit();
+  }
+
+  /** A scan counter of {@code command_inbox}, as the server's statistics count it. */
+  private static long inboxScans(String counter) throws SQLException {
+    return (Long)
+        column(
+                "SELECT "
+                    + counter
+                    + " FROM pg_stat_user_tables WHERE relid = 'command_inbox'::regclass")
+            .getFirst();
   }
 
   // ---------------------------------------------------------------- inputs

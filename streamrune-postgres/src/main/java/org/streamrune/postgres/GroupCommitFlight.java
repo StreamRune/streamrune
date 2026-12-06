@@ -37,6 +37,7 @@ import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
  *       granted are listed in the transaction-local setting {@value #KEY_BUSY_SETTING};
  *   <li>when an append is fenced: the shared fence lock of every saga ({@link
  *       SagaFenceLock#TRY_LOCK_SHARED}) the same way, into {@value #FENCE_BUSY_SETTING};
+ *   <li>when an append is keyed: {@value #READ_BY_INDEX} ({@link #READ_BY_INDEX});
  *   <li>one statement that decides every append and writes the stored ones. It is a statement of
  *       its own, so its snapshot is taken after the locks were granted and contains every write the
  *       locks exclude, as the fence read of {@link AppendFlight} does;
@@ -44,15 +45,15 @@ import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
  * </ol>
  *
  * <p><b>The decision</b> of an append, in the order of {@link AppendFlight}'s checks: its key's
- * lock was not granted; its key is claimed (a {@code command_inbox} row exists); its saga's fence
- * lock was not granted; its saga is not in its forward phase ({@link AppendFlight#forward}); it has
- * events and the head of its stream is not the expected version; otherwise it is stored. An append
- * without events, which only claims its key, does not consult the head, as in {@link AppendFlight}:
- * its claim records the expected version as its final one. The head is read before the counter is
- * taken, so another transaction can overtake the check; {@code event_stream_stream_version_key}
- * then refuses the batch as a whole. The decisions are taken on one snapshot, so the appends of a
- * batch name distinct streams and distinct keys: two appends of one stream would be decided on the
- * same head.
+ * lock was not granted; its key is claimed (a {@code command_inbox} row exists, looked up by the
+ * primary key for each append on its own); its saga's fence lock was not granted; its saga is not
+ * in its forward phase ({@link AppendFlight#forward}); it has events and the head of its stream is
+ * not the expected version; otherwise it is stored. An append without events, which only claims its
+ * key, does not consult the head, as in {@link AppendFlight}: its claim records the expected
+ * version as its final one. The head is read before the counter is taken, so another transaction
+ * can overtake the check; {@code event_stream_stream_version_key} then refuses the batch as a
+ * whole. The decisions are taken on one snapshot, so the appends of a batch name distinct streams
+ * and distinct keys: two appends of one stream would be decided on the same head.
  *
  * <p><b>The writes.</b> The counter moves once, by the events of the stored appends, and only when
  * there are any: a batch in which every append lost takes no counter row. The events take the
@@ -87,6 +88,17 @@ final class GroupCommitFlight {
   private static final String FENCE_BUSY_SETTING = "streamrune.fence_busy";
 
   private static final Logger log = LoggerFactory.getLogger(GroupCommitFlight.class);
+
+  /**
+   * Has the planner read {@code command_inbox} through its primary key, whatever its statistics
+   * say. The decision looks each append's key up on its own, so no plan can read the whole inbox
+   * once for the batch; but a plan made while the inbox was empty or nearly so reads the whole
+   * table for every append instead, and the server keeps that plan for the batches after the inbox
+   * grew until the next {@code ANALYZE}. Every read of the text is of rows by their key (the head
+   * of a stream, a saga's row, the counter row), so the setting only rules out reading a whole
+   * table.
+   */
+  private static final String READ_BY_INDEX = "SET LOCAL enable_seqscan = off";
 
   /** The columns of every result, without a value. */
   private static final String NO_VALUES =
@@ -291,6 +303,9 @@ final class GroupCommitFlight {
     if (shape.fenced()) {
       statements.add(tryLocks(FENCE_BUSY_SETTING, SagaFenceLock.tryLockShared("t.lock_id")));
     }
+    if (shape.keyed()) {
+      statements.add(READ_BY_INDEX);
+    }
     statements.add(
         ITEMS
             + decide(shape)
@@ -323,9 +338,12 @@ final class GroupCommitFlight {
     StringBuilder d = new StringBuilder(", d AS MATERIALIZED (SELECT it.i, it.head, CASE");
     if (shape.keyed()) {
       when(d, "it.i = ANY (current_setting('" + KEY_BUSY_SETTING + "')::int[])", Decision.KEY_BUSY);
+      // A scalar subquery, run for each append with its key: the planner may turn an EXISTS into
+      // one hashed read of the whole inbox for the batch. The primary key allows at most one row;
+      // none reads as NULL, which the CASE passes over like false.
       when(
           d,
-          "it.k IS NOT NULL AND EXISTS (SELECT 1 FROM command_inbox ci"
+          "it.k IS NOT NULL AND (SELECT true FROM command_inbox ci"
               + " WHERE ci.idempotency_key = it.k)",
           Decision.KEY_CLAIMED);
     }
