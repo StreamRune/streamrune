@@ -30,9 +30,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStore.IdempotentAppendResult;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.saga.SagaId;
@@ -68,8 +71,13 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * PostgresSagaStore}; an append is frozen after its fence read and before its commit by a helper
  * transaction that holds the offset counter's row. Every wait is observed on the server ({@code
  * pg_blocking_pids}, {@code pg_stat_activity}) rather than inferred from a sleep.
+ *
+ * <p>Each case runs with the event store in each {@link AppendMode}: in group-commit mode the
+ * append that waits on the server is the batcher's flight, and the orders are the same.
  */
 @Testcontainers
+@ParameterizedClass
+@EnumSource(AppendMode.class)
 class SagaForwardFenceLockingIT {
 
   @Container
@@ -113,11 +121,16 @@ class SagaForwardFenceLockingIT {
           + " WHERE saga_id = ? AND saga_type = ? AND version = ?"
           + " AND status NOT IN ('COMPLETED', 'COMPENSATED', 'FAILED')";
 
+  private final AppendMode mode;
   private final List<Connection> opened = new ArrayList<>();
   private final RecordingStreamRuneMetrics metrics = new RecordingStreamRuneMetrics();
   private ExecutorService pool;
   private PostgresEventStore events;
   private PostgresSagaStore sagas;
+
+  SagaForwardFenceLockingIT(AppendMode mode) {
+    this.mode = mode;
+  }
 
   @BeforeAll
   static void initSchema() {
@@ -156,6 +169,7 @@ class SagaForwardFenceLockingIT {
             .typeRegistry(typeRegistry)
             .commandInbox(new PostgresCommandInbox(dataSource))
             .metrics(metrics)
+            .appendMode(mode)
             .build();
     resetTables();
   }
@@ -192,6 +206,7 @@ class SagaForwardFenceLockingIT {
     }
     opened.clear();
     pool.awaitTermination(30, TimeUnit.SECONDS);
+    events.close();
   }
 
   // ---------------------------------------------------------------------------------------------
