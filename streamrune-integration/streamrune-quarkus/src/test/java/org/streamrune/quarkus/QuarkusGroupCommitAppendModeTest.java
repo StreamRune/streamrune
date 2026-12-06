@@ -21,8 +21,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * The group-commit append mode in a real Arc container on a real PostgreSQL database: the event
- * store commits through its batcher thread, logs one WARN for an explicit limit of appends in
- * flight, and stops the thread when the container shuts down.
+ * store starts its batcher thread, logs one WARN for an explicit limit of appends in flight, and
+ * stops the thread when the container shuts down.
  */
 @Testcontainers
 class QuarkusGroupCommitAppendModeTest {

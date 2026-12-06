@@ -41,6 +41,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.backend.AppendMode;
+import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
@@ -48,6 +49,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.runtime.jdbc.StreamKeys;
 import org.streamrune.test.EventStoreContract.CrashPoint;
 import org.streamrune.test.EventStoreFixture;
+import org.streamrune.test.RecordingStreamRuneMetrics;
 import org.streamrune.test.SagaForwardFenceContract;
 import org.streamrune.test.SagaForwardFenceContract.FenceEvent;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -116,6 +118,7 @@ class GroupCommitCrashPointIT {
   private final AtomicBoolean stop = new AtomicBoolean();
   private final AtomicLong stored = new AtomicLong();
   private final AtomicLong unknown = new AtomicLong();
+  private final RecordingStreamRuneMetrics metrics = new RecordingStreamRuneMetrics();
   private final List<Throwable> unexpected = new CopyOnWriteArrayList<>();
 
   @BeforeAll
@@ -154,6 +157,7 @@ class GroupCommitCrashPointIT {
             .commandInbox(new PostgresCommandInbox(source))
             .statementTimeout(BOUND)
             .appendMode(AppendMode.GROUP_COMMIT)
+            .metrics(metrics)
             .build();
     threads = Executors.newFixedThreadPool(THREADS);
   }
@@ -185,6 +189,9 @@ class GroupCommitCrashPointIT {
     stopAndJoin(workers);
 
     assertThat(unexpected).isEmpty();
+    assertThat(metrics.total(MetricNames.EVENTS_APPEND_OUTCOME_UNKNOWN))
+        .as("the meter an operator alerts on counts the unknown outcomes")
+        .isPositive();
     Map<String, List<Long>> rows = offsetsByMarker();
     Set<String> claimed = new HashSet<>(column("SELECT idempotency_key FROM command_inbox"));
     Set<String> markers = new HashSet<>();
@@ -331,6 +338,9 @@ class GroupCommitCrashPointIT {
     stopAndJoin(workers);
 
     assertThat(unexpected).isEmpty();
+    assertThat(metrics.total(MetricNames.EVENTS_APPEND_OUTCOME_UNKNOWN))
+        .as("the meter an operator alerts on counts the unknown outcomes")
+        .isPositive();
     assertThat(retried).as("appends sent again after an unknown outcome").isNotEmpty();
     Map<String, List<Long>> rows = offsetsByMarker();
     List<String> claims = column("SELECT idempotency_key FROM command_inbox");

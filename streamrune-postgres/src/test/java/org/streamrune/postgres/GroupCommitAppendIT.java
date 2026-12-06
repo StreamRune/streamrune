@@ -168,6 +168,11 @@ class GroupCommitAppendIT {
       assertThat(offsetToVersion.get(Long.parseLong(parts[0]))).isEqualTo(Long.parseLong(parts[1]));
     }
     assertThat(recorder.connectionsOpened()).as("appends were batched").isLessThan(total);
+    assertThat(metrics.total(MetricNames.EVENTS_APPEND_BATCH_SIZE))
+        .as("every append is counted in the batch that committed it")
+        .isEqualTo(total);
+    assertThat(metrics.count(MetricNames.EVENTS_APPEND_BATCH_SIZE)).isLessThan(total);
+    assertThat(metrics.count(MetricNames.EVENTS_APPEND_OUTCOME_UNKNOWN)).isZero();
   }
 
   @Test
@@ -293,6 +298,12 @@ class GroupCommitAppendIT {
     }
     assertThat(stored).hasSize(total);
     assertThat(total).isEqualTo(writers * each * 2);
+    long attempts =
+        successes.values().stream().mapToLong(List::size).sum()
+            + conflicts.values().stream().mapToLong(List::size).sum();
+    assertThat(metrics.total(MetricNames.EVENTS_APPEND_BATCH_SIZE))
+        .as("appends sent: fewer than the attempts, since followers are answered unsent")
+        .isLessThan(attempts);
   }
 
   // ---------------------------------------------------------------- keys and fences
@@ -505,6 +516,52 @@ class GroupCommitAppendIT {
 
       assertThat(append(small, TestStreams.stream("p"), 0).globalOffsets())
           .containsExactly(GlobalOffset.of(1));
+    }
+  }
+
+  /**
+   * The one connection of a pool comes back from keyed batches and from a flight the server refused
+   * as it was lent: the planner settings and bounds of a batch end with its transaction, no
+   * advisory lock outlives it, and the session is the same one throughout.
+   */
+  @Test
+  void aPooledConnection_comesBackAsItWasLent() throws Exception {
+    try (HikariDataSource one = pool(1, Duration.ofSeconds(5))) {
+      PostgresEventStore small = groupCommit(one);
+      String lent = sessionState(one);
+      for (int i = 0; i < 8; i++) {
+        keyed(small, TestStreams.stream("pooled-" + i), IdempotencyKey.of("pooled-" + i), null);
+      }
+      assertThat(sessionState(one)).isEqualTo(lent);
+
+      execute("DELETE FROM global_offset_sequence");
+      try {
+        assertThatThrownBy(() -> append(small, TestStreams.stream("refused"), 0))
+            .isInstanceOf(EventStoreException.class);
+      } finally {
+        execute("INSERT INTO global_offset_sequence (id, next_value) VALUES (1, 8)");
+      }
+      assertThat(sessionState(one)).isEqualTo(lent);
+      assertThat(append(small, TestStreams.stream("after"), 0).globalOffsets())
+          .containsExactly(GlobalOffset.of(9));
+    }
+  }
+
+  /** The settings, locks and transaction state of the session {@code pool} lends next. */
+  private static String sessionState(DataSource pool) throws SQLException {
+    try (Connection conn = pool.getConnection();
+        var st = conn.createStatement();
+        var rs =
+            st.executeQuery(
+                "SELECT pg_backend_pid() || ' ' || current_setting('enable_seqscan')"
+                    + " || ' ' || current_setting('plan_cache_mode')"
+                    + " || ' ' || current_setting('statement_timeout')"
+                    + " || ' ' || current_setting('transaction_timeout')"
+                    + " || ' ' || current_setting('transaction_isolation')"
+                    + " || ' ' || (SELECT count(*) FROM pg_locks"
+                    + " WHERE locktype = 'advisory' AND pid = pg_backend_pid())")) {
+      rs.next();
+      return rs.getString(1) + " autoCommit=" + conn.getAutoCommit();
     }
   }
 

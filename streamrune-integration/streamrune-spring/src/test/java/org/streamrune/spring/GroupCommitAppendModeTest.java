@@ -20,8 +20,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * The group-commit append mode on a real PostgreSQL database: the event store of the application
- * context commits through its batcher thread, logs one WARN for an explicit limit of appends in
- * flight, and stops the thread when the context closes.
+ * context starts its batcher thread, logs one WARN for an explicit limit of appends in flight, and
+ * stops the thread when the context closes.
  */
 @Testcontainers
 @ExtendWith(OutputCaptureExtension.class)
