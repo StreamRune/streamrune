@@ -44,7 +44,7 @@ OutboxStore outboxStore(BackendStores stores) {
 
 The bundle builds one store per `OutboxOptions` value and hands every caller that instance. The event store writes the entries inside its append transaction, which only a store of its own backend can do: on all three integrations, an `OutboxStore` of another type paired with a mapper fails the start with `outbox store of backend '…' cannot share the 'postgres' event store's transaction; build it from this backend's BackendStores`. For such a store, supply your own `EventStoreFactory`. With `streamrune.outbox.enabled=true` the framework's relay and [retention sweeper](#retention) run over this bean.
 
-Without an integration, give both to the event store factory of the backend's stores, as the [full example](#full-example) does: `stores.eventStoreFactory(new EventStoreOptions(typeRegistry, List.of(), List.of(), outboxStore, mapper, null, null, null, null))`. To write only the entries an application passes to `PostgresEventStore.append(streamId, events, expectedVersion, outboxEntries)`, set a mapper that returns no entries (`event -> List.of()`). A direct `OutboxStore.save(OutboxEntry)` call uses its own connection — it is **not** part of any event append's transaction.
+Without an integration, give both to the event store factory of the backend's stores, as the [full example](#full-example) does: `stores.eventStoreFactory(new EventStoreOptions(typeRegistry, List.of(), List.of(), outboxStore, mapper, null, null, null, null, null))`. To write only the entries an application passes to `PostgresEventStore.append(streamId, events, expectedVersion, outboxEntries)`, set a mapper that returns no entries (`event -> List.of()`). A direct `OutboxStore.save(OutboxEntry)` call uses its own connection — it is **not** part of any event append's transaction.
 
 With `streamrune.outbox.enabled=true`, startup fails on all three integrations when no `OutboxStore` bean exists, or when neither an `OutboxPublisher` bean nor an application `OutboxPoller` bean exists: the framework's poller needs a publisher, and without one the entries the event store writes would stay `PENDING` while health reads `UP`. `streamrune-kafka-outbox` and `streamrune-rabbitmq-outbox` provide publishers only; the store is the backend's (`BackendStores.outboxStore`, a `PostgresOutboxStore` of `streamrune-postgres`). `streamrune.outbox.enabled` switches the framework's relay — the poller, the retention sweeper and the failed-entry replayer — not the write: the event store writes the entries whenever an `OutboxEventMapper` and an `OutboxStore` are declared. An application whose entries an external relay reads (change data capture on `outbox_events`) therefore sets `streamrune.outbox.enabled=false`.
 
@@ -158,7 +158,7 @@ OutboxStore outboxStore = stores.outboxStore(
     new OutboxOptions(OutboxOptions.DEFAULT_CLAIM_LEASE, OutboxOrderingMode.STRICT_PER_AGGREGATE));
 EventStore eventStore = stores
     .eventStoreFactory(new EventStoreOptions(
-        typeRegistry, List.of(), List.of(), outboxStore, orderEventsMapper, null, null, null, null))
+        typeRegistry, List.of(), List.of(), outboxStore, orderEventsMapper, null, null, null, null, null))
     .create();
 
 // 3. Wire the poller with HttpOutboxPublisher

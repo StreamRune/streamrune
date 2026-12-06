@@ -133,15 +133,19 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * <p>The batcher is a platform daemon thread named {@code streamrune-append-batcher-<n>}. It holds
  * one connection of the pool at a time, borrowed for each batch on its own thread: a {@link
  * DataSource} that routes by the calling thread (a tenant or a read-write split kept in a thread
- * local) sees none of the caller's context. A batch whose connection hangs stops every append of
- * the store until the driver gives up on it, so set the driver's {@code socketTimeout} (see {@link
- * PostgresEventStoreFactory}). A batch's transaction sets two planner settings of its own, {@code
- * SET LOCAL plan_cache_mode = force_generic_plan} and, when an append is keyed or fenced, {@code
- * SET LOCAL enable_seqscan = off}; both end with the transaction. {@link #close()} stops the
- * batcher; a batcher that stopped on its own, after a failure of its own failure handling, makes
- * the store refuse every append until it is built again, and logs one ERROR. The batches are
- * measured by {@code streamrune.events.append.batch.size}, {@code .batch.deferred}, {@code
- * .batch.redecided}, {@code .batch.split} and {@code streamrune.events.append.outcome.unknown}.
+ * local) sees none of the caller's context, so every append goes where it sends a thread without
+ * one. For the same reason a caller's JTA or XA transaction does not include its append, which
+ * commits on the batcher's connection whatever becomes of that transaction, and a span an
+ * instrumented driver makes for a batch is no child of the command's span. A batch whose connection
+ * hangs stops every append of the store until the driver gives up on it, so set the driver's {@code
+ * socketTimeout} (see {@link PostgresEventStoreFactory}). A batch's transaction sets two planner
+ * settings of its own, {@code SET LOCAL plan_cache_mode = force_generic_plan} and {@code SET LOCAL
+ * enable_seqscan = off}; both end with the transaction. {@link #close()} stops the batcher; a
+ * batcher that stopped on its own, after a failure of its own failure handling, makes the store
+ * refuse every append until it is built again, and logs one ERROR with the failure that ended its
+ * thread. The batches are measured by {@code streamrune.events.append.batch.size}, {@code
+ * .batch.deferred}, {@code .batch.redecided}, {@code .batch.split} and {@code
+ * streamrune.events.append.outcome.unknown}.
  *
  * <p><b>Waiting for a key or a saga.</b> A keyed append takes its idempotency key's lock, and a
  * fenced one its saga's fence lock (below), only when it is free. Otherwise the server refuses the

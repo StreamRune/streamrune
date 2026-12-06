@@ -77,7 +77,9 @@ license.
   offsets and exceptions of single flight. When a batch loses its session around the commit, every
   append of the batch fails with an unknown outcome and the batch is not sent again: keyed appends
   replay, unkeyed ones carry the single-flight risk for up to 128 appends at once. The store is
-  `AutoCloseable`, and the integrations close it on shutdown; SQLite refuses the mode at startup.
+  `AutoCloseable` (`PostgresEventStoreFactory.create()` returns `PostgresEventStore`), and the
+  integrations, the `StreamRune` facade and a `BackendStores` bundle close it on shutdown; SQLite
+  refuses the mode at startup.
   Meters: `events.append.batch.size`, `events.append.batch.deferred`,
   `events.append.batch.redecided`, `events.append.batch.split` and `events.append.outcome.unknown`.
   When it pays off and what it costs: [Group commit](../guide/production.md#group-commit-opt-in).

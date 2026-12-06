@@ -62,9 +62,10 @@ import org.streamrune.core.backend.StreamRuneBackend;
  * validates the read-model series), the event store factory's {@code create()} and the stores' own
  * operations reach the database. {@link BackendStores#close()} closes every leadership the bundle
  * built and every event store its factories created, which stops a group-commit store's batcher,
- * and is idempotent; a leadership asked for, or an event store created, after {@code close()} is
- * handed back closed, so it never renews and never appends. The backend is stateless and
- * thread-safe; so is the bundle.
+ * and is idempotent. A leadership asked for after {@code close()} is handed back closed, so it
+ * never renews; an event store created after it is closed at once, which in group-commit mode
+ * refuses every append and in single-flight mode, whose {@code close()} releases nothing, changes
+ * nothing. The backend is stateless and thread-safe; so is the bundle.
  */
 public final class PostgresBackend implements StreamRuneBackend {
 

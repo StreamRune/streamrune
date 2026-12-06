@@ -247,7 +247,11 @@ Unreleased changes to the PostgreSQL append:
   unkeyed ones carry the risk of single flight for up to 128 appends at once. In a local measurement
   with a 0.63 ms flush, one store committed 7,523 appends per second with 32 clients and 12,497 with
   128, against about 1,240 with single flight, and 0.96 of single flight's rate with one client.
-  `PostgresEventStore` is `AutoCloseable`; the integrations close it on shutdown. The SQLite backend
+  `PostgresEventStore` is `AutoCloseable`, and `PostgresEventStoreFactory.create()` returns it as
+  such; the integrations, the `StreamRune` facade and a `BackendStores` bundle close the stores they
+  create on shutdown. A closed store, a stopped batcher and a failure of the batcher's own fail an
+  append with an `EventStoreException` caused by an `SQLException` (`55000`, `XX000`), so a saga's
+  forward command is retried, not compensated. The SQLite backend
   refuses `group-commit` at startup. New meters: `streamrune.events.append.batch.size`,
   `streamrune.events.append.batch.deferred`, `streamrune.events.append.batch.redecided`,
   `streamrune.events.append.batch.split` and `streamrune.events.append.outcome.unknown`. See

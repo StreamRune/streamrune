@@ -623,7 +623,8 @@ EventStore eventStore = stores.eventStoreFactory(new EventStoreOptions(
         typeRegistry, List.of(), List.of(), outbox, outboxEventMapper, inbox,
         null,     // no event audit store
         null,     // statement timeout: ignored on SQLite
-        null))    // appends in flight: ignored on SQLite
+        null,     // appends in flight: ignored on SQLite
+        null))    // append mode: single flight; SQLite refuses group commit
     .create();
 
 // 4. The command bus takes the same inbox.

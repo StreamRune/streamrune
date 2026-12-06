@@ -86,7 +86,9 @@ PostgresEventStoreFactory factory = new PostgresEventStoreFactory(dataSource, ty
     .statementTimeout(Duration.ofSeconds(30))    // optional, the default
     .maxConcurrentAppends(4)                     // optional, the default
     .appendMode(AppendMode.SINGLE_FLIGHT);       // optional, the default; or GROUP_COMMIT
-EventStore store = factory.create(); // applies + validates the schema
+PostgresEventStore store = factory.create(); // applies + validates the schema
+// ...
+store.close(); // on shutdown, before the pool: ends a group-commit store's batcher thread
 ```
 
 The store borrows one connection from `dataSource` per operation and returns it when the operation
@@ -103,9 +105,8 @@ query timeout. Neither touches the connection's session, so the next borrower se
 `EventStoreException`. An append transaction as a whole is bounded one second above it
 (`transaction_timeout`, SQLState `25P04`). The transaction of a group-commit batch (below) also
 sets `SET LOCAL plan_cache_mode = force_generic_plan`, so the server keeps one plan of the statement
-that decides the batch, and, when an append of the batch has an idempotency key or a saga, `SET
-LOCAL enable_seqscan = off`, so the command inbox and the saga rows are read by their primary keys
-whatever the statistics say. Both end with the transaction, so they are safe under transaction
+that decides the batch, and `SET LOCAL enable_seqscan = off`, so the head of each stream, the
+command inbox and the saga rows are read through their indexes whatever the statistics say. Both end with the transaction, so they are safe under transaction
 pooling; with `prepareThreshold=0` the server plans that statement for every batch.
 
 An append is one multi-statement batch that ends with its own `COMMIT`. At most

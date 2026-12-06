@@ -43,7 +43,7 @@ On Quarkus the same budget is `quarkus.datasource.jdbc.max-size` / `min-size` (A
 
 > **Pool auto-commit mode on PostgreSQL: either setting works** (SQLite needs autocommit connections; see [SQLite setup](#sqlite-setup)). The stores do not depend on the pool handing out `autoCommit=true` connections. Multi-statement writes (an append with its inbox, outbox and audit rows; a saga dead-letter publish with its shield; the projection batch commit) have always run as explicit transactions. Every single-statement write — an outbox claim or `markDelivered`, a projection offset, a projection read-model row written outside a batch, a projection table creation, a fencing-epoch stamp, a snapshot, a dead-letter row, a saga state row, a lease acquire or renew, an audit row, a retention `DELETE`, a crypto tombstone, the crypto forget signal's `pg_notify` — checks the borrowed connection's mode: with `autoCommit=true` the statement commits itself, with `autoCommit=false` (for example `spring.datasource.hikari.auto-commit=false`, the usual Hibernate tuning, or a Quarkus/Micronaut pool configured the same way) the store commits after the statement and rolls back on failure. The pool's setting itself is never changed. `LISTEN` on a pooled connection is committed the same way, so push notifications arrive whichever mode the pool uses. The `NOTIFY` after an append is the exception: it switches an `autoCommit=false` connection to autocommit for its one statement and back. Reads leave an `autoCommit=false` connection's implicit transaction to the pool's rollback-on-return, which is what the pool does with any read-only transaction.
 >
-> Call the stores, the command bus and the operator APIs (outbox replay or skip, dead-letter discard) **outside** any transaction your framework manages: not from a Quarkus `@Transactional` method, nor anywhere else a JTA or framework transaction owns the `DataSource`'s connections. A store commits its own writes on the connection it borrows, and a pool that has enlisted that connection in the surrounding transaction refuses the commit, which fails the write and breaks the surrounding transaction. A connection that shares the surrounding transaction and does not refuse the commit (Spring's `TransactionAwareDataSourceProxy`, for example) is committed with the work that was done on it before: an append commits that work even when the append itself is refused. Start the call outside the transaction, or on its own thread.
+> Call the stores, the command bus and the operator APIs (outbox replay or skip, dead-letter discard) **outside** any transaction your framework manages: not from a Quarkus `@Transactional` method, nor anywhere else a JTA or framework transaction owns the `DataSource`'s connections. A store commits its own writes on the connection it borrows, and a pool that has enlisted that connection in the surrounding transaction refuses the commit, which fails the write and breaks the surrounding transaction. A connection that shares the surrounding transaction and does not refuse the commit (Spring's `TransactionAwareDataSourceProxy`, for example) is committed with the work that was done on it before: an append commits that work even when the append itself is refused. An append of an event store in [group-commit mode](#group-commit-opt-in) is not refused there: its batcher borrows on its own thread, outside the surrounding transaction, so the append commits on its own whatever becomes of that transaction, and a rollback of it does not undo the append. Start the call outside the transaction, or on its own thread.
 
 > **A write whose COMMIT returned succeeds.** Once a store write's `COMMIT` returned — on a connection in autocommit, once its statement returned — the write is in the database, and the call returns its result even when closing the connection or restoring its autoCommit throws afterwards (a `SQLException` or a `RuntimeException`, usually a pool or a network that failed right after the commit). The store logs that failure at WARN on its own logger, `The <write> transaction committed, then closing its connection failed; its result is returned: …`; an occasional one is harmless, a steady stream points at the pool or the network. So a dead-lettered projection range is not replayed a second time, a delivered outbox entry is not published again, and a compare-and-set that matched no row reports the stale view. What stays a failure: anything before the `COMMIT` (rolled back), a `COMMIT` that throws (its outcome is unknown; the caller's retry resolves it as after any lost connection) and an `Error` from the cleanup. The same holds on SQLite. Two single-statement writes of the list above stay outside this rule: a lease acquire or renew whose close fails counts as failed, the leadership stands down (fail-closed) and tries again on its next tick, and the crypto forget signal's `pg_notify` is best effort.
 
@@ -57,7 +57,7 @@ On Quarkus the same budget is `quarkus.datasource.jdbc.max-size` / `min-size` (A
 >
 > **Prepared statements — a driver and pooler setting, not a StreamRune one.** StreamRune leaves the driver's prepared-statement settings alone (see "One pool" above), and pgjdbc's default switches a statement to a named server-side prepared statement from its fifth execution on a connection. A transaction pooler that does not track those links the next transaction to a server connection that never saw the `Parse`, and the call fails with `prepared statement "S_1" does not exist` (SQLState `26000`) or, where another client left a statement of that name, `already exists` (`42P05`) — an `EventStoreException` on a command or a read, after the first few executions rather than at startup, so it shows up under load. PgBouncer tracks prepared statements from 1.21 **when `max_prepared_statements` is above `0`**, and that setting is `0` (off) in the 1.23 the project tests with; pgcat and Odyssey need their own prepared-statement support enabled, which the project does not test. Either run PgBouncer 1.21 or newer with `max_prepared_statements` set above `0`, or switch the driver's server-side prepared statements off on the application's JDBC URL, `jdbc:postgresql://pooler:6432/app?prepareThreshold=0`, which works behind any pooler at the price of parsing each statement every time. `EventStorePgBouncerTxModeIT` pins the failure and both remedies.
 >
-> **Session-level settings do not survive transaction pooling.** StreamRune sets none: the event store's statement bound is `SET LOCAL` inside the append transaction or a JDBC query timeout on the other statements (see above), so no server connection keeps it after the transaction, and the query timeout is a cancel request that PgBouncer forwards to the server connection running the statement (a proxy that does not forward cancels leaves reads unbounded; appends do not depend on it). An append transaction also carries `SET LOCAL transaction_timeout`, one second above that bound: transaction-scoped, so it is safe under transaction pooling, and it ends the session of a client that goes silent inside an append — through the pooler too. The transaction of a [group-commit](#group-commit-opt-in) batch carries two planner settings as well, which you see in `log_statement` and `pg_stat_activity`: `SET LOCAL plan_cache_mode = force_generic_plan`, so that the server keeps one plan of the statement that decides the batch instead of planning it again for each batch, and, when an append of the batch has an idempotency key or a saga, `SET LOCAL enable_seqscan = off`, so that the command inbox and the saga rows are read by their primary keys whatever the table statistics say, also while a new inbox grows. Both end with the transaction and are safe under transaction pooling. With `prepareThreshold=0`, the remedy for a pooler above, the server plans that statement for every batch whatever `plan_cache_mode` says: about 0.26 ms per batch with a key and a saga in the measurement of [Group commit](#group-commit-opt-in), whose numbers are those of the driver's default. Every statement that updates, deletes or locks a saga row (`saga_state`) — in `PostgresSagaStore` and in `PostgresSagaDeadLetterStore` — carries a 5-second JDBC query timeout, cancelled through the pooler's cancel forwarding in the same way (an insert of a new saga row carries none), and every transaction that holds a saga row across round trips carries `SET LOCAL idle_in_transaction_session_timeout` of the same 5 seconds: a write that stamps, ends or deletes a saga, the dead-letter store's shield transactions, and — on a pool that hands out `autoCommit=false` connections — every single-statement saga write, inserts included, whose commit follows its statement; `SagaForwardFencePgBouncerTxModeIT` runs the saga forward fence, both bounds and a cancel that arrives after its statement ended through PgBouncer 1.23 in transaction mode. What your application sets on its own is different: PgBouncer does not track a `SET` in transaction mode, so a pool's `connection-init-sql` / `new-connection-sql` such as `SET statement_timeout = 30000` runs once on whichever server connection the client happened to be linked to, stays there for every other client linked to it later — cancelling their statements at 30 s with nothing pointing at the cause — and is absent on every other server connection, including the ones carrying your own queries. Set such defaults where every server connection gets them: `ALTER ROLE app SET statement_timeout = '30s'` or `ALTER DATABASE app SET statement_timeout = '30s'`. That is also the setting that governs the stores with no bound of their own (outbox, offsets, saga reads, dead letters, leases, audit, projection read models) behind a pooler.
+> **Session-level settings do not survive transaction pooling.** StreamRune sets none: the event store's statement bound is `SET LOCAL` inside the append transaction or a JDBC query timeout on the other statements (see above), so no server connection keeps it after the transaction, and the query timeout is a cancel request that PgBouncer forwards to the server connection running the statement (a proxy that does not forward cancels leaves reads unbounded; appends do not depend on it). An append transaction also carries `SET LOCAL transaction_timeout`, one second above that bound: transaction-scoped, so it is safe under transaction pooling, and it ends the session of a client that goes silent inside an append — through the pooler too. The transaction of a [group-commit](#group-commit-opt-in) batch carries two planner settings as well, which you see in `log_statement` and `pg_stat_activity`: `SET LOCAL plan_cache_mode = force_generic_plan`, so that the server keeps one plan of the statement that decides the batch instead of planning it again for each batch, and `SET LOCAL enable_seqscan = off`, so that the head of each stream, the command inbox and the saga rows are read through their indexes whatever the table statistics say, also while a new table grows. Both end with the transaction and are safe under transaction pooling. With `prepareThreshold=0`, the remedy for a pooler above, the server plans that statement for every batch whatever `plan_cache_mode` says: about 0.26 ms per batch with a key and a saga in the measurement of [Group commit](#group-commit-opt-in), whose numbers are those of the driver's default. Every statement that updates, deletes or locks a saga row (`saga_state`) — in `PostgresSagaStore` and in `PostgresSagaDeadLetterStore` — carries a 5-second JDBC query timeout, cancelled through the pooler's cancel forwarding in the same way (an insert of a new saga row carries none), and every transaction that holds a saga row across round trips carries `SET LOCAL idle_in_transaction_session_timeout` of the same 5 seconds: a write that stamps, ends or deletes a saga, the dead-letter store's shield transactions, and — on a pool that hands out `autoCommit=false` connections — every single-statement saga write, inserts included, whose commit follows its statement; `SagaForwardFencePgBouncerTxModeIT` runs the saga forward fence, both bounds and a cancel that arrives after its statement ended through PgBouncer 1.23 in transaction mode. What your application sets on its own is different: PgBouncer does not track a `SET` in transaction mode, so a pool's `connection-init-sql` / `new-connection-sql` such as `SET statement_timeout = 30000` runs once on whichever server connection the client happened to be linked to, stays there for every other client linked to it later — cancelling their statements at 30 s with nothing pointing at the cause — and is absent on every other server connection, including the ones carrying your own queries. Set such defaults where every server connection gets them: `ALTER ROLE app SET statement_timeout = '30s'` or `ALTER DATABASE app SET statement_timeout = '30s'`. That is also the setting that governs the stores with no bound of their own (outbox, offsets, saga reads, dead letters, leases, audit, projection read models) behind a pooler.
 >
 > **Run schema migration on a direct connection, not through the pooler.** Flyway 13 takes its PostgreSQL lock as a transaction-scoped advisory lock and, in that mode, works on two connections at once: one holds the lock transaction while the other runs the migration. Behind a transaction pooler that is two server connections at the same moment, and every replica waiting for the lock keeps one for itself. A pool with a single server connection therefore **can never migrate**: `streamrune.event-store.schema.auto-initialize=true` (`initializeSchema()`) waits for the second connection until the pooler's `query_wait_timeout`, fails with `FATAL: query_wait_timeout` and leaves the schema untouched. The same happens when the replicas that start together are as many as the pool has server connections: the one holding the lock finds every connection taken by the others waiting for it, and its startup fails after the timeout (measured with four replicas against four server connections; the others then migrate). With server connections to spare the lock holds — the pooler keeps the lock transaction on one server connection — and `EventStorePgBouncerTxModeIT` migrates three replicas started together through a four-connection pooler exactly once (a replica that loses the race for the new history table runs the migration again, see [Flyway in production](#flyway-in-production)); but that is a sizing coincidence, not a guarantee. With a pooler in front, set `streamrune.event-store.schema.auto-initialize=false` and apply the shipped series from a migration job that connects straight to PostgreSQL with a DDL-capable role (see the grants note below) — the way `LeaseLeadershipPgBouncerTxModeIT` provisions its schema.
 
@@ -1630,7 +1630,10 @@ Capacity implications an operator **must** plan for:
   values of the statement that writes the events (payloads, metadata, outbox and audit entries of
   the whole append) travel in one. The driver refuses a larger one before it sends it: an
   `EventStoreException` caused by SQLState `22023` (`Unable to bind parameter values for
-  statement.`), and nothing is stored. Split such an append.
+  statement.`), and nothing is stored. Split such an append. In
+  [group-commit mode](#group-commit-opt-in) the values of a whole batch travel in one `Bind`: the
+  batcher splits a batch the driver refuses until each part fits, and an append that does not fit
+  alone fails as above.
 - **Contention surfaces as command failures, not just latency.** Size `lock_timeout` /
   `statement_timeout` with the serial append path in mind: under sustained write load appends queue
   on the counter row and for permits, and once one exceeds `lock_timeout` in the database or the
@@ -1661,11 +1664,17 @@ Capacity implications an operator **must** plan for:
 | The stream's version differs, or a concurrent append stored it first | `OptimisticLockException` (the command bus retries) | No |
 | A saga that has left its forward phase | `SagaForwardFencedException` | No |
 | Its session ended by the server (`25P04`, a shutdown), or a lost connection | `EventStoreException` | Unknown: repeat it with the same expected version or key. In group-commit mode, unknown for every append of its batch |
+| Group commit: the store is closed, or its batcher stopped after a failure of its own | `EventStoreException` `The event store is closed` / `The append batcher of this event store stopped …`, caused by SQLState `55000` | No |
+| Group commit: a `RuntimeException` or `Error` of the batcher's own before the append's batch was sent | `EventStoreException` `A batch of appends failed before it was sent; …`, caused by SQLState `XX000`, whose cause is that failure | No |
+| Group commit: the same while the batch was sent or its outcome read | `EventStoreException` `A batch of appends failed after it was sent; its outcome is unknown …`, caused by SQLState `XX000` | Unknown, as above; counted in `streamrune.events.append.outcome.unknown` |
 
 One deadline covers all waits of an append, counted from its first; no flight starts because of a
 wait after it, and one in progress keeps its own bound, so an append can take about twice the
 statement timeout, plus the pool's connection timeout. A saga's forward command that gives up is
 retry-later: the saga is not undone and the event is delivered again. So is one that meets a
+closed group-commit store, its stopped batcher or a failure of the batcher's own, each caused by an
+`SQLException` as the table shows; only an `IllegalArgumentException` under the batcher's failure,
+which proves the command wrong, ends the retries. So is one that meets a
 missing counter row (`SR414`, an `EventStoreException` caused by the server's error): every append
 fails until an operator seeds the row again, and the saga goes on then. The SQLite store reports
 its missing counter row the same way, caused by an `SQLException` with SQLState `SR414`. The store
@@ -1690,13 +1699,15 @@ stored, and one with its key is answered from the recorded result.
   driver answers with its `socketTimeout`) is 0, or, with a statement timeout, not above the
   statement timeout plus one second; the start goes on. The line names the smallest whole number of
   seconds above that (`socketTimeout=32` at the default).
-- **`log_min_error_statement`.** The store learns of a refusal through a server error (`SR409` to
+- **`log_min_error_statement`.** In single-flight mode the store learns of a refusal through a server error (`SR409` to
   `SR414`: a version conflict, a claimed key, an ended saga, a held key or fence lock, a missing
   counter row). At PostgreSQL's default setting the server logs the whole text of the failed
   statement with each of them, which fills a log under contention. The text contains placeholders,
   not data. `ALTER ROLE <app> SET log_min_error_statement = 'fatal'` (a
   superuser, or a role granted `SET` on the parameter) keeps the statement texts of that role's
-  errors out of the log; the one-line errors stay. One refusal is PostgreSQL's own error: when two
+  errors out of the log; the one-line errors stay. A [group-commit](#group-commit-opt-in) batch
+  decides its appends in result rows, so its refusals log nothing; only a missing counter row
+  (`SR414`) and the errors that abort a batch reach the log there. One refusal is PostgreSQL's own error: when two
   appends to one stream pass the version check together, the later one fails with `23505`, and at
   the default `log_error_verbosity` the server logs its `DETAIL` line,
   `Key (aggregate_type, aggregate_id, version)=(…) already exists.`, which names the stream.
@@ -1795,9 +1806,14 @@ commit:
 The environment: one PostgreSQL 17 in local Docker (4 CPUs, `synchronous_commit` on) on an Apple M1
 Max, the client in a container of its own (3 CPUs, a pool of five connections), a simulated round
 trip of about 0.33 ms, the flush stretched by a delay added to `fdatasync` (the column gives the
-flush the server measured), single-event appends, the outbox, the event audit and the command inbox
-on, three listeners. The one-client column and the 0.63 ms row are medians of three interleaved
-pairs of runs, the other cells one pair each. Appends with an idempotency key, and keyed appends of
+flush the server measured with one client; under load the flushes of group commit were longer, 0.66
+to 0.80 ms in the 0.63 ms row, since each writes more), single-event appends, the outbox, the event
+audit and the command inbox on, three listeners. The one-client column and the 0.63 ms row are
+medians of three interleaved pairs of runs, the other cells one pair each. The 0.12, 1.13 and 2.14
+ms rows were measured while a batch did not yet carry its planner settings, the 0.63 ms row with
+`plan_cache_mode` set for every batch (plain appends with 128 clients: 12,815 per second without
+it, 12,497 with it); in these runs `enable_seqscan = off` was set only on the batches with a key or
+a saga, measured below. Appends with an idempotency key, and keyed appends of
 a saga's forward commands, were measured at the 0.63 ms flush: 6,736 and 6,646 per second with 32
 clients, 11,101 and 11,045 with 128, and 0.97 and 0.96 of single flight's rate with one client. At
 32 clients the median latency of an append was 4.2 ms against 25.4 ms with single flight. The flush
@@ -1820,10 +1836,12 @@ and whether single flight's rate at your flush is enough. Single flight's own ra
   so keyed appends replay safely. An append without a key carries the same risk as a single-flight
   append whose outcome is unknown, but for up to 128 appends at once; repeated with the same
   expected version it is refused if it was stored. An application that needs exactly once sends its
-  commands with idempotency keys, in either mode. In the measurement, killing the server process
-  that was running a batch under load (64 clients, 1 ms flush) left between 4 and 125 appends per
-  kill with an unknown outcome, against 5 for a single-flight store; none was lost or stored twice.
-  `streamrune.events.append.outcome.unknown` counts these appends.
+  commands with idempotency keys, in either mode. In the measurement, six kills of the batcher's
+  server process under load (64 clients, 1 ms flush) left between 4 and 125 appends each with an
+  unknown outcome; the three that hit a batch the process was running left 64 to 102, against 5 for
+  one such kill of a single-flight store. None was lost or stored twice.
+  `streamrune.events.append.outcome.unknown` counts these appends, and those of a batch the batcher
+  itself failed after it was sent (a `RuntimeException` or `Error` of its own).
 - **Data the server refuses costs extra flights.** The batch is aborted and split until the refused
   append is alone. With 1 % of appends carrying data the server refuses, group commit made 2,497
   appends per second (99th percentile 33 ms); with 10 %, 729, about single flight's 686 (99th
@@ -1836,8 +1854,24 @@ and whether single flight's rate at your flush is enough. Single flight's own ra
   mode. One that writes a read-model row for each event can fall behind a store that commits several
   thousand events per second, as group commit does in the measurement above. Have such projections
   write once per batch of events, or expect lag, and watch `streamrune.subscriptions.lag`.
+- **The memory of a batch.** The values of a whole batch (the payloads, metadata, outbox and audit
+  entries of up to 128 appends) travel in one `Bind` that the driver builds in the heap of the
+  batcher's process, more than once over while it encodes them; single flight holds the values of as
+  many appends as it has permits, four by default. With payloads of some hundred kB and many clients
+  a batch can take hundreds of MB at once. Size the heap for 128 of your largest appends, or keep
+  large data out of the events. A batch the driver refuses for its size is split; an
+  `OutOfMemoryError` while a batch is bound fails all its appends, nothing stored (the caller table
+  above).
 - **A thread per event store**, held until the store is closed, and one connection the batcher holds
   while a batch is in flight (see the pool below).
+- **A stopped batcher stops the store's appends.** The batcher survives a failure of its own (a
+  `RuntimeException` or `Error` while it takes or sends a batch): that batch's appends fail and the
+  next batch goes. Should its thread still end, the handling of such a failure failing in turn (an
+  exhausted heap is the likely route), the store refuses every append with `The append batcher of
+  this event store stopped …` until the application builds the store again, and logs one ERROR in
+  the category `org.streamrune.postgres.PostgresEventStore` that carries the failure that ended the
+  thread. Alert on that ERROR, or on appends failing with SQLState `55000`, and restart the
+  instance.
 
 **How to turn it on.** With an integration (Spring, Quarkus, Micronaut):
 
@@ -1848,23 +1882,31 @@ streamrune.event-store.append-mode=group-commit
 Without one, on the factory or the builder:
 
 ```java
-EventStore store = new PostgresEventStoreFactory(dataSource, typeRegistry)
+PostgresEventStore store = new PostgresEventStoreFactory(dataSource, typeRegistry)
     .appendMode(AppendMode.GROUP_COMMIT)
     .create();
 ```
 
 `streamrune.event-store.max-concurrent-appends` (`maxConcurrentAppends`) does not apply in this
 mode, and a value you set logs one WARN at startup. The SQLite backend refuses `group-commit` at
-startup: SQLite has one writer. `PostgresEventStore` is `AutoCloseable`: `close()` refuses new
-appends, fails the queued ones and waits for the batch in flight, at most the statement timeout and
-two seconds, and the thread ends. The integrations close the store on shutdown; close a store you
-built yourself when you are done with it.
+startup: SQLite has one writer. `PostgresEventStore` is `AutoCloseable`, and
+`PostgresEventStoreFactory.create()` returns it as such: `close()` refuses new appends, fails the
+queued ones and waits for the batch in flight, at most the statement timeout and two seconds, and
+the thread ends. The integrations, the `StreamRune` facade and a `BackendStores` bundle close the
+stores they create on shutdown; close a store you built yourself, as above, with `store.close()`
+after the command bus and before the pool ([Without an
+integration](advanced/subscription-lifecycle.md#without-an-integration) lists the order).
 
 **The pool.** The batcher holds one connection of the pool at a time, borrowed for each batch, so
 the appends of one event store need two connections, the batcher's and the `NOTIFY`'s, plus the
 reads that answer appends whose key is already claimed, which borrow a connection after the batch.
 The batcher borrows on its own thread: a `DataSource` that routes by the calling thread (a tenant or
-a read-write split kept in a thread local) sees none of the caller's context there. And the driver's
+a read-write split kept in a thread local) sees none of the caller's context there, so every append
+of the store goes wherever the router sends a thread without context, whatever the caller set. Use
+single flight with such a `DataSource`, or one event store for each target. The same holds for what
+else a thread carries: a JTA or XA transaction of the caller does not include the append (see the
+note on framework transactions under [PostgreSQL setup](#postgresql-setup)), and a span that an
+instrumented driver or `DataSource` makes for a batch is no child of the command's span. And the driver's
 `socketTimeout` matters more than in single flight: a batch on a dead connection stops every append
 of the store until the driver gives up on it, so set it as [the driver
 settings](#write-capacity-one-global-write-lane) describe. A batch's transaction also carries two
