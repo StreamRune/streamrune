@@ -84,7 +84,8 @@ PostgresEventStoreFactory factory = new PostgresEventStoreFactory(dataSource, ty
     .cryptoEngine(cryptoEngine)                  // optional
     .upcasters(upcasters)                        // optional
     .statementTimeout(Duration.ofSeconds(30))    // optional, the default
-    .maxConcurrentAppends(4);                    // optional, the default
+    .maxConcurrentAppends(4)                     // optional, the default
+    .appendMode(AppendMode.SINGLE_FLIGHT);       // optional, the default; or GROUP_COMMIT
 EventStore store = factory.create(); // applies + validates the schema
 ```
 
@@ -100,7 +101,12 @@ inbox and audit rows written in that transaction; every other statement carries 
 query timeout. Neither touches the connection's session, so the next borrower sees your own
 `statement_timeout` again. A statement past the bound fails with SQLState `57014`, reported as an
 `EventStoreException`. An append transaction as a whole is bounded one second above it
-(`transaction_timeout`, SQLState `25P04`).
+(`transaction_timeout`, SQLState `25P04`). The transaction of a group-commit batch (below) also
+sets `SET LOCAL plan_cache_mode = force_generic_plan`, so the server keeps one plan of the statement
+that decides the batch, and, when an append of the batch has an idempotency key or a saga, `SET
+LOCAL enable_seqscan = off`, so the command inbox and the saga rows are read by their primary keys
+whatever the statistics say. Both end with the transaction, so they are safe under transaction
+pooling; with `prepareThreshold=0` the server plans that statement for every batch.
 
 An append is one multi-statement batch that ends with its own `COMMIT`. At most
 `maxConcurrentAppends` appends of a store are in the database at a time; further ones wait for a
@@ -114,6 +120,18 @@ failures and the driver and server settings (`socketTimeout`, `preferQueryMode`,
 `log_parameter_max_length = 0` and `auto_explain.log_parameter_max_length = 0` for the application's
 role, or the log holds the payloads of appends that waited for the counter; leave
 `log_parameter_max_length_on_error` at `0`. One append must stay below 1 GB.
+
+`appendMode(AppendMode.GROUP_COMMIT)` (`streamrune.event-store.append-mode=group-commit` with an
+integration) is the opt-in alternative to single flight: one thread of the store, its batcher
+(`streamrune-append-batcher-<n>`), commits the appends that queued while its previous batch ran as
+one transaction with one flush, at most 128 appends or 4,096 events, without a timer. Each append is
+still decided on its own; `maxConcurrentAppends` does not apply, and the batcher holds one pool
+connection at a time. When a batch loses its session around the commit, every append of the batch
+fails with an unknown outcome and the batch is not sent again: keyed appends replay from the
+recorded result, unkeyed ones carry the single-flight risk for up to 128 appends at once. The store
+is `AutoCloseable`; close it to stop the batcher. The [production
+guide](../docs/guide/production.md#group-commit-opt-in) has when it pays off, with measured numbers,
+what it costs and why it is not the default.
 
 ## JSONB Event Format
 
@@ -160,8 +178,8 @@ up to 271 characters; every other event holds the caller's own, which the reques
 ## Best Practices
 
 - **Size the pools** — the store borrows from the pool you give it (see Usage), which should have at
-  least `maxConcurrentAppends` plus one connections for appends and their `NOTIFY`, plus what
-  everything else uses. `PgAdvisoryLocker` holds a lock connection for the whole command while the store
+  least `maxConcurrentAppends` plus one connections for appends and their `NOTIFY` (two in
+  group-commit mode: the batcher's and the `NOTIFY`'s), plus what everything else uses. `PgAdvisoryLocker` holds a lock connection for the whole command while the store
   borrows another, so prefer `PgAdvisoryLocker.withDedicatedPool(jdbcUrl, username, password,
   maxPoolSize)` over sharing the event-store pool; `withDedicatedPool(jdbcUrl, username, password,
   maxPoolSize, metricsTrackerFactory)` lets you observe that pool, named `streamrune-advisory-lock`
@@ -179,7 +197,9 @@ up to 271 characters; every other event holds the caller's own, which the reques
   `global_offset_sequence` counter and holds that row lock until it commits, so appends to unrelated
   streams serialize. No client round trip happens while the lock is held. This is the price of
   gap-free, commit-ordered global offsets: write throughput does not grow with application instances
-  (see the `PostgresEventStore` class javadoc). Reads and projections never touch the counter.
+  (see the `PostgresEventStore` class javadoc). Group commit shares one commit among the appends
+  that arrive together, so the lane bounds batches instead. Reads and projections never touch the
+  counter.
 - **Single writable primary** — no multi-master replication; use primary/standby failover (e.g. Patroni) for HA.
 - **NOTIFY is best-effort** — it is sent after the append returned its connection, at most once every 20 ms per event store, and carries only the newest committed global offset; events are always read from `event_stream`. A lost notification is recovered by the subscriptions' polling fallback.
 - **No embedded mode** — requires a running PostgreSQL instance. Use `InMemoryEventStore` for development without Docker.

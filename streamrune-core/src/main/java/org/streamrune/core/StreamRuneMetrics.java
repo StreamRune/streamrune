@@ -220,8 +220,8 @@ public interface StreamRuneMetrics {
    * is not recorded until the flight that commits it. See {@link
    * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_BATCH_SIZE}.
    *
-   * @param appends how many appends the flight sent; appends that wait on another append of their
-   *     stream are not sent, and not counted
+   * @param appends how many appends the flight sent; an append that follows another append of the
+   *     batch is not sent, and not counted
    */
   default void recordAppendBatch(int appends) {}
 
@@ -234,14 +234,14 @@ public interface StreamRuneMetrics {
 
   /**
    * Records a batch of an event store in group-commit mode that another writer overtook, and that
-   * is decided again on a new snapshot and sent again. See {@link
+   * is decided again on the database's current state and sent again. See {@link
    * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_BATCH_REDECIDED}.
    */
   default void recordAppendBatchRedecided() {}
 
   /**
-   * Records a batch of an event store in group-commit mode that the server refused and that is sent
-   * again in two halves. See {@link
+   * Records a batch of an event store in group-commit mode that the server refused, or that another
+   * writer overtook twice in a row, and that is sent again in two halves. See {@link
    * org.streamrune.core.metrics.MetricNames#EVENTS_APPEND_BATCH_SPLIT}.
    */
   default void recordAppendBatchSplit() {}

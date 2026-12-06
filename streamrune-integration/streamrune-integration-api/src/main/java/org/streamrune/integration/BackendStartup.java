@@ -19,8 +19,9 @@ import org.streamrune.core.types.LogSanitizer;
  * integrations share, in one place so the three refuse or warn alike: opening the backend's stores
  * ({@link #open}), the pool size SQLite needs ({@link #requireSqlitePoolSize}), the statement
  * timeout and the append limit SQLite ignores ({@link #statementTimeoutIgnored}, {@link
- * #maxConcurrentAppendsIgnored}) and the key-store engine of the other backend ({@link
- * #requireKeyStoreEngineOfBackend}). The leadership default of SQLite lives in {@link
+ * #maxConcurrentAppendsIgnored}), the append mode ({@link #appendMode}) and the append limit handed
+ * on with it ({@link #maxConcurrentAppendsFor}), and the key-store engine of the other backend
+ * ({@link #requireKeyStoreEngineOfBackend}). The leadership default of SQLite lives in {@link
  * SingleActiveConsumerSetting}, which every reader of that property goes through.
  *
  * @hidden

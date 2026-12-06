@@ -123,24 +123,40 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * conflict that append's outcome makes of it, or the failure of the whole batch; when that append
  * is refused alone, or its outcome is unknown, the follower waits for a later batch. There are no
  * permits in this mode. When the outcome of a batch is unknown, as after a lost connection, it is
- * unknown for every append of the batch. An append waits for its batch within its deadline (below)
- * and leaves on an interrupt while it is queued; once a batch took it, it waits for its outcome,
- * unless it followed an append and waits for a later batch again. {@link #close()} stops the
- * batcher.
+ * unknown for every append of the batch, and the batch is not sent again: a keyed append repeated
+ * with its key is answered from the recorded result, while an append without a key carries the risk
+ * of a single-flight append whose outcome is unknown, for up to 128 appends at once. An append
+ * waits for its batch within its deadline (below) and leaves on an interrupt while it is queued;
+ * once a batch took it, it waits for its outcome, unless it followed an append and waits for a
+ * later batch again.
+ *
+ * <p>The batcher is a platform daemon thread named {@code streamrune-append-batcher-<n>}. It holds
+ * one connection of the pool at a time, borrowed for each batch on its own thread: a {@link
+ * DataSource} that routes by the calling thread (a tenant or a read-write split kept in a thread
+ * local) sees none of the caller's context. A batch whose connection hangs stops every append of
+ * the store until the driver gives up on it, so set the driver's {@code socketTimeout} (see {@link
+ * PostgresEventStoreFactory}). A batch's transaction sets two planner settings of its own, {@code
+ * SET LOCAL plan_cache_mode = force_generic_plan} and, when an append is keyed or fenced, {@code
+ * SET LOCAL enable_seqscan = off}; both end with the transaction. {@link #close()} stops the
+ * batcher; a batcher that stopped on its own, after a failure of its own failure handling, makes
+ * the store refuse every append until it is built again, and logs one ERROR. The batches are
+ * measured by {@code streamrune.events.append.batch.size}, {@code .batch.deferred}, {@code
+ * .batch.redecided}, {@code .batch.split} and {@code streamrune.events.append.outcome.unknown}.
  *
  * <p><b>Waiting for a key or a saga.</b> A keyed append takes its idempotency key's lock, and a
  * fenced one its saga's fence lock (below), only when it is free. Otherwise the server refuses the
  * flight, nothing of it is stored, and the append pauses — 1 ms, doubling to 50 ms, with jitter —
  * before it sends the whole flight again. During a pause it holds neither a permit nor a connection
  * nor a lock, so appends that wait for one key or one saga do not stop the others. They are not
- * free: each waiting append costs one flight per pause, up to every 50 ms, under a permit like any
- * other, so many of them leave fewer permits for the other appends of the store. Each refusal is
- * counted ({@code streamrune.events.append.retries}), the one after which the append gives up
- * included. One deadline covers all waits of an append, for permits and pauses: the statement
- * bound, from the start of its first wait. No flight starts after it; one in progress keeps its own
- * bound, so an append can take about twice the statement timeout. At the deadline the append fails
- * with an {@link EventStoreException} that names what it waited for and is caused by SQLState
- * {@code 57014}, like a statement that ran into the bound. Without a statement timeout there is no
+ * free: each waiting append costs one flight per pause, up to every 50 ms, which takes a permit
+ * like any other flight, or a place in a batch in group-commit mode, so many of them leave less
+ * room for the other appends of the store. Each refusal is counted ({@code
+ * streamrune.events.append.retries}), the one after which the append gives up included. One
+ * deadline covers all waits of an append, for permits and pauses: the statement bound, from the
+ * start of its first wait. No flight starts after it; one in progress keeps its own bound, so an
+ * append can take about twice the statement timeout. At the deadline the append fails with an
+ * {@link EventStoreException} that names what it waited for and is caused by SQLState {@code
+ * 57014}, like a statement that ran into the bound. Without a statement timeout there is no
  * deadline. An interrupt ends a pause the same way and stays set; a thread that is interrupted
  * already sends its flight once and does not pause. A claimed key is answered from the recorded
  * result.
@@ -180,15 +196,15 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  *
  * <p><b>Connections and the statement bound.</b> Every operation borrows one connection from the
  * {@link DataSource} it was built with and returns it when the operation ends (an append borrows
- * one for each flight it sends), and the NOTIFY of committed appends (below) borrows one for
- * itself; the store keeps no connection and no pool of its own, so the application's pool is the
- * only one to size. Each statement the store runs is bounded by {@link
- * Builder#statementTimeout(Duration)} (30 seconds by default): an append transaction starts with
- * {@code SET LOCAL statement_timeout}, which covers the outbox, inbox and audit writes made in that
- * transaction and ends with it; every other statement carries the bound as its JDBC query timeout.
- * Neither changes the connection's session, so the application's own {@code statement_timeout} is
- * back in force for the next borrower. A statement that runs past the bound fails with SQLState
- * {@code 57014}, surfaced as an {@link EventStoreException}.
+ * one for each flight it sends; in group-commit mode the batcher borrows one for each batch), and
+ * the NOTIFY of committed appends (below) borrows one for itself; the store keeps no connection and
+ * no pool of its own, so the application's pool is the only one to size. Each statement the store
+ * runs is bounded by {@link Builder#statementTimeout(Duration)} (30 seconds by default): an append
+ * transaction starts with {@code SET LOCAL statement_timeout}, which covers the outbox, inbox and
+ * audit writes made in that transaction and ends with it; every other statement carries the bound
+ * as its JDBC query timeout. Neither changes the connection's session, so the application's own
+ * {@code statement_timeout} is back in force for the next borrower. A statement that runs past the
+ * bound fails with SQLState {@code 57014}, surfaced as an {@link EventStoreException}.
  *
  * <p>An append transaction is also bounded as a whole: {@code SET LOCAL transaction_timeout}, one
  * second above the statement bound (SQLState {@code 25P04}). So a client that goes silent in the

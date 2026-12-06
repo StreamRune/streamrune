@@ -233,6 +233,25 @@ Unreleased changes to the PostgreSQL append:
   together end in a `23505` for the later one, whose `DETAIL` line names the stream's key;
   `log_error_verbosity = 'terse'` for the role leaves `DETAIL`, `HINT`, `QUERY` and `CONTEXT` out
   of the log.
+- **Group commit (opt-in).** `streamrune.event-store.append-mode` (`single-flight`, the default, or
+  `group-commit`; `appendMode(AppendMode.GROUP_COMMIT)` on the factory, the builder and
+  `EventStoreOptions`) selects how a PostgreSQL event store sends its appends. In group-commit mode
+  one platform thread per store, `streamrune-append-batcher-<n>`, commits the appends that queued
+  while its previous batch ran as one transaction with one flush, at most 128 appends or 4,096
+  events per batch and without a timer; it holds one pool connection at a time, and
+  `max-concurrent-appends` does not apply (a value you set logs one WARN). Each append is decided on
+  its own and gets the outcome, offsets and exceptions of single flight. An append without a key
+  with the same stream and expected version as an append without a key in the batch follows it.
+  When a batch loses its session around the commit, every append of the batch fails with an
+  unknown outcome and the batch is not sent again: keyed appends replay from the recorded result,
+  unkeyed ones carry the risk of single flight for up to 128 appends at once. In a local measurement
+  with a 0.63 ms flush, one store committed 7,523 appends per second with 32 clients and 12,497 with
+  128, against about 1,240 with single flight, and 0.96 of single flight's rate with one client.
+  `PostgresEventStore` is `AutoCloseable`; the integrations close it on shutdown. The SQLite backend
+  refuses `group-commit` at startup. New meters: `streamrune.events.append.batch.size`,
+  `streamrune.events.append.batch.deferred`, `streamrune.events.append.batch.redecided`,
+  `streamrune.events.append.batch.split` and `streamrune.events.append.outcome.unknown`. See
+  [Group commit](docs/guide/production.md#group-commit-opt-in).
 
 Unreleased changes to how the integrations open their stores (Changed):
 

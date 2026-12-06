@@ -271,8 +271,9 @@ public class StreamRuneProducers {
 
   /**
    * Closes the {@link #streamRuneBackendStores stores} when the container shuts down, which closes
-   * every leadership they built. CDI destroys a producer-method product only through a matching
-   * {@code @Disposes} method.
+   * every leadership they built and every event store their factories created: a store in
+   * group-commit mode stops its batcher thread there. CDI destroys a producer-method product only
+   * through a matching {@code @Disposes} method.
    *
    * @param stores the stores
    */

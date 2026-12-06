@@ -66,7 +66,10 @@ import org.streamrune.core.types.LogSanitizer;
  *
  * <p>SQLite has no statement timeout (a write waits for the write lock at most the connection's
  * {@code busy_timeout}) and writes one at a time, so the options' statement timeout and limit of
- * appends in flight are ignored, whatever their values.
+ * appends in flight are ignored, whatever their values. Its append mode is single flight: {@link
+ * org.streamrune.core.backend.AppendMode#GROUP_COMMIT} is refused by {@code eventStoreFactory} with
+ * a {@link org.streamrune.core.backend.BackendOptionException} whose {@code option()} is {@code
+ * "appendMode"}, since SQLite has one writer; {@code null} and {@code SINGLE_FLIGHT} are accepted.
  *
  * <p>Opening the bundle borrows one connection to check the setup ({@link
  * SqliteDatabase#open(DataSource)}) and takes the instance guard of the file; it runs no schema
