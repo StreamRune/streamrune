@@ -2,8 +2,10 @@ package org.streamrune.postgres;
 
 import java.time.Duration;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -67,6 +69,9 @@ final class PostgresBackendStores implements BackendStores {
       new ConcurrentHashMap<>();
   private final Map<OutboxOptions, PostgresOutboxStore> outboxStores = new ConcurrentHashMap<>();
   private final Map<Duration, LeaseBasedLeadership> leaderships = new ConcurrentHashMap<>();
+
+  /** The event stores the bundle's factories created, closed with the bundle. */
+  private final List<PostgresEventStore> eventStores = new CopyOnWriteArrayList<>();
 
   private volatile boolean closed;
 
@@ -135,7 +140,8 @@ final class PostgresBackendStores implements BackendStores {
             // The tracing meets the metrics here, as in the integrations: its guard counts its
             // failures there.
             .tracing(GuardedTracing.of(context.tracing(), context.metrics()))
-            .metrics(context.metrics());
+            .metrics(context.metrics())
+            .whenCreated(this::created);
     if (options.statementTimeout() != null) {
       try {
         factory.statementTimeout(options.statementTimeout());
@@ -301,14 +307,25 @@ final class PostgresBackendStores implements BackendStores {
   }
 
   /**
-   * Closes every leadership the bundle built, the only {@link AutoCloseable} among its stores.
-   * Idempotent: {@link LeaseBasedLeadership#close()} closes once and resigns its leases, logging a
-   * resign the database refuses instead of throwing.
+   * Closes every leadership the bundle built and every event store its factories created, the
+   * {@link AutoCloseable}s among its stores. Idempotent: {@link LeaseBasedLeadership#close()}
+   * closes once and resigns its leases, logging a resign the database refuses instead of throwing,
+   * and {@link PostgresEventStore#close()} stops a store's batcher once.
    */
   @Override
   public void close() {
     closed = true;
     leaderships.values().forEach(LeaseBasedLeadership::close);
+    eventStores.forEach(PostgresEventStore::close);
+  }
+
+  /** Keeps an event store a factory of the bundle created, to close it with the bundle. */
+  private void created(PostgresEventStore store) {
+    eventStores.add(store);
+    if (closed) {
+      // Created after close(): hand it back closed, like a leadership built after close().
+      store.close();
+    }
   }
 
   /** A value built on the first {@link #get()} and returned by every later one. */

@@ -684,6 +684,133 @@ class GroupCommitFlightIT {
     }
   }
 
+  // ---------------------------------------------------------------- one stream, one key
+
+  /** Two appends of one stream would be decided on one head: the batch is refused unsent. */
+  @Test
+  void sameStreamTwice_isRefusedBeforeAnythingIsSent() throws SQLException {
+    StreamId stream = TestStreams.stream("twice-" + UUID.randomUUID());
+    List<Input> items = List.of(plain(stream, 0, rows(0, 1)), plain(stream, 1, rows(1, 1)));
+    try (Connection conn = connect()) {
+      assertThatThrownBy(() -> send(conn, items))
+          .isExactlyInstanceOf(IllegalArgumentException.class)
+          .hasMessage("the appends of a batch name distinct streams; append 2 repeats one");
+      assertIdle(conn);
+    }
+    assertThat(column("SELECT count(*) FROM event_stream")).containsExactly(0L);
+  }
+
+  /** Two appends of one key would both be decided as unclaimed: the batch is refused unsent. */
+  @Test
+  void sameKeyTwice_isRefusedBeforeAnythingIsSent() throws SQLException {
+    String id = UUID.randomUUID().toString();
+    List<Input> items =
+        List.of(
+            keyed(TestStreams.stream("a-" + id), "key-" + id, 1),
+            keyed(TestStreams.stream("b-" + id), "other-" + id, 0),
+            keyed(TestStreams.stream("c-" + id), "key-" + id, 0));
+    try (Connection conn = connect()) {
+      assertThatThrownBy(() -> send(conn, items))
+          .isExactlyInstanceOf(IllegalArgumentException.class)
+          .hasMessage("the appends of a batch name distinct keys; append 3 repeats one");
+      assertIdle(conn);
+    }
+    assertThat(column("SELECT count(*) FROM command_inbox")).containsExactly(0L);
+  }
+
+  // ---------------------------------------------------------------- other writers
+
+  /** The batch waits for the counter row like any append, and commits once it is free. */
+  @Test
+  void aForeignTransactionHoldingTheCounter_theBatchWaitsThenCommits() throws Exception {
+    String id = UUID.randomUUID().toString();
+    List<Input> items =
+        List.of(
+            plain(TestStreams.stream("a-" + id), 0, rows(0, 2)),
+            plain(TestStreams.stream("b-" + id), 0, rows(0, 1)));
+    try (Connection holder = connect();
+        Connection conn = connect();
+        var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      execute(holder, "SELECT 1 FROM global_offset_sequence WHERE id = 1 FOR UPDATE");
+      var sent = executor.submit(() -> send(conn, items));
+      awaitALockWait();
+      assertFalse(sent.isDone());
+
+      holder.commit();
+
+      Sent result = sent.get(10, java.util.concurrent.TimeUnit.SECONDS);
+      assertEquals(List.of(new Decided(STORED, 0), new Decided(STORED, 0)), result.items());
+      assertEquals(OptionalLong.of(3), result.last());
+      assertIdle(conn);
+    }
+    assertThat(column("SELECT count(*) FROM event_stream")).containsExactly(3L);
+  }
+
+  /**
+   * A foreign append of one of the batch's streams commits after the batch decided and before it
+   * inserts: the stream's unique key refuses the batch as a whole, and nothing of it is stored.
+   */
+  @Test
+  void aForeignAppendBetweenDecisionAndInsert_abortsTheBatchOnTheStreamVersionKey()
+      throws Exception {
+    String id = UUID.randomUUID().toString();
+    StreamId raced = TestStreams.stream("raced-" + id);
+    List<Input> items =
+        List.of(
+            plain(TestStreams.stream("before-" + id), 0, rows(0, 1)),
+            plain(raced, 0, rows(0, 1)),
+            plain(TestStreams.stream("after-" + id), 0, rows(0, 2)));
+    try (Connection foreign = connect();
+        Connection conn = connect();
+        var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      foreignAppend(foreign, raced);
+      var sent = executor.submit(() -> send(conn, items));
+      awaitALockWait();
+
+      foreign.commit();
+
+      var thrown =
+          assertThrows(
+              java.util.concurrent.ExecutionException.class,
+              () -> sent.get(10, java.util.concurrent.TimeUnit.SECONDS));
+      SQLException refusal = (SQLException) thrown.getCause();
+      assertEquals(PostgresAppendFailures.UNIQUE_VIOLATION, refusal.getSQLState());
+      assertEquals(
+          PostgresAppendFailures.STREAM_VERSION_KEY, PostgresAppendFailures.constraintOf(refusal));
+      assertFalse(PostgresConnectionFailures.outcomeUnknown(refusal));
+      conn.rollback();
+      assertIdle(conn);
+    }
+    assertThat(column("SELECT aggregate_id FROM event_stream"))
+        .containsExactly(raced.aggregateId().value());
+    assertThat(column("SELECT next_value FROM global_offset_sequence")).containsExactly(1L);
+  }
+
+  /**
+   * Writes one event of {@code stream} at version 1 in {@code conn}'s open transaction, holding the
+   * counter row, as an append does.
+   */
+  static void foreignAppend(Connection conn, StreamId stream) throws SQLException {
+    try (var ps =
+        conn.prepareStatement(
+            "WITH c AS (UPDATE global_offset_sequence SET next_value = next_value + 1"
+                + " WHERE id = 1 RETURNING next_value)"
+                + " INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
+                + " event_type, payload, metadata, schema_version)"
+                + " SELECT c.next_value, ?, ?, 1, 'Foreign', '{}', '{}', 1 FROM c")) {
+      ps.setString(1, stream.aggregateType().value());
+      ps.setString(2, stream.aggregateId().value());
+      ps.executeUpdate();
+    }
+  }
+
+  /** Waits until a statement waits for a lock another transaction holds. */
+  private static void awaitALockWait() {
+    org.awaitility.Awaitility.await()
+        .atMost(Duration.ofSeconds(10))
+        .until(() -> !column("SELECT 1 FROM pg_locks WHERE NOT granted").isEmpty());
+  }
+
   // ---------------------------------------------------------------- inputs
 
   private static Input plain(StreamId stream, long expected, List<EventRow> rows) {

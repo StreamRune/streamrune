@@ -169,7 +169,7 @@ public final class org.streamrune.postgres.PostgresEventAuditStore implements or
   public void save(org.streamrune.core.audit.EventAuditEntry)
   public void saveAll(java.util.List<org.streamrune.core.audit.EventAuditEntry>)
 
-public final class org.streamrune.postgres.PostgresEventStore implements org.streamrune.core.EventStore
+public final class org.streamrune.postgres.PostgresEventStore implements org.streamrune.core.EventStore, java.lang.AutoCloseable
   public boolean saveSnapshot(org.streamrune.core.types.StreamId, org.streamrune.core.types.Version, org.streamrune.core.AggregateState, int, long)
   public java.lang.Object sagaFenceStorageIdentity()
   public java.util.List<org.streamrune.core.EventEnvelope> readGlobalStream(org.streamrune.core.types.GlobalOffset, int)
@@ -184,10 +184,12 @@ public final class org.streamrune.postgres.PostgresEventStore implements org.str
   public static org.streamrune.postgres.PostgresEventStore create(javax.sql.DataSource, org.streamrune.core.EventTypeRegistry, org.streamrune.core.crypto.CryptoEngine, java.util.List<org.streamrune.core.upcasting.EventUpcaster>)
   public static org.streamrune.postgres.PostgresEventStore create(javax.sql.DataSource, org.streamrune.core.EventTypeRegistry, org.streamrune.core.crypto.CryptoEngine, java.util.List<org.streamrune.core.upcasting.EventUpcaster>, org.streamrune.core.StreamRuneMetrics)
   public static org.streamrune.postgres.PostgresEventStore$Builder builder()
+  public void close()
 
 public static final class org.streamrune.postgres.PostgresEventStore$Builder
   public <init>()
   public org.streamrune.postgres.PostgresEventStore build()
+  public org.streamrune.postgres.PostgresEventStore$Builder appendMode(org.streamrune.core.backend.AppendMode)
   public org.streamrune.postgres.PostgresEventStore$Builder commandInbox(org.streamrune.postgres.PostgresCommandInbox)
   public org.streamrune.postgres.PostgresEventStore$Builder cryptoEngine(org.streamrune.core.crypto.CryptoEngine)
   public org.streamrune.postgres.PostgresEventStore$Builder dataSource(javax.sql.DataSource)
@@ -205,6 +207,7 @@ public static final class org.streamrune.postgres.PostgresEventStore$Builder
 public final class org.streamrune.postgres.PostgresEventStoreFactory implements org.streamrune.core.EventStoreFactory
   public <init>(javax.sql.DataSource, org.streamrune.core.EventTypeRegistry)
   public org.streamrune.core.EventStore create()
+  public org.streamrune.postgres.PostgresEventStoreFactory appendMode(org.streamrune.core.backend.AppendMode)
   public org.streamrune.postgres.PostgresEventStoreFactory autoInitializeSchema(boolean)
   public org.streamrune.postgres.PostgresEventStoreFactory commandInbox(org.streamrune.postgres.PostgresCommandInbox)
   public org.streamrune.postgres.PostgresEventStoreFactory cryptoEngine(org.streamrune.core.crypto.CryptoEngine)

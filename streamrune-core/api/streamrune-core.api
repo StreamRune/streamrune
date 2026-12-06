@@ -761,6 +761,14 @@ public interface org.streamrune.core.audit.EventAuditStore
   public abstract void save(org.streamrune.core.audit.EventAuditEntry)
   public abstract void saveAll(java.util.List<org.streamrune.core.audit.EventAuditEntry>)
 
+public enum org.streamrune.core.backend.AppendMode
+  constants SINGLE_FLIGHT, GROUP_COMMIT
+  public static final org.streamrune.core.backend.AppendMode GROUP_COMMIT
+  public static final org.streamrune.core.backend.AppendMode SINGLE_FLIGHT
+  public static org.streamrune.core.backend.AppendMode parse(java.lang.String)
+  public static org.streamrune.core.backend.AppendMode valueOf(java.lang.String)
+  public static org.streamrune.core.backend.AppendMode[] values()
+
 public final record org.streamrune.core.backend.BackendContext
   public <init>(javax.sql.DataSource, org.streamrune.core.crypto.CryptoEngine, java.time.Clock, org.streamrune.core.StreamRuneMetrics, org.streamrune.core.tracing.StreamRuneTracing, boolean, boolean, boolean)
   public boolean migrateReadModelSchema()

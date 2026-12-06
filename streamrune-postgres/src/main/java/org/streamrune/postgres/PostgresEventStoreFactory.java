@@ -5,6 +5,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -13,6 +14,7 @@ import org.streamrune.core.EventStoreFactory;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SnapshotMigration;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEventMapper;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -102,7 +104,14 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   private boolean validateSchema = true;
   private Duration statementTimeout = StatementTimeout.DEFAULT;
   private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
-  private int maxConcurrentAppends = AppendPermits.DEFAULT;
+
+  /** {@code null} until set: the store's default. */
+  private Integer maxConcurrentAppends;
+
+  private AppendMode appendMode = AppendMode.SINGLE_FLIGHT;
+
+  /** Told of every store {@link #create()} builds. */
+  private Consumer<PostgresEventStore> created = store -> {};
 
   /**
    * Creates a new factory.
@@ -274,6 +283,26 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   }
 
   /**
+   * Sets how the created event store sends its appends to the database; default is {@link
+   * AppendMode#SINGLE_FLIGHT}. See {@link PostgresEventStore.Builder#appendMode(AppendMode)}: in
+   * {@link AppendMode#GROUP_COMMIT group-commit mode} the store holds a thread until it is closed,
+   * and {@link #maxConcurrentAppends(int)} does not apply.
+   *
+   * @param appendMode the mode; not {@code null}
+   * @return this factory for method chaining
+   */
+  public PostgresEventStoreFactory appendMode(AppendMode appendMode) {
+    this.appendMode = Objects.requireNonNull(appendMode, "appendMode is required");
+    return this;
+  }
+
+  /** Has {@code listener} told of every store {@link #create()} builds, once it is built. */
+  PostgresEventStoreFactory whenCreated(Consumer<PostgresEventStore> listener) {
+    this.created = Objects.requireNonNull(listener, "listener is required");
+    return this;
+  }
+
+  /**
    * The tracing the store starts its spans through when its {@link TracingArea#EVENT_STORE} area is
    * on (see {@link PostgresEventStore.Builder#tracing(StreamRuneTracing)}). Optional; defaults to
    * {@link StreamRuneTracing#NOOP}, which traces nothing.
@@ -420,21 +449,29 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
 
     warnOfAShortNetworkTimeout(dataSource, statementTimeout);
 
-    return PostgresEventStore.builder()
-        .dataSource(dataSource)
-        .typeRegistry(typeRegistry)
-        .cryptoEngine(cryptoEngine)
-        .metrics(metrics)
-        .upcasters(upcasters)
-        .migrations(snapshotMigrations)
-        .eventAuditStore(eventAuditStore)
-        .outboxStore(outboxStore)
-        .outboxEventMapper(outboxEventMapper)
-        .commandInbox(commandInbox)
-        .statementTimeout(statementTimeout)
-        .maxConcurrentAppends(maxConcurrentAppends)
-        .tracing(GuardedTracing.of(tracing, metrics))
-        .buildAfterCryptoCheck();
+    PostgresEventStore.Builder builder =
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .typeRegistry(typeRegistry)
+            .cryptoEngine(cryptoEngine)
+            .metrics(metrics)
+            .upcasters(upcasters)
+            .migrations(snapshotMigrations)
+            .eventAuditStore(eventAuditStore)
+            .outboxStore(outboxStore)
+            .outboxEventMapper(outboxEventMapper)
+            .commandInbox(commandInbox)
+            .statementTimeout(statementTimeout)
+            .appendMode(appendMode)
+            .tracing(GuardedTracing.of(tracing, metrics));
+    // Only a value set here reaches the builder, so that its WARN for group commit sees only an
+    // explicit one.
+    if (maxConcurrentAppends != null) {
+      builder.maxConcurrentAppends(maxConcurrentAppends);
+    }
+    PostgresEventStore store = builder.buildAfterCryptoCheck();
+    created.accept(store);
+    return store;
   }
 
   /**

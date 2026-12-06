@@ -26,6 +26,7 @@ import org.streamrune.core.SnapshotMigration;
 import org.streamrune.core.SnapshotMigrationChain;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.audit.EventAuditEntry;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEventMapper;
@@ -103,12 +104,24 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * {@code 40001} is additionally mapped to a retryable {@link OptimisticLockException} (see {@link
  * #isRetryableConflict}) rather than a dead-lettering {@link EventStoreException}.
  *
- * <p><b>Permits.</b> At most {@link Builder#maxConcurrentAppends(int)} (4 by default) appends of
- * one store, plain and keyed, are in the database at a time; a further one waits for a permit
- * before it borrows a connection, after its events are serialized, and gives it back once its
- * outcome is known and its connection is returned. The wait is limited by the statement bound
- * (below) and fails with an {@link EventStoreException}, caused by SQLState {@code 57014}, when it
- * runs out or the thread is interrupted.
+ * <p><b>Permits.</b> In single-flight mode, the default, at most {@link
+ * Builder#maxConcurrentAppends(int)} (4 by default) appends of one store, plain and keyed, are in
+ * the database at a time; a further one waits for a permit before it borrows a connection, after
+ * its events are serialized, and gives it back once its outcome is known and its connection is
+ * returned. The wait is limited by the statement bound (below) and fails with an {@link
+ * EventStoreException}, caused by SQLState {@code 57014}, when it runs out or the thread is
+ * interrupted.
+ *
+ * <p><b>Group commit.</b> With {@link Builder#appendMode(AppendMode) AppendMode.GROUP_COMMIT} one
+ * thread of the store, its batcher, commits the appends that queued while its previous batch ran as
+ * one transaction (at most 128 appends or 4,096 events): one counter update and one WAL flush serve
+ * the whole batch, so the serial commit rate above bounds batches, not appends. Each append is
+ * decided on its own and gets the outcome, offsets and exceptions it would get from a single-flight
+ * append; two appends of one stream or of one idempotency key go in different batches. There are no
+ * permits in this mode. When the outcome of a batch is unknown, as after a lost connection, it is
+ * unknown for every append of the batch. An append waits for its batch within its deadline (below)
+ * and leaves on an interrupt while it is queued; once a batch took it, it waits for its outcome.
+ * {@link #close()} stops the batcher.
  *
  * <p><b>Waiting for a key or a saga.</b> A keyed append takes its idempotency key's lock, and a
  * fenced one its saga's fence lock (below), only when it is free. Otherwise the server refuses the
@@ -232,7 +245,7 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * counter. A fence-changing write takes the saga fence lock (exclusive) and then the row, and takes
  * neither a key nor the counter.
  */
-public final class PostgresEventStore implements EventStore {
+public final class PostgresEventStore implements EventStore, AutoCloseable {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresEventStore.class);
 
@@ -303,6 +316,9 @@ public final class PostgresEventStore implements EventStore {
   private final AppendNotifier notifier;
   private final AppendPermits permits;
   private final AppendPath path;
+
+  /** Set by the first {@link #close()}. */
+  private final AtomicBoolean closed = new AtomicBoolean();
 
   /** Counts the keyed appends sent again; guarded, so a defect in it fails no append. */
   private final StreamRuneMetrics metrics;
@@ -376,7 +392,6 @@ public final class PostgresEventStore implements EventStore {
     this.statementTimeout = builder.statementTimeout;
     this.notifier = new AppendNotifier(this.dataSource, this.statementTimeout);
     this.permits = new AppendPermits(builder.maxConcurrentAppends, metrics);
-    this.path = new SingleFlightPath(this.dataSource, this.statementTimeout, permits);
     this.metrics = GuardedMetrics.of(metrics, PostgresEventStore.class.getName());
     this.tracing =
         GuardedTracing.of(Objects.requireNonNull(builder.tracing, "tracing is required"), metrics);
@@ -389,6 +404,21 @@ public final class PostgresEventStore implements EventStore {
             migrations,
             new EventReadPath.Telemetry(metrics, this.tracing, this.traced, log));
     this.support = new EventAppendSupport(objectMapper, typeRegistry, this.tracing, log);
+    // Last: the batcher's thread starts once every other setting is accepted.
+    this.path = pathOf(builder, metrics);
+  }
+
+  /** The append path of the builder's mode. */
+  private AppendPath pathOf(Builder builder, StreamRuneMetrics metrics) {
+    if (builder.appendMode == AppendMode.SINGLE_FLIGHT) {
+      return new SingleFlightPath(dataSource, statementTimeout, permits);
+    }
+    if (builder.maxConcurrentAppendsSet) {
+      log.warn(
+          "maxConcurrentAppends does not apply in group-commit mode: the store's appends are"
+              + " committed by one batcher, one batch at a time");
+    }
+    return new GroupCommitPath(new AppendBatcher(dataSource, statementTimeout, metrics));
   }
 
   /**
@@ -855,6 +885,30 @@ public final class PostgresEventStore implements EventStore {
   /** The permits of this store's appends. */
   AppendPermits appendPermits() {
     return permits;
+  }
+
+  /** The path this store's appends take. */
+  AppendPath appendPath() {
+    return path;
+  }
+
+  /**
+   * Stops the store's appends in group-commit mode: further appends fail with an {@link
+   * EventStoreException}, queued ones fail with it as well, and the batch in flight completes; this
+   * waits for it, at most the statement timeout and two seconds (thirty seconds without one). In
+   * single-flight mode nothing is held between appends, and this releases nothing. Reads are not
+   * affected. Idempotent.
+   */
+  @Override
+  public void close() {
+    if (closed.compareAndSet(false, true)) {
+      path.close();
+    }
+  }
+
+  /** Whether {@link #close()} was called. */
+  boolean isClosed() {
+    return closed.get();
   }
 
   /**
@@ -1439,6 +1493,8 @@ public final class PostgresEventStore implements EventStore {
     private StatementTimeout statementTimeout = StatementTimeout.of(StatementTimeout.DEFAULT);
     private StreamRuneTracing tracing = StreamRuneTracing.NOOP;
     private int maxConcurrentAppends = AppendPermits.DEFAULT;
+    private boolean maxConcurrentAppendsSet;
+    private AppendMode appendMode = AppendMode.SINGLE_FLIGHT;
     private ObjectMapper objectMapper;
 
     /** Sets the JDBC data source (required). */
@@ -1571,7 +1627,8 @@ public final class PostgresEventStore implements EventStore {
      * there, each with a connection of the pool; further calls wait for a permit instead, in the
      * order they came and before they borrow a connection, at most one {@link
      * #statementTimeout(Duration) statement timeout}. Two stores, also over one pool, each have
-     * their own permits.
+     * their own permits. It does not apply in {@link AppendMode#GROUP_COMMIT group-commit mode},
+     * which has no permits: {@link #build()} logs a WARN when both are set.
      *
      * @param permits the number of concurrent appends, at least 1
      * @return this builder
@@ -1579,6 +1636,22 @@ public final class PostgresEventStore implements EventStore {
      */
     public Builder maxConcurrentAppends(int permits) {
       this.maxConcurrentAppends = AppendPermits.requireValid(permits);
+      this.maxConcurrentAppendsSet = true;
+      return this;
+    }
+
+    /**
+     * Sets how the store sends its appends to the database. Default is {@link
+     * AppendMode#SINGLE_FLIGHT}: each append is its own transaction, under a {@link
+     * #maxConcurrentAppends(int) permit}. With {@link AppendMode#GROUP_COMMIT} one thread of the
+     * store commits the appends that queued together as one transaction; see the class javadoc. The
+     * store then holds that thread until {@link PostgresEventStore#close()}.
+     *
+     * @param appendMode the mode; not {@code null}
+     * @return this builder
+     */
+    public Builder appendMode(AppendMode appendMode) {
+      this.appendMode = Objects.requireNonNull(appendMode, "appendMode is required");
       return this;
     }
 

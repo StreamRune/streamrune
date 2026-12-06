@@ -5,15 +5,19 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.LongStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.StreamId;
 import org.streamrune.postgres.AppendFlight.Input;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
 
@@ -388,8 +392,8 @@ final class GroupCommitFlight {
    * @param items the batch's appends, in queue order; each of a shape this flight serves, the
    *     streams and the keys distinct
    * @return the outcome of every append and the batch's last offset
-   * @throws IllegalArgumentException if {@code items} is empty or has an append this flight does
-   *     not serve; nothing was sent
+   * @throws IllegalArgumentException if {@code items} is empty, has an append this flight does not
+   *     serve, or two appends of one stream or of one key; nothing was sent
    * @throws IllegalStateException if {@code conn} is in autocommit; nothing was sent
    * @throws SQLException if the batch was refused or failed, or its outcome is unknown; the caller
    *     rolls back once. A server error that leaves the session alive proves that nothing of the
@@ -400,6 +404,7 @@ final class GroupCommitFlight {
     if (items.isEmpty()) {
       throw new IllegalArgumentException("a batch needs at least one append");
     }
+    requireDistinct(items);
     for (Input in : items) {
       if (!shape.serves(in.shape())) {
         throw new IllegalArgumentException(
@@ -432,6 +437,26 @@ final class GroupCommitFlight {
           failure.toString());
     }
     return sent;
+  }
+
+  /**
+   * Refuses a batch with two appends of one stream or of one key: they would be decided on one
+   * snapshot, so the second would be refused for a head or a claim that the first one writes.
+   */
+  private static void requireDistinct(List<Input> items) {
+    Set<StreamId> streams = new HashSet<>();
+    Set<IdempotencyKey> keys = new HashSet<>();
+    for (int i = 0; i < items.size(); i++) {
+      Input in = items.get(i);
+      if (!streams.add(in.stream())) {
+        throw new IllegalArgumentException(
+            "the appends of a batch name distinct streams; append " + (i + 1) + " repeats one");
+      }
+      if (in.claim() != null && !keys.add(in.claim().key())) {
+        throw new IllegalArgumentException(
+            "the appends of a batch name distinct keys; append " + (i + 1) + " repeats one");
+      }
+    }
   }
 
   private void bind(PreparedStatement ps, List<Input> items) throws SQLException {

@@ -1,0 +1,1013 @@
+package org.streamrune.postgres;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.awaitility.Awaitility.await;
+
+import java.io.PrintWriter;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
+import java.util.logging.Logger;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.streamrune.core.EventStoreException;
+import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.saga.SagaForwardFencedException;
+import org.streamrune.core.saga.SagaId;
+import org.streamrune.core.saga.SagaOrigin;
+import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
+import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.Version;
+import org.streamrune.postgres.AppendBatcher.Outcome;
+import org.streamrune.postgres.AppendFlight.Claim;
+import org.streamrune.postgres.AppendFlight.Input;
+import org.streamrune.postgres.AppendPath.Flown;
+import org.streamrune.postgres.AppendPath.Refused;
+import org.streamrune.postgres.GroupCommitFlight.Decided;
+import org.streamrune.postgres.GroupCommitFlight.Decision;
+import org.streamrune.postgres.GroupCommitFlight.Sent;
+import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
+
+/**
+ * The batcher of the group-commit append, with a sender that answers as the database would: what it
+ * takes, how it retries and splits a batch the server refused, what each caller gets, and how a
+ * caller leaves.
+ */
+@Timeout(30)
+class AppendBatcherTest {
+
+  private static final StatementTimeout BOUND = StatementTimeout.of(Duration.ofSeconds(5));
+  private static final AppendDeadline NO_DEADLINE = AppendDeadline.start(StatementTimeout.DISABLED);
+  private static final String RACE_MESSAGE =
+      "ERROR: duplicate key value violates unique constraint \"%s\"";
+
+  private final Connections connections = new Connections();
+  private final FakeSender sender = new FakeSender();
+  private AppendBatcher batcher = new AppendBatcher(connections, BOUND, metrics(), sender);
+  private final GroupCommitPath path = new GroupCommitPath(batcher);
+
+  @AfterEach
+  void closeTheBatcher() {
+    sender.open();
+    batcher.close();
+    assertThat(connections.open()).isZero();
+  }
+
+  // ---------------------------------------------------------------- taking
+
+  @Test
+  void takesWhatQueued_noTimer() throws Exception {
+    Input in = plain("a", 0, 2);
+
+    long start = System.nanoTime();
+    Outcome outcome = batcher.submit(in, NO_DEADLINE).get(5, TimeUnit.SECONDS);
+
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(1));
+    assertThat(sender.batches).containsExactly(List.of(in));
+    assertThat(outcome)
+        .isEqualTo(new Outcome(new Decided(Decision.STORED, 0), OptionalLong.of(2), null));
+  }
+
+  @Test
+  void theThreadIsANamedPlatformDaemon() {
+    Thread thread = batcher.thread();
+
+    assertThat(thread.getName()).matches("streamrune-append-batcher-\\d+");
+    assertThat(thread.isDaemon()).isTrue();
+    assertThat(thread.isVirtual()).isFalse();
+    assertThat(thread.isAlive()).isTrue();
+  }
+
+  @Test
+  void capsAt128AppendsAnd4096Events() throws Exception {
+    awaitAll(whileABatchIsInFlight(() -> submitAll("small-", 200, 1)));
+    assertThat(sender.sizes()).containsExactly(1, 128, 72);
+
+    sender.batches.clear();
+    awaitAll(whileABatchIsInFlight(() -> submitAll("many-", 50, 100)));
+    assertThat(sender.sizes()).containsExactly(1, 40, 10);
+    assertThat(sender.events()).containsExactly(1, 4_000, 1_000);
+
+    sender.batches.clear();
+    awaitAll(whileABatchIsInFlight(() -> submitAll("exact-", 3, 2_048)));
+    assertThat(sender.events()).containsExactly(1, 4_096, 2_048);
+  }
+
+  @Test
+  void bigAppend_goesAlone() throws Exception {
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(plain("before", 0, 1), NO_DEADLINE),
+                    batcher.submit(plain("big", 0, 5_000), NO_DEADLINE),
+                    batcher.submit(plain("after", 0, 1), NO_DEADLINE)));
+    awaitAll(queued);
+
+    assertThat(sender.events()).containsExactly(1, 1, 5_000, 1);
+    assertThat(queued.get(1).get().last()).isEqualTo(OptionalLong.of(5_002));
+  }
+
+  /** The same stream with different expected versions: the second goes in the next batch. */
+  @Test
+  void sameStreamTwice_secondWaitsForTheNextBatch() throws Exception {
+    Input first = plain("x", 0, 1);
+    Input other = plain("y", 0, 1);
+    Input second = plain("x", 1, 1);
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(first, NO_DEADLINE),
+                    batcher.submit(other, NO_DEADLINE),
+                    batcher.submit(second, NO_DEADLINE)));
+    awaitAll(queued);
+
+    assertThat(sender.batches.subList(1, 3))
+        .containsExactly(List.of(first, other), List.of(second));
+    for (Future<Outcome> future : queued) {
+      assertThat(future.get().decided().decision()).isEqualTo(Decision.STORED);
+    }
+    assertThat(sender.heads).containsEntry(first.stream(), 2L);
+  }
+
+  /** The same key on two streams: the second is decided after the first committed. */
+  @Test
+  void sameKeyTwice_secondWaitsAndReplays() throws Exception {
+    Input first = keyed("x", "k", 1);
+    Input second = keyed("y", "k", 1);
+    sender.answer =
+        items -> {
+          List<Decided> decided = new ArrayList<>();
+          for (Input in : items) {
+            boolean claimed = in.claim() != null && !sender.claimed.add(in.claim().key());
+            decided.add(new Decided(claimed ? Decision.KEY_CLAIMED : Decision.STORED, 0));
+          }
+          return new Sent(decided, OptionalLong.of(sender.counter.incrementAndGet()));
+        };
+    AtomicReference<Flown> replayed = new AtomicReference<>();
+    AtomicReference<Thread> caller = new AtomicReference<>();
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> {
+              Future<Outcome> taken = batcher.submit(first, NO_DEADLINE);
+              caller.set(Thread.ofVirtual().start(() -> replayed.set(fly(second, NO_DEADLINE))));
+              await().until(() -> batcher.queued() == 2);
+              return List.of(taken);
+            });
+    awaitAll(queued);
+    caller.get().join();
+
+    assertThat(sender.batches.subList(1, 3)).containsExactly(List.of(first), List.of(second));
+    assertThat(queued.getFirst().get().decided().decision()).isEqualTo(Decision.STORED);
+    assertThat(replayed.get()).isEqualTo(new Flown(OptionalLong.empty(), Refused.KEY_CLAIMED));
+  }
+
+  @Test
+  void aCallerThatLeft_isNotTaken() throws Exception {
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> {
+              Future<Outcome> left = batcher.submit(plain("left", 0, 1), NO_DEADLINE);
+              Future<Outcome> stays = batcher.submit(plain("stays", 0, 1), NO_DEADLINE);
+              assertThat(left.cancel(false)).isTrue();
+              assertThat(left.cancel(false)).isFalse();
+              return List.of(stays);
+            });
+    awaitAll(queued);
+
+    assertThat(sender.named()).containsExactly(sender.named().getFirst(), "stays");
+  }
+
+  /** No flight starts after an append's deadline: the batcher leaves it to its caller. */
+  @Test
+  void anExpiredAppend_isNotTaken() throws Exception {
+    AppendDeadline expired = AppendDeadline.start(StatementTimeout.of(Duration.ofMillis(1)));
+    await().until(expired::expired);
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(plain("late", 0, 1), expired),
+                    batcher.submit(plain("in-time", 0, 1), NO_DEADLINE)));
+    queued.get(1).get(5, TimeUnit.SECONDS);
+
+    assertThat(sender.named().get(1)).isEqualTo("in-time");
+    assertThat(queued.getFirst().isDone()).isFalse();
+    assertThat(queued.getFirst().cancel(false)).isTrue();
+  }
+
+  // ---------------------------------------------------------------- outcomes
+
+  @Test
+  void eachAppendGetsItsOwnDecisionAndBlock() throws Exception {
+    sender.answer =
+        items -> {
+          List<Decided> decided = new ArrayList<>();
+          long total = 0;
+          for (Input in : items) {
+            Decision decision = decisionNamed(in.stream().aggregateId().value());
+            decided.add(new Decided(decision, decision == Decision.VERSION_CONFLICT ? 7 : 0));
+            total += decision == Decision.STORED ? in.rows().size() : 0;
+          }
+          return new Sent(decided, total == 0 ? OptionalLong.empty() : OptionalLong.of(100));
+        };
+    SagaOrigin saga = SagaOrigin.dispatchedBy(SagaType.of("t.Saga"), SagaId.of("s"));
+    List<Input> items =
+        List.of(
+            plain("stored", 0, 3),
+            keyed("key-busy", "k1", 1),
+            keyed("key-claimed", "k2", 1),
+            fenced("fence-busy", "k3", saga),
+            fenced("not-forward", "k4", saga),
+            plain("version-conflict", 0, 1),
+            keyed("stored", "k5", 0));
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> items.stream().map(in -> batcher.submit(in, NO_DEADLINE)).toList());
+    awaitAll(queued);
+    // The last one shares its stream with the first: it goes in the next batch, alone.
+    assertThat(sender.sizes()).containsExactly(1, 6, 1);
+
+    assertThat(flown(queued.get(0).get(), items.get(0)))
+        .isEqualTo(new Flown(OptionalLong.of(100), null));
+    assertThat(flown(queued.get(1).get(), items.get(1)))
+        .isEqualTo(new Flown(OptionalLong.empty(), Refused.KEY_BUSY));
+    assertThat(flown(queued.get(2).get(), items.get(2)))
+        .isEqualTo(new Flown(OptionalLong.empty(), Refused.KEY_CLAIMED));
+    assertThat(flown(queued.get(3).get(), items.get(3)))
+        .isEqualTo(new Flown(OptionalLong.empty(), Refused.FENCE_BUSY));
+    assertThatThrownBy(() -> flown(queued.get(4).get(), items.get(4)))
+        .isInstanceOfSatisfying(
+            SagaForwardFencedException.class, e -> assertThat(e.sagaId()).isEqualTo(saga.sagaId()));
+    assertThatThrownBy(() -> flown(queued.get(5).get(), items.get(5)))
+        .isExactlyInstanceOf(OptimisticLockException.class)
+        .hasMessage(
+            "Version conflict on stream 'test:version-conflict': expected version 0 but actual"
+                + " head is 7");
+    assertThat(flown(queued.get(6).get(), items.get(6)))
+        .isEqualTo(new Flown(OptionalLong.empty(), null));
+  }
+
+  @Test
+  void theBlocksOfTheStoredAppendsAreDenseInQueueOrder() throws Exception {
+    sender.answer =
+        items -> {
+          List<Decided> decided = new ArrayList<>();
+          for (Input in : items) {
+            boolean lost = in.stream().aggregateId().value().startsWith("lost");
+            decided.add(new Decided(lost ? Decision.VERSION_CONFLICT : Decision.STORED, 9));
+          }
+          return new Sent(decided, OptionalLong.of(50));
+        };
+    List<Input> items =
+        List.of(plain("a", 0, 2), plain("lost-1", 0, 5), keyed("b", "kb", 0), plain("c", 0, 3));
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> items.stream().map(in -> batcher.submit(in, NO_DEADLINE)).toList());
+    awaitAll(queued);
+
+    assertThat(queued.get(0).get().last()).isEqualTo(OptionalLong.of(47));
+    assertThat(queued.get(1).get().last()).isEmpty();
+    assertThat(queued.get(2).get().last()).isEmpty();
+    assertThat(queued.get(3).get().last()).isEqualTo(OptionalLong.of(50));
+  }
+
+  // ---------------------------------------------------------------- refusals of the server
+
+  @ParameterizedTest
+  @ValueSource(strings = {"stream", "inbox", "40P01", "40001"})
+  void race_redecidesOnceThenSplits(String race) throws Exception {
+    SQLException refusal = raceOf(race);
+    sender.answer = refusing(in -> in.stream().aggregateId().value().equals("a"), refusal);
+    List<Input> items =
+        List.of(plain("a", 0, 1), plain("b", 0, 1), plain("c", 0, 1), plain("d", 0, 1));
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> items.stream().map(in -> batcher.submit(in, NO_DEADLINE)).toList());
+    awaitAll(queued);
+
+    List<String> named = sender.named();
+    assertThat(named.subList(1, named.size()))
+        .containsExactly("abcd", "abcd", "ab", "ab", "a", "a", "b", "cd");
+    assertThat(queued.getFirst().get().failure()).isSameAs(refusal);
+    for (Future<Outcome> future : queued.subList(1, 4)) {
+      assertThat(future.get().decided().decision()).isEqualTo(Decision.STORED);
+    }
+    assertThat(connections.borrowed()).isEqualTo(sender.batches.size());
+  }
+
+  /** The redecision of a race sees the winner's head, and the batch commits. */
+  @Test
+  void race_redecidedOnce_commitsTheWholeBatch() throws Exception {
+    AtomicInteger calls = new AtomicInteger();
+    sender.answer =
+        items -> {
+          if (calls.incrementAndGet() == 2) {
+            throw raceOf("stream");
+          }
+          return sender.storeAll(items);
+        };
+    List<Future<Outcome>> queued = whileABatchIsInFlight(() -> submitAll("r-", 4, 1));
+    awaitAll(queued);
+
+    assertThat(sender.sizes()).containsExactly(1, 4, 4);
+    for (Future<Outcome> future : queued) {
+      assertThat(future.get().failure()).isNull();
+    }
+  }
+
+  /** A single append that loses a race twice ends with the race's error, mapped by its caller. */
+  @Test
+  void race_aSingleAppend_isSentTwiceThenFails() {
+    sender.answer = refusing(in -> true, raceOf("stream"));
+    Input in = plain("a", 3, 1);
+
+    Throwable thrown = catchThrowable(() -> path.fly(in, NO_DEADLINE, "test:a"));
+
+    assertThat(sender.batches).hasSize(2);
+    assertThat(thrown)
+        .isExactlyInstanceOf(OptimisticLockException.class)
+        .hasMessage("Version conflict on stream 'test:a' at expected version 3");
+  }
+
+  @Test
+  void refusedItem_splitsInHalves_atMostLog2nPlusOneFlightsForIt() throws Exception {
+    SQLException refused = new SQLException("ERROR: invalid input syntax", "22P02");
+    sender.answer = refusing(in -> in.stream().aggregateId().value().equals("i5"), refused);
+    List<Future<Outcome>> queued = whileABatchIsInFlight(() -> submitAll("i", 8, 1));
+    awaitAll(queued);
+
+    List<List<Input>> withIt =
+        sender.batches.stream()
+            .filter(b -> b.stream().anyMatch(in -> in.stream().aggregateId().value().equals("i5")))
+            .toList();
+    assertThat(withIt).extracting(List::size).containsExactly(8, 4, 2, 1);
+    assertThat(queued.get(5).get().failure()).isSameAs(refused);
+    int stored = 0;
+    for (Future<Outcome> future : queued) {
+      stored += future.get().failure() == null ? 1 : 0;
+    }
+    assertThat(stored).isEqualTo(7);
+    assertThatThrownBy(() -> flown(queued.get(5).get(), plain("i5", 0, 1))).isSameAs(refused);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"57014", "SR414"})
+  void timeout57014_failsTheWholeBatch(String state) throws Exception {
+    SQLException refusal = new SQLException("ERROR: canceling statement", state);
+    sender.answer = refusing(in -> in.stream().aggregateId().value().startsWith("t"), refusal);
+    List<Future<Outcome>> queued = whileABatchIsInFlight(() -> submitAll("t", 3, 1));
+    awaitAll(queued);
+
+    assertThat(sender.sizes()).containsExactly(1, 3);
+    for (Future<Outcome> future : queued) {
+      assertThat(future.get().failure()).isSameAs(refusal);
+    }
+  }
+
+  @Test
+  void theCounterRowMissing_isTheStoresOwnFailure() {
+    sender.answer = refusing(in -> true, new SQLException("missing", AppendFlight.COUNTER_MISSING));
+
+    assertThatThrownBy(() -> path.fly(plain("a", 0, 1), NO_DEADLINE, "test:a"))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("global_offset_sequence row missing");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"08006", "57P01", "25P04", ""})
+  void lostSession_everyAppendUnknown_neverResent(String state) throws Exception {
+    SQLException lost = new SQLException("I/O error", state.isEmpty() ? null : state);
+    sender.answer = refusing(in -> in.stream().aggregateId().value().startsWith("u"), lost);
+    List<Future<Outcome>> queued = whileABatchIsInFlight(() -> submitAll("u", 5, 1));
+    awaitAll(queued);
+
+    assertThat(sender.sizes()).containsExactly(1, 5);
+    for (Future<Outcome> future : queued) {
+      assertThat(future.get().failure()).isSameAs(lost);
+    }
+    assertThatThrownBy(() -> flown(queued.getFirst().get(), plain("u0", 0, 1))).isSameAs(lost);
+  }
+
+  // ---------------------------------------------------------------- the batcher's own failures
+
+  @Test
+  void borrowFails_everyAppendFails_nextBatchWorks() throws Exception {
+    SQLException exhausted = new SQLException("Connection is not available", "08001");
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> {
+              connections.refuseNext(exhausted);
+              return submitAll("p", 3, 1);
+            });
+    awaitAll(queued);
+
+    for (Future<Outcome> future : queued) {
+      assertThat(future.get().failure()).isSameAs(exhausted);
+    }
+    assertThat(sender.batches).hasSize(1);
+    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().failure()).isNull();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void errorInSender_failsThatBatch_batcherContinues(boolean error) throws Exception {
+    Throwable defect = error ? new StackOverflowError("deep") : new IllegalStateException("bug");
+    sender.answer =
+        items -> {
+          if (sender.batches.size() == 2) {
+            if (defect instanceof Error e) {
+              throw e;
+            }
+            throw (RuntimeException) defect;
+          }
+          return sender.storeAll(items);
+        };
+    List<Future<Outcome>> queued = whileABatchIsInFlight(() -> submitAll("e", 2, 1));
+    awaitAll(queued);
+
+    for (Future<Outcome> future : queued) {
+      assertThat(future.get().failure())
+          .isExactlyInstanceOf(EventStoreException.class)
+          .hasMessage("A batch of appends failed")
+          .hasCause(defect);
+    }
+    assertThat(connections.rolledBack()).isEqualTo(1);
+    assertThat(connections.restored()).isEqualTo(connections.borrowed());
+    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().failure()).isNull();
+  }
+
+  @Test
+  void aFailedRollback_abortsTheConnection_andLeavesAutoCommitAlone() throws Exception {
+    connections.failRollback = true;
+    sender.answer = refusing(in -> true, new SQLException("timeout", "57014"));
+
+    Outcome outcome = batcher.submit(plain("a", 0, 1), NO_DEADLINE).get();
+
+    assertThat(outcome.failure()).isInstanceOf(SQLException.class);
+    assertThat(connections.aborted()).isEqualTo(1);
+    assertThat(connections.restored()).isZero();
+  }
+
+  @Test
+  void aFailingCloseAfterTheCommit_keepsTheResult() throws Exception {
+    connections.failClose = true;
+
+    Outcome outcome = batcher.submit(plain("a", 0, 1), NO_DEADLINE).get();
+
+    assertThat(outcome.failure()).isNull();
+    assertThat(outcome.last()).isEqualTo(OptionalLong.of(1));
+  }
+
+  @Test
+  void aFailingCloseAfterARefusal_keepsTheRefusal() throws Exception {
+    connections.failClose = true;
+    SQLException refusal = new SQLException("timeout", "57014");
+    sender.answer = refusing(in -> true, refusal);
+
+    assertThat(batcher.submit(plain("a", 0, 1), NO_DEADLINE).get().failure()).isSameAs(refusal);
+  }
+
+  // ---------------------------------------------------------------- the caller
+
+  @Test
+  void interruptWhileQueued_leavesUnsent_flagKept() throws Exception {
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    AtomicReference<Boolean> flag = new AtomicReference<>();
+    whileABatchIsInFlight(
+        () -> {
+          Thread caller =
+              Thread.ofPlatform()
+                  .start(
+                      () -> {
+                        thrown.set(
+                            catchThrowable(
+                                () -> path.fly(plain("queued", 0, 1), NO_DEADLINE, "test:queued")));
+                        flag.set(Thread.currentThread().isInterrupted());
+                      });
+          await().until(() -> batcher.queued() == 1);
+          caller.interrupt();
+          caller.join();
+          return List.of();
+        });
+    await().until(() -> batcher.queued() == 0);
+
+    assertThat(thrown.get())
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Append to stream 'test:queued' was interrupted waiting for its batch");
+    assertThat(flag.get()).isTrue();
+    assertThat(sender.batches).hasSize(1);
+  }
+
+  @Test
+  void interruptInFlight_waitsForOutcome_flagKept() throws Exception {
+    sender.close();
+    AtomicReference<Flown> flown = new AtomicReference<>();
+    AtomicReference<Boolean> flag = new AtomicReference<>();
+    Thread caller =
+        Thread.ofPlatform()
+            .start(
+                () -> {
+                  flown.set(fly(plain("flying", 0, 3), NO_DEADLINE));
+                  flag.set(Thread.currentThread().isInterrupted());
+                });
+    sender.entered.acquire();
+    caller.interrupt();
+    Thread.sleep(50);
+    caller.interrupt();
+    assertThat(caller.isAlive()).isTrue();
+
+    sender.open();
+    caller.join();
+
+    assertThat(flown.get()).isEqualTo(new Flown(OptionalLong.of(3), null));
+    assertThat(flag.get()).isTrue();
+  }
+
+  @Test
+  void deadlineWhileQueued_message() throws Exception {
+    StatementTimeout bound = StatementTimeout.of(Duration.ofMillis(50));
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    whileABatchIsInFlight(
+        () -> {
+          thrown.set(
+              catchThrowable(
+                  () -> path.fly(plain("late", 0, 1), AppendDeadline.start(bound), "test:late")));
+          return List.of();
+        });
+    await().until(() -> batcher.queued() == 0);
+
+    assertThat(thrown.get())
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Append to stream 'test:late' gave up after 50 ms waiting for its batch")
+        .cause()
+        .isInstanceOfSatisfying(
+            SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("57014"));
+    assertThat(sender.batches).hasSize(1);
+  }
+
+  @Test
+  void deadlineInFlight_waitsForOutcome() throws Exception {
+    sender.close();
+    StatementTimeout bound = StatementTimeout.of(Duration.ofMillis(50));
+    AtomicReference<Flown> flown = new AtomicReference<>();
+    Thread caller =
+        Thread.ofPlatform()
+            .start(() -> flown.set(fly(plain("slow", 0, 1), AppendDeadline.start(bound))));
+    sender.entered.acquire();
+    Thread.sleep(150);
+    assertThat(caller.isAlive()).isTrue();
+
+    sender.open();
+    caller.join();
+
+    assertThat(flown.get().stored()).isTrue();
+  }
+
+  // ---------------------------------------------------------------- close
+
+  @Test
+  void close_failsQueued_completesInFlight_threadEnds() throws Exception {
+    sender.close();
+    Future<Outcome> inFlight = batcher.submit(plain("flying", 0, 1), NO_DEADLINE);
+    sender.entered.acquire();
+    List<Future<Outcome>> queued = submitAll("queued-", 3, 1);
+    Thread closing = Thread.ofPlatform().start(batcher::close);
+
+    for (Future<Outcome> future : queued) {
+      assertThat(future.get(5, TimeUnit.SECONDS).failure())
+          .isExactlyInstanceOf(EventStoreException.class)
+          .hasMessage("The event store is closed");
+    }
+    assertThat(inFlight.isDone()).isFalse();
+    assertThat(closing.isAlive()).isTrue();
+
+    sender.open();
+    closing.join();
+
+    assertThat(inFlight.get().failure()).isNull();
+    assertThat(sender.batches).hasSize(1);
+    assertThat(batcher.thread().isAlive()).isFalse();
+  }
+
+  @Test
+  void submitAfterClose_fails() {
+    batcher.close();
+    batcher.close();
+
+    assertThatThrownBy(() -> batcher.submit(plain("a", 0, 1), NO_DEADLINE))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("The event store is closed");
+    assertThatThrownBy(() -> path.fly(plain("a", 0, 1), NO_DEADLINE, "test:a"))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("The event store is closed");
+    path.close();
+    assertThat(batcher.thread().isAlive()).isFalse();
+    assertThat(sender.batches).isEmpty();
+  }
+
+  /** A batch that outlasts the wait of close() is left to finish; close() returns. */
+  @Test
+  void close_waitsBoundedForTheBatchInFlight() throws Exception {
+    batcher.close();
+    batcher =
+        new AppendBatcher(
+            connections, StatementTimeout.of(Duration.ofMillis(1)), metrics(), sender);
+    sender.close();
+    Future<Outcome> inFlight = batcher.submit(plain("slow", 0, 1), NO_DEADLINE);
+    sender.entered.acquire();
+
+    long start = System.nanoTime();
+    batcher.close();
+
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(4));
+    assertThat(batcher.thread().isAlive()).isTrue();
+    sender.open();
+    assertThat(inFlight.get(5, TimeUnit.SECONDS).failure()).isNull();
+    batcher.thread().join();
+  }
+
+  @Test
+  void close_keepsTheInterruptOfItsCaller() throws Exception {
+    sender.close();
+    batcher.submit(plain("slow", 0, 1), NO_DEADLINE);
+    sender.entered.acquire();
+    AtomicReference<Boolean> flag = new AtomicReference<>();
+    Thread closing =
+        Thread.ofPlatform()
+            .start(
+                () -> {
+                  Thread.currentThread().interrupt();
+                  batcher.close();
+                  flag.set(Thread.currentThread().isInterrupted());
+                });
+    closing.join();
+
+    assertThat(flag.get()).isTrue();
+    assertThat(batcher.thread().isAlive()).isTrue();
+  }
+
+  // ---------------------------------------------------------------- the outcome
+
+  @Test
+  void anOutcomeIsADecisionOrAFailure() {
+    Decided stored = new Decided(Decision.STORED, 0);
+    SQLException failure = new SQLException("x");
+    OptionalLong none = OptionalLong.empty();
+
+    assertThatThrownBy(() -> new Outcome(null, none, null))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new Outcome(stored, none, failure))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new Outcome(stored, null, null))
+        .isExactlyInstanceOf(NullPointerException.class);
+    Exception checked = new Exception("checked");
+    assertThatThrownBy(() -> new Outcome(null, none, checked))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+    assertThat(new Outcome(null, none, failure).failure()).isSameAs(failure);
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  /**
+   * Holds the sender in a first batch, runs {@code queue} while it is held, then lets every batch
+   * through and waits for the first one.
+   */
+  private List<Future<Outcome>> whileABatchIsInFlight(Queue queue) throws Exception {
+    sender.close();
+    sender.entered.drainPermits();
+    Future<Outcome> blocker = batcher.submit(plain("blocker", 0, 1), NO_DEADLINE);
+    sender.entered.acquire();
+    List<Future<Outcome>> queued;
+    try {
+      queued = queue.run();
+    } finally {
+      sender.open();
+    }
+    blocker.get(5, TimeUnit.SECONDS);
+    return queued;
+  }
+
+  @FunctionalInterface
+  private interface Queue {
+    List<Future<Outcome>> run() throws Exception;
+  }
+
+  private List<Future<Outcome>> submitAll(String prefix, int count, int events) {
+    List<Future<Outcome>> futures = new ArrayList<>();
+    for (int i = 0; i < count; i++) {
+      futures.add(batcher.submit(plain(prefix + i, 0, events), NO_DEADLINE));
+    }
+    return futures;
+  }
+
+  private static void awaitAll(List<Future<Outcome>> futures) throws Exception {
+    for (Future<Outcome> future : futures) {
+      future.get(10, TimeUnit.SECONDS);
+    }
+  }
+
+  private Flown fly(Input in, AppendDeadline deadline) {
+    try {
+      return path.fly(in, deadline, "test");
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private Flown flown(Outcome outcome, Input in) throws SQLException {
+    return path.flown(outcome, in, in.stream().value());
+  }
+
+  private static Decision decisionNamed(String stream) {
+    return stream.equals("blocker")
+        ? Decision.STORED
+        : Decision.valueOf(stream.toUpperCase(java.util.Locale.ROOT).replace('-', '_'));
+  }
+
+  private static Input plain(String stream, long expected, int events) {
+    return new Input(
+        TestStreams.stream(stream),
+        new Version(expected),
+        rows(expected, events),
+        null,
+        null,
+        List.of(),
+        List.of());
+  }
+
+  private static Input keyed(String stream, String key, int events) {
+    return new Input(
+        TestStreams.stream(stream),
+        new Version(0),
+        rows(0, events),
+        new Claim(IdempotencyKey.of(key), "Cmd"),
+        null,
+        List.of(),
+        List.of());
+  }
+
+  private static Input fenced(String stream, String key, SagaOrigin saga) {
+    return new Input(
+        TestStreams.stream(stream),
+        new Version(0),
+        rows(0, 1),
+        new Claim(IdempotencyKey.of(key), "Cmd"),
+        saga,
+        List.of(),
+        List.of());
+  }
+
+  private static List<EventRow> rows(long after, int count) {
+    List<EventRow> rows = new ArrayList<>(count);
+    for (int i = 1; i <= count; i++) {
+      rows.add(new EventRow(after + i, "Type", "{}", "{}", 1));
+    }
+    return rows;
+  }
+
+  private static StreamRuneMetrics metrics() {
+    return StreamRuneMetrics.NOOP;
+  }
+
+  private static SQLException raceOf(String race) {
+    return switch (race) {
+      case "stream" ->
+          new SQLException(
+              RACE_MESSAGE.formatted(PostgresAppendFailures.STREAM_VERSION_KEY), "23505");
+      case "inbox" -> new SQLException(RACE_MESSAGE.formatted("command_inbox_pkey"), "23505");
+      default -> new SQLException("ERROR: deadlock or serialization", race);
+    };
+  }
+
+  /** Refuses with {@code refusal} every batch that has an append {@code refused} accepts. */
+  private Answer refusing(Predicate<Input> refused, SQLException refusal) {
+    return items -> {
+      if (items.stream()
+          .anyMatch(
+              in -> !in.stream().aggregateId().value().equals("blocker") && refused.test(in))) {
+        throw refusal;
+      }
+      return sender.storeAll(items);
+    };
+  }
+
+  @FunctionalInterface
+  private interface Answer {
+    Sent answer(List<Input> items) throws SQLException;
+  }
+
+  /**
+   * Answers each batch, by default storing every append on a counter; holds every batch while it is
+   * closed.
+   */
+  private static final class FakeSender implements AppendBatcher.Sender {
+    final List<List<Input>> batches = new CopyOnWriteArrayList<>();
+    final Semaphore entered = new Semaphore(0);
+    final Map<StreamId, Long> heads = new ConcurrentHashMap<>();
+    final java.util.Set<IdempotencyKey> claimed = ConcurrentHashMap.newKeySet();
+    final AtomicLong counter = new AtomicLong();
+    volatile CountDownLatch gate = new CountDownLatch(0);
+    volatile Answer answer = this::storeAll;
+
+    @Override
+    public Sent send(Connection conn, List<Input> items) throws SQLException {
+      assertThat(conn.getAutoCommit()).isFalse();
+      batches.add(List.copyOf(items));
+      entered.release();
+      try {
+        gate.await();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(e);
+      }
+      return answer.answer(items);
+    }
+
+    Sent storeAll(List<Input> items) {
+      List<Decided> decided = new ArrayList<>();
+      long total = 0;
+      for (Input in : items) {
+        decided.add(new Decided(Decision.STORED, in.expected().value()));
+        heads.put(in.stream(), in.expected().value() + in.rows().size());
+        total += in.rows().size();
+      }
+      return new Sent(decided, OptionalLong.of(counter.addAndGet(total)));
+    }
+
+    void close() {
+      gate = new CountDownLatch(1);
+    }
+
+    void open() {
+      gate.countDown();
+    }
+
+    List<Integer> sizes() {
+      return batches.stream().map(List::size).toList();
+    }
+
+    List<Integer> events() {
+      return batches.stream().map(b -> b.stream().mapToInt(in -> in.rows().size()).sum()).toList();
+    }
+
+    /** Each batch as the concatenated ids of its streams. */
+    List<String> named() {
+      return batches.stream()
+          .map(
+              b ->
+                  String.join("", b.stream().map(in -> in.stream().aggregateId().value()).toList()))
+          .toList();
+    }
+  }
+
+  /** Connections that record what was done with them. */
+  private static final class Connections implements DataSource {
+    private final AtomicInteger borrowed = new AtomicInteger();
+    private final AtomicInteger closed = new AtomicInteger();
+    private final AtomicInteger rolledBack = new AtomicInteger();
+    private final AtomicInteger aborted = new AtomicInteger();
+    private final AtomicInteger restored = new AtomicInteger();
+    private final List<SQLException> refusals = Collections.synchronizedList(new ArrayList<>());
+    volatile boolean failRollback;
+    volatile boolean failClose;
+
+    void refuseNext(SQLException refusal) {
+      refusals.add(refusal);
+    }
+
+    int borrowed() {
+      return borrowed.get();
+    }
+
+    int open() {
+      return borrowed.get() - closed.get();
+    }
+
+    int rolledBack() {
+      return rolledBack.get();
+    }
+
+    int aborted() {
+      return aborted.get();
+    }
+
+    int restored() {
+      return restored.get();
+    }
+
+    @Override
+    public Connection getConnection() throws SQLException {
+      synchronized (refusals) {
+        if (!refusals.isEmpty()) {
+          throw refusals.removeFirst();
+        }
+      }
+      borrowed.incrementAndGet();
+      boolean[] autoCommit = {true};
+      return (Connection)
+          Proxy.newProxyInstance(
+              Connection.class.getClassLoader(),
+              new Class<?>[] {Connection.class},
+              (self, method, args) ->
+                  switch (method.getName()) {
+                    case "getAutoCommit" -> autoCommit[0];
+                    case "setAutoCommit" -> {
+                      autoCommit[0] = (Boolean) args[0];
+                      if (autoCommit[0]) {
+                        restored.incrementAndGet();
+                      }
+                      yield null;
+                    }
+                    case "rollback" -> {
+                      if (failRollback) {
+                        throw new SQLException("rollback failed", "08006");
+                      }
+                      rolledBack.incrementAndGet();
+                      yield null;
+                    }
+                    case "unwrap" -> self;
+                    case "abort" -> {
+                      aborted.incrementAndGet();
+                      yield null;
+                    }
+                    case "close" -> {
+                      closed.incrementAndGet();
+                      if (failClose) {
+                        throw new SQLException("close failed", "08006");
+                      }
+                      yield null;
+                    }
+                    case "toString" -> "fake connection";
+                    case "hashCode" -> System.identityHashCode(self);
+                    case "equals" -> self == args[0];
+                    default -> throw new UnsupportedOperationException(method.getName());
+                  });
+    }
+
+    @Override
+    public Connection getConnection(String user, String password) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public PrintWriter getLogWriter() {
+      return null;
+    }
+
+    @Override
+    public void setLogWriter(PrintWriter out) {
+      // Nothing is logged.
+    }
+
+    @Override
+    public void setLoginTimeout(int seconds) {
+      // No login.
+    }
+
+    @Override
+    public int getLoginTimeout() {
+      return 0;
+    }
+
+    @Override
+    public Logger getParentLogger() {
+      return Logger.getGlobal();
+    }
+
+    @Override
+    public <T> T unwrap(Class<T> type) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public boolean isWrapperFor(Class<?> type) {
+      return false;
+    }
+  }
+}

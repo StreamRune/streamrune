@@ -499,6 +499,30 @@ class PostgresBackendTest {
     assertThat(counting.connections()).isZero();
   }
 
+  @Test
+  void closingTheBundleClosesTheEventStoresItBuilt() {
+    BackendStores stores = new PostgresBackend().open(context(dataSource, null));
+    EventStoreFactory factory = stores.eventStoreFactory(options());
+    PostgresEventStore first = (PostgresEventStore) factory.create();
+    PostgresEventStore second = (PostgresEventStore) factory.create();
+    assertThat(first.isClosed()).isFalse();
+
+    stores.close();
+
+    assertThat(first.isClosed()).isTrue();
+    assertThat(second.isClosed()).isTrue();
+    assertThat(((PostgresEventStore) factory.create()).isClosed()).isTrue();
+    stores.close();
+  }
+
+  @Test
+  void aBundleThatBuiltNoEventStoreClosesWithoutOne() {
+    BackendStores stores = new PostgresBackend().open(context(dataSource, null));
+    stores.eventStoreFactory(options());
+
+    assertThatCode(stores::close).doesNotThrowAnyException();
+  }
+
   /** The limit the event store the factory creates runs with. */
   private static int permitsOf(EventStoreFactory factory) {
     return ((PostgresEventStore) factory.create()).appendPermits().available();
