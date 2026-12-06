@@ -97,6 +97,12 @@
       "defaultValue": 4
     },
     {
+      "name": "streamrune.event-store.append-mode",
+      "type": "java.lang.String",
+      "description": "How the event store sends its appends to the database: single-flight, or group-commit, which commits the appends that queued while the previous batch ran as one transaction. Case does not matter. PostgreSQL only: group-commit fails the start on SQLite",
+      "defaultValue": "single-flight"
+    },
+    {
       "name": "streamrune.stripe-count",
       "type": "java.lang.Integer",
       "description": "Number of stripes for the local striped locker",

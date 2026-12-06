@@ -268,6 +268,15 @@ public interface StreamRuneQuarkusProperties {
     @WithDefault("4")
     int maxConcurrentAppends();
 
+    /**
+     * How the event store sends its appends to the database, {@code
+     * streamrune.event-store.append-mode}: {@code single-flight} (default) or {@code group-commit},
+     * in any case. Group commit is PostgreSQL only and fails the boot on SQLite; any other value
+     * fails the boot.
+     */
+    @WithDefault("single-flight")
+    String appendMode();
+
     /** Schema management section, {@code streamrune.event-store.schema.*}. */
     interface SchemaConfig {
 

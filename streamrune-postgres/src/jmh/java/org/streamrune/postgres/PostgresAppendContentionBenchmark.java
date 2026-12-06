@@ -255,7 +255,8 @@ public class PostgresAppendContentionBenchmark {
               writes.keyed ? stores.commandInbox() : null,
               writes.audit ? stores.eventAuditStore() : null,
               null,
-              maxConcurrentAppends);
+              maxConcurrentAppends,
+              null);
       store = stores.eventStoreFactory(options).create();
     }
 

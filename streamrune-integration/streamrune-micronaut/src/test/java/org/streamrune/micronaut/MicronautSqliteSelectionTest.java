@@ -402,6 +402,27 @@ class MicronautSqliteSelectionTest {
   }
 
   @Test
+  void groupCommitFailsTheStartNamingThePropertyAndWhy() {
+    assertThatThrownBy(
+            () ->
+                ApplicationContext.run(
+                        properties(SELECTION, "streamrune.event-store.append-mode", "group-commit"))
+                    .close())
+        .hasStackTraceContaining(
+            "streamrune.event-store.append-mode: SQLite has one writer; group commit needs a"
+                + " PostgreSQL event store");
+  }
+
+  @Test
+  void singleFlightStartsOnSqlite() {
+    try (var ctx =
+        ApplicationContext.run(
+            properties(SELECTION, "streamrune.event-store.append-mode", "single-flight"))) {
+      assertThat(ctx.getBean(EventStore.class)).isNotNull();
+    }
+  }
+
+  @Test
   void anUnsetMaxConcurrentAppendsWarnsNothing() {
     ListAppender<ILoggingEvent> appender = capture();
     try (var ctx = ApplicationContext.run(properties(SELECTION))) {

@@ -129,6 +129,7 @@ final class SqliteReferenceApplication implements Application {
                     null,
                     null,
                     null,
+                    null,
                     null))
             .create();
     var bus = VirtualThreadCommandBus.builder().eventStore(eventStore);

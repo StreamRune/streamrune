@@ -111,7 +111,8 @@ class StreamRuneConfigValidatorTest {
             null,
             "4",
             "postgres",
-            4);
+            4,
+            "single-flight");
     var ctx = mock(ApplicationContext.class);
     var validator = new StreamRuneConfigValidator(props, ctx);
     var ex =
@@ -183,7 +184,8 @@ class StreamRuneConfigValidatorTest {
         null,
         "4",
         "postgres",
-        4);
+        4,
+        "single-flight");
   }
 
   /**
@@ -304,7 +306,8 @@ class StreamRuneConfigValidatorTest {
             null,
             "4",
             "postgres",
-            4);
+            4,
+            "single-flight");
     var ctx = mock(ApplicationContext.class);
     when(ctx.containsBean(org.streamrune.core.outbox.OutboxStore.class)).thenReturn(false);
     var validator = new StreamRuneConfigValidator(props, ctx);
@@ -380,7 +383,8 @@ class StreamRuneConfigValidatorTest {
         null,
         "4",
         "postgres",
-        4);
+        4,
+        "single-flight");
   }
 
   @Test
@@ -572,7 +576,8 @@ class StreamRuneConfigValidatorTest {
         null,
         "4",
         "postgres",
-        4);
+        4,
+        "single-flight");
   }
 
   // ── Command dead-letter retention vs inbox retention ──────────────────────────────────────────

@@ -255,11 +255,15 @@ public record StreamRuneProperties(
    *     The connection pool should have at least this value plus one connections. PostgreSQL only:
    *     SQLite ignores it, with one WARN at startup when the property is set. A value below 1 fails
    *     the boot.
+   * @param appendMode how the event store sends its appends to the database: {@code single-flight}
+   *     (default) or {@code group-commit}, in any case. Group commit is PostgreSQL only and fails
+   *     the boot on SQLite; any other value fails the boot.
    */
   public record EventStore(
       @DefaultValue Schema schema,
       @DefaultValue("30s") Duration statementTimeout,
-      @DefaultValue("4") int maxConcurrentAppends) {}
+      @DefaultValue("4") int maxConcurrentAppends,
+      @DefaultValue("single-flight") String appendMode) {}
 
   /**
    * @param autoInitialize whether the event store auto-creates / migrates its schema on startup

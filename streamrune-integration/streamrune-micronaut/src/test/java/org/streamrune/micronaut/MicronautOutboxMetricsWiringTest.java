@@ -153,7 +153,8 @@ class MicronautOutboxMetricsWiringTest {
         null,
         "4",
         "postgres",
-        4);
+        4,
+        "single-flight");
   }
 
   @Test
@@ -246,7 +247,8 @@ class MicronautOutboxMetricsWiringTest {
         null,
         "4",
         "postgres",
-        4);
+        4,
+        "single-flight");
   }
 
   private static StreamRuneMetrics metricsOf(OutboxPoller poller) throws Exception {

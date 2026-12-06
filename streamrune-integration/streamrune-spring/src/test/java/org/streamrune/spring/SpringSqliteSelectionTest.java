@@ -309,6 +309,28 @@ class SpringSqliteSelectionTest {
   }
 
   @Test
+  void groupCommitFailsTheBootNamingThePropertyAndWhy() {
+    sqlite()
+        .withPropertyValues("streamrune.event-store.append-mode=group-commit")
+        .run(
+            ctx ->
+                assertThat(ctx.getStartupFailure())
+                    .isNotNull()
+                    .hasStackTraceContaining(
+                        "streamrune.event-store.append-mode: SQLite has one writer; group commit"
+                            + " needs a PostgreSQL event store"));
+  }
+
+  @Test
+  void singleFlightStartsSilentlyOnSqlite(CapturedOutput output) {
+    sqlite()
+        .withPropertyValues("streamrune.event-store.append-mode=single-flight")
+        .run(ctx -> assertThat(ctx).hasNotFailed());
+
+    assertThat(output.getAll()).doesNotContain("append-mode");
+  }
+
+  @Test
   void anUnsetMaxConcurrentAppendsWarnsNothing(CapturedOutput output) {
     sqlite().run(ctx -> assertThat(ctx).hasNotFailed());
 

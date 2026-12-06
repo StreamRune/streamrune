@@ -305,10 +305,17 @@ public class StreamRuneProducers {
    * flight on one event store of this instance (default 4, minimum 1; the connection pool should
    * have at least that value plus one connections) and exists on PostgreSQL only.
    *
+   * <p>{@code streamrune.event-store.append-mode} ({@code single-flight}, the default, or {@code
+   * group-commit}) is parsed here; group commit commits the queued appends of one event store as
+   * one transaction and is PostgreSQL only. With group commit a {@code
+   * streamrune.event-store.max-concurrent-appends} the application set is logged once as a WARN by
+   * the event store, which has no such limit in that mode.
+   *
    * @throws IllegalArgumentException if one of those store beans is not the backend's own type: the
    *     store could not share the event store's transaction
-   * @throws IllegalStateException if {@code streamrune.event-store.statement-timeout} or {@code
-   *     streamrune.event-store.max-concurrent-appends} is a value the backend cannot honour
+   * @throws IllegalStateException if {@code streamrune.event-store.statement-timeout}, {@code
+   *     streamrune.event-store.max-concurrent-appends} or {@code
+   *     streamrune.event-store.append-mode} is a value the backend cannot honour
    */
   @Produces
   @Singleton
@@ -343,6 +350,8 @@ public class StreamRuneProducers {
           hasMapper ? "an OutboxEventMapper" : "an OutboxStore");
     }
     boolean outboxPaired = hasMapper && hasStore;
+    var appendMode =
+        org.streamrune.integration.BackendStartup.appendMode(properties.eventStore().appendMode());
     var options =
         new EventStoreOptions(
             typeRegistry,
@@ -361,7 +370,15 @@ public class StreamRuneProducers {
             // per transaction or per statement; the bound and the limit of appends in flight are
             // the two knobs it needs.
             properties.eventStore().statementTimeout(),
-            properties.eventStore().maxConcurrentAppends());
+            // Group commit has no limit of appends in flight: one the application did not set is
+            // not handed on.
+            org.streamrune.integration.BackendStartup.maxConcurrentAppendsFor(
+                appendMode,
+                properties.eventStore().maxConcurrentAppends(),
+                explicitlyConfigured(
+                    config,
+                    org.streamrune.integration.BackendStartup.MAX_CONCURRENT_APPENDS_PROPERTY)),
+            appendMode);
     try {
       return stores.eventStoreFactory(options);
     } catch (BackendOptionException e) {
@@ -375,6 +392,11 @@ public class StreamRuneProducers {
         throw new IllegalStateException(
             "streamrune.event-store.max-concurrent-appends: "
                 + LogSanitizer.sanitizeFreeText(e.getMessage()),
+            e);
+      }
+      if ("appendMode".equals(e.option())) {
+        throw new IllegalStateException(
+            "streamrune.event-store.append-mode: " + LogSanitizer.sanitizeFreeText(e.getMessage()),
             e);
       }
       throw e;

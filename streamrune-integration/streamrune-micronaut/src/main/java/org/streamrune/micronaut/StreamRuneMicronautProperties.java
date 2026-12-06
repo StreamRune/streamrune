@@ -275,7 +275,14 @@ public record StreamRuneMicronautProperties(
     @Bindable(defaultValue = "4")
         @io.micronaut.context.annotation.Property(
             name = "streamrune.event-store.max-concurrent-appends")
-        int eventStoreMaxConcurrentAppends) {
+        int eventStoreMaxConcurrentAppends,
+    // event-store.append-mode: matches Spring/Quarkus. single-flight (default) or group-commit, in
+    // any case; read through BackendStartup.appendMode when the event store factory is built, so
+    // any other value fails the start naming the property. Group commit is PostgreSQL only.
+    // Appended at the end so the positional withDefaults() stays aligned.
+    @Bindable(defaultValue = "single-flight")
+        @io.micronaut.context.annotation.Property(name = "streamrune.event-store.append-mode")
+        String eventStoreAppendMode) {
 
   public StreamRuneMicronautProperties {
     org.streamrune.integration.SingleActiveConsumerSetting.requireBoolean(
@@ -366,7 +373,9 @@ public record StreamRuneMicronautProperties(
         // backend
         "postgres",
         // event-store.max-concurrent-appends
-        4);
+        4,
+        // event-store.append-mode
+        "single-flight");
   }
 
   /**

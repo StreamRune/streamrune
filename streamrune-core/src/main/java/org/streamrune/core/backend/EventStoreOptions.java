@@ -44,6 +44,9 @@ import org.streamrune.core.upcasting.EventUpcaster;
  * @param maxConcurrentAppends how many appends may be in flight at once on one event store; {@code
  *     null} for the backend's default. A backend with such a limit refuses a value below 1 with a
  *     {@link BackendOptionException} naming the component; a backend without one ignores it
+ * @param appendMode how the store sends its appends to the database; {@code null} for {@link
+ *     AppendMode#SINGLE_FLIGHT}. A backend that cannot run the mode refuses it with a {@link
+ *     BackendOptionException} naming the component
  */
 public record EventStoreOptions(
     EventTypeRegistry typeRegistry,
@@ -54,7 +57,8 @@ public record EventStoreOptions(
     CommandInbox commandInbox,
     EventAuditStore eventAuditStore,
     Duration statementTimeout,
-    Integer maxConcurrentAppends) {
+    Integer maxConcurrentAppends,
+    AppendMode appendMode) {
 
   /**
    * Validates the options and copies the lists.

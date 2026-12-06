@@ -816,7 +816,7 @@ public interface org.streamrune.core.backend.BackendStores extends java.lang.Aut
   public default void releaseConnections()
 
 public final record org.streamrune.core.backend.EventStoreOptions
-  public <init>(org.streamrune.core.EventTypeRegistry, java.util.List<org.streamrune.core.upcasting.EventUpcaster>, java.util.List<org.streamrune.core.SnapshotMigration>, org.streamrune.core.outbox.OutboxStore, org.streamrune.core.outbox.OutboxEventMapper, org.streamrune.core.CommandInbox, org.streamrune.core.audit.EventAuditStore, java.time.Duration, java.lang.Integer)
+  public <init>(org.streamrune.core.EventTypeRegistry, java.util.List<org.streamrune.core.upcasting.EventUpcaster>, java.util.List<org.streamrune.core.SnapshotMigration>, org.streamrune.core.outbox.OutboxStore, org.streamrune.core.outbox.OutboxEventMapper, org.streamrune.core.CommandInbox, org.streamrune.core.audit.EventAuditStore, java.time.Duration, java.lang.Integer, org.streamrune.core.backend.AppendMode)
   public final boolean equals(java.lang.Object)
   public final int hashCode()
   public final java.lang.String toString()
@@ -827,6 +827,7 @@ public final record org.streamrune.core.backend.EventStoreOptions
   public org.streamrune.core.CommandInbox commandInbox()
   public org.streamrune.core.EventTypeRegistry typeRegistry()
   public org.streamrune.core.audit.EventAuditStore eventAuditStore()
+  public org.streamrune.core.backend.AppendMode appendMode()
   public org.streamrune.core.outbox.OutboxEventMapper outboxEventMapper()
   public org.streamrune.core.outbox.OutboxStore outboxStore()
 

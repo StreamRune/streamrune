@@ -126,6 +126,75 @@ class StreamRuneProducersTest {
         ex.getMessage());
   }
 
+  @Test
+  void postgresEventStoreFactoryTakesTheConfiguredAppendMode() throws Exception {
+    var producers = new StreamRuneProducers();
+    assertEquals(
+        org.streamrune.core.backend.AppendMode.SINGLE_FLIGHT,
+        appendModeOf(eventStoreFactoryWith(producers, TestProperties.defaults())));
+    for (var value : List.of("group-commit", "GROUP-COMMIT")) {
+      assertEquals(
+          org.streamrune.core.backend.AppendMode.GROUP_COMMIT,
+          appendModeOf(
+              eventStoreFactoryWith(
+                  producers,
+                  TestProperties.of(Map.of("streamrune.event-store.append-mode", value)))));
+    }
+  }
+
+  @Test
+  void postgresEventStoreFactoryRefusesAnUnknownAppendModeNamingThePropertyAndBothValues() {
+    var producers = new StreamRuneProducers();
+    var properties = TestProperties.of(Map.of("streamrune.event-store.append-mode", "batch"));
+    var ex =
+        assertThrows(
+            IllegalStateException.class, () -> eventStoreFactoryWith(producers, properties));
+    assertTrue(ex.getMessage().startsWith("streamrune.event-store.append-mode"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("single-flight"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("group-commit"), ex.getMessage());
+  }
+
+  @Test
+  void postgresEventStoreFactoryHandsGroupCommitALimitOnlyWhenTheApplicationSetIt()
+      throws Exception {
+    var producers = new StreamRuneProducers();
+    var unset = Map.of("streamrune.event-store.append-mode", "group-commit");
+    var factory = eventStoreFactoryWith(producers, TestProperties.of(unset));
+    var field = factory.getClass().getDeclaredField("maxConcurrentAppends");
+    field.setAccessible(true);
+    assertNull(field.get(factory));
+
+    var set =
+        Map.of(
+            "streamrune.event-store.append-mode",
+            "group-commit",
+            "streamrune.event-store.max-concurrent-appends",
+            "8");
+    @SuppressWarnings("unchecked")
+    Instance<org.eclipse.microprofile.config.Config> config = mock(Instance.class);
+    when(config.isResolvable()).thenReturn(true);
+    when(config.get()).thenReturn(TestProperties.config(set));
+    var withLimit =
+        producers.postgresEventStoreFactory(
+            TestBackends.stores(mock(DataSource.class)),
+            producers.eventTypeRegistry(),
+            TestProperties.of(set),
+            List.of(),
+            List.of(),
+            unsatisfied(),
+            unsatisfied(),
+            unsatisfied(),
+            unsatisfied(),
+            config);
+    assertEquals(8, field.get(withLimit));
+  }
+
+  private static Object appendModeOf(EventStoreFactory factory) throws Exception {
+    var field = factory.getClass().getDeclaredField("appendMode");
+    field.setAccessible(true);
+    return field.get(factory);
+  }
+
   private static EventStoreFactory eventStoreFactoryWith(
       StreamRuneProducers producers, StreamRuneQuarkusProperties properties) {
     return producers.postgresEventStoreFactory(

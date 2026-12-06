@@ -470,6 +470,29 @@ class QuarkusSqliteSelectionTest {
   }
 
   @Test
+  void groupCommitFailsTheStartNamingThePropertyAndWhy() throws Exception {
+    Infrastructure.values =
+        Map.of(
+            "streamrune.backend", "sqlite", "streamrune.event-store.append-mode", "group-commit");
+    try (var arc = boot()) {
+      assertThatThrownBy(() -> arc.container().instance(EventStore.class).get())
+          .hasStackTraceContaining(
+              "streamrune.event-store.append-mode: SQLite has one writer; group commit needs a"
+                  + " PostgreSQL event store");
+    }
+  }
+
+  @Test
+  void singleFlightStartsOnSqlite() throws Exception {
+    Infrastructure.values =
+        Map.of(
+            "streamrune.backend", "sqlite", "streamrune.event-store.append-mode", "single-flight");
+    try (var arc = boot()) {
+      assertThat(arc.container().instance(EventStore.class).get()).isNotNull();
+    }
+  }
+
+  @Test
   void anUnsetMaxConcurrentAppendsWarnsNothing() throws Exception {
     List<String> warnings = captureBackendStartupLog();
     try (var arc = boot()) {

@@ -76,6 +76,9 @@ streamrune.event-store.statement-timeout=PT30S
 # appends in flight at once on one event store (PostgreSQL only); the pool should have at least
 # this value plus one connections
 streamrune.event-store.max-concurrent-appends=4
+# how appends reach the database: single-flight (default), or group-commit, which commits the
+# appends that queue while a batch runs as one transaction (PostgreSQL only; SQLite refuses it)
+streamrune.event-store.append-mode=single-flight
 # the default read-model store's migration series; unset, it follows
 # streamrune.event-store.schema.auto-initialize
 # streamrune.read-model.schema.auto-initialize=

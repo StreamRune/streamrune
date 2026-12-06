@@ -89,6 +89,13 @@ class StreamRuneQuarkusPropertiesTest {
   }
 
   @Test
+  void eventStoreAppendModeDefaultsToSingleFlightAndBindsTheDocumentedKey() {
+    assertEquals("single-flight", TestProperties.defaults().eventStore().appendMode());
+    var p = TestProperties.of(Map.of("streamrune.event-store.append-mode", "group-commit"));
+    assertEquals("group-commit", p.eventStore().appendMode());
+  }
+
+  @Test
   void outboxRetentionMaxAgeBindsDocumentedKey() {
     var p = TestProperties.of(Map.of("streamrune.outbox.retention-max-age", "PT336H"));
     assertEquals(Duration.ofDays(14), p.outbox().retentionMaxAge());

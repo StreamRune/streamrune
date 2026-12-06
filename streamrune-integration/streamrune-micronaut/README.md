@@ -62,6 +62,9 @@ streamrune:
     # appends in flight at once on one event store (PostgreSQL only); the pool should have at least
     # this value plus one connections
     max-concurrent-appends: 4
+    # how appends reach the database: single-flight (default), or group-commit, which commits the
+    # appends that queue while a batch runs as one transaction (PostgreSQL only; SQLite refuses it)
+    append-mode: single-flight
   read-model:
     schema:
       # the default read-model store's migration series; unset, it follows
