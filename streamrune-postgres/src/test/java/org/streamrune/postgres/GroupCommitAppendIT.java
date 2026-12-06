@@ -15,9 +15,14 @@ import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -202,6 +207,92 @@ class GroupCommitAppendIT {
     int total = writers * each;
     assertThat(rows("SELECT count(*), max(version) FROM event_stream"))
         .containsExactly(total + "," + total);
+  }
+
+  /**
+   * Many writers on few streams, two events per append: every append's outcome is one a sequential
+   * execution in commit order gives. Each success has its offsets, each conflict reports a head the
+   * stream had, and per stream the stored appends follow one another without a gap.
+   */
+  @Test
+  void hotStreams_resultsEqualSequentialExecution() throws Exception {
+    int streams = 5;
+    int writers = 32;
+    int each = 8;
+    record Success(long expected, List<GlobalOffset> offsets) {}
+    record Conflict(long expected, long head) {}
+    Map<StreamId, List<Success>> successes = new ConcurrentHashMap<>();
+    Map<StreamId, List<Conflict>> conflicts = new ConcurrentHashMap<>();
+    CyclicBarrier start = new CyclicBarrier(writers);
+    List<Future<?>> done = new ArrayList<>();
+    for (int w = 0; w < writers; w++) {
+      StreamId stream = TestStreams.stream("hot-" + (w % streams));
+      successes.putIfAbsent(stream, new CopyOnWriteArrayList<>());
+      conflicts.putIfAbsent(stream, new CopyOnWriteArrayList<>());
+      done.add(
+          threads.submit(
+              () -> {
+                start.await();
+                long expected = 0;
+                for (int stored = 0; stored < each; ) {
+                  try {
+                    AppendResult result =
+                        store.append(
+                            stream,
+                            List.of(event(stream, expected + 1), event(stream, expected + 2)),
+                            new Version(expected));
+                    successes.get(stream).add(new Success(expected, result.globalOffsets()));
+                    expected += 2;
+                    stored++;
+                  } catch (OptimisticLockException conflict) {
+                    Matcher m = ACTUAL_HEAD.matcher(conflict.getMessage());
+                    assertThat(m.find()).as(conflict.getMessage()).isTrue();
+                    long head = Long.parseLong(m.group(1));
+                    conflicts.get(stream).add(new Conflict(expected, head));
+                    expected = head;
+                  }
+                }
+                return null;
+              }));
+    }
+    for (Future<?> future : done) {
+      future.get(90, TimeUnit.SECONDS);
+    }
+
+    Map<Long, String> stored = new HashMap<>();
+    for (String row :
+        rows("SELECT global_offset || ',' || aggregate_id || ',' || version FROM event_stream")) {
+      String[] parts = row.split(",", 2);
+      stored.put(Long.parseLong(parts[0]), parts[1]);
+    }
+    int total = 0;
+    for (Map.Entry<StreamId, List<Success>> entry : successes.entrySet()) {
+      StreamId stream = entry.getKey();
+      String id = stream.aggregateId().value();
+      // In commit order, each stored append expected the head the one before it left.
+      List<Success> inCommitOrder =
+          entry.getValue().stream()
+              .sorted(Comparator.comparingLong(s -> s.offsets().getFirst().value()))
+              .toList();
+      Set<Long> heads = new HashSet<>();
+      for (int i = 0; i < inCommitOrder.size(); i++) {
+        Success success = inCommitOrder.get(i);
+        assertThat(success.expected()).isEqualTo(2L * i);
+        assertThat(success.offsets()).hasSize(2);
+        for (int e = 0; e < 2; e++) {
+          assertThat(stored.get(success.offsets().get(e).value()))
+              .isEqualTo(id + "," + (success.expected() + e + 1));
+        }
+        heads.add(success.expected() + 2);
+      }
+      for (Conflict conflict : conflicts.get(stream)) {
+        assertThat(conflict.head()).isGreaterThan(conflict.expected()).isIn(heads);
+      }
+      assertThat(head(stream)).isEqualTo(2L * inCommitOrder.size());
+      total += inCommitOrder.size() * 2;
+    }
+    assertThat(stored).hasSize(total);
+    assertThat(total).isEqualTo(writers * each * 2);
   }
 
   // ---------------------------------------------------------------- keys and fences

@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -443,6 +444,382 @@ class AppendBatcherTest {
     for (Future<Outcome> future : queued) {
       assertThat((Throwable) future.get().failure()).isSameAs(lost);
     }
+  }
+
+  // ---------------------------------------------------------------- followers
+
+  /** The followers of a stored leader write nothing; each conflicts with the leader's new head. */
+  @Test
+  void follower_ofStoredLeader_conflictsWithLeadersHead() throws Exception {
+    Input leader = plain("h", 3, 2);
+    Input other = plain("x", 0, 1);
+    Input follower = plain("h", 3, 1);
+    Input second = plain("h", 3, 4);
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(leader, NO_DEADLINE),
+                    batcher.submit(other, NO_DEADLINE),
+                    batcher.submit(follower, NO_DEADLINE),
+                    batcher.submit(second, NO_DEADLINE)));
+    awaitAll(queued);
+
+    assertThat(sender.batches.subList(1, sender.batches.size()))
+        .containsExactly(List.of(leader, other));
+    assertThat(queued.getFirst().get().decided().decision()).isEqualTo(Decision.STORED);
+    Outcome conflict = Outcome.of(new Decided(Decision.VERSION_CONFLICT, 5), OptionalLong.empty());
+    assertThat(queued.get(2).get()).isEqualTo(conflict);
+    assertThat(queued.get(3).get()).isEqualTo(conflict);
+    assertThatThrownBy(() -> flown(queued.get(2).get(), follower))
+        .isExactlyInstanceOf(OptimisticLockException.class)
+        .hasMessage("Version conflict on stream 'test:h': expected version 3 but actual head is 5");
+  }
+
+  @Test
+  void follower_ofConflictedLeader_conflictsWithSameHead() throws Exception {
+    sender.answer =
+        items -> {
+          List<Decided> decided = new ArrayList<>();
+          for (Input in : items) {
+            boolean hot = in.stream().aggregateId().value().equals("h");
+            decided.add(
+                new Decided(hot ? Decision.VERSION_CONFLICT : Decision.STORED, hot ? 9 : 0));
+          }
+          return new Sent(decided, OptionalLong.of(sender.counter.incrementAndGet()));
+        };
+    Input leader = plain("h", 3, 2);
+    Input follower = plain("h", 3, 1);
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(leader, NO_DEADLINE), batcher.submit(follower, NO_DEADLINE)));
+    awaitAll(queued);
+
+    assertThat(sender.batches.subList(1, sender.batches.size())).containsExactly(List.of(leader));
+    Outcome conflict = Outcome.of(new Decided(Decision.VERSION_CONFLICT, 9), OptionalLong.empty());
+    assertThat(queued.get(0).get()).isEqualTo(conflict);
+    assertThat(queued.get(1).get()).isEqualTo(conflict);
+    assertThatThrownBy(() -> flown(queued.get(1).get(), follower))
+        .isExactlyInstanceOf(OptimisticLockException.class)
+        .hasMessage("Version conflict on stream 'test:h': expected version 3 but actual head is 9");
+  }
+
+  /**
+   * A leader that is neither stored nor in conflict, refused by a decision, refused alone or with
+   * its outcome unknown, sends its followers back to the queue's head: the first of them leads the
+   * next batch.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"FENCE_BUSY", "22P02", "08006"})
+  void follower_ofRefusedLeader_isRequeued(String refusal) throws Exception {
+    AtomicBoolean refused = new AtomicBoolean();
+    sender.answer =
+        items -> {
+          boolean hot =
+              items.stream().anyMatch(in -> in.stream().aggregateId().value().equals("h"));
+          if (hot && refused.compareAndSet(false, true)) {
+            if (refusal.equals("FENCE_BUSY")) {
+              return new Sent(List.of(new Decided(Decision.FENCE_BUSY, 0)), OptionalLong.empty());
+            }
+            throw new SQLException("ERROR: refused", refusal);
+          }
+          return sender.storeAll(items);
+        };
+    Input leader = plain("h", 3, 2);
+    Input follower = plain("h", 3, 1);
+    Input next = plain("h", 3, 5);
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(leader, NO_DEADLINE),
+                    batcher.submit(follower, NO_DEADLINE),
+                    batcher.submit(next, NO_DEADLINE)));
+    awaitAll(queued);
+
+    assertThat(sender.batches.subList(1, sender.batches.size()))
+        .containsExactly(List.of(leader), List.of(follower));
+    assertThat(
+            queued.get(0).get().decided() == null
+                || queued.get(0).get().decided().decision() == Decision.FENCE_BUSY)
+        .isTrue();
+    assertThat(queued.get(1).get())
+        .isEqualTo(Outcome.of(new Decided(Decision.STORED, 3), OptionalLong.of(2)));
+    // The second follower followed the first one, which led the next batch.
+    assertThat(queued.get(2).get())
+        .isEqualTo(Outcome.of(new Decided(Decision.VERSION_CONFLICT, 4), OptionalLong.empty()));
+  }
+
+  /**
+   * A failure that ends the leader's batch, or of its borrow, is every append's: the followers
+   * share it, never sent.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"57014", "55P03", "SR414", "event_stream_pkey", "borrow"})
+  void follower_sharesItsLeadersBatchWideFailure(String state) throws Exception {
+    SQLException failure =
+        switch (state) {
+          case "event_stream_pkey" -> new SQLException(RACE_MESSAGE.formatted(state), "23505");
+          case "borrow" -> new SQLException("Connection is not available", "08001");
+          default -> new SQLException("ERROR: canceling statement", state);
+        };
+    if (!state.equals("borrow")) {
+      sender.answer = refusing(in -> in.stream().aggregateId().value().equals("h"), failure);
+    }
+    Input leader = plain("h", 3, 2);
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> {
+              if (state.equals("borrow")) {
+                connections.refuseNext(failure);
+              }
+              return List.of(
+                  batcher.submit(leader, NO_DEADLINE),
+                  batcher.submit(plain("h", 3, 1), NO_DEADLINE),
+                  batcher.submit(plain("h", 3, 5), NO_DEADLINE));
+            });
+    awaitAll(queued);
+
+    assertThat(sender.batches.subList(1, sender.batches.size()))
+        .isEqualTo(state.equals("borrow") ? List.of() : List.of(List.of(leader)));
+    for (Future<Outcome> future : queued) {
+      assertThat((Throwable) future.get().failure()).isSameAs(failure);
+    }
+  }
+
+  /** A keyed or fenced append never follows, and a keyed leader takes no followers. */
+  @Test
+  void keyedOrFenced_neverFollows() throws Exception {
+    SagaOrigin saga = SagaOrigin.dispatchedBy(SagaType.of("t.Saga"), SagaId.of("s"));
+    Input plainLeader = plain("h", 0, 1);
+    Input keyedLeader = keyed("g", "kg", 1);
+    Input keyed = keyed("h", "kh", 1);
+    Input plainAfterKeyed = plain("g", 0, 1);
+    Input fenced =
+        new Input(
+            TestStreams.stream("h"), new Version(0), rows(0, 1), null, saga, List.of(), List.of());
+    List<Input> items = List.of(plainLeader, keyedLeader, keyed, plainAfterKeyed, fenced);
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> items.stream().map(in -> batcher.submit(in, NO_DEADLINE)).toList());
+    awaitAll(queued);
+
+    assertThat(sender.batches.subList(1, sender.batches.size()))
+        .containsExactly(
+            List.of(plainLeader, keyedLeader), List.of(keyed, plainAfterKeyed), List.of(fenced));
+    for (Future<Outcome> future : queued) {
+      assertThat(future.get().decided().decision()).isEqualTo(Decision.STORED);
+    }
+  }
+
+  /** An append without events does not consult the head: it never follows, nor leads followers. */
+  @Test
+  void withoutEvents_neverFollowsNorLeads() throws Exception {
+    Input empty = plain("e", 0, 0);
+    Input afterEmpty = plain("e", 0, 1);
+    Input leader = plain("h", 0, 1);
+    Input emptyAfterLeader = plain("h", 0, 0);
+    List<Input> items = List.of(empty, afterEmpty, leader, emptyAfterLeader);
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> items.stream().map(in -> batcher.submit(in, NO_DEADLINE)).toList());
+    awaitAll(queued);
+
+    assertThat(sender.batches.subList(1, sender.batches.size()))
+        .containsExactly(List.of(empty, leader), List.of(afterEmpty, emptyAfterLeader));
+  }
+
+  /** The redecision of a race keeps the followers with their leader. */
+  @Test
+  void follower_staysAttached_whenItsLeaderIsRedecided() throws Exception {
+    AtomicBoolean raced = new AtomicBoolean();
+    sender.answer =
+        items -> {
+          boolean hot =
+              items.stream().anyMatch(in -> in.stream().aggregateId().value().equals("h"));
+          if (hot && raced.compareAndSet(false, true)) {
+            throw raceOf("stream");
+          }
+          return sender.storeAll(items);
+        };
+    Input leader = plain("h", 0, 2);
+    Input follower = plain("h", 0, 1);
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(leader, NO_DEADLINE), batcher.submit(follower, NO_DEADLINE)));
+    awaitAll(queued);
+
+    assertThat(sender.batches.subList(1, sender.batches.size()))
+        .containsExactly(List.of(leader), List.of(leader));
+    assertThat(queued.get(1).get())
+        .isEqualTo(Outcome.of(new Decided(Decision.VERSION_CONFLICT, 2), OptionalLong.empty()));
+  }
+
+  /** A batch split in halves keeps each leader's followers with it; they are never sent. */
+  @Test
+  void follower_travelsWithItsLeader_whenTheBatchIsSplit() throws Exception {
+    SQLException refused = new SQLException("ERROR: invalid input syntax", "22P02");
+    sender.answer = refusing(in -> in.stream().aggregateId().value().equals("a"), refused);
+    Input leader = plain("h", 0, 2);
+    Input follower = plain("h", 0, 1);
+    List<Input> items =
+        List.of(plain("a", 0, 1), leader, follower, plain("c", 0, 1), plain("d", 0, 1));
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> items.stream().map(in -> batcher.submit(in, NO_DEADLINE)).toList());
+    awaitAll(queued);
+
+    List<String> named = sender.named();
+    assertThat(named.subList(1, named.size())).containsExactly("ahcd", "ah", "a", "h", "cd");
+    assertThat((Throwable) queued.getFirst().get().failure()).isSameAs(refused);
+    assertThat(queued.get(2).get())
+        .isEqualTo(Outcome.of(new Decided(Decision.VERSION_CONFLICT, 2), OptionalLong.empty()));
+  }
+
+  /** Followers do not count toward the cap of appends: they are not sent. */
+  @Test
+  void followers_doNotCountTowardTheCap() throws Exception {
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> {
+              List<Future<Outcome>> futures = new ArrayList<>();
+              for (int i = 0; i < 128; i++) {
+                futures.add(batcher.submit(plain("s" + i, 0, 1), NO_DEADLINE));
+                futures.add(batcher.submit(plain("s" + i, 0, 1), NO_DEADLINE));
+              }
+              return futures;
+            });
+    awaitAll(queued);
+
+    // The walk ends at the cap, before the last leader's follower: it leads the next batch.
+    assertThat(sender.sizes()).containsExactly(1, 128, 1);
+    for (int i = 1; i < 255; i += 2) {
+      assertThat(queued.get(i).get().decided().decision()).isEqualTo(Decision.VERSION_CONFLICT);
+    }
+    assertThat(queued.getLast().get().decided().decision()).isEqualTo(Decision.STORED);
+  }
+
+  /** A follower whose leader's batch throws fails with it; the batcher goes on. */
+  @Test
+  void follower_ofALeaderWhoseBatchThrows_failsWithIt() throws Exception {
+    IllegalStateException defect = new IllegalStateException("bug");
+    sender.answer =
+        items -> {
+          if (items.stream().anyMatch(in -> in.stream().aggregateId().value().equals("h"))) {
+            throw defect;
+          }
+          return sender.storeAll(items);
+        };
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(plain("h", 0, 2), NO_DEADLINE),
+                    batcher.submit(plain("h", 0, 1), NO_DEADLINE)));
+    awaitAll(queued);
+
+    for (Future<Outcome> future : queued) {
+      assertThat(thrown(future))
+          .isExactlyInstanceOf(EventStoreException.class)
+          .hasMessage("A batch of appends failed")
+          .hasCause(defect);
+    }
+    assertThat(sender.named()).containsExactly("blocker", "h");
+    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().decided()).isNotNull();
+  }
+
+  /** A follower that would go back to the queue of a closed store gets the close as its outcome. */
+  @Test
+  void follower_ofALeaderRefusedAfterClose_isClosed() throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    SQLException refused = new SQLException("ERROR: invalid input syntax", "22P02");
+    sender.answer =
+        items -> {
+          if (items.stream().anyMatch(in -> in.stream().aggregateId().value().equals("h"))) {
+            sender.entered.release();
+            try {
+              release.await();
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+            throw refused;
+          }
+          return sender.storeAll(items);
+        };
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () ->
+                List.of(
+                    batcher.submit(plain("h", 0, 2), NO_DEADLINE),
+                    batcher.submit(plain("h", 0, 1), NO_DEADLINE)));
+    // The leader's batch entered the sender twice: once for its flight, once in its answer.
+    sender.entered.acquire(2);
+    Thread closing = Thread.ofPlatform().start(batcher::close);
+    await().until(() -> closing.getState() == Thread.State.TIMED_WAITING);
+    release.countDown();
+    closing.join();
+
+    assertThat((Throwable) queued.getFirst().get().failure()).isSameAs(refused);
+    assertThat(queued.get(1).get()).isSameAs(Outcome.CLOSED);
+  }
+
+  /**
+   * A follower that goes back to the queue after its deadline is never sent: the batcher ends it,
+   * and its caller, which may already wait for its outcome whatever happens, fails as an append
+   * whose deadline passed while it waited for its batch.
+   */
+  @Test
+  void aRequeuedFollower_pastItsDeadline_endsWithTheDeadline_unsent() throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    SQLException refused = new SQLException("ERROR: invalid input syntax", "22P02");
+    sender.answer =
+        items -> {
+          if (items.stream().anyMatch(in -> in.stream().aggregateId().value().equals("h"))) {
+            try {
+              release.await();
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+            throw refused;
+          }
+          return sender.storeAll(items);
+        };
+    AppendDeadline deadline = AppendDeadline.start(StatementTimeout.of(Duration.ofSeconds(1)));
+    Input follower = plain("h", 0, 1);
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    AtomicReference<Thread> caller = new AtomicReference<>();
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> {
+              Future<Outcome> leader = batcher.submit(plain("h", 0, 2), NO_DEADLINE);
+              caller.set(
+                  Thread.ofPlatform()
+                      .start(
+                          () ->
+                              thrown.set(
+                                  catchThrowable(() -> path.fly(follower, deadline, "test:h")))));
+              await().until(() -> batcher.queued() == 2);
+              return List.of(leader);
+            });
+    await().until(deadline::expired);
+    Thread.sleep(50);
+    release.countDown();
+    awaitAll(queued);
+    caller.get().join(5_000);
+
+    assertThat((Throwable) queued.getFirst().get().failure()).isSameAs(refused);
+    assertThat(thrown.get())
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Append to stream 'test:h' gave up after 1000 ms waiting for its batch")
+        .cause()
+        .isInstanceOfSatisfying(
+            SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("57014"));
+    assertThat(sender.batches.stream().flatMap(List::stream)).doesNotContain(follower);
+    assertThat(batcher.queued()).isZero();
   }
 
   // ---------------------------------------------------------------- the batcher's own failures
@@ -875,6 +1252,7 @@ class AppendBatcherTest {
     assertThat(Outcome.unexpected(cause).cause()).isSameAs(cause);
     assertThat(Outcome.CLOSED.ended()).isEqualTo(Ended.CLOSED);
     assertThat(Outcome.STOPPED.ended()).isEqualTo(Ended.STOPPED);
+    assertThat(Outcome.EXPIRED.ended()).isEqualTo(Ended.EXPIRED);
   }
 
   // ---------------------------------------------------------------- helpers

@@ -117,11 +117,16 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * one transaction (at most 128 appends or 4,096 events): one counter update and one WAL flush serve
  * the whole batch, so the serial commit rate above bounds batches, not appends. Each append is
  * decided on its own and gets the outcome, offsets and exceptions it would get from a single-flight
- * append; two appends of one stream or of one idempotency key go in different batches. There are no
+ * append; two appends of one idempotency key go in different batches, and so do two appends of one
+ * stream, except that an append without a key whose stream and expected version are those of an
+ * append without a key in the batch follows that append: it is not sent, and gets the version
+ * conflict that append's outcome makes of it, or the failure of the whole batch; when that append
+ * is refused alone, or its outcome is unknown, the follower waits for a later batch. There are no
  * permits in this mode. When the outcome of a batch is unknown, as after a lost connection, it is
  * unknown for every append of the batch. An append waits for its batch within its deadline (below)
- * and leaves on an interrupt while it is queued; once a batch took it, it waits for its outcome.
- * {@link #close()} stops the batcher.
+ * and leaves on an interrupt while it is queued; once a batch took it, it waits for its outcome,
+ * unless it followed an append and waits for a later batch again. {@link #close()} stops the
+ * batcher.
  *
  * <p><b>Waiting for a key or a saga.</b> A keyed append takes its idempotency key's lock, and a
  * fenced one its saga's fence lock (below), only when it is free. Otherwise the server refuses the

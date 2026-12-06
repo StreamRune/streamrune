@@ -23,7 +23,9 @@ import org.streamrune.postgres.GroupCommitFlight.Decided;
  * an interrupt that arrives then (its interrupt status stays set) or at its deadline, and the
  * append is never sent. Once a batch took it, the caller waits for its outcome whatever happens, so
  * that an append is never reported as failed while it may commit; an interrupt during that wait is
- * set again when it returns.
+ * set again when it returns. A follower that its batch sends back to the queue, never sent ({@link
+ * AppendBatcher}), is queued again: its caller can leave on an interrupt once more, and at its
+ * deadline the batcher ends it, so that it fails as an append whose deadline passed while queued.
  */
 final class GroupCommitPath implements AppendPath {
 
@@ -51,7 +53,11 @@ final class GroupCommitPath implements AppendPath {
   public Flown fly(Input in, AppendDeadline deadline, String shownStream) throws SQLException {
     boolean held = Thread.interrupted();
     try {
-      return flown(await(batcher.submit(in, deadline), deadline, shownStream), in, shownStream);
+      Outcome outcome = await(batcher.submit(in, deadline), deadline, shownStream);
+      if (outcome.ended() == AppendBatcher.Ended.EXPIRED) {
+        throw AppendGaveUp.expired(deadline, shownStream, WAITING_FOR);
+      }
+      return flown(outcome, in, shownStream);
     } finally {
       if (held) {
         Thread.currentThread().interrupt();

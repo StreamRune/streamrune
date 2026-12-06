@@ -45,6 +45,30 @@ import org.streamrune.runtime.jdbc.CommittedWrites;
  * the first one writes) and one whose deadline has passed (its caller leaves on its own). An append
  * whose caller left is dropped.
  *
+ * <p><b>Followers.</b> An append that has events, no idempotency key and no saga fence, whose
+ * stream is in the batch with an append that has events and no key, and whose expected version is
+ * that append's, is taken as a follower of that append, its leader, instead of being skipped. A
+ * follower is not sent and writes nothing; it does not count toward {@value #MAX_APPENDS}, nor its
+ * events toward {@value #MAX_EVENTS}. It goes wherever its leader goes, also into a half of a split
+ * batch or into the batch sent again after a race, and its outcome follows from its leader's:
+ *
+ * <ul>
+ *   <li>its leader stored: a version conflict whose head is the leader's expected version plus the
+ *       leader's events;
+ *   <li>its leader in a version conflict: that conflict, with the same head;
+ *   <li>a failure that ends its leader's batch (below), or of its borrow: that failure, as every
+ *       append of the batch gets it;
+ *   <li>any other decision, a refusal of its leader alone, or an unknown outcome: the follower,
+ *       never sent, goes back to the head of the queue, its leader's followers in arrival order,
+ *       and the first of them whose caller stays leads the next batch. Once the store is closed, it
+ *       gets the close instead.
+ * </ul>
+ *
+ * <p>A follower that went back to the queue is never skipped for its deadline, since its caller may
+ * wait for its outcome whatever happens: the walk ends it with {@link Ended#EXPIRED} instead, never
+ * sent, and its caller fails as an append that waited for its batch past its deadline. A failure of
+ * the batcher's own fails a follower with its leader.
+ *
  * <p><b>A batch the server refused.</b> A refusal with the session alive proves that nothing of the
  * batch was committed:
  *
@@ -129,7 +153,13 @@ final class AppendBatcher {
             + " event store again"),
 
     /** Taking or sending the append's batch threw; the cause is what it threw. */
-    UNEXPECTED("A batch of appends failed");
+    UNEXPECTED("A batch of appends failed"),
+
+    /**
+     * The append's deadline passed after it went back to the queue as a follower; its caller fails
+     * as an append whose deadline passed while it was queued.
+     */
+    EXPIRED("The append's deadline passed while it waited for its batch");
 
     /** The message of the append's exception. */
     final String message;
@@ -159,6 +189,10 @@ final class AppendBatcher {
     /** The outcome of every append a stopping batcher fails. */
     static final Outcome STOPPED =
         new Outcome(null, OptionalLong.empty(), null, Ended.STOPPED, null);
+
+    /** The outcome of every follower back in the queue whose deadline passed. */
+    static final Outcome EXPIRED =
+        new Outcome(null, OptionalLong.empty(), null, Ended.EXPIRED, null);
 
     /**
      * Checks the outcome.
@@ -397,6 +431,12 @@ final class AppendBatcher {
       Ticket ticket = held.get(i);
       ticket.take();
       ticket.complete(outcome);
+      List<Ticket> followers = ticket.followers;
+      for (int j = 0; followers != null && j < followers.size(); j++) {
+        Ticket follower = followers.get(j);
+        follower.take();
+        follower.complete(outcome);
+      }
     }
     Ticket looked = examined;
     if (looked != null) {
@@ -455,7 +495,7 @@ final class AppendBatcher {
   private List<Ticket> takeQueued() {
     List<Ticket> batch = new ArrayList<>();
     current = batch;
-    Set<StreamId> streams = new HashSet<>();
+    Map<StreamId, Ticket> leaders = new HashMap<>();
     Set<IdempotencyKey> keys = new HashSet<>();
     int events = 0;
     Iterator<Ticket> queued = queue.iterator();
@@ -468,10 +508,25 @@ final class AppendBatcher {
       }
       examined = ticket;
       Input in = ticket.in;
+      if (ticket.deadline.expired()) {
+        if (ticket.requeued) {
+          // Its caller may wait for its outcome whatever happens: it is ended, never sent.
+          if (ticket.take()) {
+            ticket.complete(Outcome.EXPIRED);
+          }
+          queued.remove();
+        }
+        continue;
+      }
+      Ticket leader = leaders.get(in.stream());
+      if (leader != null) {
+        if (follows(in, leader.in)) {
+          follow(leader, ticket, queued);
+        }
+        continue;
+      }
       IdempotencyKey key = in.claim() == null ? null : in.claim().key();
-      if (streams.contains(in.stream())
-          || (key != null && keys.contains(key))
-          || ticket.deadline.expired()) {
+      if (key != null && keys.contains(key)) {
         continue;
       }
       int count = in.rows().size();
@@ -481,7 +536,7 @@ final class AppendBatcher {
       batch.add(ticket);
       queued.remove();
       if (ticket.take()) {
-        streams.add(in.stream());
+        leaders.put(in.stream(), ticket);
         if (key != null) {
           keys.add(key);
         }
@@ -493,6 +548,35 @@ final class AppendBatcher {
     }
     examined = null;
     return batch;
+  }
+
+  /**
+   * Whether {@code in} follows {@code leader}, the append of its stream already in the batch (the
+   * class javadoc).
+   */
+  private static boolean follows(Input in, Input leader) {
+    return in.claim() == null
+        && in.forwardOf() == null
+        && !in.rows().isEmpty()
+        && leader.claim() == null
+        && !leader.rows().isEmpty()
+        && in.expected().equals(leader.expected());
+  }
+
+  /**
+   * Takes {@code ticket} as a follower of {@code leader}: it is among the leader's followers, so in
+   * reach of {@link #failHeld}, before it leaves the queue.
+   */
+  private static void follow(Ticket leader, Ticket ticket, Iterator<Ticket> queued) {
+    if (leader.followers == null) {
+      leader.followers = new ArrayList<>();
+    }
+    leader.followers.add(ticket);
+    queued.remove();
+    if (!ticket.take()) {
+      // Its caller left just now.
+      leader.followers.removeLast();
+    }
   }
 
   /**
@@ -510,7 +594,7 @@ final class AppendBatcher {
     try {
       conn = dataSource.getConnection();
     } catch (SQLException borrow) {
-      fail(batch, borrow);
+      fail(batch, borrow, true);
       return;
     }
     Sent sent = null;
@@ -524,12 +608,14 @@ final class AppendBatcher {
     }
     if (failure == null) {
       settle(batch, items, sent);
-    } else if (PostgresConnectionFailures.outcomeUnknown(failure) || endsTheBatch(failure)) {
-      fail(batch, failure);
+    } else if (PostgresConnectionFailures.outcomeUnknown(failure)) {
+      fail(batch, failure, false);
+    } else if (endsTheBatch(failure)) {
+      fail(batch, failure, true);
     } else if (raced(failure) && !redecided) {
       attempt(batch, true);
     } else if (batch.size() == 1) {
-      fail(batch, failure);
+      fail(batch, failure, false);
     } else {
       int half = batch.size() / 2;
       attempt(batch.subList(0, half), false);
@@ -615,10 +701,17 @@ final class AppendBatcher {
             || PostgresAppendFailures.names(constraint, INBOX_KEY));
   }
 
-  private static void fail(List<Ticket> batch, SQLException failure) {
+  /**
+   * Fails each append of {@code batch} with {@code failure}.
+   *
+   * @param shared whether the failure is the whole batch's, so the followers share it; otherwise
+   *     they go back to the queue
+   */
+  private void fail(List<Ticket> batch, SQLException failure, boolean shared) {
     Outcome outcome = Outcome.failed(failure);
     for (Ticket ticket : batch) {
       ticket.complete(outcome);
+      resolveFollowers(ticket, outcome, shared);
     }
   }
 
@@ -626,7 +719,7 @@ final class AppendBatcher {
    * Completes each append with its decision. The stored appends hold dense blocks in queue order,
    * the last one ending at the batch's last offset ({@link Sent#offsetsOf}).
    */
-  private static void settle(List<Ticket> batch, List<Input> items, Sent sent) {
+  private void settle(List<Ticket> batch, List<Input> items, Sent sent) {
     long total = 0;
     for (int i = 0; i < items.size(); i++) {
       if (sent.items().get(i).decision() == Decision.STORED) {
@@ -642,13 +735,70 @@ final class AppendBatcher {
         before += count;
         last = OptionalLong.of(sent.last().orElseThrow() - total + before);
       }
-      batch.get(i).complete(Outcome.of(decided, last));
+      Outcome outcome = Outcome.of(decided, last);
+      batch.get(i).complete(outcome);
+      resolveFollowers(batch.get(i), outcome, false);
+    }
+  }
+
+  /**
+   * Completes the followers of {@code leader} by its {@code outcome}, or sends them back to the
+   * queue (the class javadoc); either way they leave the leader.
+   *
+   * @param shared whether {@code outcome} is a failure of the whole batch, which they share
+   */
+  private void resolveFollowers(Ticket leader, Outcome outcome, boolean shared) {
+    List<Ticket> followers = leader.followers;
+    if (followers == null || followers.isEmpty()) {
+      return;
+    }
+    Decision decision = outcome.decided() == null ? null : outcome.decided().decision();
+    if (decision == Decision.STORED) {
+      Input in = leader.in;
+      Outcome conflict =
+          Outcome.of(
+              new Decided(Decision.VERSION_CONFLICT, in.expected().value() + in.rows().size()),
+              OptionalLong.empty());
+      for (Ticket follower : followers) {
+        follower.complete(conflict);
+      }
+    } else if (decision == Decision.VERSION_CONFLICT || shared) {
+      for (Ticket follower : followers) {
+        follower.complete(outcome);
+      }
+    } else {
+      requeue(followers);
+    }
+    followers.clear();
+  }
+
+  /**
+   * Puts {@code followers}, taken and never sent, back at the head of the queue in their arrival
+   * order; once the store is closed, each gets the close instead. Only a close refuses new appends
+   * while a batch runs: the batcher stops after it left its batches.
+   */
+  private void requeue(List<Ticket> followers) {
+    lock.lock();
+    try {
+      for (int i = followers.size() - 1; i >= 0; i--) {
+        Ticket follower = followers.get(i);
+        if (refusal != null) {
+          follower.complete(Outcome.CLOSED);
+        } else {
+          follower.requeued = true;
+          queue.addFirst(follower);
+          follower.requeue();
+        }
+      }
+    } finally {
+      lock.unlock();
     }
   }
 
   /**
    * One queued append and the future of its outcome. Its caller can leave only while it waits in
-   * the queue; a batch takes it only while its caller has not left.
+   * the queue; a batch takes it only while its caller has not left. A follower that goes back to
+   * the queue waits there again, and its caller can leave again.
    */
   private static final class Ticket extends CompletableFuture<Outcome> {
 
@@ -660,6 +810,15 @@ final class AppendBatcher {
     private final AppendDeadline deadline;
     private final AtomicInteger state = new AtomicInteger(WAITING);
 
+    /** The appends that follow this one in its batch; batcher's thread only. */
+    private List<Ticket> followers;
+
+    /**
+     * Whether this append went back to the queue as a follower, so its deadline ends it; batcher's
+     * thread only.
+     */
+    private boolean requeued;
+
     Ticket(Input in, AppendDeadline deadline) {
       this.in = in;
       this.deadline = deadline;
@@ -668,6 +827,11 @@ final class AppendBatcher {
     /** Takes the append for a batch, unless its caller left. */
     boolean take() {
       return state.compareAndSet(WAITING, TAKEN);
+    }
+
+    /** Puts a follower that a batch took, and that was never sent, back to waiting. */
+    void requeue() {
+      state.set(WAITING);
     }
 
     /** Whether the append waits in the queue: neither taken nor left. */
