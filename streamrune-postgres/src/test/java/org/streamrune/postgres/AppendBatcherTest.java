@@ -44,6 +44,7 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.postgres.AppendBatcher.Ended;
 import org.streamrune.postgres.AppendBatcher.Outcome;
 import org.streamrune.postgres.AppendFlight.Claim;
 import org.streamrune.postgres.AppendFlight.Input;
@@ -90,8 +91,7 @@ class AppendBatcherTest {
 
     assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(1));
     assertThat(sender.batches).containsExactly(List.of(in));
-    assertThat(outcome)
-        .isEqualTo(new Outcome(new Decided(Decision.STORED, 0), OptionalLong.of(2), null));
+    assertThat(outcome).isEqualTo(Outcome.of(new Decided(Decision.STORED, 0), OptionalLong.of(2)));
   }
 
   @Test
@@ -316,7 +316,7 @@ class AppendBatcherTest {
     List<String> named = sender.named();
     assertThat(named.subList(1, named.size()))
         .containsExactly("abcd", "abcd", "ab", "ab", "a", "a", "b", "cd");
-    assertThat(queued.getFirst().get().failure()).isSameAs(refusal);
+    assertThat((Throwable) queued.getFirst().get().failure()).isSameAs(refusal);
     for (Future<Outcome> future : queued.subList(1, 4)) {
       assertThat(future.get().decided().decision()).isEqualTo(Decision.STORED);
     }
@@ -339,7 +339,7 @@ class AppendBatcherTest {
 
     assertThat(sender.sizes()).containsExactly(1, 4, 4);
     for (Future<Outcome> future : queued) {
-      assertThat(future.get().failure()).isNull();
+      assertThat(future.get().decided()).isNotNull();
     }
   }
 
@@ -369,10 +369,10 @@ class AppendBatcherTest {
             .filter(b -> b.stream().anyMatch(in -> in.stream().aggregateId().value().equals("i5")))
             .toList();
     assertThat(withIt).extracting(List::size).containsExactly(8, 4, 2, 1);
-    assertThat(queued.get(5).get().failure()).isSameAs(refused);
+    assertThat((Throwable) queued.get(5).get().failure()).isSameAs(refused);
     int stored = 0;
     for (Future<Outcome> future : queued) {
-      stored += future.get().failure() == null ? 1 : 0;
+      stored += future.get().decided() != null ? 1 : 0;
     }
     assertThat(stored).isEqualTo(7);
     assertThatThrownBy(() -> flown(queued.get(5).get(), plain("i5", 0, 1))).isSameAs(refused);
@@ -392,7 +392,7 @@ class AppendBatcherTest {
 
     assertThat(sender.sizes()).containsExactly(1, 3);
     for (Future<Outcome> future : queued) {
-      assertThat(future.get().failure()).isSameAs(refusal);
+      assertThat((Throwable) future.get().failure()).isSameAs(refusal);
     }
   }
 
@@ -415,7 +415,7 @@ class AppendBatcherTest {
 
     assertThat(sender.sizes()).containsExactly(1, 5);
     for (Future<Outcome> future : queued) {
-      assertThat(future.get().failure()).isSameAs(lost);
+      assertThat((Throwable) future.get().failure()).isSameAs(lost);
     }
     assertThatThrownBy(() -> flown(queued.getFirst().get(), plain("u0", 0, 1))).isSameAs(lost);
   }
@@ -441,7 +441,7 @@ class AppendBatcherTest {
 
     assertThat(sender.sizes()).containsExactly(1, 4);
     for (Future<Outcome> future : queued) {
-      assertThat(future.get().failure()).isSameAs(lost);
+      assertThat((Throwable) future.get().failure()).isSameAs(lost);
     }
   }
 
@@ -477,15 +477,15 @@ class AppendBatcherTest {
     awaitAll(queued);
 
     for (Future<Outcome> future : queued.subList(0, 2)) {
-      assertThat(future.get().failure())
+      assertThat(thrown(future))
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessage("A batch of appends failed")
           .hasCause(defect);
     }
-    assertThat(queued.get(2).get().failure()).isNull();
+    assertThat(queued.get(2).get().decided()).isNotNull();
     assertThat(sender.named()).containsExactly("blocker", "after");
     assertThat(batcher.queued()).isZero();
-    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().failure()).isNull();
+    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().decided()).isNotNull();
   }
 
   /**
@@ -517,16 +517,18 @@ class AppendBatcherTest {
     awaitAll(queued);
     batcher.thread().join(5_000);
 
-    assertThat(queued.getFirst().get().failure())
+    assertThat(thrown(queued.getFirst()))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("A batch of appends failed")
         .hasCause(unprintable);
     String stopped =
         "The append batcher of this event store stopped after a failure of its own; build the"
             + " event store again";
-    assertThat(queued.get(1).get().failure())
+    assertThat(queued.get(1).get()).isSameAs(Outcome.STOPPED);
+    assertThat(thrown(queued.get(1)))
         .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage(stopped);
+        .hasMessage(stopped)
+        .hasNoCause();
     assertThat(batcher.thread().isAlive()).isFalse();
     assertThatThrownBy(() -> batcher.submit(plain("y", 0, 1), NO_DEADLINE))
         .isExactlyInstanceOf(EventStoreException.class)
@@ -541,7 +543,7 @@ class AppendBatcherTest {
     assertThatThrownBy(() -> batcher.submit(plain("a", 0, 1), null))
         .isExactlyInstanceOf(NullPointerException.class);
 
-    assertThat(batcher.submit(plain("a", 0, 1), NO_DEADLINE).get().failure()).isNull();
+    assertThat(batcher.submit(plain("a", 0, 1), NO_DEADLINE).get().decided()).isNotNull();
   }
 
   /** An interrupt that reached the batcher's thread does not fail the borrows after it. */
@@ -549,7 +551,9 @@ class AppendBatcherTest {
   void anInterruptOfTheBatcherThread_failsNoBorrow() throws Exception {
     batcher.thread().interrupt();
 
-    assertThat(batcher.submit(plain("a", 0, 1), NO_DEADLINE).get(5, TimeUnit.SECONDS).failure())
+    assertThat(
+            (Throwable)
+                batcher.submit(plain("a", 0, 1), NO_DEADLINE).get(5, TimeUnit.SECONDS).failure())
         .isNull();
   }
 
@@ -565,10 +569,10 @@ class AppendBatcherTest {
     awaitAll(queued);
 
     for (Future<Outcome> future : queued) {
-      assertThat(future.get().failure()).isSameAs(exhausted);
+      assertThat((Throwable) future.get().failure()).isSameAs(exhausted);
     }
     assertThat(sender.batches).hasSize(1);
-    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().failure()).isNull();
+    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().decided()).isNotNull();
   }
 
   @ParameterizedTest
@@ -588,15 +592,19 @@ class AppendBatcherTest {
     List<Future<Outcome>> queued = whileABatchIsInFlight(() -> submitAll("e", 2, 1));
     awaitAll(queued);
 
+    List<Throwable> thrown = new ArrayList<>();
     for (Future<Outcome> future : queued) {
-      assertThat(future.get().failure())
+      thrown.add(thrown(future));
+      assertThat(thrown.getLast())
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessage("A batch of appends failed")
           .hasCause(defect);
     }
+    // Each caller gets an exception of its own.
+    assertThat(thrown.get(0)).isNotSameAs(thrown.get(1));
     assertThat(connections.rolledBack()).isEqualTo(1);
     assertThat(connections.restored()).isEqualTo(connections.borrowed());
-    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().failure()).isNull();
+    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().decided()).isNotNull();
   }
 
   @Test
@@ -606,7 +614,7 @@ class AppendBatcherTest {
 
     Outcome outcome = batcher.submit(plain("a", 0, 1), NO_DEADLINE).get();
 
-    assertThat(outcome.failure()).isInstanceOf(SQLException.class);
+    assertThat((Throwable) outcome.failure()).isInstanceOf(SQLException.class);
     assertThat(connections.aborted()).isEqualTo(1);
     assertThat(connections.restored()).isZero();
   }
@@ -617,7 +625,7 @@ class AppendBatcherTest {
 
     Outcome outcome = batcher.submit(plain("a", 0, 1), NO_DEADLINE).get();
 
-    assertThat(outcome.failure()).isNull();
+    assertThat(outcome.decided()).isNotNull();
     assertThat(outcome.last()).isEqualTo(OptionalLong.of(1));
   }
 
@@ -627,7 +635,8 @@ class AppendBatcherTest {
     SQLException refusal = new SQLException("timeout", "57014");
     sender.answer = refusing(in -> true, refusal);
 
-    assertThat(batcher.submit(plain("a", 0, 1), NO_DEADLINE).get().failure()).isSameAs(refusal);
+    assertThat((Throwable) batcher.submit(plain("a", 0, 1), NO_DEADLINE).get().failure())
+        .isSameAs(refusal);
   }
 
   // ---------------------------------------------------------------- the caller
@@ -764,18 +773,22 @@ class AppendBatcherTest {
     List<Future<Outcome>> queued = submitAll("queued-", 3, 1);
     Thread closing = Thread.ofPlatform().start(batcher::close);
 
+    List<Throwable> thrown = new ArrayList<>();
     for (Future<Outcome> future : queued) {
-      assertThat(future.get(5, TimeUnit.SECONDS).failure())
+      assertThat(future.get(5, TimeUnit.SECONDS)).isSameAs(Outcome.CLOSED);
+      thrown.add(thrown(future));
+      assertThat(thrown.getLast())
           .isExactlyInstanceOf(EventStoreException.class)
           .hasMessage("The event store is closed");
     }
+    assertThat(thrown.get(0)).isNotSameAs(thrown.get(1));
     assertThat(inFlight.isDone()).isFalse();
     assertThat(closing.isAlive()).isTrue();
 
     sender.open();
     closing.join();
 
-    assertThat(inFlight.get().failure()).isNull();
+    assertThat(inFlight.get().decided()).isNotNull();
     assertThat(sender.batches).hasSize(1);
     assertThat(batcher.thread().isAlive()).isFalse();
   }
@@ -813,7 +826,7 @@ class AppendBatcherTest {
     assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(4));
     assertThat(batcher.thread().isAlive()).isTrue();
     sender.open();
-    assertThat(inFlight.get(5, TimeUnit.SECONDS).failure()).isNull();
+    assertThat(inFlight.get(5, TimeUnit.SECONDS).decided()).isNotNull();
     batcher.thread().join();
   }
 
@@ -840,21 +853,28 @@ class AppendBatcherTest {
   // ---------------------------------------------------------------- the outcome
 
   @Test
-  void anOutcomeIsADecisionOrAFailure() {
+  void anOutcomeIsADecisionAFailureOrAnEnd() {
     Decided stored = new Decided(Decision.STORED, 0);
     SQLException failure = new SQLException("x");
     OptionalLong none = OptionalLong.empty();
+    Error cause = new Error("x");
 
-    assertThatThrownBy(() -> new Outcome(null, none, null))
+    assertThatThrownBy(() -> new Outcome(null, none, null, null, null))
         .isExactlyInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new Outcome(stored, none, failure))
+    assertThatThrownBy(() -> new Outcome(stored, none, failure, null, null))
         .isExactlyInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new Outcome(stored, null, null))
+    assertThatThrownBy(() -> new Outcome(null, none, failure, Ended.CLOSED, null))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new Outcome(stored, null, null, null, null))
         .isExactlyInstanceOf(NullPointerException.class);
-    Exception checked = new Exception("checked");
-    assertThatThrownBy(() -> new Outcome(null, none, checked))
+    assertThatThrownBy(() -> new Outcome(null, none, null, Ended.UNEXPECTED, null))
         .isExactlyInstanceOf(IllegalArgumentException.class);
-    assertThat(new Outcome(null, none, failure).failure()).isSameAs(failure);
+    assertThatThrownBy(() -> new Outcome(null, none, null, Ended.STOPPED, cause))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+    assertThat((Throwable) Outcome.failed(failure).failure()).isSameAs(failure);
+    assertThat(Outcome.unexpected(cause).cause()).isSameAs(cause);
+    assertThat(Outcome.CLOSED.ended()).isEqualTo(Ended.CLOSED);
+    assertThat(Outcome.STOPPED.ended()).isEqualTo(Ended.STOPPED);
   }
 
   // ---------------------------------------------------------------- helpers
@@ -903,6 +923,15 @@ class AppendBatcherTest {
     } catch (SQLException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  /** What the caller of an append that {@code future} ended throws, made on this thread. */
+  private Throwable thrown(Future<Outcome> future) throws Exception {
+    Outcome outcome = future.get(5, TimeUnit.SECONDS);
+    Throwable thrown = catchThrowable(() -> flown(outcome, plain("any", 0, 1)));
+    assertThat(thrown).isNotNull();
+    assertThat(thrown.getStackTrace()[0].getClassName()).isEqualTo(GroupCommitPath.class.getName());
+    return thrown;
   }
 
   private Flown flown(Outcome outcome, Input in) throws SQLException {

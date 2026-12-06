@@ -6,6 +6,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.postgres.AppendBatcher.Outcome;
 import org.streamrune.postgres.AppendFlight.Input;
@@ -104,8 +105,9 @@ final class GroupCommitPath implements AppendPath {
       }
       throw failure;
     }
-    if (outcome.failure() != null) {
-      throw (RuntimeException) outcome.failure();
+    if (outcome.ended() != null) {
+      // Made here, on the caller's thread: an exception of its own, with its own stack.
+      throw new EventStoreException(outcome.ended().message, outcome.cause());
     }
     Decided decided = outcome.decided();
     return switch (decided.decision()) {

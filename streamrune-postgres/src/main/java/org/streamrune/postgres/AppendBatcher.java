@@ -101,12 +101,6 @@ final class AppendBatcher {
   /** What the batch's transaction is called in a log record. */
   private static final String TRANSACTION = "batch of appends";
 
-  private static final String CLOSED = "The event store is closed";
-
-  private static final String STOPPED =
-      "The append batcher of this event store stopped after a failure of its own; build the event"
-          + " store again";
-
   /** The 23505 on the primary key of {@code command_inbox}: another claim of a key. */
   private static final String INBOX_KEY = "command_inbox_pkey";
 
@@ -122,37 +116,78 @@ final class AppendBatcher {
   }
 
   /**
-   * What became of one append.
+   * Why the batcher, not the database, ended an append; its caller makes the exception, so that
+   * every caller gets one of its own, and ending an append allocates nothing.
+   */
+  enum Ended {
+    /** The event store was closed while the append was queued. */
+    CLOSED("The event store is closed"),
+
+    /** The batcher stopped after a failure of its own. */
+    STOPPED(
+        "The append batcher of this event store stopped after a failure of its own; build the"
+            + " event store again"),
+
+    /** Taking or sending the append's batch threw; the cause is what it threw. */
+    UNEXPECTED("A batch of appends failed");
+
+    /** The message of the append's exception. */
+    final String message;
+
+    Ended(String message) {
+      this.message = message;
+    }
+  }
+
+  /**
+   * What became of one append: a decision of its batch, the {@link SQLException} it failed with, or
+   * an end the batcher gave it.
    *
    * @param decided the batch's decision, when the batch committed
    * @param last the global offset of the append's last event, when it is stored with events; empty
    *     otherwise
-   * @param failure the {@link SQLException} or {@link RuntimeException} the append failed with,
-   *     when no batch decided it
+   * @param failure the failure of the append's flight or of its connection's borrow
+   * @param ended why the batcher ended the append
+   * @param cause what taking or sending the batch threw, for {@link Ended#UNEXPECTED} only
    */
-  record Outcome(Decided decided, OptionalLong last, Exception failure) {
+  record Outcome(
+      Decided decided, OptionalLong last, SQLException failure, Ended ended, Throwable cause) {
+
+    /** The outcome of every append the closing of the store fails. */
+    static final Outcome CLOSED = new Outcome(null, OptionalLong.empty(), null, Ended.CLOSED, null);
+
+    /** The outcome of every append a stopping batcher fails. */
+    static final Outcome STOPPED =
+        new Outcome(null, OptionalLong.empty(), null, Ended.STOPPED, null);
 
     /**
      * Checks the outcome.
      *
-     * @throws IllegalArgumentException unless exactly one of {@code decided} and {@code failure} is
-     *     set, or if {@code failure} is neither a {@link SQLException} nor a {@link
-     *     RuntimeException}
+     * @throws IllegalArgumentException unless exactly one of {@code decided}, {@code failure} and
+     *     {@code ended} is set, and {@code cause} exactly with {@link Ended#UNEXPECTED}
      */
     Outcome {
       Objects.requireNonNull(last, "last is required");
-      if ((decided == null) == (failure == null)) {
-        throw new IllegalArgumentException("an outcome is either a decision or a failure");
-      }
-      if (failure != null
-          && !(failure instanceof SQLException || failure instanceof RuntimeException)) {
+      int set = (decided == null ? 0 : 1) + (failure == null ? 0 : 1) + (ended == null ? 0 : 1);
+      if (set != 1) {
         throw new IllegalArgumentException(
-            "a failure is a SQLException or a RuntimeException: " + failure);
+            "an outcome is either a decision, a failure or an end the batcher gave it");
+      }
+      if ((cause != null) != (ended == Ended.UNEXPECTED)) {
+        throw new IllegalArgumentException("a cause goes with an unexpected end, and only there");
       }
     }
 
-    static Outcome failed(Exception failure) {
-      return new Outcome(null, OptionalLong.empty(), failure);
+    static Outcome of(Decided decided, OptionalLong last) {
+      return new Outcome(decided, last, null, null, null);
+    }
+
+    static Outcome failed(SQLException failure) {
+      return new Outcome(null, OptionalLong.empty(), failure, null, null);
+    }
+
+    static Outcome unexpected(Throwable cause) {
+      return new Outcome(null, OptionalLong.empty(), null, Ended.UNEXPECTED, cause);
     }
   }
 
@@ -167,10 +202,10 @@ final class AppendBatcher {
   private final ArrayDeque<Ticket> queue = new ArrayDeque<>();
 
   /**
-   * Why new appends are refused: {@link #CLOSED} or {@link #STOPPED}; {@code null} while they are
-   * taken. Guarded by {@link #lock}.
+   * Why new appends are refused: {@link Ended#CLOSED} or {@link Ended#STOPPED}; {@code null} while
+   * they are taken. Guarded by {@link #lock}.
    */
-  private String refusal;
+  private Ended refusal;
 
   /**
    * The appends of the batch being taken or sent, every one a batch took included; read and written
@@ -239,7 +274,7 @@ final class AppendBatcher {
     lock.lock();
     try {
       if (refusal != null) {
-        throw new EventStoreException(refusal);
+        throw new EventStoreException(refusal.message);
       }
       queue.addLast(ticket);
       arrived.signal();
@@ -259,7 +294,7 @@ final class AppendBatcher {
     lock.lock();
     try {
       if (refusal == null) {
-        refuse(CLOSED);
+        refuse(Ended.CLOSED);
       }
     } finally {
       lock.unlock();
@@ -300,17 +335,19 @@ final class AppendBatcher {
     }
   }
 
-  /** Refuses new appends and fails the queued ones; under {@link #lock}. */
-  private void refuse(String why) {
+  /**
+   * Refuses new appends, then fails the queued ones; under {@link #lock}. Allocates nothing, so it
+   * works in a heap that is exhausted.
+   */
+  private void refuse(Ended why) {
     refusal = why;
-    EventStoreException failure = new EventStoreException(why);
-    for (Ticket ticket : queue) {
+    arrived.signalAll();
+    Outcome outcome = why == Ended.CLOSED ? Outcome.CLOSED : Outcome.STOPPED;
+    for (Ticket ticket = queue.pollFirst(); ticket != null; ticket = queue.pollFirst()) {
       if (ticket.take()) {
-        ticket.complete(Outcome.failed(failure));
+        ticket.complete(outcome);
       }
     }
-    queue.clear();
-    arrived.signalAll();
   }
 
   /**
@@ -341,7 +378,7 @@ final class AppendBatcher {
       } catch (RuntimeException | Error unexpected) {
         // The top of the batcher's thread: the appends get their outcome first, then the failure
         // is logged, and the thread goes on with the next batch.
-        failHeld(new EventStoreException("A batch of appends failed", unexpected));
+        failHeld(Outcome.unexpected(unexpected));
         log.error("A batch of appends failed unexpectedly; its appends fail", unexpected);
       }
       // Not in a finally: when the handling above fails, stop() still reaches these appends.
@@ -350,33 +387,47 @@ final class AppendBatcher {
     }
   }
 
-  /** Fails every append the batcher's thread holds: its batch, and the one it looked at. */
-  private void failHeld(EventStoreException failure) {
-    for (Ticket ticket : current) {
+  /**
+   * Fails every append the batcher's thread holds, its batch and the one it looked at, with {@code
+   * outcome}. Walks by index, so that it allocates nothing itself.
+   */
+  private void failHeld(Outcome outcome) {
+    List<Ticket> held = current;
+    for (int i = 0; i < held.size(); i++) {
+      Ticket ticket = held.get(i);
       ticket.take();
-      ticket.complete(Outcome.failed(failure));
+      ticket.complete(outcome);
     }
     Ticket looked = examined;
     if (looked != null) {
       looked.take();
-      looked.complete(Outcome.failed(failure));
+      looked.complete(outcome);
     }
   }
 
-  /** Stops the batcher after its thread ended without a close (the class javadoc). */
+  /**
+   * Stops the batcher after its thread ended without a close (the class javadoc). It likely ended
+   * for want of memory, so the refusal comes first and nothing before the log record allocates.
+   */
   private void stop() {
-    failHeld(new EventStoreException(STOPPED));
-    lock.lock();
     try {
-      if (refusal == null) {
-        refuse(STOPPED);
+      lock.lock();
+      try {
+        if (refusal == null) {
+          refuse(Ended.STOPPED);
+        }
+      } finally {
+        lock.unlock();
       }
     } finally {
-      lock.unlock();
+      try {
+        failHeld(Outcome.STOPPED);
+      } finally {
+        log.error(
+            "The append batcher of an event store stopped after a failure of its own: its appends"
+                + " failed, and the store refuses new appends until it is built again");
+      }
     }
-    log.error(
-        "The append batcher of an event store stopped after a failure of its own: its appends"
-            + " failed, and the store refuses new appends until it is built again");
   }
 
   /** Waits for appends and takes a batch; {@code null} once the batcher is closed. */
@@ -531,7 +582,7 @@ final class AppendBatcher {
         // Rolled back, aborted, or lost with its outcome unknown: the batch's own failure says
         // which, and is what its appends get.
         log.warn(
-            "Closing the connection of a batch of appends that did not commit failed: {}",
+            "Closing the connection of a batch of appends whose commit was not confirmed failed: {}",
             closeFailure.toString());
       }
     }
@@ -564,9 +615,10 @@ final class AppendBatcher {
             || PostgresAppendFailures.names(constraint, INBOX_KEY));
   }
 
-  private static void fail(List<Ticket> batch, Exception failure) {
+  private static void fail(List<Ticket> batch, SQLException failure) {
+    Outcome outcome = Outcome.failed(failure);
     for (Ticket ticket : batch) {
-      ticket.complete(Outcome.failed(failure));
+      ticket.complete(outcome);
     }
   }
 
@@ -590,7 +642,7 @@ final class AppendBatcher {
         before += count;
         last = OptionalLong.of(sent.last().orElseThrow() - total + before);
       }
-      batch.get(i).complete(new Outcome(decided, last, null));
+      batch.get(i).complete(Outcome.of(decided, last));
     }
   }
 
