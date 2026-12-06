@@ -1813,11 +1813,15 @@ medians of three interleaved pairs of runs, the other cells one pair each. The 0
 ms rows were measured while a batch did not yet carry its planner settings, the 0.63 ms row with
 `plan_cache_mode` set for every batch (plain appends with 128 clients: 12,815 per second without
 it, 12,497 with it); in these runs `enable_seqscan = off` was set only on the batches with a key or
-a saga, measured below. Appends with an idempotency key, and keyed appends of
+a saga. Every batch sets it in the released code, which ran at 0.97 to 1.03 of these rates when the
+two were measured side by side. Appends with an idempotency key, and keyed appends of
 a saga's forward commands, were measured at the 0.63 ms flush: 6,736 and 6,646 per second with 32
 clients, 11,101 and 11,045 with 128, and 0.97 and 0.96 of single flight's rate with one client. At
 32 clients the median latency of an append was 4.2 ms against 25.4 ms with single flight. The flush
 of a real disk and the round trip move these numbers; they promise nothing about your deployment.
+Appends of many events narrow the lead: with idempotency keys, the event audit on, 128 clients and
+1 to 128 events per append (batches of 3,400 to 3,800 events), group commit made 326 appends per
+second against single flight's 250; with one to five events per append, 5,122 against 932.
 
 In this series group commit was ahead with 32 and 128 clients at every flush, the shortest included
 (about three times single flight with 32 clients at 0.12 ms), and a little behind with one client at
