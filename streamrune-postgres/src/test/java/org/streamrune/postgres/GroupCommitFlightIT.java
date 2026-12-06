@@ -15,6 +15,7 @@ import static org.streamrune.postgres.GroupCommitFlight.Decision.VERSION_CONFLIC
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -39,6 +40,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.core.BaseConnection;
 import org.postgresql.core.TransactionState;
@@ -314,9 +316,8 @@ class GroupCommitFlightIT {
     assertThat(column("SELECT count(*) FROM event_audit_log")).containsExactly(0L);
   }
 
-  @ParameterizedTest
-  @ValueSource(
-      strings = {
+  private static List<String> driverSettings() {
+    return List.of(
         "ApplicationName=default",
         "preferQueryMode=simple",
         "preferQueryMode=extendedForPrepared",
@@ -327,8 +328,11 @@ class GroupCommitFlightIT {
         "autosave=always",
         "autosave=conservative",
         "stringtype=unspecified",
-        "defaultRowFetchSize=1"
-      })
+        "defaultRowFetchSize=1");
+  }
+
+  @ParameterizedTest
+  @MethodSource("driverSettings")
   void specialCharacters_areStoredByteForByte(String driverSetting) throws Exception {
     List<String> texts =
         List.of(
@@ -383,6 +387,99 @@ class GroupCommitFlightIT {
         assertEquals(users, column("SELECT causation_id FROM event_audit_log ORDER BY id"));
       }
     }
+  }
+
+  /**
+   * A keyed batch and a keyed and fenced batch, each more often than the driver needs to switch to
+   * a server-prepared statement: every append keeps its decision, and the transaction-local
+   * settings of the batch end with it.
+   */
+  @ParameterizedTest
+  @MethodSource("driverSettings")
+  void keyedAndFencedBatches_underEveryDriverSetting(String driverSetting) throws SQLException {
+    try (Connection conn = connect(dataSource(PG.getJdbcUrl() + "&" + driverSetting))) {
+      keyedAndFencedBatchesSevenTimes(conn, conn);
+    }
+  }
+
+  /** Tools and proxies ask a statement for its metadata before they execute it. */
+  @ParameterizedTest
+  @ValueSource(strings = {"getMetaData", "getParameterMetaData"})
+  void keyedAndFencedBatches_describedBeforeTheyAreExecuted(String description) throws Exception {
+    var describe = PreparedStatement.class.getMethod(description);
+    try (Connection conn = connect()) {
+      List<Object> described = new ArrayList<>();
+      keyedAndFencedBatchesSevenTimes(conn, describing(conn, describe, described));
+      assertThat(described).hasSize(2 * 7);
+    }
+  }
+
+  /**
+   * Sends a keyed batch (stored, claimed key, version conflict) and a keyed and fenced batch
+   * (stored, claimed key, saga not forward) seven times each through {@code through}, a view of
+   * {@code conn}.
+   */
+  private static void keyedAndFencedBatchesSevenTimes(Connection conn, Connection through)
+      throws SQLException {
+    String claimed = "claimed-" + UUID.randomUUID();
+    try (Connection other = connect()) {
+      claimKeys(other, claimed, 1);
+    }
+    long stored = 0;
+    for (int round = 0; round < 7; round++) {
+      String id = UUID.randomUUID().toString();
+      List<Input> keyed =
+          List.of(
+              keyed(TestStreams.stream("keyed-" + id), "keyed-" + id, 1),
+              keyed(TestStreams.stream("claimed-" + id), claimed + "-1", 1),
+              plain(TestStreams.stream("conflict-" + id), 1, rows(1, 1)));
+      Sent sent = send(through, keyed);
+      stored += 1;
+      assertThat(sent.items())
+          .extracting(Decided::decision)
+          .containsExactly(STORED, KEY_CLAIMED, VERSION_CONFLICT);
+      assertEquals(OptionalLong.of(stored), sent.last());
+      assertBatchEnded(conn);
+
+      SagaOrigin running = SagaOrigin.dispatchedBy(SAGA_TYPE, SagaId.of("running-" + id));
+      runningSaga(running);
+      List<Input> fenced =
+          List.of(
+              new Input(
+                  TestStreams.stream("fenced-" + id),
+                  new Version(0),
+                  rows(0, 2),
+                  new Claim(IdempotencyKey.of("fenced-" + id), "PlaceOrder"),
+                  running,
+                  List.of(),
+                  List.of()),
+              keyed(TestStreams.stream("fenced-claimed-" + id), claimed + "-1", 1),
+              fenced(
+                  TestStreams.stream("no-saga-" + id),
+                  SagaOrigin.dispatchedBy(SAGA_TYPE, SagaId.of("no-saga-" + id))));
+      sent = send(through, fenced);
+      stored += 2;
+      assertThat(sent.items())
+          .extracting(Decided::decision)
+          .containsExactly(STORED, KEY_CLAIMED, NOT_FORWARD);
+      assertEquals(OptionalLong.of(stored), sent.last());
+      assertBatchEnded(conn);
+    }
+    assertThat(column("SELECT count(*) FROM event_stream")).containsExactly(stored);
+  }
+
+  /** The connection is idle, and the planner settings of the batch ended with its transaction. */
+  private static void assertBatchEnded(Connection conn) throws SQLException {
+    assertIdle(conn);
+    assertThat(
+            query(
+                    conn,
+                    "SELECT current_setting('enable_seqscan') AS seqscan,"
+                        + " current_setting('plan_cache_mode') AS plans")
+                .getFirst())
+        .containsEntry("seqscan", "on")
+        .containsEntry("plans", "auto");
+    conn.commit();
   }
 
   @Test
@@ -861,47 +958,6 @@ class GroupCommitFlightIT {
   }
 
   /**
-   * The server plans the statement that decides a batch once for the batches that follow: a plan
-   * made for one batch's values serves every later batch of the shape, and planning the statement
-   * again for each batch would cost about as much as running it.
-   */
-  @Test
-  void batches_keepOnePlanOfTheDecidingStatement() throws SQLException {
-    try (Connection conn = connect()) {
-      for (int batch = 0; batch < 16; batch++) {
-        List<Input> items = new ArrayList<>();
-        List<SagaOrigin> sagas = new ArrayList<>();
-        for (int item = 0; item < 4; item++) {
-          String id = UUID.randomUUID().toString();
-          SagaOrigin saga = SagaOrigin.dispatchedBy(SAGA_TYPE, SagaId.of("saga-" + id));
-          sagas.add(saga);
-          items.add(
-              new Input(
-                  TestStreams.stream("plan-" + id),
-                  new Version(0),
-                  rows(0, 1),
-                  new Claim(IdempotencyKey.of("key-" + id), "PlaceOrder"),
-                  saga,
-                  List.of(),
-                  List.of()));
-        }
-        runningSagas(sagas);
-        assertThat(send(conn, items).items()).extracting(Decided::decision).containsOnly(STORED);
-      }
-      // The driver prepares the text on the server from its fifth send on.
-      Map<String, Object> plans =
-          query(
-                  conn,
-                  "SELECT generic_plans, custom_plans FROM pg_prepared_statements"
-                      + " WHERE statement LIKE '%WITH it AS MATERIALIZED%'")
-              .getFirst();
-      conn.commit();
-      assertThat((Long) plans.get("generic_plans")).isGreaterThanOrEqualTo(10);
-      assertEquals(0L, plans.get("custom_plans"));
-    }
-  }
-
-  /**
    * Sends {@value #FRESH_KEYS} appends of fresh keys and, when {@code claimed} is given, one of
    * that claimed key, and checks their decisions.
    */
@@ -946,6 +1002,51 @@ class GroupCommitFlightIT {
                     + counter
                     + " FROM pg_stat_user_tables WHERE relid = 'command_inbox'::regclass")
             .getFirst();
+  }
+
+  // ---------------------------------------------------------------- the plan of the deciding
+  // statement
+
+  /**
+   * The server plans the statement that decides a batch once for the batches that follow: a plan
+   * made for one batch's values serves every later batch of the shape, and planning the statement
+   * again for each batch would cost about as much as running it.
+   */
+  @Test
+  void batches_keepOnePlanOfTheDecidingStatement() throws SQLException {
+    try (Connection conn = connect()) {
+      for (int batch = 0; batch < 16; batch++) {
+        List<Input> items = new ArrayList<>();
+        List<SagaOrigin> sagas = new ArrayList<>();
+        for (int item = 0; item < 4; item++) {
+          String id = UUID.randomUUID().toString();
+          SagaOrigin saga = SagaOrigin.dispatchedBy(SAGA_TYPE, SagaId.of("saga-" + id));
+          sagas.add(saga);
+          items.add(
+              new Input(
+                  TestStreams.stream("plan-" + id),
+                  new Version(0),
+                  rows(0, 1),
+                  new Claim(IdempotencyKey.of("key-" + id), "PlaceOrder"),
+                  saga,
+                  List.of(),
+                  List.of()));
+        }
+        runningSagas(sagas);
+        assertThat(send(conn, items).items()).extracting(Decided::decision).containsOnly(STORED);
+      }
+      // The driver prepares the text on the server from its fifth send on.
+      List<Map<String, Object>> statements =
+          query(
+              conn,
+              "SELECT generic_plans, custom_plans FROM pg_prepared_statements"
+                  + " WHERE statement LIKE '%WITH it AS MATERIALIZED%'");
+      conn.commit();
+      assertThat(statements).as("the prepared deciding statement").hasSize(1);
+      Map<String, Object> plans = statements.getFirst();
+      assertThat((Long) plans.get("generic_plans")).isGreaterThanOrEqualTo(10);
+      assertEquals(0L, plans.get("custom_plans"));
+    }
   }
 
   // ---------------------------------------------------------------- inputs
@@ -1164,6 +1265,35 @@ class GroupCommitFlightIT {
         result ->
             result instanceof PreparedStatement ps
                 ? proxy(PreparedStatement.class, ps, "ps.", replaced, same -> same)
+                : result);
+  }
+
+  /**
+   * A view of {@code target} whose prepared statements call {@code describe} on themselves right
+   * before they execute, and keep what it returned in {@code described}.
+   */
+  private static Connection describing(Connection target, Method describe, List<Object> described) {
+    return proxy(
+        Connection.class,
+        target,
+        "",
+        Map.of(),
+        result ->
+            result instanceof PreparedStatement ps
+                ? PreparedStatement.class.cast(
+                    Proxy.newProxyInstance(
+                        PreparedStatement.class.getClassLoader(),
+                        new Class<?>[] {PreparedStatement.class},
+                        (_, method, args) -> {
+                          try {
+                            if (method.getName().equals("execute")) {
+                              described.add(describe.invoke(ps));
+                            }
+                            return method.invoke(ps, args);
+                          } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                          }
+                        }))
                 : result);
   }
 
