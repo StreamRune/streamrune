@@ -51,13 +51,18 @@ class WorkflowSupplyChainTest {
   private static final Pattern RELEASE_ENVIRONMENT =
       Pattern.compile("^    environment:\\s*release(?:\\s+#.*)?\\s*$");
 
-  /** A signing secret in any spelling an expression accepts: case and index syntax aside. */
+  /**
+   * A signing secret named by property or by literal index, in any case. A computed index or {@code
+   * toJSON(secrets)} is not matched.
+   */
   private static final Pattern ANY_SIGNING_SECRET =
       Pattern.compile(
           "secrets\\s*(?:\\.\\s*|\\[\\s*['\"])signing_(?:key|password)\\b",
           Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern JOB = Pattern.compile("^  ([A-Za-z0-9_-]+):\\s*$");
+  private static final Pattern JOB = Pattern.compile("^  ([A-Za-z0-9_-]+):\\s*(?:#.*)?$");
+
+  private static final Pattern JOBS = Pattern.compile("^jobs:\\s*(?:#.*)?$");
 
   @Test
   void everyActionIsPinnedToACommitWithItsReleaseInAComment() throws IOException {
@@ -174,26 +179,40 @@ class WorkflowSupplyChainTest {
     String workflow =
         """
         on: push
-        jobs:
-          sign: # signs the release
-            runs-on: ubuntu-latest
-            environment: release
-            steps:
-              - run: ./gradlew publish
-                env:
-                  SIGNING_KEY: ${{ secrets['SIGNING_KEY'] }}
-                  # SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        jobs: # one job
+            sign:
+              runs-on: ubuntu-latest
+              environment: release
+              steps:
+                - run: ./gradlew publish
+                  env:
+                    SIGNING_KEY: ${{ secrets['SIGNING_KEY'] }}
+                    # SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         """;
     assertThat(unaccountedSigningSecrets("w.yml", workflow.lines().toList()))
         .containsExactly(
             "w.yml:9: write secrets.SIGNING_KEY or secrets.SIGNING_PASSWORD",
-            "w.yml: 1 signing secret outside the jobs the rules parse");
-    assertThat(
-            environmentProblems(
-                workflow
-                    .replace("sign: # signs the release", "sign:")
-                    .replace("environment: release", "environment: release#x")
-                    .replace("secrets['SIGNING_KEY']", "secrets.SIGNING_KEY")))
+            "w.yml: signing secrets outside the jobs the rules parse: 1");
+  }
+
+  @Test
+  void aCommentAfterTheEnvironmentNeedsASpaceBeforeIt() {
+    String job =
+        """
+        on: push
+        jobs: # one job
+          sign: # signs the release
+            runs-on: ubuntu-latest
+            environment: %s
+            steps:
+              - run: ./gradlew publish
+                env:
+                  SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        """;
+    assertThat(unaccountedSigningSecrets("w.yml", job.formatted("release").lines().toList()))
+        .isEmpty();
+    assertThat(environmentProblems(job.formatted("release # approved by the owner"))).isEmpty();
+    assertThat(environmentProblems(job.formatted("release#x")))
         .containsExactly("w.yml sign: holds the signing key outside the environment release");
   }
 
@@ -308,8 +327,7 @@ class WorkflowSupplyChainTest {
             .filter(l -> !l.trim().startsWith("#") && ANY_SIGNING_SECRET.matcher(l).find())
             .count();
     if (seen != named) {
-      problems.add(
-          name + ": " + (named - seen) + " signing secret outside the jobs the rules parse");
+      problems.add(name + ": signing secrets outside the jobs the rules parse: " + (named - seen));
     }
     return problems;
   }
@@ -368,7 +386,12 @@ class WorkflowSupplyChainTest {
   /** The jobs of a workflow, by key, each as its lines, in file order. */
   static Map<String, List<String>> jobs(List<String> lines) {
     Map<String, List<String>> jobs = new LinkedHashMap<>();
-    int start = lines.indexOf("jobs:");
+    int start = -1;
+    for (int i = 0; i < lines.size() && start < 0; i++) {
+      if (JOBS.matcher(lines.get(i)).matches()) {
+        start = i;
+      }
+    }
     List<String> current = null;
     for (int i = start + 1; start >= 0 && i < lines.size(); i++) {
       String line = lines.get(i);
@@ -392,7 +415,7 @@ class WorkflowSupplyChainTest {
     for (String line : lines) {
       boolean topLevel = !line.isEmpty() && !line.startsWith(" ") && !line.startsWith("#");
       if (topLevel) {
-        inJobs = line.equals("jobs:");
+        inJobs = JOBS.matcher(line).matches();
       }
       if (!inJobs) {
         outside.add(line);

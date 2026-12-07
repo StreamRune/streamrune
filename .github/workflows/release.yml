@@ -82,9 +82,9 @@ name: Release
 #                           address is verified there. Before a release, check that both key servers
 #                           return the certificate when asked for the subkey's fingerprint. Sonatype's
 #                           GPG requirements page advises signing with the primary key; the Portal
-#                           validates a bundle signed by a subkey once the key servers carry that
-#                           subkey, and only publish shows it, after the tag: a dry run signs on the
-#                           runner and asks the Portal nothing. Should the Portal refuse the
+#                           is expected to validate a bundle signed by a subkey once the key servers
+#                           carry that subkey, and only publish shows it, after the tag: a dry run
+#                           signs on the runner and asks the Portal nothing. Should the Portal refuse the
 #                           signatures, nothing is published: drop the deployment, put an export of
 #                           the primary key into SIGNING_KEY, clear SIGNING_KEY_ID and re-run the
 #                           failed jobs.
