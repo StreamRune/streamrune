@@ -27,8 +27,10 @@ import org.junit.jupiter.api.Test;
  * and every workflow on {@code main} writes such entries; so it has no {@code actions/cache} step,
  * no {@code setup-java} {@code cache:} and a {@code setup-gradle} with {@code cache-disabled:
  * true}. A secret named outside the jobs reaches every job, and no workflow passes its secrets on
- * whole ({@code secrets: inherit}). The wrapper pins its distribution by checksum, since those jobs
- * download it.
+ * whole ({@code secrets: inherit}). A job that holds the signing key ({@code SIGNING_KEY}, {@code
+ * SIGNING_PASSWORD}) runs in the environment {@code release}, which keeps those secrets, admits a
+ * job only from {@code main} and waits for a required reviewer. The wrapper pins its distribution
+ * by checksum, since those jobs download it.
  */
 class WorkflowSupplyChainTest {
 
@@ -43,7 +45,24 @@ class WorkflowSupplyChainTest {
       Pattern.compile(
           "secrets\\.(?:SIGNING_KEY|SIGNING_PASSWORD|MAVEN_CENTRAL_USERNAME|MAVEN_CENTRAL_PASSWORD)\\b");
 
-  private static final Pattern JOB = Pattern.compile("^  ([A-Za-z0-9_-]+):\\s*$");
+  private static final Pattern SIGNING_SECRET =
+      Pattern.compile("secrets\\.(?:SIGNING_KEY|SIGNING_PASSWORD)\\b");
+
+  private static final Pattern RELEASE_ENVIRONMENT =
+      Pattern.compile("^    environment:\\s*release(?:\\s+#.*)?\\s*$");
+
+  /**
+   * A signing secret named by property or by literal index, in any case. A computed index or {@code
+   * toJSON(secrets)} is not matched.
+   */
+  private static final Pattern ANY_SIGNING_SECRET =
+      Pattern.compile(
+          "secrets\\s*(?:\\.\\s*|\\[\\s*['\"])signing_(?:key|password)\\b",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern JOB = Pattern.compile("^  ([A-Za-z0-9_-]+):\\s*(?:#.*)?$");
+
+  private static final Pattern JOBS = Pattern.compile("^jobs:\\s*(?:#.*)?$");
 
   @Test
   void everyActionIsPinnedToACommitWithItsReleaseInAComment() throws IOException {
@@ -142,6 +161,82 @@ class WorkflowSupplyChainTest {
   }
 
   @Test
+  void aJobWithTheSigningKeyRunsInTheReleaseEnvironment() throws IOException {
+    Map<String, List<String>> signingJobs = new TreeMap<>();
+    List<String> problems = environmentProblems(workflows(), signingJobs);
+    // The rule holds for the jobs it is meant for: a parser that found none would pass vacuously.
+    assertThat(signingJobs)
+        .isEqualTo(Map.of("release.yml", List.of("verify", "rehearse-signing", "publish")));
+    assertThat(problems).isEmpty();
+    List<String> unaccounted = new ArrayList<>();
+    workflows()
+        .forEach((name, lines) -> unaccounted.addAll(unaccountedSigningSecrets(name, lines)));
+    assertThat(unaccounted).isEmpty();
+  }
+
+  @Test
+  void aSigningSecretTheParserDoesNotSeeIsNamed() {
+    String workflow =
+        """
+        on: push
+        jobs: # one job
+            sign:
+              runs-on: ubuntu-latest
+              environment: release
+              steps:
+                - run: ./gradlew publish
+                  env:
+                    SIGNING_KEY: ${{ secrets['SIGNING_KEY'] }}
+                    # SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        """;
+    assertThat(unaccountedSigningSecrets("w.yml", workflow.lines().toList()))
+        .containsExactly(
+            "w.yml:9: write secrets.SIGNING_KEY or secrets.SIGNING_PASSWORD",
+            "w.yml: signing secrets outside the jobs the rules parse: 1");
+  }
+
+  @Test
+  void aCommentAfterTheEnvironmentNeedsASpaceBeforeIt() {
+    String job =
+        """
+        on: push
+        jobs: # one job
+          sign: # signs the release
+            runs-on: ubuntu-latest
+            environment: %s
+            steps:
+              - run: ./gradlew publish
+                env:
+                  SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        """;
+    assertThat(unaccountedSigningSecrets("w.yml", job.formatted("release").lines().toList()))
+        .isEmpty();
+    assertThat(environmentProblems(job.formatted("release # approved by the owner"))).isEmpty();
+    assertThat(environmentProblems(job.formatted("release#x")))
+        .containsExactly("w.yml sign: holds the signing key outside the environment release");
+  }
+
+  @Test
+  void theEnvironmentRuleRefusesASigningJobOutsideTheReleaseEnvironment() {
+    String job =
+        """
+        on: push
+        jobs:
+          sign:
+            runs-on: ubuntu-latest
+            %s
+            steps:
+              - run: ./gradlew publish
+                env:
+                  SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        """;
+    String refused = "w.yml sign: holds the signing key outside the environment release";
+    assertThat(environmentProblems(job.formatted("environment: release"))).isEmpty();
+    assertThat(environmentProblems(job.formatted("timeout-minutes: 5"))).containsExactly(refused);
+    assertThat(environmentProblems(job.formatted("environment: staging"))).containsExactly(refused);
+  }
+
+  @Test
   void noWorkflowHandsItsSecretsToAnotherOneWhole() throws IOException {
     List<String> inherit = new ArrayList<>();
     workflows()
@@ -201,6 +296,74 @@ class WorkflowSupplyChainTest {
     return problems;
   }
 
+  private static List<String> environmentProblems(String workflow) {
+    return environmentProblems(Map.of("w.yml", workflow.lines().toList()), new TreeMap<>());
+  }
+
+  /**
+   * The signing secrets of a workflow that the rules above cannot see: one spelled other than
+   * {@code secrets.SIGNING_KEY} or {@code secrets.SIGNING_PASSWORD}, and one on a line outside
+   * every job the parser finds and outside the lines above and below {@code jobs:}. Comment lines
+   * count for neither.
+   */
+  static List<String> unaccountedSigningSecrets(String name, List<String> lines) {
+    List<String> problems = new ArrayList<>();
+    long named = 0;
+    for (int i = 0; i < lines.size(); i++) {
+      String line = lines.get(i);
+      if (line.trim().startsWith("#") || !ANY_SIGNING_SECRET.matcher(line).find()) {
+        continue;
+      }
+      named++;
+      if (!SIGNING_SECRET.matcher(line).find()) {
+        problems.add(
+            name + ":" + (i + 1) + ": write secrets.SIGNING_KEY or secrets.SIGNING_PASSWORD");
+      }
+    }
+    List<String> parsed = new ArrayList<>(outsideJobs(lines));
+    jobs(lines).values().forEach(parsed::addAll);
+    long seen =
+        parsed.stream()
+            .filter(l -> !l.trim().startsWith("#") && ANY_SIGNING_SECRET.matcher(l).find())
+            .count();
+    if (seen != named) {
+      problems.add(name + ": signing secrets outside the jobs the rules parse: " + (named - seen));
+    }
+    return problems;
+  }
+
+  /**
+   * The jobs that hold the signing key outside the environment {@code release}. A job holds it when
+   * its body names {@code SIGNING_KEY} or {@code SIGNING_PASSWORD}, or when the workflow names one
+   * outside its jobs. The jobs that hold it are added to {@code signingJobs}.
+   */
+  static List<String> environmentProblems(
+      Map<String, List<String>> workflows, Map<String, List<String>> signingJobs) {
+    List<String> problems = new ArrayList<>();
+    workflows.forEach(
+        (name, lines) -> {
+          boolean workflowLevel =
+              outsideJobs(lines).stream().anyMatch(l -> SIGNING_SECRET.matcher(l).find());
+          jobs(lines)
+              .forEach(
+                  (job, body) -> {
+                    if (!workflowLevel
+                        && body.stream().noneMatch(l -> SIGNING_SECRET.matcher(l).find())) {
+                      return;
+                    }
+                    signingJobs.computeIfAbsent(name, k -> new ArrayList<>()).add(job);
+                    if (body.stream().noneMatch(l -> RELEASE_ENVIRONMENT.matcher(l).matches())) {
+                      problems.add(
+                          name
+                              + " "
+                              + job
+                              + ": holds the signing key outside the environment release");
+                    }
+                  });
+        });
+    return problems;
+  }
+
   @Test
   void theWrapperPinsItsDistributionByChecksum() {
     assertThat(RepositoryScripts.read("gradle/wrapper/gradle-wrapper.properties"))
@@ -223,7 +386,12 @@ class WorkflowSupplyChainTest {
   /** The jobs of a workflow, by key, each as its lines, in file order. */
   static Map<String, List<String>> jobs(List<String> lines) {
     Map<String, List<String>> jobs = new LinkedHashMap<>();
-    int start = lines.indexOf("jobs:");
+    int start = -1;
+    for (int i = 0; i < lines.size() && start < 0; i++) {
+      if (JOBS.matcher(lines.get(i)).matches()) {
+        start = i;
+      }
+    }
     List<String> current = null;
     for (int i = start + 1; start >= 0 && i < lines.size(); i++) {
       String line = lines.get(i);
@@ -247,7 +415,7 @@ class WorkflowSupplyChainTest {
     for (String line : lines) {
       boolean topLevel = !line.isEmpty() && !line.startsWith(" ") && !line.startsWith("#");
       if (topLevel) {
-        inJobs = line.equals("jobs:");
+        inJobs = JOBS.matcher(line).matches();
       }
       if (!inJobs) {
         outside.add(line);
