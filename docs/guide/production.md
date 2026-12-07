@@ -1830,6 +1830,24 @@ and whether single flight's rate at your flush is enough. Single flight's own ra
 (in the table about 3,350 appends per second at 0.12 ms and 420 at 2.14 ms, with 32 clients as with
 128); measure it on your own server before you switch.
 
+A measurement in a public cloud, appends per second, single flight / group commit:
+
+| Appends | 1 client | 4 clients | 16 clients | 32 clients |
+|---|---|---|---|---|
+| plain | 1,973 / 1,484 | 3,801 / 2,885 | 4,119 / 9,592 | 3,884 / 16,114 |
+| with an idempotency key | 1,823 / 1,373 | 3,452 / 2,714 | 3,600 / 8,134 | 3,755 / 12,804 |
+
+The environment: PostgreSQL 17 on a Hetzner Cloud CCX33 (8 dedicated vCPUs), the client on a CCX23
+in the same location over the private network, a round trip of about 0.18 ms, `fdatasync` of
+0.11 ms by `pg_test_fsync` and a commit flush of about 0.17 ms as the client saw it,
+`synchronous_commit` on, single-event appends without the outbox, the event audit or listeners
+(`PostgresAppendContentionBenchmark`, one run per cell). Here group commit fell behind with up to
+four clients, to about 0.75 of single flight's rate, and was ahead from 16 clients on: about four
+times single flight with 32 clients, three and a half times with keys. Two servers of the same type
+in the same location measured `fdatasync` at 0.11 and 0.27 ms, and single flight's highest rate at
+about 4,100 and 1,550 appends per second: the disk you are given moves single flight's rate more
+than the server type does, so measure the server you run on.
+
 **What it costs.**
 
 - **An unknown outcome covers the whole batch.** When a batch loses its session around the commit (a
@@ -1851,9 +1869,11 @@ and whether single flight's rate at your flush is enough. Single flight's own ra
   appends per second (99th percentile 33 ms); with 10 %, 729, about single flight's 686 (99th
   percentile 61 ms against 46 ms), at a 1 ms flush with 32 clients and one to five events per
   append.
-- **The latency of one client.** With one client nothing queues, and a batch of one append costs a
-  little more than a single flight: 0.96 to 0.98 of single flight's rate in the table, and a median
-  latency 0.01 to 0.05 ms higher.
+- **The latency of few clients.** With one client nothing queues, and a batch of one append costs
+  more than a single flight: 0.96 to 0.98 of single flight's rate in the local table, with a median
+  latency 0.01 to 0.05 ms higher, and about 0.75 of it in the cloud measurement, with one to four
+  clients. An application that rarely appends from more than a few threads at once gains nothing
+  from group commit.
 - **Projections.** A projection reads the events at the rate of its own writes, whatever the append
   mode. One that writes a read-model row for each event can fall behind a store that commits several
   thousand events per second, as group commit does in the measurement above. Have such projections
