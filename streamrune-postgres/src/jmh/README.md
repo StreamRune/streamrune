@@ -121,7 +121,8 @@ one flush serve many appends. With one thread there is nothing to share. Look fo
 curves separate as the thread count grows past the limit of four, at 16 and 32 threads. How far
 they separate depends on the flush: read your own ratio against `probeCommit`, which a run of
 `'PostgresAppendContentionBenchmark.(appendThreads(16|32)|probe)'` records in the same file. The
-guide's "Group commit (opt-in)" section lists local measurements of both modes against flush times.
+guide's "Group commit (opt-in)" section lists local measurements of both modes against flush times,
+and one in a public cloud.
 
 ### Where the numbers mean something
 
