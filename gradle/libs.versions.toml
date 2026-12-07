@@ -64,7 +64,7 @@ spring-security = "7.2.0"
 
 # Jakarta
 jakarta-annotation = "3.0.0"
-jakarta-servlet = "6.0.0"
+jakarta-servlet = "6.1.0"
 
 # Other
 snakeyaml = "2.2"
