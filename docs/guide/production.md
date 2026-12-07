@@ -1778,7 +1778,7 @@ batcher idle is sent at once, alone, so an idle store does not wait.
   version are those of an append without a key in the batch follows that append instead: it is not
   sent, and gets the version conflict that append's outcome makes of it. With five hot streams and
   32 clients this gave 1.67 times the throughput of waiting for the next batch, at the 0.63 ms flush
-  of the measurement below.
+  of the local measurement below.
 - An append whose idempotency key or saga fence lock another transaction holds leaves its batch with
   nothing stored, pauses as in single flight (1 ms doubling to 50 ms) and joins the queue again.
 - Another writer, through another event store or another instance, can overtake a batch between its
@@ -1830,20 +1830,41 @@ and whether single flight's rate at your flush is enough. Single flight's own ra
 (in the table about 3,350 appends per second at 0.12 ms and 420 at 2.14 ms, with 32 clients as with
 128); measure it on your own server before you switch.
 
+A measurement in a public cloud, appends per second, single flight / group commit:
+
+| Appends | 1 client | 4 clients | 16 clients | 32 clients |
+|---|---|---|---|---|
+| plain | 1,973 / 1,484 | 3,801 / 2,885 | 4,119 / 9,592 | 3,884 / 16,114 |
+| with an idempotency key | 1,823 / 1,373 | 3,452 / 2,714 | 3,600 / 8,134 | 3,755 / 12,804 |
+
+The environment: PostgreSQL 17 on a Hetzner Cloud CCX33 (8 dedicated vCPUs; `shared_buffers` a
+quarter of the memory, `max_wal_size` 16 GB, lz4 WAL compression), the client on a CCX23 (4
+dedicated vCPUs) in the same location over the private network, a round trip of about 0.18 ms,
+`fdatasync` of 0.11 ms by `pg_test_fsync` and a commit flush of about 0.17 ms as the client saw it,
+`synchronous_commit` on, single-event appends each to a new stream, without the outbox, the event
+audit or listeners (`PostgresAppendContentionBenchmark`; one run per cell, the mean of five
+5-second iterations, single flight's cells before group commit's). Here group commit fell behind
+with up to four clients, at 0.75 to 0.79 of single flight's rate, and was ahead from 16 clients
+on: about four times single flight with 32 clients, about 3.4 times with keys. On two servers of
+the same type in the same location `fdatasync` took 0.11 and 0.27 ms, the commit flush as the
+client saw it about 0.17 and 0.5 ms, and single flight's highest rate was about 4,100 and 1,550
+appends per second: the server type does not tell you the flush you get, so measure the server you
+run on.
+
 **What it costs.**
 
-- **An unknown outcome covers the whole batch.** When a batch loses its session around the commit (a
-  lost connection, or a session the server ended: SQLState class `08`, `25P04`, `57P01` to `57P03`
-  and the like), the server may have committed it, and every append of the batch fails with an
-  `EventStoreException` whose outcome is unknown. Such a batch is never sent again. An append with
-  an idempotency key, repeated with its key, is answered from the recorded result if it was stored,
-  so keyed appends replay safely. An append without a key carries the same risk as a single-flight
-  append whose outcome is unknown, but for up to 128 appends at once; repeated with the same
-  expected version it is refused if it was stored. An application that needs exactly once sends its
-  commands with idempotency keys, in either mode. In the measurement, six kills of the batcher's
-  server process under load (64 clients, 1 ms flush) left between 4 and 125 appends each with an
-  unknown outcome; the three that hit a batch the process was running left 64 to 102, against 5 for
-  one such kill of a single-flight store. None was lost or stored twice.
+- **An unknown outcome covers the whole batch.** When a batch loses its session around the commit
+  (a lost connection, or a session the server ended: SQLState class `08`, `25P04`, `57P01` to
+  `57P03` and the like), the server may have committed it, and every append of the batch fails with
+  an `EventStoreException` whose outcome is unknown. Such a batch is never sent again. An append
+  with an idempotency key, repeated with its key, is answered from the recorded result if it was
+  stored, so keyed appends replay safely. An append without a key carries the same risk as a
+  single-flight append whose outcome is unknown, but for up to 128 appends at once; repeated with
+  the same expected version it is refused if it was stored. An application that needs exactly once
+  sends its commands with idempotency keys, in either mode. In the local measurement, six kills of
+  the batcher's server process under load (64 clients, 1 ms flush) left between 4 and 125 appends
+  each with an unknown outcome; the three that hit a batch the process was running left 64 to 102,
+  against 5 for one such kill of a single-flight store. None was lost or stored twice.
   `streamrune.events.append.outcome.unknown` counts these appends, and those of a batch the batcher
   itself failed after it was sent (a `RuntimeException` or `Error` of its own).
 - **Data the server refuses costs extra flights.** The batch is aborted and split until the refused
@@ -1851,12 +1872,15 @@ and whether single flight's rate at your flush is enough. Single flight's own ra
   appends per second (99th percentile 33 ms); with 10 %, 729, about single flight's 686 (99th
   percentile 61 ms against 46 ms), at a 1 ms flush with 32 clients and one to five events per
   append.
-- **The latency of one client.** With one client nothing queues, and a batch of one append costs a
-  little more than a single flight: 0.96 to 0.98 of single flight's rate in the table, and a median
-  latency 0.01 to 0.05 ms higher.
+- **The latency of few clients.** With one client nothing queues, and a batch of one append costs
+  more than a single flight: 0.96 to 0.98 of single flight's rate in the local table, with a median
+  latency 0.01 to 0.05 ms higher, and 0.75 of it in the cloud measurement, 0.17 to 0.18 ms more per
+  append. With four clients the cloud measurement gave 0.76 and 0.79. At a flush that short, an
+  application that rarely appends from more than four threads at once gains nothing from group
+  commit; where that point lies at a longer flush is not measured.
 - **Projections.** A projection reads the events at the rate of its own writes, whatever the append
   mode. One that writes a read-model row for each event can fall behind a store that commits several
-  thousand events per second, as group commit does in the measurement above. Have such projections
+  thousand events per second, as group commit does in the measurements above. Have such projections
   write once per batch of events, or expect lag, and watch `streamrune.subscriptions.lag`.
 - **The memory of a batch.** The values of a whole batch (the payloads, metadata, outbox and audit
   entries of up to 128 appends) travel in one `Bind` that the driver builds in the heap of the
@@ -1921,12 +1945,13 @@ planner settings, described in the note on session-level settings under [Postgre
 setup](#postgresql-setup).
 
 **Why it is not the default.** Single flight keeps the scope of an unknown outcome at one append, is
-a little faster with one client, holds no thread and lets the pool's connections carry several
-appends at once, so one hung connection does not stop the store. Where appends seldom arrive
-together, or single flight's rate at your flush is enough, it gives what you need. Group commit is a
-choice an application makes after it measured its own disk and load and checked that its commands
-carry idempotency keys where an unknown outcome matters. Each application instance batches its own
-appends; instances still share the counter row, one batch at a time.
+faster with few clients, by a few percent to a third in the measurements above, holds no thread and
+lets the pool's connections carry several appends at once, so one hung connection does not stop the
+store. Where appends seldom arrive together, or single flight's rate at your flush is enough, it
+gives what you need. Group commit is a choice an application makes after it measured its own disk
+and load and checked that its commands carry idempotency keys where an unknown outcome matters. Each
+application instance batches its own appends; instances still share the counter row, one batch at a
+time.
 
 The five meters of the mode are in [Metrics](#metrics): `streamrune.events.append.batch.size`,
 `streamrune.events.append.batch.deferred`, `streamrune.events.append.batch.redecided`,
