@@ -1844,7 +1844,7 @@ dedicated vCPUs) in the same location over the private network, a round trip of 
 `synchronous_commit` on, single-event appends each to a new stream, without the outbox, the event
 audit or listeners (`PostgresAppendContentionBenchmark`; one run per cell, the mean of five
 5-second iterations, single flight's cells before group commit's). Here group commit fell behind
-with up to four clients, to 0.75 to 0.79 of single flight's rate, and was ahead from 16 clients
+with up to four clients, at 0.75 to 0.79 of single flight's rate, and was ahead from 16 clients
 on: about four times single flight with 32 clients, about 3.4 times with keys. On two servers of
 the same type in the same location `fdatasync` took 0.11 and 0.27 ms, the commit flush as the
 client saw it about 0.17 and 0.5 ms, and single flight's highest rate was about 4,100 and 1,550
