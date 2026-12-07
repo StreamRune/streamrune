@@ -68,18 +68,32 @@ name: Release
 # version names the licence at that tag. Protect refs/tags/v* with a tag ruleset that restricts
 # updates and deletions; deleting a tag before its version is published (below) needs its bypass.
 #
-# Secrets (repository secrets; this file names them and holds no value):
-#   MAVEN_CENTRAL_USERNAME  the username of the Central Portal user token (Publish Snapshot reads it)
-#   MAVEN_CENTRAL_PASSWORD  the password of that user token (Publish Snapshot reads it)
-#   SIGNING_KEY             the ASCII-armored PGP secret key that signs the artifacts, as
-#                           `gpg --armor --export-secret-keys <key id>` prints it. Its public key
-#                           goes to keyserver.ubuntu.com and keys.openpgp.org, where the Portal looks
-#                           it up; keys.openpgp.org serves a key without its user id until the e-mail
+# Secrets (this file names them and holds no value):
+#   MAVEN_CENTRAL_USERNAME  the username of the Central Portal user token; a repository secret, as
+#                           Publish Snapshot reads it too
+#   MAVEN_CENTRAL_PASSWORD  the password of that user token; a repository secret
+#   SIGNING_KEY             the ASCII-armored PGP secret key that signs the artifacts; a secret of
+#                           the environment `release`. Give it a signing subkey, not the primary key:
+#                           `gpg --armor --export-secret-subkeys '<subkey fingerprint>!'` exports
+#                           that subkey alone, so a leaked secret is revoked as a subkey and the
+#                           identity stays. The public key with that subkey goes to
+#                           keyserver.ubuntu.com and keys.openpgp.org, where the Portal looks it up;
+#                           keys.openpgp.org serves a key without its user id until the e-mail
 #                           address is verified there.
-#   SIGNING_PASSWORD        the passphrase of that key
+#   SIGNING_PASSWORD        the passphrase of that key; a secret of the environment `release`
+# and one variable of the environment `release`:
+#   SIGNING_KEY_ID          the last eight hex digits of the signing subkey's fingerprint. An export
+#                           of a subkey alone carries the primary key as a stub without its secret,
+#                           and the build signs with the primary key unless it is given the subkey's
+#                           id. Leave it unset only when SIGNING_KEY holds a primary key that signs.
 # The build reads the first two as the Gradle properties mavenCentralUsername and
-# mavenCentralPassword, and the last two as the environment variables SIGNING_KEY and
-# SIGNING_PASSWORD (root build.gradle.kts).
+# mavenCentralPassword, and the last three as the environment variables SIGNING_KEY,
+# SIGNING_PASSWORD and SIGNING_KEY_ID (root build.gradle.kts).
+#
+# The environment `release` admits a job only from main and waits for the approval of a required
+# reviewer, so no other workflow, branch or pull request reaches the signing key. The three jobs that
+# hold it run in that environment: verify (which checks that the secrets are set), rehearse-signing
+# and publish; a run asks for an approval before verify and another before the signing job.
 #
 # When a job fails, "Re-run failed jobs" runs it and the jobs after it again and repeats none that
 # succeeded, so a publish run again uploads on the tag the first attempt pushed; "Re-run all jobs"
@@ -123,6 +137,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 60
     permissions:
       contents: read
@@ -292,6 +307,7 @@ jobs:
     needs: verify
     if: ${{ inputs.dry_run }}
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 30
     permissions:
       contents: read
@@ -318,6 +334,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_KEY_ID: ${{ vars.SIGNING_KEY_ID }}
         run: ./gradlew publishToMavenLocal -PreleaseVersion="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2" --no-build-cache --no-daemon --console=plain
 
       # Every file the publication wrote, checksums, signatures and repository metadata aside, has
@@ -382,6 +399,7 @@ jobs:
   publish:
     needs: tag
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 75
     permissions:
       contents: read
@@ -418,6 +436,7 @@ jobs:
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_KEY_ID: ${{ vars.SIGNING_KEY_ID }}
           GH_TOKEN: ${{ github.token }}
         run: ./gradlew publishToMavenCentral -PreleaseVersion="$VERSION" -PSONATYPE_CLOSE_TIMEOUT_SECONDS=2400 --no-build-cache --no-daemon --console=plain
 

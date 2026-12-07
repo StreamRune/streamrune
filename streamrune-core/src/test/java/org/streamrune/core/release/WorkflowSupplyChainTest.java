@@ -27,8 +27,10 @@ import org.junit.jupiter.api.Test;
  * and every workflow on {@code main} writes such entries; so it has no {@code actions/cache} step,
  * no {@code setup-java} {@code cache:} and a {@code setup-gradle} with {@code cache-disabled:
  * true}. A secret named outside the jobs reaches every job, and no workflow passes its secrets on
- * whole ({@code secrets: inherit}). The wrapper pins its distribution by checksum, since those jobs
- * download it.
+ * whole ({@code secrets: inherit}). A job that holds the signing key ({@code SIGNING_KEY}, {@code
+ * SIGNING_PASSWORD}) runs in the environment {@code release}, which keeps those secrets, admits a
+ * job only from {@code main} and waits for a required reviewer. The wrapper pins its distribution
+ * by checksum, since those jobs download it.
  */
 class WorkflowSupplyChainTest {
 
@@ -42,6 +44,12 @@ class WorkflowSupplyChainTest {
   private static final Pattern RELEASE_SECRET =
       Pattern.compile(
           "secrets\\.(?:SIGNING_KEY|SIGNING_PASSWORD|MAVEN_CENTRAL_USERNAME|MAVEN_CENTRAL_PASSWORD)\\b");
+
+  private static final Pattern SIGNING_SECRET =
+      Pattern.compile("secrets\\.(?:SIGNING_KEY|SIGNING_PASSWORD)\\b");
+
+  private static final Pattern RELEASE_ENVIRONMENT =
+      Pattern.compile("^    environment:\\s*release\\s*(?:#.*)?$");
 
   private static final Pattern JOB = Pattern.compile("^  ([A-Za-z0-9_-]+):\\s*$");
 
@@ -142,6 +150,36 @@ class WorkflowSupplyChainTest {
   }
 
   @Test
+  void aJobWithTheSigningKeyRunsInTheReleaseEnvironment() throws IOException {
+    Map<String, List<String>> signingJobs = new TreeMap<>();
+    List<String> problems = environmentProblems(workflows(), signingJobs);
+    // The rule holds for the jobs it is meant for: a parser that found none would pass vacuously.
+    assertThat(signingJobs)
+        .isEqualTo(Map.of("release.yml", List.of("verify", "rehearse-signing", "publish")));
+    assertThat(problems).isEmpty();
+  }
+
+  @Test
+  void theEnvironmentRuleRefusesASigningJobOutsideTheReleaseEnvironment() {
+    String job =
+        """
+        on: push
+        jobs:
+          sign:
+            runs-on: ubuntu-latest
+            %s
+            steps:
+              - run: ./gradlew publish
+                env:
+                  SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        """;
+    String refused = "w.yml sign: holds the signing key outside the environment release";
+    assertThat(environmentProblems(job.formatted("environment: release"))).isEmpty();
+    assertThat(environmentProblems(job.formatted("timeout-minutes: 5"))).containsExactly(refused);
+    assertThat(environmentProblems(job.formatted("environment: staging"))).containsExactly(refused);
+  }
+
+  @Test
   void noWorkflowHandsItsSecretsToAnotherOneWhole() throws IOException {
     List<String> inherit = new ArrayList<>();
     workflows()
@@ -195,6 +233,42 @@ class WorkflowSupplyChainTest {
                           && !step(body, i).contains("cache-disabled: true")) {
                         problems.add(name + " " + job + ": setup-gradle without cache-disabled");
                       }
+                    }
+                  });
+        });
+    return problems;
+  }
+
+  private static List<String> environmentProblems(String workflow) {
+    return environmentProblems(Map.of("w.yml", workflow.lines().toList()), new TreeMap<>());
+  }
+
+  /**
+   * The jobs that hold the signing key outside the environment {@code release}. A job holds it when
+   * its body names {@code SIGNING_KEY} or {@code SIGNING_PASSWORD}, or when the workflow names one
+   * outside its jobs. The jobs that hold it are added to {@code signingJobs}.
+   */
+  static List<String> environmentProblems(
+      Map<String, List<String>> workflows, Map<String, List<String>> signingJobs) {
+    List<String> problems = new ArrayList<>();
+    workflows.forEach(
+        (name, lines) -> {
+          boolean workflowLevel =
+              outsideJobs(lines).stream().anyMatch(l -> SIGNING_SECRET.matcher(l).find());
+          jobs(lines)
+              .forEach(
+                  (job, body) -> {
+                    if (!workflowLevel
+                        && body.stream().noneMatch(l -> SIGNING_SECRET.matcher(l).find())) {
+                      return;
+                    }
+                    signingJobs.computeIfAbsent(name, k -> new ArrayList<>()).add(job);
+                    if (body.stream().noneMatch(l -> RELEASE_ENVIRONMENT.matcher(l).matches())) {
+                      problems.add(
+                          name
+                              + " "
+                              + job
+                              + ": holds the signing key outside the environment release");
                     }
                   });
         });

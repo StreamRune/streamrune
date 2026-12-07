@@ -2023,7 +2023,11 @@ subprojects {
             }
 
         // Signing uses an in-memory PGP key from the SIGNING_KEY / SIGNING_PASSWORD env vars
-        // (a release exports both). When they are absent, every publish task warns loudly
+        // (a release exports both). SIGNING_KEY_ID names the key that signs, by the last eight hex
+        // digits of its fingerprint: an export of a signing subkey alone carries the primary key as
+        // a stub without its secret, and the plugin signs with the primary key unless it is given
+        // the subkey's id. When it is absent or blank the primary key signs. When the key and
+        // password are absent, every publish task warns loudly
         // instead of silently producing unsigned artifacts; release (non-SNAPSHOT) publishes
         // additionally fail outright because signAllPublications() marks signing as required
         // for them and no signatory is configured. A -SNAPSHOT version is the one exception the
@@ -2031,9 +2035,10 @@ subprojects {
         // repository accepts the unsigned artifacts (CI publishes snapshots without any key).
         val signingKey = providers.environmentVariable("SIGNING_KEY")
         val signingPassword = providers.environmentVariable("SIGNING_PASSWORD")
+        val signingKeyId = providers.environmentVariable("SIGNING_KEY_ID").filter { it.isNotBlank() }
         if (signingKey.isPresent && signingPassword.isPresent) {
             configure<SigningExtension> {
-                useInMemoryPgpKeys(signingKey.get(), signingPassword.get())
+                useInMemoryPgpKeys(signingKeyId.orNull, signingKey.get(), signingPassword.get())
             }
         } else {
             val unsignedSnapshot = projectVersion.endsWith("-SNAPSHOT")
