@@ -79,21 +79,35 @@ name: Release
 #                           identity stays. The public key with that subkey goes to
 #                           keyserver.ubuntu.com and keys.openpgp.org, where the Portal looks it up;
 #                           keys.openpgp.org serves a key without its user id until the e-mail
-#                           address is verified there.
+#                           address is verified there. Before a release, check that both key servers
+#                           return the certificate when asked for the subkey's fingerprint. Sonatype's
+#                           GPG requirements page advises signing with the primary key; the Portal
+#                           validates a bundle signed by a subkey once the key servers carry that
+#                           subkey, and only publish shows it, after the tag: a dry run signs on the
+#                           runner and asks the Portal nothing. Should the Portal refuse the
+#                           signatures, nothing is published: drop the deployment, put an export of
+#                           the primary key into SIGNING_KEY, clear SIGNING_KEY_ID and re-run the
+#                           failed jobs.
 #   SIGNING_PASSWORD        the passphrase of that key; a secret of the environment `release`
 # and one variable of the environment `release`:
 #   SIGNING_KEY_ID          the last eight hex digits of the signing subkey's fingerprint. An export
-#                           of a subkey alone carries the primary key as a stub without its secret,
-#                           and the build signs with the primary key unless it is given the subkey's
-#                           id. Leave it unset only when SIGNING_KEY holds a primary key that signs.
+#                           of a subkey alone carries the primary key as a stub without its secret;
+#                           without the subkey's id the build picks that stub and signing fails.
+#                           Leave it unset only when SIGNING_KEY holds a primary key that signs.
+#                           verify refuses a value that is not eight hex digits.
 # The build reads the first two as the Gradle properties mavenCentralUsername and
 # mavenCentralPassword, and the last three as the environment variables SIGNING_KEY,
 # SIGNING_PASSWORD and SIGNING_KEY_ID (root build.gradle.kts).
 #
 # The environment `release` admits a job only from main and waits for the approval of a required
-# reviewer, so no other workflow, branch or pull request reaches the signing key. The three jobs that
-# hold it run in that environment: verify (which checks that the secrets are set), rehearse-signing
-# and publish; a run asks for an approval before verify and another before the signing job.
+# reviewer, so only an approved job of a run on main reaches the signing key; a branch or a pull
+# request does not. The three jobs that hold it run in that environment: verify (which checks that
+# the secrets are set), rehearse-signing and publish; a run asks for an approval before verify and
+# another before the signing job. GitHub creates an environment that a job names and that does not
+# exist, without rules or secrets: verify then reports the signing secrets missing, and the
+# environment needs its deployment branch (main) and its required reviewer before they are added.
+# A signing secret stored as a repository secret reaches every workflow on every branch, so the two
+# are kept only in the environment.
 #
 # When a job fails, "Re-run failed jobs" runs it and the jobs after it again and repeats none that
 # succeeded, so a publish run again uploads on the tag the first attempt pushed; "Re-run all jobs"
@@ -149,21 +163,36 @@ jobs:
 
       - name: Check that the release secrets are set
         env:
-          # Only whether each secret is set reaches this step, never its value.
+          # Only whether each secret is set reaches this step, never its value. The key id is not a
+          # secret.
           HAS_MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME != '' }}
           HAS_MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD != '' }}
           HAS_SIGNING_KEY: ${{ secrets.SIGNING_KEY != '' }}
           HAS_SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD != '' }}
+          SIGNING_KEY_ID: ${{ vars.SIGNING_KEY_ID }}
         run: |
-          missing=""
-          [ "$HAS_MAVEN_CENTRAL_USERNAME" = true ] || missing="$missing MAVEN_CENTRAL_USERNAME"
-          [ "$HAS_MAVEN_CENTRAL_PASSWORD" = true ] || missing="$missing MAVEN_CENTRAL_PASSWORD"
-          [ "$HAS_SIGNING_KEY" = true ] || missing="$missing SIGNING_KEY"
-          [ "$HAS_SIGNING_PASSWORD" = true ] || missing="$missing SIGNING_PASSWORD"
-          if [ -n "$missing" ]; then
-            echo "::error::Add the repository secrets$missing before releasing."
-            exit 1
+          central=""
+          [ "$HAS_MAVEN_CENTRAL_USERNAME" = true ] || central="$central MAVEN_CENTRAL_USERNAME"
+          [ "$HAS_MAVEN_CENTRAL_PASSWORD" = true ] || central="$central MAVEN_CENTRAL_PASSWORD"
+          signing=""
+          [ "$HAS_SIGNING_KEY" = true ] || signing="$signing SIGNING_KEY"
+          [ "$HAS_SIGNING_PASSWORD" = true ] || signing="$signing SIGNING_PASSWORD"
+          failed=false
+          if [ -n "$central" ]; then
+            echo "::error::Add the repository secrets$central before releasing."
+            failed=true
           fi
+          if [ -n "$signing" ]; then
+            echo "::error::Add the secrets$signing to the environment release (deployment branch main, a required reviewer), never to the repository, before releasing."
+            failed=true
+          fi
+          # The build matches the id against the last eight hex digits of each key's fingerprint;
+          # another form fails only when signing, in publish, after the tag.
+          if [ -n "$SIGNING_KEY_ID" ] && [[ ! "$SIGNING_KEY_ID" =~ ^[0-9A-Fa-f]{8}$ ]]; then
+            echo "::error::The variable SIGNING_KEY_ID of the environment release must be the last eight hex digits of the signing subkey's fingerprint."
+            failed=true
+          fi
+          [ "$failed" = false ] || exit 1
 
       - name: Check the branch, the version, the tag and the CHANGELOG entry
         env:

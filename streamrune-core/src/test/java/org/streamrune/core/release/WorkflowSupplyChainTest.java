@@ -49,7 +49,13 @@ class WorkflowSupplyChainTest {
       Pattern.compile("secrets\\.(?:SIGNING_KEY|SIGNING_PASSWORD)\\b");
 
   private static final Pattern RELEASE_ENVIRONMENT =
-      Pattern.compile("^    environment:\\s*release\\s*(?:#.*)?$");
+      Pattern.compile("^    environment:\\s*release(?:\\s+#.*)?\\s*$");
+
+  /** A signing secret in any spelling an expression accepts: case and index syntax aside. */
+  private static final Pattern ANY_SIGNING_SECRET =
+      Pattern.compile(
+          "secrets\\s*(?:\\.\\s*|\\[\\s*['\"])signing_(?:key|password)\\b",
+          Pattern.CASE_INSENSITIVE);
 
   private static final Pattern JOB = Pattern.compile("^  ([A-Za-z0-9_-]+):\\s*$");
 
@@ -157,6 +163,38 @@ class WorkflowSupplyChainTest {
     assertThat(signingJobs)
         .isEqualTo(Map.of("release.yml", List.of("verify", "rehearse-signing", "publish")));
     assertThat(problems).isEmpty();
+    List<String> unaccounted = new ArrayList<>();
+    workflows()
+        .forEach((name, lines) -> unaccounted.addAll(unaccountedSigningSecrets(name, lines)));
+    assertThat(unaccounted).isEmpty();
+  }
+
+  @Test
+  void aSigningSecretTheParserDoesNotSeeIsNamed() {
+    String workflow =
+        """
+        on: push
+        jobs:
+          sign: # signs the release
+            runs-on: ubuntu-latest
+            environment: release
+            steps:
+              - run: ./gradlew publish
+                env:
+                  SIGNING_KEY: ${{ secrets['SIGNING_KEY'] }}
+                  # SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        """;
+    assertThat(unaccountedSigningSecrets("w.yml", workflow.lines().toList()))
+        .containsExactly(
+            "w.yml:9: write secrets.SIGNING_KEY or secrets.SIGNING_PASSWORD",
+            "w.yml: 1 signing secret outside the jobs the rules parse");
+    assertThat(
+            environmentProblems(
+                workflow
+                    .replace("sign: # signs the release", "sign:")
+                    .replace("environment: release", "environment: release#x")
+                    .replace("secrets['SIGNING_KEY']", "secrets.SIGNING_KEY")))
+        .containsExactly("w.yml sign: holds the signing key outside the environment release");
   }
 
   @Test
@@ -241,6 +279,39 @@ class WorkflowSupplyChainTest {
 
   private static List<String> environmentProblems(String workflow) {
     return environmentProblems(Map.of("w.yml", workflow.lines().toList()), new TreeMap<>());
+  }
+
+  /**
+   * The signing secrets of a workflow that the rules above cannot see: one spelled other than
+   * {@code secrets.SIGNING_KEY} or {@code secrets.SIGNING_PASSWORD}, and one on a line outside
+   * every job the parser finds and outside the lines above and below {@code jobs:}. Comment lines
+   * count for neither.
+   */
+  static List<String> unaccountedSigningSecrets(String name, List<String> lines) {
+    List<String> problems = new ArrayList<>();
+    long named = 0;
+    for (int i = 0; i < lines.size(); i++) {
+      String line = lines.get(i);
+      if (line.trim().startsWith("#") || !ANY_SIGNING_SECRET.matcher(line).find()) {
+        continue;
+      }
+      named++;
+      if (!SIGNING_SECRET.matcher(line).find()) {
+        problems.add(
+            name + ":" + (i + 1) + ": write secrets.SIGNING_KEY or secrets.SIGNING_PASSWORD");
+      }
+    }
+    List<String> parsed = new ArrayList<>(outsideJobs(lines));
+    jobs(lines).values().forEach(parsed::addAll);
+    long seen =
+        parsed.stream()
+            .filter(l -> !l.trim().startsWith("#") && ANY_SIGNING_SECRET.matcher(l).find())
+            .count();
+    if (seen != named) {
+      problems.add(
+          name + ": " + (named - seen) + " signing secret outside the jobs the rules parse");
+    }
+    return problems;
   }
 
   /**
