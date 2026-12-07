@@ -15,6 +15,9 @@ updates:
       - dependency-name: "com.fasterxml.jackson.core:*"
       - dependency-name: "com.fasterxml.jackson.datatype:*"
       - dependency-name: "io.micrometer:micrometer-core"
+      # Agroal follows the version Quarkus ships: streamrune-quarkus compiles against its API only
+      # and runs on the application's Quarkus. Raise it by hand with the Quarkus version.
+      - dependency-name: "io.agroal:*"
   - package-ecosystem: github-actions
     directory: /
     schedule:
