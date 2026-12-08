@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.streamrune.test.StorageOutageAssertions.assertStoreFailure;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -219,6 +220,10 @@ import org.streamrune.core.upcasting.EventUpcaster;
  *       second one opened by {@link #reopen(EventStore, Setup)} and used alongside the first: one
  *       version raced, distinct streams, the order of an append's offsets, paging by checkpoint,
  *       atomic visibility, the global head and one key raced.
+ *   <li><b>Storage outage.</b> For a store that {@link #supportsStorageOutage()}: with its storage
+ *       failed, every read and write throws {@link EventStoreException} with an {@link
+ *       java.sql.SQLException} in its cause chain, also when the data source fails with an
+ *       unchecked exception.
  * </ol>
  *
  * <p>The contract appends {@link ContractEvent}s under {@link #EVENT_TYPE} and saves {@link
@@ -338,6 +343,32 @@ public abstract class EventStoreContract {
    */
   protected void crashAt(EventStore store, CrashPoint point) {
     throw new UnsupportedOperationException("the suite cannot crash a write of the store");
+  }
+
+  /**
+   * Whether the suite can build a store whose storage fails, with {@link
+   * #storeWithFailingStorage(StorageFailure)}; {@code false} by default, since failing the storage
+   * takes a hook into it that only the store's own test can give. For a store that returns {@code
+   * true} the outage cases check that a read or a write during a storage outage throws {@link
+   * EventStoreException} with an {@link java.sql.SQLException} in its cause chain, whether the
+   * storage failed with one or with an unchecked exception (see {@link EventStoreException}).
+   *
+   * @return whether {@link #storeWithFailingStorage(StorageFailure)} is implemented
+   */
+  protected boolean supportsStorageOutage() {
+    return false;
+  }
+
+  /**
+   * A store of its own, built with {@link Setup#defaults()}, whose every request for a connection
+   * fails as {@code kind} says. It never shares a data source, a pool or a handle with {@link
+   * #store}, which the other cases go on using. Called only when {@link #supportsStorageOutage()}.
+   *
+   * @param kind how the storage fails
+   * @return a store whose storage fails
+   */
+  protected EventStore storeWithFailingStorage(StorageFailure kind) {
+    throw new UnsupportedOperationException("the suite cannot fail the storage of the store");
   }
 
   /**
@@ -3525,5 +3556,57 @@ public abstract class EventStoreContract {
         () -> store.saveSnapshot(A, new Version(2), new Shadowing.ContractState("x"), 1, 0));
 
     assertNull(store.load(A).snapshotState(), "nothing is stored");
+  }
+
+  // ── Storage outage ──────────────────────────────────────────────────────────────────────────
+
+  /**
+   * During a storage outage that throws an {@link java.sql.SQLException}, every read and write
+   * throws {@link EventStoreException} with it in the cause chain.
+   */
+  @Test
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException() {
+    assertStorageOutage(StorageFailure.CHECKED);
+  }
+
+  /**
+   * During a storage outage whose data source throws an unchecked exception, every read and write
+   * throws {@link EventStoreException} with an {@link java.sql.SQLException} in the cause chain:
+   * the store converts the failed borrow, so a caller reads it as a failure a retry may heal.
+   */
+  @Test
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked() {
+    assertStorageOutage(StorageFailure.UNCHECKED);
+  }
+
+  private void assertStorageOutage(StorageFailure kind) {
+    assumeTrue(supportsStorageOutage(), "the suite cannot fail the storage of the store");
+    EventStore failing = storeWithFailingStorage(kind);
+    assertStoreFailure(kind, "append", () -> failing.append(A, events(A, 1, 1), Version.initial()));
+    assertStoreFailure(kind, "load", () -> failing.load(A));
+    assertStoreFailure(kind, "readStream", () -> failing.readStream(A, Version.initial(), 10));
+    assertStoreFailure(
+        kind, "readGlobalStream", () -> failing.readGlobalStream(GlobalOffset.initial(), 10));
+    if (supportsLastGlobalOffset()) {
+      assertStoreFailure(kind, "lastGlobalOffset", failing::lastGlobalOffset);
+    }
+    if (supportsIdempotentAppend()) {
+      assertStoreFailure(
+          kind,
+          "appendWithKey",
+          () ->
+              failing.appendWithKey(
+                  A,
+                  events(A, 1, 1),
+                  Version.initial(),
+                  IdempotencyKey.of("outage"),
+                  COMMAND_TYPE));
+    }
+    if (supportsSnapshots()) {
+      assertStoreFailure(
+          kind,
+          "saveSnapshot",
+          () -> failing.saveSnapshot(A, new Version(1), new ContractState("outage")));
+    }
   }
 }

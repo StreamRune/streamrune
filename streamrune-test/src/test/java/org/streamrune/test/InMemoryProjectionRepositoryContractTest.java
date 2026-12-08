@@ -37,6 +37,12 @@ class InMemoryProjectionRepositoryContractTest extends AtomicBatchProcessorContr
     return repo.committedOffset(name);
   }
 
+  /** The test double rethrows an after-commit action's failure, so that a test sees it. */
+  @Override
+  protected boolean rethrowsAfterCommitFailures() {
+    return true;
+  }
+
   @Override
   protected Optional<ContractView> readFromOutside(ProjectionName name, String id) {
     return repo.findById(name, id, ContractView.class);

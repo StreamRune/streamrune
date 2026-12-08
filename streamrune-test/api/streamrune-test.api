@@ -8,10 +8,13 @@ public abstract class org.streamrune.test.AtomicBatchProcessorContract
   protected abstract org.streamrune.core.projection.ProjectionRepository repositoryOfAnotherStore()
   protected abstract org.streamrune.core.types.GlobalOffset committedOffset(org.streamrune.core.types.ProjectionName)
   protected boolean locksPerProjection()
+  protected boolean rethrowsAfterCommitFailures()
   protected org.streamrune.core.projection.ProjectionRepository repository()
   protected org.streamrune.core.types.ProjectionName freshName()
   protected static java.util.List<org.streamrune.core.EventEnvelope> batch(long, long)
+  public void aFailingAfterCommitActionLeavesTheBatchCommitted()
   public void afterCommitRunsAfterTheCommit_andIsDroppedOnRollback()
+  public void anUpdatersExceptionReachesTheCallerAsTheSameInstance()
   public void batchWaitsForAnOpenReplayOfTheSameProjection() throws java.lang.InterruptedException
   public void declaresTransactionalAndFencesCheckpoint()
   public void handedRepositoryIsNonNull()
@@ -44,6 +47,8 @@ public static final record org.streamrune.test.AtomicBatchProcessorContract$Cont
 
 public abstract class org.streamrune.test.AuditStoreContract
   protected abstract org.streamrune.core.audit.AuditStore newStore()
+  protected boolean supportsStorageOutage()
+  protected org.streamrune.core.audit.AuditStore storeWithFailingStorage(org.streamrune.test.StorageFailure)
   public <init>()
 
 public abstract class org.streamrune.test.CommandAuditQueryContract
@@ -95,12 +100,14 @@ public abstract class org.streamrune.test.CommandInboxContract
   protected abstract org.streamrune.test.CommandInboxContract$Inboxed newStore()
   protected abstract void setProcessedAt(org.streamrune.test.CommandInboxContract$Inboxed, org.streamrune.core.types.IdempotencyKey, java.time.Instant)
   protected boolean supportsCrashInjection()
+  protected boolean supportsStorageOutage()
   protected final org.streamrune.core.CommandInbox inbox()
   protected final org.streamrune.core.EventStore eventStore()
   protected int retentionDeleteBatchSize()
   protected org.streamrune.core.EventStore$IdempotentAppendResult process(org.streamrune.core.types.IdempotencyKey, org.streamrune.core.types.StreamId, long, int)
   protected org.streamrune.test.CommandInboxContract$Inboxed inboxed
   protected org.streamrune.test.CommandInboxContract$Inboxed reopen(org.streamrune.test.CommandInboxContract$Inboxed)
+  protected org.streamrune.test.CommandInboxContract$Inboxed storeWithFailingStorage(org.streamrune.test.StorageFailure)
   protected static final java.lang.String COMMAND_TYPE = "com.example.inbox.CreateProduct"
   protected static final java.time.Instant AGED
   protected static final org.streamrune.core.types.AggregateType PRODUCT
@@ -123,6 +130,8 @@ public abstract class org.streamrune.test.CommandInboxContract
   public void aProcessedCommandIsFoundWithTheResultItRecorded()
   public void aReplayLeavesTheRecordedRowAsItWas()
   public void aRowIsFoundWithTheProcessedTimeItWasAgedTo()
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()
   public void aZeroEventCommandIsRecordedWithNoOffsets()
   public void deleteProcessedBeforeDeletesEveryRowProcessedBeforeTheCutoff()
   public void deleteProcessedBeforeKeepsARowProcessedAtTheCutoff()
@@ -161,7 +170,9 @@ public abstract class org.streamrune.test.CryptoKeyStoreContract
 
 public abstract class org.streamrune.test.DeadLetterQueueContract
   protected abstract org.streamrune.core.DeadLetterQueue newQueue()
+  protected boolean supportsStorageOutage()
   protected int retentionDeleteBatchSize()
+  protected org.streamrune.core.DeadLetterQueue storeWithFailingStorage(org.streamrune.test.StorageFailure)
   public <init>()
 
 public final class org.streamrune.test.DeciderFixture<C extends org.streamrune.core.Command, S extends org.streamrune.core.AggregateState, E extends org.streamrune.core.DomainEvent>
@@ -189,6 +200,8 @@ public abstract class org.streamrune.test.EventAuditQueryContract
 
 public abstract class org.streamrune.test.EventAuditStoreContract
   protected abstract org.streamrune.core.audit.EventAuditStore newStore()
+  protected boolean supportsStorageOutage()
+  protected org.streamrune.core.audit.EventAuditStore storeWithFailingStorage(org.streamrune.test.StorageFailure)
   public <init>()
 
 public final class org.streamrune.test.EventPayloadAssertions
@@ -205,11 +218,13 @@ public abstract class org.streamrune.test.EventStoreContract
   protected boolean supportsMultipleInstances()
   protected boolean supportsSnapshotSchemaVersions()
   protected boolean supportsSnapshots()
+  protected boolean supportsStorageOutage()
   protected boolean supportsTransactionalOutbox()
   protected java.util.List<java.lang.String> outboxIds(org.streamrune.core.EventStore)
   protected java.util.List<org.streamrune.core.EventEnvelope> global()
   protected java.util.List<org.streamrune.core.EventEnvelope> stored(org.streamrune.core.types.StreamId)
   protected org.streamrune.core.EventStore store
+  protected org.streamrune.core.EventStore storeWithFailingStorage(org.streamrune.test.StorageFailure)
   protected org.streamrune.core.EventStore$IdempotentAppendResult appendWithKey(org.streamrune.core.types.StreamId, long, int, org.streamrune.core.types.IdempotencyKey, java.lang.String)
   protected org.streamrune.core.outbox.OutboxStore outboxOf(org.streamrune.core.EventStore)
   protected static final java.lang.String COMMAND_TYPE = "com.example.contract.PlaceOrder"
@@ -295,6 +310,8 @@ public abstract class org.streamrune.test.EventStoreContract
   public void aSnapshotWhoseTypeNameResolvesToAnotherClassIsRefused()
   public void aSnapshotWithAGapInItsMigrationChainIsDiscarded()
   public void aStaleExpectedVersionIsRejectedAndStoresNothing()
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()
   public void aStoreThatCannotFenceRefusesAFencedAppend()
   public void aStoreWithoutAHeadRefusesToReportOne()
   public void aStoreWithoutAPurgeRecordStoresASaveAtAnyGeneration()
@@ -847,7 +864,9 @@ public final class org.streamrune.test.NativeReflectionTypes
 public abstract class org.streamrune.test.OffsetStoreContract
   protected abstract org.streamrune.core.projection.OffsetStore newStore()
   protected boolean guardsAgainstRegression()
+  protected boolean supportsStorageOutage()
   protected org.streamrune.core.projection.OffsetStore store
+  protected org.streamrune.core.projection.OffsetStore storeWithFailingStorage(org.streamrune.test.StorageFailure)
   protected static final org.streamrune.core.types.ProjectionName CUSTOMERS
   protected static final org.streamrune.core.types.ProjectionName ORDERS
   public <init>()
@@ -857,6 +876,8 @@ public abstract class org.streamrune.test.OffsetStoreContract
   public void aNameOfTheLongestLengthKeepsItsOffset()
   public void aSaveOfTheInitialOffsetDoesNotRewind()
   public void aSavedOffsetIsReadBack()
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()
   public void anUnknownNameReadsTheInitialOffset()
   public void concurrentRisingSavesLeaveTheGreatestOffset() throws java.lang.Exception
   public void forwardSavesResumeAfterAReset()
@@ -868,7 +889,9 @@ public abstract class org.streamrune.test.OffsetStoreContract
 public abstract class org.streamrune.test.OutboxStoreContract
   protected abstract org.streamrune.core.outbox.OutboxStore newStore(org.streamrune.core.outbox.OutboxOrderingMode)
   protected abstract org.streamrune.core.outbox.OutboxStore sameDataWithMode(org.streamrune.core.outbox.OutboxStore, org.streamrune.core.outbox.OutboxOrderingMode)
+  protected boolean supportsStorageOutage()
   protected int retentionDeleteBatchSize()
+  protected org.streamrune.core.outbox.OutboxStore storeWithFailingStorage(org.streamrune.test.StorageFailure)
   protected static final org.streamrune.core.tracing.SpanLink TRACE_LINK
   protected static final org.streamrune.core.types.StreamId A
   protected static final org.streamrune.core.types.StreamId A_OTHER_TYPE
@@ -879,6 +902,8 @@ public abstract class org.streamrune.test.OutboxStoreContract
   protected static org.streamrune.core.outbox.OutboxStatus statusOf(org.streamrune.core.outbox.OutboxStore, java.lang.String)
   protected static void failHead(org.streamrune.core.outbox.OutboxStore, java.lang.String)
   public <init>()
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()
   public void claimReturnsOnlyTheLowestSeqHeadOfEachAggregate_availabilityFirst_freeNullRows()
   public void claimReturnsOnlyTheLowestSeqHeadOfEachAggregate_strict()
   public void deleteDelivered_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest()
@@ -916,6 +941,8 @@ public abstract class org.streamrune.test.OutboxStoreContract
 
 public abstract class org.streamrune.test.ProjectionDeadLetterStoreContract
   protected abstract org.streamrune.core.projection.ProjectionDeadLetterStore newStore()
+  protected boolean supportsStorageOutage()
+  protected org.streamrune.core.projection.ProjectionDeadLetterStore storeWithFailingStorage(org.streamrune.test.StorageFailure)
   public <init>()
 
 public final class org.streamrune.test.ProjectionFixture<S>
@@ -945,6 +972,8 @@ public final class org.streamrune.test.ProjectionFixture$WhenStage
 public abstract class org.streamrune.test.ProjectionRepositoryQueryContract
   protected <init>()
   protected abstract org.streamrune.core.projection.ProjectionRepository repository()
+  protected boolean supportsStorageOutage()
+  protected org.streamrune.core.projection.ProjectionRepository storeWithFailingStorage(org.streamrune.test.StorageFailure)
   protected org.streamrune.core.types.ProjectionName freshName()
   public void aFieldOutsideTheRuleIsRefused()
   public void aFieldSortsByCodePointNotByLinguisticCollation()
@@ -960,6 +989,8 @@ public abstract class org.streamrune.test.ProjectionRepositoryQueryContract
   public void aNumberFieldFiltersAndSortsAsText()
   public void aPagePastAnIntOffsetIsEmptyAndCarriesTheTotal()
   public void aSortedReadBreaksTiesById()
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()
   public void aStringHoldingUPlus0000IsRefusedAtSave()
   public void anEncryptedComponentCannotBeFilteredOrSorted()
   public void anEncryptedComponentOfAnUnwrappedRecordCannotBeFilteredOrSorted()
@@ -1284,8 +1315,10 @@ public static final record org.streamrune.test.SagaForwardFenceContract$FenceSta
 
 public abstract class org.streamrune.test.SagaStoreContract
   protected abstract org.streamrune.core.saga.SagaStore newStore()
+  protected boolean supportsStorageOutage()
   protected org.streamrune.core.saga.LoadedSaga<org.streamrune.test.SagaStoreContract$ContractState> row()
   protected org.streamrune.core.saga.SagaStore store
+  protected org.streamrune.core.saga.SagaStore storeWithFailingStorage(org.streamrune.test.StorageFailure)
   protected static final org.streamrune.core.saga.SagaId ID
   protected static final org.streamrune.core.types.SagaType TYPE
   protected static final org.streamrune.test.SagaStoreContract$ContractState EVOLVED
@@ -1296,6 +1329,8 @@ public abstract class org.streamrune.test.SagaStoreContract
   public void aStampedEpisode_isNeverReStamped_byAnyWrite()
   public void aStampedEpisode_keepsItsCauseThroughATerminalApplyEvent()
   public void aStampedEpisode_keepsItsCauseThroughEveryLaterWrite()
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()
   public void applyEvent_clearsTheFault_andRecordsTheNewStatus()
   public void applyEvent_landingAnotherStatus_recordsNoCause()
   public void applyEvent_landingCompensating_recordsTheAppliedEventAsTheCause()
@@ -1381,6 +1416,13 @@ public final class org.streamrune.test.ShippedMigrationScripts
   public static final java.util.List<java.lang.String> SQLITE_DIRECTORIES
   public static java.util.List<java.lang.String> onClassPath(java.lang.ClassLoader)
   public static java.util.List<java.lang.String> onClassPath(java.lang.ClassLoader, java.util.List<java.lang.String>)
+
+public enum org.streamrune.test.StorageFailure
+  constants CHECKED, UNCHECKED
+  public static final org.streamrune.test.StorageFailure CHECKED
+  public static final org.streamrune.test.StorageFailure UNCHECKED
+  public static org.streamrune.test.StorageFailure valueOf(java.lang.String)
+  public static org.streamrune.test.StorageFailure[] values()
 
 public final class org.streamrune.test.UnregisteredSealedTypes
   public static java.lang.Class<?> sealedInterface(java.lang.invoke.MethodHandles$Lookup)

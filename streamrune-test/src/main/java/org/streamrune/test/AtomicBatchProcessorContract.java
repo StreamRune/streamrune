@@ -1,9 +1,11 @@
 package org.streamrune.test;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -23,9 +25,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
@@ -51,11 +55,13 @@ import org.streamrune.core.types.Version;
  * {@code == true} promises: a replay and a batch of one projection never run at the same time, a
  * replay applies its writes all-or-nothing, and it moves neither the offset nor the epoch; and,
  * where the lock is per projection ({@link #locksPerProjection()}), a replay of one projection does
- * not wait for an open batch of another. Run by {@code InMemoryProjectionRepositoryContractTest}
- * (streamrune-test) and {@code JdbcProjectionRepositoryContractTest} (streamrune-postgres): the
- * test-time half of "startup verifies the shared transaction" — the static {@code
- * ProjectionDeliveryPolicy} and {@code ProjectionFencingPolicy} trust the two flags, this suite is
- * what makes them honest.
+ * not wait for an open batch of another. The updater's exception reaches the caller unchanged, the
+ * same instance, from a batch and from a replay; an after-commit action that throws leaves the
+ * batch committed ({@link #rethrowsAfterCommitFailures()}). Run by {@code
+ * InMemoryProjectionRepositoryContractTest} (streamrune-test) and {@code
+ * JdbcProjectionRepositoryContractTest} (streamrune-postgres): the test-time half of "startup
+ * verifies the shared transaction" — the static {@code ProjectionDeliveryPolicy} and {@code
+ * ProjectionFencingPolicy} trust the two flags, this suite is what makes them honest.
  */
 public abstract class AtomicBatchProcessorContract {
 
@@ -116,6 +122,20 @@ public abstract class AtomicBatchProcessorContract {
    */
   protected boolean locksPerProjection() {
     return true;
+  }
+
+  /**
+   * Whether a {@link RuntimeException} of an after-commit action reaches the caller of {@code
+   * executeAtomically} once every action has run. {@code false} by default: a production processor
+   * logs it and returns normally, because the batch is committed, and a batch reported as failed
+   * would be retried, rejected by the overlap guard and drop the projection to standby. A test
+   * double that rethrows it so that a test sees it ({@code InMemoryProjectionRepository}) returns
+   * {@code true}; with it too the batch and its checkpoint stay committed.
+   *
+   * @return {@code true} if the first failure of an after-commit action is rethrown
+   */
+  protected boolean rethrowsAfterCommitFailures() {
+    return false;
   }
 
   /**
@@ -621,5 +641,92 @@ public abstract class AtomicBatchProcessorContract {
     assertTrue(proxiedProcessor.writesTo(repository()), "proxied processor, real repository");
     assertTrue(proxiedProcessor.writesTo(proxiedRepository), "both proxied");
     assertFalse(proxiedProcessor.writesTo(repositoryOfAnotherStore()));
+  }
+
+  /**
+   * The updater's exception reaches the caller of {@code executeAtomically} and of {@code
+   * executeReplay} as the same instance, whatever its type: the processor neither wraps nor
+   * replaces it, so the caller classifies the application's own failure.
+   */
+  @Test
+  public void anUpdatersExceptionReachesTheCallerAsTheSameInstance() {
+    var name = freshName();
+    for (RuntimeException failure :
+        List.of(
+            new IllegalArgumentException("the updater's own failure"),
+            new EventStoreException("a store failure the updater lets out"))) {
+      var fromTheBatch =
+          assertThrows(
+              RuntimeException.class,
+              () ->
+                  processor()
+                      .executeAtomically(
+                          name,
+                          batch(1, 1),
+                          GlobalOffset.of(1),
+                          0L,
+                          repo -> {
+                            repo.save(name, "a", new ContractView("a", "batch"));
+                            throw failure;
+                          },
+                          offsetStore()));
+      assertSame(failure, fromTheBatch, "executeAtomically");
+      var fromTheReplay =
+          assertThrows(
+              RuntimeException.class,
+              () ->
+                  processor()
+                      .executeReplay(
+                          name,
+                          batch(1, 1),
+                          repo -> {
+                            repo.save(name, "a", new ContractView("a", "replay"));
+                            throw failure;
+                          }));
+      assertSame(failure, fromTheReplay, "executeReplay");
+    }
+    assertTrue(readFromOutside(name, "a").isEmpty(), "nothing was committed");
+    assertEquals(GlobalOffset.initial(), committedOffset(name));
+  }
+
+  /**
+   * An after-commit action that throws does not fail the batch: the remaining actions run, the
+   * batch and its checkpoint stay committed, and the next batch follows it. A production processor
+   * logs the failure and returns normally (see {@link #rethrowsAfterCommitFailures()}).
+   */
+  @Test
+  public void aFailingAfterCommitActionLeavesTheBatchCommitted() {
+    var name = freshName();
+    var failure = new IllegalStateException("the after-commit action failed");
+    var laterActionRan = new AtomicBoolean();
+    Executable commit =
+        () ->
+            processor()
+                .executeAtomically(
+                    name,
+                    batch(1, 1),
+                    GlobalOffset.of(1),
+                    0L,
+                    repo -> {
+                      repo.save(name, "a", new ContractView("a", "v"));
+                      repo.afterCommit(
+                          () -> {
+                            throw failure;
+                          });
+                      repo.afterCommit(() -> laterActionRan.set(true));
+                    },
+                    offsetStore());
+    if (rethrowsAfterCommitFailures()) {
+      assertSame(failure, assertThrows(IllegalStateException.class, commit));
+    } else {
+      assertDoesNotThrow(commit);
+    }
+    assertTrue(laterActionRan.get(), "the remaining actions still run");
+    assertEquals(Optional.of(new ContractView("a", "v")), readFromOutside(name, "a"));
+    assertEquals(GlobalOffset.of(1), committedOffset(name));
+
+    processor()
+        .executeAtomically(name, batch(2, 2), GlobalOffset.of(2), 0L, repo -> {}, offsetStore());
+    assertEquals(GlobalOffset.of(2), committedOffset(name), "the next batch follows it");
   }
 }
