@@ -53,6 +53,7 @@ import org.streamrune.runtime.jdbc.EventReadPath;
 import org.streamrune.runtime.jdbc.EventReadPath.RawEventRow;
 import org.streamrune.runtime.jdbc.EventReadPath.StoredSnapshot;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -181,6 +182,15 @@ public final class SqliteEventStore implements EventStore {
    * is missing; the PostgreSQL store's server reports the same fault with the same code.
    */
   static final String COUNTER_MISSING = "SR414";
+
+  /**
+   * The message of the failure of an append whose counter row holds a value no offset can have, a
+   * row changed outside the event store.
+   */
+  private static final String COUNTER_INVALID =
+      "global_offset_counter holds a value no offset can have; re-seed it with: UPDATE"
+          + " global_offset_counter SET next_value = (SELECT COALESCE(max(global_offset), 0) FROM"
+          + " event_stream) WHERE id = 1";
 
   private static final String RESERVE_OFFSETS =
       "UPDATE global_offset_counter SET next_value = next_value + ? WHERE id = 1"
@@ -775,7 +785,9 @@ public final class SqliteEventStore implements EventStore {
    * the {@link EventStoreException} an {@code SQLException} with SQLState {@value #COUNTER_MISSING}
    * as its cause, as the PostgreSQL store does with its server's error: a saga's forward command
    * that meets it is retried later rather than compensated, so the saga goes on once the row is
-   * back.
+   * back. A counter row that holds a value no offset can have fails the append as an {@link
+   * EventStoreException} with the refusal as its direct cause and no {@code SQLException}: a retry
+   * does not heal it.
    *
    * @throws OptimisticLockException if the stream's head is not {@code expectedVersion}
    */
@@ -822,7 +834,7 @@ public final class SqliteEventStore implements EventStore {
         insert.setLong(8, createdAt);
         insert.setInt(9, row.schemaVersion());
         insert.addBatch();
-        offsets.add(GlobalOffset.of(offset));
+        offsets.add(StoredValues.decode(COUNTER_INVALID, () -> GlobalOffset.of(offset)));
       }
       insert.executeBatch();
     }
@@ -1096,7 +1108,8 @@ public final class SqliteEventStore implements EventStore {
         var ps = conn.prepareStatement(LAST_GLOBAL_OFFSET);
         var rs = ps.executeQuery()) {
       rs.next();
-      return GlobalOffset.of(rs.getLong(1));
+      return StoredValues.decode(
+          "Failed to read last global offset", () -> GlobalOffset.of(rs.getLong(1)));
     } catch (SQLException e) {
       throw new EventStoreException("Failed to read last global offset", e);
     }

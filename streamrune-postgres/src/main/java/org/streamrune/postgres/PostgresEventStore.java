@@ -55,6 +55,7 @@ import org.streamrune.runtime.jdbc.EventReadPath;
 import org.streamrune.runtime.jdbc.EventReadPath.RawEventRow;
 import org.streamrune.runtime.jdbc.EventReadPath.StoredSnapshot;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -1421,7 +1422,8 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
       statementTimeout.applyTo(ps);
       try (var rs = ps.executeQuery()) {
         rs.next();
-        return GlobalOffset.of(rs.getLong(1));
+        return StoredValues.decode(
+            "Failed to read last global offset", () -> GlobalOffset.of(rs.getLong(1)));
       }
     } catch (SQLException e) {
       throw new EventStoreException("Failed to read last global offset", e);

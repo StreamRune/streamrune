@@ -17,6 +17,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.runtime.jdbc.CheckpointFenceRules;
 import org.streamrune.runtime.jdbc.Connections;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * The checkpoint-row fence over one {@link CheckpointTable}: every read and write of a projection's
@@ -371,15 +372,17 @@ final class SqliteCheckpointFence {
    */
   GlobalOffset lastOffset(DataSource ds, ProjectionName name) {
     requireName(name);
+    String failure = "Failed to read offset for projection: " + CheckpointFenceRules.shown(name);
     try (Connection conn = Connections.borrow(ds);
         PreparedStatement ps = conn.prepareStatement(lastOffsetSql)) {
       ps.setString(1, name.value());
       try (ResultSet rs = ps.executeQuery()) {
-        return rs.next() ? GlobalOffset.of(rs.getLong(1)) : GlobalOffset.initial();
+        return rs.next()
+            ? StoredValues.decode(failure, () -> GlobalOffset.of(rs.getLong(1)))
+            : GlobalOffset.initial();
       }
     } catch (SQLException e) {
-      throw new EventStoreException(
-          "Failed to read offset for projection: " + CheckpointFenceRules.shown(name), e);
+      throw new EventStoreException(failure, e);
     }
   }
 

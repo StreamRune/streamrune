@@ -77,6 +77,8 @@ public final class SqliteEventAuditStore implements EventAuditStore {
   /**
    * {@inheritDoc}
    *
+   * @throws IllegalArgumentException if {@code entry.occurredAt()} is beyond what a 64-bit count of
+   *     epoch microseconds holds, before any I/O
    * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
@@ -89,6 +91,8 @@ public final class SqliteEventAuditStore implements EventAuditStore {
   /**
    * {@inheritDoc}
    *
+   * @throws IllegalArgumentException if an entry's {@code occurredAt} is beyond what a 64-bit count
+   *     of epoch microseconds holds, before any I/O
    * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
    *     written)
    */
@@ -101,13 +105,14 @@ public final class SqliteEventAuditStore implements EventAuditStore {
     if (entries.isEmpty()) {
       return;
     }
+    long[] occurredAt = occurredAtMicros(entries);
     writer.write(
         log,
         "event audit save",
         "event audit save",
         FAILED,
         conn -> {
-          insert(conn, entries);
+          insert(conn, entries, occurredAt);
           return null;
         });
   }
@@ -117,6 +122,10 @@ public final class SqliteEventAuditStore implements EventAuditStore {
    * neither begins, commits nor rolls back. {@link SqliteEventStore} calls it inside its append
    * transaction, so the entries commit with the events or not at all.
    *
+   * <p>The entries come from the envelopes the append was handed, inside its transaction. An {@code
+   * occurredAt} the store cannot keep fails the append as an {@link EventStoreException} with the
+   * refusal as its direct cause and no {@code SQLException}, as on PostgreSQL.
+   *
    * @param entries the entries to save (empty is a no-op)
    * @param conn the connection of the caller's open transaction
    * @throws EventStoreException if the write fails; the caller rolls its transaction back
@@ -125,16 +134,37 @@ public final class SqliteEventAuditStore implements EventAuditStore {
     if (entries.isEmpty()) {
       return;
     }
+    long[] occurredAt;
     try {
-      insert(conn, entries);
+      occurredAt = occurredAtMicros(entries);
+    } catch (IllegalArgumentException e) {
+      throw new EventStoreException(FAILED, e);
+    }
+    try {
+      insert(conn, entries, occurredAt);
     } catch (SQLException e) {
       throw new EventStoreException(FAILED, e);
     }
   }
 
-  private static void insert(Connection conn, List<EventAuditEntry> entries) throws SQLException {
+  /**
+   * The {@code occurredAt} of each entry, in epoch microseconds.
+   *
+   * @throws IllegalArgumentException if one is beyond what a 64-bit count of microseconds holds
+   */
+  private static long[] occurredAtMicros(List<EventAuditEntry> entries) {
+    long[] micros = new long[entries.size()];
+    for (int i = 0; i < micros.length; i++) {
+      micros[i] = SqliteTimestamps.toMicros(entries.get(i).occurredAt());
+    }
+    return micros;
+  }
+
+  private static void insert(Connection conn, List<EventAuditEntry> entries, long[] occurredAt)
+      throws SQLException {
     try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
-      for (EventAuditEntry entry : entries) {
+      for (int i = 0; i < occurredAt.length; i++) {
+        EventAuditEntry entry = entries.get(i);
         ps.setString(1, entry.eventId().value());
         ps.setString(2, entry.eventType().value());
         StreamKeys.bind(ps, 3, entry.streamId());
@@ -143,7 +173,7 @@ public final class SqliteEventAuditStore implements EventAuditStore {
         ps.setString(7, entry.correlationId().value());
         ps.setString(8, entry.causationId() != null ? entry.causationId().value() : null);
         ps.setString(9, entry.userId() != null ? entry.userId().value() : null);
-        ps.setLong(10, SqliteTimestamps.toMicros(entry.occurredAt()));
+        ps.setLong(10, occurredAt[i]);
         ps.addBatch();
       }
       ps.executeBatch();

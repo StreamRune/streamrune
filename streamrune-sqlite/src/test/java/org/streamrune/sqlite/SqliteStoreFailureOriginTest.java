@@ -1,5 +1,6 @@
 package org.streamrune.sqlite;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -21,6 +22,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditOutcome;
@@ -37,11 +40,14 @@ import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.EventType;
+import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.EventStoreContract;
+import org.streamrune.test.EventStoreContract.ContractEvent;
 
 /**
  * Where a failure of a store operation comes from decides what the caller sees: a failure of the
@@ -280,5 +286,136 @@ class SqliteStoreFailureOriginTest {
           .isExactlyInstanceOf(EventStoreException.class)
           .hasCauseInstanceOf(IllegalArgumentException.class);
     }
+  }
+
+  /**
+   * A stored offset the types refuse (a hand-edited checkpoint or event row) is a store failure,
+   * not an argument error.
+   */
+  @Test
+  void aStoredOffsetTheTypesRefuseIsAStoreFailureWithTheRefusalAsItsDirectCause() throws Exception {
+    SqliteDatabase database = database("offsets.db");
+    execute(
+        database,
+        "INSERT INTO subscription_checkpoint (projection_name, last_offset)"
+            + " VALUES ('corrupt_view', -1)");
+    execute(
+        database,
+        "INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
+            + " event_type, payload, metadata, created_at)"
+            + " VALUES (-5, 'order', 'corrupt-1', 1, 'ContractEvent', '{}', '{}', 0)");
+    var events =
+        new SqliteEventStoreFactory(database, EventStoreContract.Setup.defaults().registry())
+            .create();
+    var offsets = new SqliteOffsetStore(database);
+
+    Map<String, Runnable> calls = new LinkedHashMap<>();
+    calls.put("checkpoint read", () -> offsets.getLastOffset(ProjectionName.of("corrupt_view")));
+    calls.put("last global offset", events::lastGlobalOffset);
+    for (var call : calls.entrySet()) {
+      assertThatThrownBy(call.getValue()::run)
+          .as(call.getKey())
+          .isExactlyInstanceOf(EventStoreException.class)
+          .hasCauseExactlyInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  /**
+   * An offset counter the types refuse fails the append as a store failure, and nothing is stored.
+   */
+  @Test
+  void anAppendFromACounterTheTypesRefuseIsAStoreFailureAndStoresNothing() throws Exception {
+    SqliteDatabase database = database("counter.db");
+    var events =
+        new SqliteEventStoreFactory(database, EventStoreContract.Setup.defaults().registry())
+            .create();
+    // After the factory's schema validation, which refuses a counter behind the stored events.
+    execute(database, "UPDATE global_offset_counter SET next_value = -10 WHERE id = 1");
+
+    assertThatThrownBy(
+            () -> events.append(ORDER, List.of(envelope(1, Instant.EPOCH)), Version.initial()))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasCauseExactlyInstanceOf(IllegalArgumentException.class);
+    assertThat(events.readStream(ORDER, Version.initial(), 10)).isEmpty();
+  }
+
+  /**
+   * A caller's instant the store cannot keep is the caller's argument error, refused before any
+   * statement runs.
+   */
+  @Test
+  void aCallerInstantTheStoreCannotKeepIsRefusedBeforeAnyStatement() {
+    SqliteDatabase database = database("instant.db");
+    var audit = new SqliteAuditStore(database);
+    var eventAudit = new SqliteEventAuditStore(database);
+    statements.set(() -> new IllegalStateException("no statement may run"));
+
+    assertThatThrownBy(
+            () ->
+                audit.save(
+                    new AuditEntry(
+                        CommandId.of("c-1"),
+                        "Place",
+                        null,
+                        null,
+                        null,
+                        Instant.MAX,
+                        AuditOutcome.SUCCESS,
+                        null,
+                        0,
+                        null)))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> eventAudit.saveAll(List.of(eventAuditEntry(Instant.MAX))))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+  }
+
+  /**
+   * On the append path the audit time comes from the envelope the append was handed; one the store
+   * cannot keep fails the append as a store failure, as on PostgreSQL, and nothing is stored.
+   */
+  @Test
+  void anAppendWhoseAuditTimeCannotBeKeptIsAStoreFailureAndStoresNothing() {
+    SqliteDatabase database = database("append-instant.db");
+    var events =
+        new SqliteEventStoreFactory(database, EventStoreContract.Setup.defaults().registry())
+            .eventAuditStore(new SqliteEventAuditStore(database))
+            .create();
+
+    assertThatThrownBy(
+            () -> events.append(ORDER, List.of(envelope(1, Instant.MAX)), Version.initial()))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Failed to save event audit entries")
+        .hasCauseExactlyInstanceOf(IllegalArgumentException.class);
+    assertThat(events.lastGlobalOffset()).isEqualTo(GlobalOffset.initial());
+  }
+
+  private static EventAuditEntry eventAuditEntry(Instant occurredAt) {
+    return new EventAuditEntry(
+        EventId.of("e-1"),
+        EventType.of("Placed"),
+        ORDER,
+        new Version(1),
+        CommandId.of("c-1"),
+        CorrelationId.of("corr"),
+        null,
+        null,
+        occurredAt);
+  }
+
+  private static EventEnvelope envelope(long version, Instant occurredAt) {
+    return new EventEnvelope(
+        GlobalOffset.initial(),
+        ORDER,
+        new Version(version),
+        EventStoreContract.EVENT_TYPE,
+        new ContractEvent("v" + version),
+        new EventMetadata(
+            EventId.of("e-" + version),
+            CommandId.of("c-" + version),
+            null,
+            CorrelationId.of("corr"),
+            null,
+            null,
+            occurredAt));
   }
 }

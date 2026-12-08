@@ -62,6 +62,8 @@ public final class SqliteAuditStore implements AuditStore {
   /**
    * {@inheritDoc}
    *
+   * @throws IllegalArgumentException if {@code entry.occurredAt()} is beyond what a 64-bit count of
+   *     epoch microseconds holds, before any I/O
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
    * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
@@ -70,6 +72,7 @@ public final class SqliteAuditStore implements AuditStore {
   @Override
   public void save(AuditEntry entry) {
     Objects.requireNonNull(entry, "entry is required");
+    long occurredAt = SqliteTimestamps.toMicros(entry.occurredAt());
     String shown =
         LogSanitizer.sanitizeForLog(entry.commandId() != null ? entry.commandId().value() : null);
     writer.write(
@@ -85,7 +88,7 @@ public final class SqliteAuditStore implements AuditStore {
             // NULL for query-origin entries and for subject entries (whose aggregate_id is a hash).
             ps.setString(4, entry.aggregateType() != null ? entry.aggregateType().value() : null);
             ps.setString(5, entry.userId() != null ? entry.userId().value() : null);
-            ps.setLong(6, SqliteTimestamps.toMicros(entry.occurredAt()));
+            ps.setLong(6, occurredAt);
             ps.setString(7, entry.outcome().name());
             ps.setString(8, entry.errorMessage());
             ps.setInt(9, entry.eventCount());

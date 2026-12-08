@@ -40,6 +40,12 @@ public final class PostgresAuditStore implements AuditStore {
     this.dataSource = dataSource;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * @throws IllegalArgumentException if {@code entry.occurredAt()} is beyond what a {@link
+   *     Timestamp} holds, before any I/O
+   */
   @Override
   public void save(AuditEntry entry) {
     Objects.requireNonNull(entry, "entry is required");

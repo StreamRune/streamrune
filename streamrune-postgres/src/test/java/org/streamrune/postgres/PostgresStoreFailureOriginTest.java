@@ -21,6 +21,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditOutcome;
+import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxStatus;
@@ -28,8 +29,12 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.types.CommandId;
+import org.streamrune.core.types.CorrelationId;
+import org.streamrune.core.types.EventId;
+import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.core.types.Version;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
@@ -337,5 +342,87 @@ class PostgresStoreFailureOriginTest {
                     SagaStatus.RUNNING))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasCauseInstanceOf(IllegalArgumentException.class);
+  }
+
+  /**
+   * A stored offset the types refuse (a hand-edited checkpoint or event row) is a store failure,
+   * not an argument error.
+   */
+  @Test
+  void aStoredOffsetTheTypesRefuseIsAStoreFailureWithTheRefusalAsItsDirectCause() throws Exception {
+    execute(
+        "INSERT INTO subscription_checkpoint (projection_name, last_offset)"
+            + " VALUES ('corrupt_view', -1)");
+    execute(
+        "INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
+            + " event_type, payload, metadata)"
+            + " VALUES (-5, 'test', 'corrupt-offset-1', 1, 'TestEvent', '{}', '{}')");
+    try {
+      var events =
+          new PostgresEventStoreFactory(dataSource, EventStoreContract.Setup.defaults().registry())
+              .create();
+      var offsets = new PostgresOffsetStore(dataSource);
+
+      Map<String, Runnable> calls = new LinkedHashMap<>();
+      calls.put("checkpoint read", () -> offsets.getLastOffset(ProjectionName.of("corrupt_view")));
+      calls.put("last global offset", events::lastGlobalOffset);
+      for (var call : calls.entrySet()) {
+        assertThatThrownBy(call.getValue()::run)
+            .as(call.getKey())
+            .isExactlyInstanceOf(EventStoreException.class)
+            .hasCauseExactlyInstanceOf(IllegalArgumentException.class);
+      }
+    } finally {
+      execute("DELETE FROM event_stream WHERE global_offset = -5");
+    }
+  }
+
+  /**
+   * A caller's instant the store cannot keep is the caller's argument error, refused before the
+   * store borrows a connection.
+   */
+  @Test
+  void aCallerInstantTheStoreCannotKeepIsRefusedBeforeTheBorrow() {
+    DataSource noBorrow =
+        (DataSource)
+            Proxy.newProxyInstance(
+                DataSource.class.getClassLoader(),
+                new Class<?>[] {DataSource.class},
+                (proxy, method, args) -> {
+                  throw new IllegalStateException("no connection may be borrowed");
+                });
+    var audit = new PostgresAuditStore(noBorrow);
+    var eventAudit = new PostgresEventAuditStore(noBorrow);
+
+    assertThatThrownBy(
+            () ->
+                audit.save(
+                    new AuditEntry(
+                        CommandId.of("c-1"),
+                        "Place",
+                        null,
+                        null,
+                        null,
+                        Instant.MAX,
+                        AuditOutcome.SUCCESS,
+                        null,
+                        0,
+                        null)))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(
+            () ->
+                eventAudit.saveAll(
+                    List.of(
+                        new EventAuditEntry(
+                            EventId.of("e-1"),
+                            EventType.of("Placed"),
+                            TestStreams.stream("instant-1"),
+                            new Version(1),
+                            CommandId.of("c-1"),
+                            CorrelationId.of("corr"),
+                            null,
+                            null,
+                            Instant.MAX))))
+        .isExactlyInstanceOf(IllegalArgumentException.class);
   }
 }
