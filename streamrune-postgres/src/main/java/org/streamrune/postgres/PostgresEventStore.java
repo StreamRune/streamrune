@@ -109,9 +109,9 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * Builder#maxConcurrentAppends(int)} (4 by default) appends of one store, plain and keyed, are in
  * the database at a time; a further one waits for a permit before it borrows a connection, after
  * its events are serialized, and gives it back once its outcome is known and its connection is
- * returned. The wait is limited by the statement bound (below) and fails with an {@link
- * EventStoreException}, caused by SQLState {@code 57014}, when it runs out or the thread is
- * interrupted.
+ * returned. The wait is limited by the statement bound (below). When it runs out the append fails
+ * with a {@link org.streamrune.core.StoreBusyException}, when the thread is interrupted with an
+ * {@link EventStoreException}; both are caused by SQLState {@code 57014}.
  *
  * <p><b>Group commit.</b> With {@link Builder#appendMode(AppendMode) AppendMode.GROUP_COMMIT} one
  * thread of the store, its batcher, commits the appends that queued while its previous batch ran as
@@ -159,9 +159,9 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * streamrune.events.append.retries}), the one after which the append gives up included. One
  * deadline covers all waits of an append, for permits and pauses: the statement bound, from the
  * start of its first wait. No flight starts after it; one in progress keeps its own bound, so an
- * append can take about twice the statement timeout. At the deadline the append fails with an
- * {@link EventStoreException} that names what it waited for and is caused by SQLState {@code
- * 57014}, like a statement that ran into the bound. Without a statement timeout there is no
+ * append can take about twice the statement timeout. At the deadline the append fails with a {@link
+ * org.streamrune.core.StoreBusyException} that names what it waited for and is caused by SQLState
+ * {@code 57014}, like a statement that ran into the bound. Without a statement timeout there is no
  * deadline. An interrupt ends a pause the same way and stays set; a thread that is interrupted
  * already sends its flight once and does not pause. A claimed key is answered from the recorded
  * result.

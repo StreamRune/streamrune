@@ -39,6 +39,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
@@ -164,7 +165,7 @@ class PostgresEventStorePlainAppendIT {
     recorder.clear();
 
     assertThatThrownBy(() -> append(store, X, 0))
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(StoreBusyException.class)
         .hasMessage("Append to stream 'test:x' gave up after 50 ms waiting for an append permit");
 
     assertThat(recorder.transcript()).isEmpty();

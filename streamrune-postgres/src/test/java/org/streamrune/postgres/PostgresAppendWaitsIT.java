@@ -40,6 +40,7 @@ import org.streamrune.core.EventStore.IdempotentAppendResult;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.saga.SagaForwardFencedException;
@@ -537,7 +538,7 @@ class PostgresAppendWaitsIT {
       Throwable thrown = catchThrowable(() -> lock.append(bounded, 0));
       Duration took = Duration.ofNanos(System.nanoTime() - start);
 
-      assertThat(thrown).isExactlyInstanceOf(EventStoreException.class);
+      assertThat(thrown).isExactlyInstanceOf(StoreBusyException.class);
       assertThat(thrown.getMessage())
           .isIn(
               waitedFor(lock).stream()
@@ -584,7 +585,7 @@ class PostgresAppendWaitsIT {
       permits.release();
 
       assertThat(thrown)
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessage(
               "Append to stream 'test:x' gave up after 2000 ms waiting for an append permit");
     }
@@ -617,7 +618,7 @@ class PostgresAppendWaitsIT {
         took = Duration.ofNanos(System.nanoTime() - start);
 
         assertThat(thrown)
-            .isExactlyInstanceOf(EventStoreException.class)
+            .isExactlyInstanceOf(StoreBusyException.class)
             .hasMessage("Append to stream 'test:x' gave up after 2000 ms waiting for " + BATCH);
         assertThat(frozen).isNotDone();
       }

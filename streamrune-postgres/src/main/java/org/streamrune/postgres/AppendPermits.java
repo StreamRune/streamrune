@@ -65,8 +65,9 @@ final class AppendPermits {
    *
    * @param deadline ends the wait; once expired, a free permit is not taken either
    * @param shownStream the stream, already sanitized for a message
-   * @throws EventStoreException if the deadline passed, or the thread was interrupted while it
-   *     waited (its interrupt status is set again); see {@link AppendGaveUp}
+   * @throws org.streamrune.core.StoreBusyException if the deadline passed; see {@link AppendGaveUp}
+   * @throws EventStoreException if the thread was interrupted while it waited (its interrupt status
+   *     is set again); see {@link AppendGaveUp}
    */
   void acquire(AppendDeadline deadline, String shownStream) {
     long start = System.nanoTime();

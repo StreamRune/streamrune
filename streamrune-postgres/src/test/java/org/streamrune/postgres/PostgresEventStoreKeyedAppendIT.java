@@ -35,6 +35,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxOrderingViolationException;
@@ -127,7 +128,7 @@ class PostgresEventStoreKeyedAppendIT {
     List<EventEnvelope> list = events == 0 ? List.of() : List.of(event(1));
 
     assertThatThrownBy(() -> store.appendWithKey(X, list, Version.initial(), K, "Cmd"))
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(StoreBusyException.class)
         .hasMessageStartingWith("Append to stream 'test:x'")
         .hasMessageContaining("permit");
 

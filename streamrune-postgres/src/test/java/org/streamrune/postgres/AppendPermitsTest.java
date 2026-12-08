@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.test.RecordingStreamRuneMetrics;
@@ -57,13 +58,13 @@ class AppendPermitsTest {
   }
 
   @Test
-  void deadlineExpires_throwsEventStoreException() {
+  void deadlineExpires_throwsStoreBusyException() {
     AppendPermits permits = new AppendPermits(1, StreamRuneMetrics.NOOP);
     permits.acquire(unbounded(), "s");
     AppendDeadline deadline = AppendDeadline.start(SHORT);
 
     assertThatThrownBy(() -> permits.acquire(deadline, "x"))
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(StoreBusyException.class)
         .hasMessage("Append to stream 'x' gave up after 50 ms waiting for an append permit")
         .cause()
         .isExactlyInstanceOf(SQLTimeoutException.class)
@@ -82,7 +83,7 @@ class AppendPermitsTest {
     await().until(deadline::expired);
 
     assertThatThrownBy(() -> permits.acquire(deadline, "x"))
-        .isExactlyInstanceOf(EventStoreException.class);
+        .isExactlyInstanceOf(StoreBusyException.class);
     assertThat(permits.available()).isEqualTo(1);
   }
 
