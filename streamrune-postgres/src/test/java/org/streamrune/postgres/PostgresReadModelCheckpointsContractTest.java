@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.test.OffsetStoreContract;
+import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -67,5 +68,17 @@ class PostgresReadModelCheckpointsContractTest extends OffsetStoreContract {
   @Test
   void rejectsNullDataSource() {
     assertThrows(IllegalArgumentException.class, () -> new PostgresReadModelCheckpoints(null));
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** Checkpoints over a data source of their own that fails every borrow. */
+  @Override
+  protected OffsetStore storeWithFailingStorage(StorageFailure kind) {
+    return new PostgresReadModelCheckpoints(
+        new FaultInjectingDataSource(dataSource).failEveryCall(kind));
   }
 }
