@@ -66,8 +66,9 @@ license.
   (`streamrune.event-store.max-concurrent-appends`, default 4) appends of one store are in the
   database; the others wait without a connection. An append whose key or saga another transaction
   holds pauses (1 ms doubling to 50 ms) without permit, connection or lock and is sent again. One
-  deadline, the statement bound, covers all waits; past it, or interrupted in a wait, the append
-  fails with an `EventStoreException` caused by SQLState `57014` and has stored nothing. Meters:
+  deadline, the statement bound, covers all waits; past it the append fails with a
+  `StoreBusyException`, interrupted in a wait with an `EventStoreException`, both caused by SQLState
+  `57014`; it has stored nothing. Meters:
   `events.append.permit.wait` and `events.append.retries{reason}`.
 - **Group commit (opt-in).** `appendMode(AppendMode.GROUP_COMMIT)`
   (`streamrune.event-store.append-mode=group-commit`; `single-flight` is the default) has one thread

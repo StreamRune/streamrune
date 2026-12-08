@@ -5,6 +5,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Optional;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.Internal;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.saga.LoadedSaga;
@@ -31,8 +32,9 @@ import org.streamrune.core.types.SagaType;
  * caller's {@link ResultSet}, positioned on a row, read the timestamp and flag columns through the
  * backend's {@link JdbcInstantCodec} and let every {@link SQLException} propagate unwrapped; a
  * corrupt enum value surfaces as the {@link IllegalArgumentException} of {@link
- * SagaStatus#valueOf}, which the store wraps as it does any read failure. The helper never opens,
- * commits, rolls back or closes a connection and keeps no state.
+ * SagaStatus#valueOf}, and the store runs each reader through {@link StoredValues#decode}, which
+ * makes it a store failure. The helper never opens, commits, rolls back or closes a connection and
+ * keeps no state.
  *
  * <p>The conversions run outside any connection scope, as the stores call them: with a crypto-aware
  * mapper they may call a key store. A conversion failure is a {@link
@@ -285,18 +287,26 @@ public final class SagaRows {
    * The refusal of a create whose insert hit a conflict; the store calls it only then. With no
    * stored type (the conflicting row is gone by the time its type is read) and with the same type,
    * the create is the benign concurrent-create dedup; with another type, it is a loud cross-type
-   * collision. The stored type is handed to {@link SagaType#of} as read, so a blank one fails there
-   * with {@link IllegalArgumentException}, and the caller decides what that becomes.
+   * collision. The stored type is a stored value: one {@link SagaType#of} refuses (a blank one) is
+   * corrupt data, reported as a store failure ({@link StoredValues}).
    *
    * @param sagaId the saga id
    * @param sagaType the type the create was for
    * @param storedType the type of the stored row, empty if none was found
    * @throws OptimisticLockException if no type was found, or the stored type is {@code sagaType}
    * @throws SagaTypeCollisionException if another type owns {@code sagaId}
+   * @throws EventStoreException if the stored type does not decode, with the refusal as its cause
    */
   public static void refuseConflict(SagaId sagaId, SagaType sagaType, Optional<String> storedType) {
     if (storedType.isPresent() && !storedType.get().equals(sagaType.value())) {
-      throw new SagaTypeCollisionException(sagaId, SagaType.of(storedType.get()), sagaType);
+      SagaType existing;
+      try {
+        existing = SagaType.of(storedType.get());
+      } catch (IllegalArgumentException e) {
+        throw new EventStoreException(
+            "The stored type of saga " + forLog(sagaId) + " could not be decoded", e);
+      }
+      throw new SagaTypeCollisionException(sagaId, existing, sagaType);
     }
     throw new OptimisticLockException("Saga " + forLog(sagaId) + " already exists");
   }

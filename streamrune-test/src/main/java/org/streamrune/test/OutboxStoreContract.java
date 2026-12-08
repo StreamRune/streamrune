@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.streamrune.test.StorageOutageAssertions.assertStoreFailure;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -50,6 +52,32 @@ public abstract class OutboxStoreContract {
    * event of restarting a channel with a different mode over one table.
    */
   protected abstract OutboxStore sameDataWithMode(OutboxStore store, OutboxOrderingMode mode);
+
+  /**
+   * Whether the suite can build a store whose storage fails, with {@link
+   * #storeWithFailingStorage(StorageFailure)}; {@code false} by default, since failing the storage
+   * takes a hook into it that only the store's own test can give. For a store that returns {@code
+   * true} the outage cases check that a call during a storage outage throws the store's exception
+   * with an {@link java.sql.SQLException} in its cause chain, whether the storage failed with one
+   * or with an unchecked exception (see {@link org.streamrune.core.EventStoreException}).
+   *
+   * @return whether {@link #storeWithFailingStorage(StorageFailure)} is implemented
+   */
+  protected boolean supportsStorageOutage() {
+    return false;
+  }
+
+  /**
+   * A store of its own whose every request for a connection fails as {@code kind} says. It never
+   * shares a data source, a pool or a handle with the store under test, which the other cases go on
+   * using. Called only when {@link #supportsStorageOutage()}.
+   *
+   * @param kind how the storage fails
+   * @return a store whose storage fails
+   */
+  protected OutboxStore storeWithFailingStorage(StorageFailure kind) {
+    throw new UnsupportedOperationException("the suite cannot fail the storage of the store");
+  }
 
   /**
    * The most rows one batch of the store's retention delete removes; the stop cases seed one row
@@ -696,5 +724,78 @@ public abstract class OutboxStoreContract {
 
   private static SpanLink linkOf(OutboxStore store, String id) {
     return store.findById(OutboxEntryId.of(id)).orElseThrow().traceLink();
+  }
+
+  /**
+   * During a storage outage that throws an {@link java.sql.SQLException}, every call throws the
+   * store's exception with it in the cause chain.
+   */
+  @Test
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException() {
+    assertStorageOutage(StorageFailure.CHECKED);
+  }
+
+  /**
+   * During a storage outage whose data source throws an unchecked exception, every call throws the
+   * store's exception with an {@link java.sql.SQLException} in the cause chain: the store converts
+   * the failed borrow, so a caller reads it as a failure a retry may heal.
+   */
+  @Test
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked() {
+    assertStorageOutage(StorageFailure.UNCHECKED);
+  }
+
+  private void assertStorageOutage(StorageFailure kind) {
+    assumeTrue(supportsStorageOutage(), "the suite cannot fail the storage of the store");
+    OutboxStore failing = storeWithFailingStorage(kind);
+    assertStoreFailure(kind, "save", () -> failing.save(pending("outage-1", A)));
+    assertStoreFailure(kind, "loadPending", () -> failing.loadPending(10));
+    assertStoreFailure(
+        kind,
+        "markRetry",
+        () ->
+            failing.markRetry(
+                OutboxEntryId.of("outage-1"),
+                1,
+                "boom",
+                Duration.ofSeconds(1),
+                failing.claimedBy()));
+    assertStoreFailure(
+        kind,
+        "releaseClaims",
+        () -> failing.releaseClaims(List.of(pending("outage-1", A)), failing.claimedBy()));
+    assertStoreFailure(
+        kind,
+        "deleteSkipped",
+        () -> failing.deleteSkipped(Instant.parse("2026-01-01T00:00:00Z"), StopSignal.NEVER));
+    assertStoreFailure(kind, "findByStatus", () -> failing.findByStatus(OutboxStatus.PENDING, 10));
+    assertStoreFailure(kind, "findById", () -> failing.findById(OutboxEntryId.of("outage-1")));
+    assertStoreFailure(
+        kind,
+        "markDelivered",
+        () -> failing.markDelivered(OutboxEntryId.of("outage-1"), failing.claimedBy()));
+    assertStoreFailure(
+        kind,
+        "markDeliveredAll",
+        () -> failing.markDeliveredAll(List.of(OutboxEntryId.of("outage-1")), failing.claimedBy()));
+    assertStoreFailure(
+        kind,
+        "markFailed",
+        () -> failing.markFailed(OutboxEntryId.of("outage-1"), 1, "boom", failing.claimedBy()));
+    assertStoreFailure(
+        kind,
+        "resetFailedToPending",
+        () -> failing.resetFailedToPending(OutboxEntryId.of("outage-1")));
+    assertStoreFailure(
+        kind,
+        "skipFailed",
+        () -> failing.skipFailed(OutboxEntryId.of("outage-1"), "operator", "outage"));
+    assertStoreFailure(kind, "countByStatus", () -> failing.countByStatus(OutboxStatus.PENDING));
+    assertStoreFailure(kind, "sampleBlockage", () -> failing.sampleBlockage());
+    assertStoreFailure(kind, "delete", () -> failing.delete(OutboxEntryId.of("outage-1")));
+    assertStoreFailure(
+        kind,
+        "deleteDelivered",
+        () -> failing.deleteDelivered(Instant.parse("2026-01-01T00:00:00Z"), StopSignal.NEVER));
   }
 }

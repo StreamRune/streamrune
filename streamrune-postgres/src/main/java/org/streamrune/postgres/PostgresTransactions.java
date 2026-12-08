@@ -7,6 +7,7 @@ import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.runtime.jdbc.CommittedWrites;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The exit rule the Postgres stores share for a write transaction that did not commit.
@@ -163,14 +164,16 @@ final class PostgresTransactions {
       ConnectionWork<T> work,
       Predicate<? super T> committed)
       throws SQLException {
-    Connection conn = dataSource.getConnection();
+    Connection conn = Connections.borrow(dataSource);
     T result;
     try {
       result = work.run(conn);
     } catch (Throwable workFailure) {
+      // Error exemption (cleanup then rethrow unchanged).
       try {
         conn.close();
       } catch (Throwable closeFailure) {
+        // Error exemption (cleanup then rethrow unchanged).
         CommittedWrites.cleanupFailedOnFailure(workFailure, closeFailure);
       }
       throw workFailure;
@@ -235,6 +238,35 @@ final class PostgresTransactions {
       }
     }
     return rolledBack;
+  }
+
+  /**
+   * Ends a read transaction on {@code conn} that did not commit, while {@code inFlight} propagates:
+   * rolls it back, then restores autoCommit. A {@link SQLException} or {@link RuntimeException}
+   * from either is added to {@code inFlight} as suppressed (unless it is {@code inFlight} itself,
+   * which a proxy can throw again) and never replaces it; after a failed rollback autoCommit is
+   * left alone (the pool resets it, and the transaction wrote nothing). An {@link Error}
+   * propagates.
+   *
+   * @param conn the connection of the read transaction
+   * @param inFlight the failure that ended the transaction
+   */
+  static void endFailedRead(Connection conn, Exception inFlight) {
+    try {
+      conn.rollback();
+    } catch (SQLException | RuntimeException rollbackFailure) {
+      if (rollbackFailure != inFlight) {
+        inFlight.addSuppressed(rollbackFailure);
+      }
+      return;
+    }
+    try {
+      conn.setAutoCommit(true);
+    } catch (SQLException | RuntimeException restoreFailure) {
+      if (restoreFailure != inFlight) {
+        inFlight.addSuppressed(restoreFailure);
+      }
+    }
   }
 
   /**

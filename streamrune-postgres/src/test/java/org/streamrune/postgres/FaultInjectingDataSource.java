@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
+import org.streamrune.test.StorageFailure;
 
 /**
  * Test-only {@link DataSource} wrapper that injects failures into {@link #getConnection()} so
@@ -29,8 +30,9 @@ import javax.sql.DataSource;
  *       long-lived loop's thread.
  * </ul>
  *
- * Modes are mutually exclusive; the last configured one wins. Only {@code getConnection()} (no-arg)
- * is intercepted — that is the single method the listener uses.
+ * Modes are mutually exclusive; the last configured one wins. {@code failEveryCall(kind)} overrides
+ * them all: every call fails from then on. Only {@code getConnection()} (no-arg) is intercepted —
+ * that is the single method the listener uses.
  */
 final class FaultInjectingDataSource implements DataSource {
 
@@ -40,6 +42,7 @@ final class FaultInjectingDataSource implements DataSource {
   private volatile int failAfter = Integer.MAX_VALUE;
   private volatile int failNth; // 0 = disabled; 1-based attempt index
   private volatile Supplier<? extends Throwable> uncheckedFault;
+  private volatile StorageFailure everyCall;
 
   FaultInjectingDataSource(DataSource delegate) {
     this.delegate = delegate;
@@ -90,6 +93,17 @@ final class FaultInjectingDataSource implements DataSource {
     return this;
   }
 
+  /**
+   * From now on every {@link #getConnection()} call fails as {@code kind} names, whatever else is
+   * configured: {@link StorageFailure#CHECKED} with an {@link SQLException} (08006), {@link
+   * StorageFailure#UNCHECKED} with an {@link IllegalStateException}, as a closed pool or a routing
+   * data source throws. Drives the storage-outage cases of the contract suites.
+   */
+  FaultInjectingDataSource failEveryCall(StorageFailure kind) {
+    this.everyCall = kind;
+    return this;
+  }
+
   /** Total number of {@link #getConnection()} calls observed so far. */
   int connectionAttempts() {
     return connectionAttempts.get();
@@ -98,6 +112,13 @@ final class FaultInjectingDataSource implements DataSource {
   @Override
   public Connection getConnection() throws SQLException {
     int attempt = connectionAttempts.incrementAndGet(); // 1-based
+    StorageFailure outage = everyCall;
+    if (outage == StorageFailure.CHECKED) {
+      throw new SQLException("injected storage outage (attempt " + attempt + ")", "08006");
+    }
+    if (outage == StorageFailure.UNCHECKED) {
+      throw new IllegalStateException("injected storage outage: the pool is closed");
+    }
     if (attempt == failNth) {
       Supplier<? extends Throwable> fault = uncheckedFault;
       if (fault == null) {

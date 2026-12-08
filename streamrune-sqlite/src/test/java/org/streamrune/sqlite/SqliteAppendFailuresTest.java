@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
-import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 
 /**
  * {@link SqliteAppendFailures} on a real database file: the failures SQLite raises for a duplicate
@@ -92,9 +92,9 @@ class SqliteAppendFailuresTest {
     assertThat((Throwable) busy).isInstanceOf(SQLiteException.class);
     assertThat(classifier.isRetryableConflict(busy)).isFalse();
     assertThat(classifier.isGlobalOffsetCollision(busy)).isFalse();
-    EventStoreException failure = classifier.lockFailure(busy, "append to stream 'order-B'");
+    RuntimeException failure = classifier.lockFailure(busy, "append to stream 'order-B'");
     assertThat(failure)
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(StoreBusyException.class)
         .hasMessage(
             "SQLite's write lock was not granted within the connection's busy_timeout, so the"
                 + " append to stream 'order-B' stored nothing. Most likely an application"

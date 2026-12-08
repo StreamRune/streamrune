@@ -17,6 +17,8 @@ import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.jdbc.Connections;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * PostgreSQL-backed {@link ProjectionDeadLetterStore}. Stores failed projection batches in the
@@ -108,7 +110,7 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
       throw new IllegalArgumentException("projectionName is required");
     }
     requirePositiveLimit(limit);
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_BY_NAME)) {
       ps.setString(1, projectionName.value());
       ps.setInt(2, limit);
@@ -124,7 +126,7 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
   @Override
   public List<ProjectionDeadLetterEntry> readAll(int limit) {
     requirePositiveLimit(limit);
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_ALL)) {
       ps.setInt(1, limit);
       return readEntries(ps);
@@ -168,7 +170,7 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
    */
   @Override
   public long countPending() {
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement("SELECT COUNT(*) FROM projection_dead_letters");
         var rs = ps.executeQuery()) {
       return rs.next() ? rs.getLong(1) : 0L;
@@ -188,7 +190,13 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
     return List.copyOf(entries);
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private ProjectionDeadLetterEntry fromRow(ResultSet rs) throws SQLException {
+    return StoredValues.decode(
+        "Failed to decode a projection dead letter row", () -> decodedFromRow(rs));
+  }
+
+  private ProjectionDeadLetterEntry decodedFromRow(ResultSet rs) throws SQLException {
     return new ProjectionDeadLetterEntry(
         ProjectionName.of(rs.getString("projection_name")),
         GlobalOffset.of(rs.getLong("from_offset")),

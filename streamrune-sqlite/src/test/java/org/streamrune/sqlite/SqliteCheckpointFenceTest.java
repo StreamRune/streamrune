@@ -31,6 +31,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionEpochRegressionException;
 import org.streamrune.core.types.GlobalOffset;
@@ -727,15 +728,15 @@ class SqliteCheckpointFenceTest {
       st.execute("BEGIN IMMEDIATE");
 
       assertThatThrownBy(() -> fence.stampEpoch(writer(impatient), name, 2L))
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessageContaining("fencing stamp of projection " + name.value())
           .hasMessageContaining("busy_timeout");
       assertThatThrownBy(() -> fence.saveUnlocked(writer(impatient), name, GlobalOffset.of(3)))
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessageContaining("offset save of projection " + name.value())
           .hasMessageContaining("busy_timeout");
       assertThatThrownBy(() -> fence.reset(writer(impatient), name))
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessageContaining("offset reset of projection " + name.value())
           .hasMessageContaining("busy_timeout");
 

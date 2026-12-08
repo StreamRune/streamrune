@@ -36,6 +36,7 @@ import org.streamrune.core.LockException;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.ReservedCorrelationIdException;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.crypto.CryptoMappingException;
@@ -209,15 +210,29 @@ class SagaForwardDispatchClassificationTest {
 
   /**
    * The append gave up its wait for a permit or a lock at its deadline: the store reports it as a
-   * statement that ran out of its time. Nothing is stored and nothing is known against the command.
+   * {@link StoreBusyException} caused by a statement that ran out of its time. Nothing is stored
+   * and nothing is known against the command.
    */
   @Test
   void anAppendThatGaveUpItsWait_propagates() {
     assertForwardFailurePropagates(
         () -> {
           String message = "Append to stream 's' gave up after 30000 ms waiting for a permit";
-          return new EventStoreException(message, new SQLTimeoutException(message, "57014"));
+          return new StoreBusyException(message, new SQLTimeoutException(message, "57014"));
         });
+  }
+
+  /**
+   * A store refused the write because its lock was not granted in time (SQLite's {@code
+   * busy_timeout}): nothing is stored, and the same command succeeds once the lock is free.
+   */
+  @Test
+  void aWriteLockNotGrantedInTime_propagates() {
+    assertForwardFailurePropagates(
+        () ->
+            new StoreBusyException(
+                "SQLite's write lock was not granted within the connection's busy_timeout",
+                new SQLException("[SQLITE_BUSY] The database file is locked")));
   }
 
   /** The append's wait was interrupted: the interrupt is the cause of the SQL evidence. */

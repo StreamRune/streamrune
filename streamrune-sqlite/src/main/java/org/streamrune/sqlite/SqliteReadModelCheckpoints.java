@@ -96,8 +96,8 @@ public final class SqliteReadModelCheckpoints implements OffsetStore {
    * @throws NullPointerException if an argument is {@code null}, before any I/O
    * @throws EventStoreException if the save fails, including when SQLite's write lock is not
    *     granted within {@code busy_timeout} or the connection has a transaction open
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void saveOffset(ProjectionName projectionName, GlobalOffset offset) {
@@ -112,8 +112,8 @@ public final class SqliteReadModelCheckpoints implements OffsetStore {
    * @param projectionName the projection whose checkpoint is rewound
    * @throws NullPointerException if {@code projectionName} is {@code null}, before any I/O
    * @throws EventStoreException if the reset fails, as for {@link #saveOffset}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void reset(ProjectionName projectionName) {

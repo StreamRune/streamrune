@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.streamrune.test.StorageOutageAssertions.assertStoreFailure;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -20,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.LockMode;
 import org.streamrune.core.Page;
 import org.streamrune.core.PageRequest;
 import org.streamrune.core.Sort;
@@ -62,6 +65,32 @@ public abstract class ProjectionRepositoryQueryContract {
    * @return the repository under test
    */
   protected abstract ProjectionRepository repository();
+
+  /**
+   * Whether the suite can build a repository whose storage fails, with {@link
+   * #storeWithFailingStorage(StorageFailure)}; {@code false} by default, since failing the storage
+   * takes a hook into it that only the store's own test can give. For a store that returns {@code
+   * true} the outage cases check that a call during a storage outage throws the store's exception
+   * with an {@link java.sql.SQLException} in its cause chain, whether the storage failed with one
+   * or with an unchecked exception (see {@link org.streamrune.core.EventStoreException}).
+   *
+   * @return whether {@link #storeWithFailingStorage(StorageFailure)} is implemented
+   */
+  protected boolean supportsStorageOutage() {
+    return false;
+  }
+
+  /**
+   * A repository of its own whose every request for a connection fails as {@code kind} says. It
+   * never shares a data source, a pool or a handle with the store under test, which the other cases
+   * go on using. Called only when {@link #supportsStorageOutage()}.
+   *
+   * @param kind how the storage fails
+   * @return a repository whose storage fails
+   */
+  protected ProjectionRepository storeWithFailingStorage(StorageFailure kind) {
+    throw new UnsupportedOperationException("the suite cannot fail the storage of the store");
+  }
 
   /**
    * A projection name no other test in this JVM has used.
@@ -853,5 +882,48 @@ public abstract class ProjectionRepositoryQueryContract {
 
     assertEquals(List.of("r3"), ids(seen.get()));
     assertEquals(1L, seen.get().totalElements());
+  }
+
+  /**
+   * During a storage outage that throws an {@link java.sql.SQLException}, every read and write
+   * throws the store's exception with it in the cause chain.
+   */
+  @Test
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException() {
+    assertStorageOutage(StorageFailure.CHECKED);
+  }
+
+  /**
+   * During a storage outage whose data source throws an unchecked exception, every read and write
+   * throws the store's exception with an {@link java.sql.SQLException} in the cause chain: the
+   * repository converts the failed borrow, so a caller reads it as a failure a retry may heal.
+   */
+  @Test
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked() {
+    assertStorageOutage(StorageFailure.UNCHECKED);
+  }
+
+  private void assertStorageOutage(StorageFailure kind) {
+    assumeTrue(supportsStorageOutage(), "the suite cannot fail the storage of the store");
+    ProjectionRepository failing = storeWithFailingStorage(kind);
+    var name = freshName();
+    var row = new ContractRow("r1", "alice", "2026-01-01T00:00:01Z", null);
+    var page = PageRequest.of(0, 10, NEWEST_FIRST);
+    assertStoreFailure(kind, "save", () -> failing.save(name, "r1", row));
+    assertStoreFailure(kind, "save (versioned)", () -> failing.save(name, "r1", row, 0L));
+    assertStoreFailure(kind, "findById", () -> failing.findById(name, "r1", ContractRow.class));
+    assertStoreFailure(
+        kind,
+        "findById (versioned)",
+        () -> failing.findById(name, "r1", ContractRow.class, LockMode.OPTIMISTIC));
+    assertStoreFailure(kind, "findAll", () -> failing.findAll(name, ContractRow.class));
+    assertStoreFailure(
+        kind, "findAll (page)", () -> failing.findAll(name, ContractRow.class, page));
+    assertStoreFailure(
+        kind,
+        "findAllBy",
+        () ->
+            failing.findAllBy(name, ContractRow.class, FieldEquals.of("customer", "alice"), page));
+    assertStoreFailure(kind, "delete", () -> failing.delete(name, "r1"));
   }
 }

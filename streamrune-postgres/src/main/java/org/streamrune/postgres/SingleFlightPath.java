@@ -126,14 +126,15 @@ final class SingleFlightPath implements AppendPath {
 
   /**
    * Restores autoCommit before the connection returns to the pool, after a successful rollback. A
-   * failure is swallowed: re-throwing would only mask the real in-flight exception. (After a commit
-   * the restore goes through {@link PostgresTransactions#restoreAutoCommitAfterCommit}, which logs
-   * a failure at WARN: the events are durable, and a throw must not fail a durable append.)
+   * failure, checked or unchecked, is logged at DEBUG and swallowed: re-throwing would only mask
+   * the real in-flight exception. (After a commit the restore goes through {@link
+   * PostgresTransactions#restoreAutoCommitAfterCommit}, which logs a failure at WARN: the events
+   * are durable, and a throw must not fail a durable append.)
    */
   private static void restoreAutoCommitQuietly(Connection conn) {
     try {
       conn.setAutoCommit(true);
-    } catch (SQLException restoreEx) {
+    } catch (SQLException | RuntimeException restoreEx) {
       log.debug(
           "Failed to restore autoCommit before returning connection to pool (benign — pool"
               + " resets on return): {}",

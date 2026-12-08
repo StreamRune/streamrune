@@ -59,8 +59,10 @@ final class AppendBackOff {
    *
    * @param waitingFor what the append waits for, for the message
    * @param shownStream the stream, already sanitized for a message
-   * @throws EventStoreException if the deadline passed, or the thread is interrupted (its interrupt
-   *     status stays set); the append stored nothing. See {@link AppendGaveUp}
+   * @throws org.streamrune.core.StoreBusyException if the deadline passed; the append stored
+   *     nothing. See {@link AppendGaveUp}
+   * @throws EventStoreException if the thread is interrupted (its interrupt status stays set); the
+   *     append stored nothing. See {@link AppendGaveUp}
    */
   void pause(String waitingFor, String shownStream) {
     long left = deadline.remainingNanos();

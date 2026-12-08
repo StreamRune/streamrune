@@ -332,11 +332,13 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     if (plaintext == null) {
       throw new IllegalArgumentException("plaintext must not be null");
     }
-    Path keyPath = resolveKeyPath(subjectId.value());
-    VersionedKey key = loadOrCreateKey(subjectId, keyPath);
+    VersionedKey key;
     byte[] result;
     try {
+      key = loadOrCreateKey(subjectId, resolveKeyPath(subjectId.value()));
       result = format.seal(key.key(), key.version(), plaintext);
+    } catch (SubjectForgottenException | CryptoOperationException e) {
+      throw e;
     } catch (Exception e) {
       throw new CryptoOperationException(
           "Encryption failed for subject: " + subjectId.redacted(), e);
@@ -362,14 +364,16 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     if (ciphertext == null) {
       throw new IllegalArgumentException("ciphertext must not be null");
     }
-    Path keyPath = resolveKeyPath(subjectId.value());
-    if (!exists(keyPath)) {
-      throw new KeyNotFoundException("Key not found for subject: " + subjectId.redacted());
-    }
-    VersionedKey key = loadKey(keyPath);
-    AesGcmV1Format.validateHeader(subjectId.redacted(), ciphertext, key.version());
     try {
+      Path keyPath = resolveKeyPath(subjectId.value());
+      if (!exists(keyPath)) {
+        throw new KeyNotFoundException("Key not found for subject: " + subjectId.redacted());
+      }
+      VersionedKey key = loadKey(keyPath);
+      AesGcmV1Format.validateHeader(subjectId.redacted(), ciphertext, key.version());
       return verified.openWithOneRetry(subjectId, () -> format.openOnce(key.key(), ciphertext));
+    } catch (KeyNotFoundException | CryptoOperationException e) {
+      throw e;
     } catch (AEADBadTagException e) {
       // A GCM tag mismatch on both attempts is DETERMINISTIC — the blob is
       // corrupted, tampered, or was written under a different key — and retrying can never
@@ -490,7 +494,9 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       // complete. If this force fails the erasure reports failure, and the re-run (key already
       // unlinked) re-forces the shard and converges.
       durability.forceDirectory(keyPath.getParent());
-    } catch (IOException e) {
+    } catch (CryptoOperationException e) {
+      throw e;
+    } catch (Exception e) {
       throw new CryptoOperationException(
           "Failed to delete key for subject: " + subjectId.redacted(), e);
     } finally {
@@ -532,7 +538,9 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       if (exists(shard)) {
         durability.forceDirectory(shard);
       }
-    } catch (IOException e) {
+    } catch (CryptoOperationException e) {
+      throw e;
+    } catch (Exception e) {
       throw new CryptoOperationException("Failed to reinstate subject: " + subjectId.redacted(), e);
     } finally {
       lock.unlock();
@@ -544,7 +552,14 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
     if (subjectId == null) {
       throw new IllegalArgumentException("subjectId must not be null");
     }
-    return exists(resolveKeyPath(subjectId.value()));
+    try {
+      return exists(resolveKeyPath(subjectId.value()));
+    } catch (CryptoOperationException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new CryptoOperationException(
+          "isKeyAvailable failed for subject: " + subjectId.redacted(), e);
+    }
   }
 
   /**

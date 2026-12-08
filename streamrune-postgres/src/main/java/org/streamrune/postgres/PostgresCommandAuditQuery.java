@@ -22,6 +22,8 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.UserId;
+import org.streamrune.runtime.jdbc.Connections;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * PostgreSQL implementation of {@link CommandAuditQuery} over the {@code audit_log} table written
@@ -88,7 +90,7 @@ public final class PostgresCommandAuditQuery implements CommandAuditQuery {
   @Override
   public Optional<AuditEntry> findByCommandId(CommandId commandId) {
     Objects.requireNonNull(commandId, "commandId is required");
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND_BY_COMMAND)) {
       ps.setString(1, commandId.value());
       try (ResultSet rs = ps.executeQuery()) {
@@ -125,7 +127,7 @@ public final class PostgresCommandAuditQuery implements CommandAuditQuery {
     Objects.requireNonNull(from, "from is required");
     Objects.requireNonNull(to, "to is required");
     Objects.requireNonNull(pageRequest, "pageRequest is required");
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(sql)) {
       Timestamp fromTs = Timestamp.from(from);
       Timestamp toTs = Timestamp.from(to);
@@ -154,7 +156,13 @@ public final class PostgresCommandAuditQuery implements CommandAuditQuery {
     }
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private AuditEntry readEntry(ResultSet rs) throws SQLException {
+    return StoredValues.decode(
+        "Failed to decode a command audit log row", () -> decodedReadEntry(rs));
+  }
+
+  private AuditEntry decodedReadEntry(ResultSet rs) throws SQLException {
     String commandId = rs.getString("command_id");
     String correlationId = rs.getString("correlation_id");
     String aggregateTypeStr = rs.getString("aggregate_type");

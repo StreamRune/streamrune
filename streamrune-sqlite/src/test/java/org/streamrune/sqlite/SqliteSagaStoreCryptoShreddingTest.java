@@ -247,6 +247,7 @@ class SqliteSagaStoreCryptoShreddingTest {
                 RuntimeException.class,
                 () -> failing.load(SagaId.of("saga-infra"), TYPE, CustomerSagaState.class)))
         .isInstanceOf(EventStoreException.class)
+        .hasCauseExactlyInstanceOf(SQLException.class)
         .hasRootCauseInstanceOf(IllegalStateException.class);
     assertThat(
             assertThrows(

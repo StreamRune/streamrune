@@ -10,6 +10,7 @@ import org.streamrune.core.outbox.OutboxOrderingMode;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.OutboxStoreContract;
+import org.streamrune.test.StorageFailure;
 
 /**
  * The shared ordering-mode contract against {@link SqliteOutboxStore}, on {@code outbox_events} of
@@ -55,5 +56,19 @@ class SqliteOutboxStoreContractTest extends OutboxStoreContract {
   @Override
   protected int retentionDeleteBatchSize() {
     return RETENTION_BATCH;
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store on a database file of its own whose data source fails once the store is built. */
+  @Override
+  protected OutboxStore storeWithFailingStorage(StorageFailure kind) {
+    var outage = StorageOutages.eventStoreDatabase(dir.resolve("outage-" + files++ + ".db"));
+    var store = new SqliteOutboxStore(outage.database());
+    outage.begin(kind);
+    return store;
   }
 }

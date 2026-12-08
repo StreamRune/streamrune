@@ -1,6 +1,7 @@
 package org.streamrune.postgres;
 
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.Objects;
 import javax.sql.DataSource;
@@ -39,9 +40,16 @@ public final class PostgresAuditStore implements AuditStore {
     this.dataSource = dataSource;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * @throws IllegalArgumentException if {@code entry.occurredAt()} is beyond what a {@link
+   *     Timestamp} holds, before any I/O
+   */
   @Override
   public void save(AuditEntry entry) {
     Objects.requireNonNull(entry, "entry is required");
+    Timestamp occurredAt = Timestamp.from(entry.occurredAt());
     try {
       PostgresTransactions.onBorrowed(
           dataSource,
@@ -56,7 +64,7 @@ public final class PostgresAuditStore implements AuditStore {
               // hash).
               ps.setString(4, entry.aggregateType() != null ? entry.aggregateType().value() : null);
               ps.setString(5, entry.userId() != null ? entry.userId().value() : null);
-              ps.setTimestamp(6, Timestamp.from(entry.occurredAt()));
+              ps.setTimestamp(6, occurredAt);
               ps.setString(7, entry.outcome().name());
               ps.setString(8, entry.errorMessage());
               ps.setInt(9, entry.eventCount());
@@ -65,7 +73,7 @@ public final class PostgresAuditStore implements AuditStore {
               return ps.executeUpdate();
             }
           });
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to save audit entry: "
               + LogSanitizer.sanitizeForLog(

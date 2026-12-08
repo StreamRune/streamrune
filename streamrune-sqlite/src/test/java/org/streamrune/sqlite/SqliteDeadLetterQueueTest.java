@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.DeadLetterQueue.DeadLetterPublishRequest;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
@@ -225,7 +226,7 @@ class SqliteDeadLetterQueueTest {
         long started = System.nanoTime();
         assertThatThrownBy(write.getValue()::run)
             .as(write.getKey())
-            .isExactlyInstanceOf(EventStoreException.class)
+            .isExactlyInstanceOf(StoreBusyException.class)
             .hasMessageContaining("busy_timeout");
         assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
             .as(write.getKey() + " waited")
@@ -393,7 +394,8 @@ class SqliteDeadLetterQueueTest {
     for (Runnable call : calls) {
       assertThatThrownBy(call::run)
           .isExactlyInstanceOf(EventStoreException.class)
-          .hasCauseInstanceOf(IllegalStateException.class);
+          .hasCauseExactlyInstanceOf(SQLException.class)
+          .hasRootCauseInstanceOf(IllegalStateException.class);
     }
   }
 

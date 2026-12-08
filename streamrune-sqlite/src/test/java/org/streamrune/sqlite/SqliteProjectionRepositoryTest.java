@@ -35,6 +35,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.BaseProjection;
 import org.streamrune.core.projection.FieldEquals;
@@ -1051,10 +1052,10 @@ class SqliteProjectionRepositoryTest {
                   () ->
                       impatient.executeAtomically(
                           name, List.of(), GlobalOffset.of(1), 0L, tx -> {}, null))
-              .isExactlyInstanceOf(EventStoreException.class)
+              .isExactlyInstanceOf(StoreBusyException.class)
               .hasMessageContaining("projection batch of projection locked_out stored nothing");
           assertThatThrownBy(() -> impatient.save(name, "a", new TestView("a", "v")))
-              .isExactlyInstanceOf(EventStoreException.class)
+              .isExactlyInstanceOf(StoreBusyException.class)
               .hasMessageContaining("save of projection locked_out/a stored nothing");
           // A read does not wait for the write lock.
           assertThat(impatient.findAll(name, TestView.class)).isEmpty();

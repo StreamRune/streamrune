@@ -113,8 +113,8 @@ An append is one multi-statement batch that ends with its own `COMMIT`. At most
 `maxConcurrentAppends` appends of a store are in the database at a time; further ones wait for a
 permit without a connection. An append whose idempotency key or saga another transaction holds is
 refused by the server and sent again after a pause, in which it holds neither permit nor connection.
-All waits of one append together take at most one statement timeout, then it fails with an
-`EventStoreException` caused by SQLState `57014`; nothing is stored. The [production
+All waits of one append together take at most one statement timeout, then it fails with a
+`StoreBusyException` (an `EventStoreException`) caused by SQLState `57014`; nothing is stored. The [production
 guide](../docs/guide/production.md#write-capacity-one-global-write-lane) has the sizing, the
 failures and the driver and server settings (`socketTimeout`, `preferQueryMode`,
 `log_min_error_statement`). Where the server logs slow statements or runs `auto_explain`, set

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 
 /** The sleeps of an append that waits for a lock another transaction holds. */
 @Timeout(30)
@@ -112,7 +113,7 @@ class AppendBackOffTest {
             });
 
     assertThat(thrown)
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(StoreBusyException.class)
         .hasMessage(
             "Append to stream 'test:x' gave up after 60 ms waiting for its saga's fence lock")
         .cause()
@@ -131,7 +132,7 @@ class AppendBackOffTest {
 
     assertThatThrownBy(
             () -> new AppendBackOff(deadline, new Random(1), sleeps::add).pause(KEY, "test:x"))
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(StoreBusyException.class)
         .hasMessage("Append to stream 'test:x' gave up after 1 ms waiting for its idempotency key");
     assertThat(sleeps).isEmpty();
   }

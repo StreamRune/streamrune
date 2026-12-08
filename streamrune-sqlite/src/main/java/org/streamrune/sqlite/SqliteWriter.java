@@ -16,6 +16,7 @@ import org.sqlite.SQLiteConnection;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The store writes of one {@link SqliteDatabase} handle: every write of a SQLite store runs here,
@@ -62,8 +63,9 @@ import org.streamrune.core.EventStoreException;
  * updater runs while the batch holds the write lock. A store write from inside that updater that
  * does not join the batch ({@link SqliteWriteTransaction}) could not run before the batch ends, so
  * it is refused at once with {@link SqliteTransactions.WriteLockHeldByOwnBatch}, a {@code
- * SQLITE_BUSY} that {@link SqliteEventStore#lockFailure} reports as the thread's own batch. A write
- * that joins the batch runs on the batch's connection and comes nowhere near this class.
+ * SQLITE_BUSY} that {@link SqliteEventStore#lockFailure} reports as the misuse it is, an {@link
+ * IllegalStateException} naming the thread's own batch. A write that joins the batch runs on the
+ * batch's connection and comes nowhere near this class.
  *
  * <p><b>Close.</b> {@link #close()} (also the release of {@code
  * BackendStores.releaseConnections()}) waits for the mutex (at most {@code busy_timeout}), returns
@@ -200,17 +202,22 @@ final class SqliteWriter {
    * <p>Failures, the same for every store that calls it:
    *
    * <ul>
-   *   <li>a connection in manual-commit mode: {@link IllegalStateException} ({@link
-   *       SqliteTransactions#MANUAL_COMMIT_CONNECTION}), unwrapped and before anything is written.
-   *       It is a configuration error, not a storage failure (the pool or an application
-   *       transaction must change, a retry cannot succeed);
-   *   <li>the file's write mutex or SQLite's write lock not granted within {@code busy_timeout}, a
-   *       write from inside the thread's own batch, or a same-connection lock ({@code
-   *       SQLITE_LOCKED}): an {@link EventStoreException} whose message names {@code what} and the
-   *       cause ({@link SqliteEventStore#lockFailure});
-   *   <li>any other {@link SQLException} or {@link RuntimeException}, from borrowing the
-   *       connection, the work or the {@code COMMIT}: an {@link EventStoreException} with {@code
-   *       failureMessage}.
+   *   <li>the file's write mutex or SQLite's write lock not granted within {@code busy_timeout}: a
+   *       {@link org.streamrune.core.StoreBusyException} whose message names {@code what} and the
+   *       cause; a write from inside the thread's own batch: an {@link IllegalStateException} that
+   *       says so, with no cause; a same-connection lock ({@code SQLITE_LOCKED}): an {@link
+   *       EventStoreException} whose message names {@code what} and the cause ({@link
+   *       SqliteEventStore#lockFailure});
+   *   <li>any other {@link SQLException}, from borrowing the connection (an unchecked failure of
+   *       the {@link DataSource} included, which the borrow reports as one), the work or the {@code
+   *       COMMIT}: an {@link EventStoreException} with {@code failureMessage};
+   *   <li>an {@link UnsupportedOperationException}, of the driver, a connection wrapper or the
+   *       work: an {@link EventStoreException} with {@code failureMessage}, since a runner reads
+   *       one from a store write it probes as "this store does not implement it";
+   *   <li>any other {@link RuntimeException} raised by the work itself, or by the checks before the
+   *       write (a connection in manual-commit mode: {@link IllegalStateException} ({@link
+   *       SqliteTransactions#MANUAL_COMMIT_CONNECTION}), before anything is written, a
+   *       configuration error a retry cannot heal): unchanged.
    * </ul>
    *
    * Every failure before the commit rolls the transaction back.
@@ -224,8 +231,10 @@ final class SqliteWriter {
    * @param work the work to run in the transaction
    * @param <T> the work's result
    * @return the work's result
-   * @throws IllegalStateException if the connection is in manual-commit mode
-   * @throws EventStoreException if the write fails
+   * @throws IllegalStateException if the connection is in manual-commit mode, or the write is made
+   *     from inside the thread's own batch
+   * @throws EventStoreException if the write fails, also with an {@link
+   *     UnsupportedOperationException} of the driver or the work as the cause
    */
   <T> T write(
       Logger storeLog,
@@ -236,13 +245,12 @@ final class SqliteWriter {
     try {
       return inTransaction(storeLog, transaction, work);
     } catch (SQLException e) {
-      EventStoreException lockFailure = SqliteEventStore.lockFailure(e, what);
+      RuntimeException lockFailure = SqliteEventStore.lockFailure(e, what);
       throw lockFailure != null ? lockFailure : new EventStoreException(failureMessage, e);
-    } catch (RuntimeException e) {
-      if (e instanceof IllegalStateException
-          && SqliteTransactions.MANUAL_COMMIT_CONNECTION.equals(e.getMessage())) {
-        throw e;
-      }
+    } catch (UnsupportedOperationException e) {
+      // A runner reads one from a store write it probes (the saga dead-letter shield clear) as
+      // "this store does not implement it"; one the driver or a connection wrapper raises is a
+      // failure of the storage.
       throw new EventStoreException(failureMessage, e);
     }
   }
@@ -402,12 +410,12 @@ final class SqliteWriter {
    * broken one is still held, so the pool hands out another, and the broken one is returned.
    */
   private Connection borrowUsable() throws SQLException {
-    Connection borrowed = dataSource.getConnection();
+    Connection borrowed = Connections.borrow(dataSource);
     if (usable(borrowed)) {
       return borrowed;
     }
     try {
-      return dataSource.getConnection();
+      return Connections.borrow(dataSource);
     } finally {
       returnQuietly(borrowed);
     }

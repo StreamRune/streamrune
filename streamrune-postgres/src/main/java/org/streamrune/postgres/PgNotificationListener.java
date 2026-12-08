@@ -280,8 +280,9 @@ public final class PgNotificationListener implements AutoCloseable {
       if (connection != null) {
         try {
           connection.close();
-        } catch (SQLException _) {
-          // ignore
+        } catch (SQLException closeFailure) {
+          // The listener is closed for good; nothing uses the connection again.
+          log.debug("Closing the LISTEN connection on close failed: {}", closeFailure.toString());
         }
         connection = null;
       }
@@ -427,8 +428,11 @@ public final class PgNotificationListener implements AutoCloseable {
           if (conn != null) {
             try {
               conn.close();
-            } catch (SQLException _) {
-              // ignore
+            } catch (SQLException closeFailure) {
+              // The loop reconnects on a fresh connection; this one is discarded.
+              log.debug(
+                  "Closing the LISTEN connection before a reconnect failed: {}",
+                  closeFailure.toString());
             }
           }
           connection = null;

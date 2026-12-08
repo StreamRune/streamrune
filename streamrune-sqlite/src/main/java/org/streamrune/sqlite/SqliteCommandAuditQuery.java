@@ -21,6 +21,8 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.UserId;
+import org.streamrune.runtime.jdbc.Connections;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * The SQLite {@link CommandAuditQuery} over the {@code audit_log} table {@link SqliteAuditStore}
@@ -103,13 +105,13 @@ public final class SqliteCommandAuditQuery implements CommandAuditQuery {
   @Override
   public Optional<AuditEntry> findByCommandId(CommandId commandId) {
     Objects.requireNonNull(commandId, "commandId is required");
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND_BY_COMMAND)) {
       ps.setString(1, commandId.value());
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() ? Optional.of(readEntry(rs)) : Optional.empty();
       }
-    } catch (SQLException | RuntimeException e) {
+    } catch (SQLException e) {
       throw new EventStoreException(FAILED, e);
     }
   }
@@ -142,7 +144,7 @@ public final class SqliteCommandAuditQuery implements CommandAuditQuery {
     Objects.requireNonNull(pageRequest, "pageRequest is required");
     long fromMicros = SqliteTimestamps.toMicros(from);
     long toMicros = SqliteTimestamps.toMicros(to);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(sql)) {
       ps.setString(1, filter);
       ps.setLong(2, fromMicros);
@@ -165,12 +167,17 @@ public final class SqliteCommandAuditQuery implements CommandAuditQuery {
         }
       }
       return new Page<>(content, total, pageRequest.page(), pageRequest.size());
-    } catch (SQLException | RuntimeException e) {
+    } catch (SQLException e) {
       throw new EventStoreException(FAILED, e);
     }
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private static AuditEntry readEntry(ResultSet rs) throws SQLException {
+    return StoredValues.decode(FAILED, () -> decodedEntry(rs));
+  }
+
+  private static AuditEntry decodedEntry(ResultSet rs) throws SQLException {
     String commandId = rs.getString("command_id");
     String correlationId = rs.getString("correlation_id");
     String aggregateType = rs.getString("aggregate_type");

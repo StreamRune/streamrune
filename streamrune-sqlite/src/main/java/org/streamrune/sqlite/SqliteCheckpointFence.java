@@ -16,6 +16,8 @@ import org.streamrune.core.projection.ProjectionEpochRegressionException;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.runtime.jdbc.CheckpointFenceRules;
+import org.streamrune.runtime.jdbc.Connections;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * The checkpoint-row fence over one {@link CheckpointTable}: every read and write of a projection's
@@ -302,8 +304,8 @@ final class SqliteCheckpointFence {
    * @throws EventStoreException if the connection or a statement fails, including when SQLite's
    *     write lock is not granted within {@code busy_timeout} or the connection has a transaction
    *     open
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   void stampEpoch(SqliteWriter writer, ProjectionName name, long fencingEpoch) {
     requireName(name);
@@ -332,8 +334,8 @@ final class SqliteCheckpointFence {
                   ? OptionalLong.of(readStoredEpoch(c, name))
                   : OptionalLong.empty();
             });
-    // Thrown here, after the write committed or rolled back: inside the callback it would be
-    // wrapped as an EventStoreException.
+    // Thrown here, after the transaction ended: it stamped nothing, and the refusal is raised
+    // without the file's write lock held.
     if (unstamped.isPresent()) {
       CheckpointFenceRules.rejectEpochRegression(name, fencingEpoch, unstamped.getAsLong());
     }
@@ -350,7 +352,7 @@ final class SqliteCheckpointFence {
    */
   long readEpoch(DataSource ds, ProjectionName name) {
     requireName(name);
-    try (Connection conn = ds.getConnection()) {
+    try (Connection conn = Connections.borrow(ds)) {
       return readStoredEpoch(conn, name);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -370,15 +372,17 @@ final class SqliteCheckpointFence {
    */
   GlobalOffset lastOffset(DataSource ds, ProjectionName name) {
     requireName(name);
-    try (Connection conn = ds.getConnection();
+    String failure = "Failed to read offset for projection: " + CheckpointFenceRules.shown(name);
+    try (Connection conn = Connections.borrow(ds);
         PreparedStatement ps = conn.prepareStatement(lastOffsetSql)) {
       ps.setString(1, name.value());
       try (ResultSet rs = ps.executeQuery()) {
-        return rs.next() ? GlobalOffset.of(rs.getLong(1)) : GlobalOffset.initial();
+        return rs.next()
+            ? StoredValues.decode(failure, () -> GlobalOffset.of(rs.getLong(1)))
+            : GlobalOffset.initial();
       }
     } catch (SQLException e) {
-      throw new EventStoreException(
-          "Failed to read offset for projection: " + CheckpointFenceRules.shown(name), e);
+      throw new EventStoreException(failure, e);
     }
   }
 
@@ -392,8 +396,8 @@ final class SqliteCheckpointFence {
    * @throws NullPointerException if {@code name} is {@code null}, before any I/O
    * @throws EventStoreException if the connection or the statement fails, as for {@link
    *     #stampEpoch}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   void reset(SqliteWriter writer, ProjectionName name) {
     requireName(name);
@@ -421,8 +425,8 @@ final class SqliteCheckpointFence {
    * @throws NullPointerException if an argument is {@code null}, before any I/O
    * @throws EventStoreException if the connection or the statement fails, as for {@link
    *     #stampEpoch}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   void saveUnlocked(SqliteWriter writer, ProjectionName name, GlobalOffset offset) {
     requireName(name);

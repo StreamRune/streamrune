@@ -47,6 +47,7 @@ import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.crypto.EncryptedTypeGuard;
 import org.streamrune.runtime.GuardedMetrics;
 import org.streamrune.runtime.GuardedTracing;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
 import org.streamrune.runtime.jdbc.EventAppendSupport.SnapshotPayload;
@@ -54,6 +55,7 @@ import org.streamrune.runtime.jdbc.EventReadPath;
 import org.streamrune.runtime.jdbc.EventReadPath.RawEventRow;
 import org.streamrune.runtime.jdbc.EventReadPath.StoredSnapshot;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -108,9 +110,9 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * Builder#maxConcurrentAppends(int)} (4 by default) appends of one store, plain and keyed, are in
  * the database at a time; a further one waits for a permit before it borrows a connection, after
  * its events are serialized, and gives it back once its outcome is known and its connection is
- * returned. The wait is limited by the statement bound (below) and fails with an {@link
- * EventStoreException}, caused by SQLState {@code 57014}, when it runs out or the thread is
- * interrupted.
+ * returned. The wait is limited by the statement bound (below). When it runs out the append fails
+ * with a {@link org.streamrune.core.StoreBusyException}, when the thread is interrupted with an
+ * {@link EventStoreException}; both are caused by SQLState {@code 57014}.
  *
  * <p><b>Group commit.</b> With {@link Builder#appendMode(AppendMode) AppendMode.GROUP_COMMIT} one
  * thread of the store, its batcher, commits the appends that queued while its previous batch ran as
@@ -158,9 +160,9 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * streamrune.events.append.retries}), the one after which the append gives up included. One
  * deadline covers all waits of an append, for permits and pauses: the statement bound, from the
  * start of its first wait. No flight starts after it; one in progress keeps its own bound, so an
- * append can take about twice the statement timeout. At the deadline the append fails with an
- * {@link EventStoreException} that names what it waited for and is caused by SQLState {@code
- * 57014}, like a statement that ran into the bound. Without a statement timeout there is no
+ * append can take about twice the statement timeout. At the deadline the append fails with a {@link
+ * org.streamrune.core.StoreBusyException} that names what it waited for and is caused by SQLState
+ * {@code 57014}, like a statement that ran into the bound. Without a statement timeout there is no
  * deadline. An interrupt ends a pause the same way and stays set; a thread that is interrupted
  * already sends its flight once and does not pause. A claimed key is answered from the recorded
  * result.
@@ -573,7 +575,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     StoredSnapshot snapshot;
     List<RawEventRow> rawRows;
 
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       // Read inside an explicit transaction so the driver streams the event rows in
       // LOAD_FETCH_SIZE batches instead of materializing the whole stream — see LOAD_FETCH_SIZE.
       conn.setAutoCommit(false);
@@ -610,12 +612,11 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
 
         conn.commit();
       } catch (SQLException | RuntimeException e) {
-        conn.rollback();
+        PostgresTransactions.endFailedRead(conn, e);
         throw e;
-      } finally {
-        // Restore auto-commit before the connection returns to the pool
-        conn.setAutoCommit(true);
       }
+      // Restore auto-commit before the connection returns to the pool
+      conn.setAutoCommit(true);
     } catch (SQLException e) {
       throw new EventStoreException("Failed to load stream: " + streamText(streamId), e);
     }
@@ -638,7 +639,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    */
   private List<RawEventRow> readRawEvents(StreamId streamId, Version afterVersion) {
     List<RawEventRow> rows = new ArrayList<>();
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       conn.setAutoCommit(false);
       try {
         try (var ps = conn.prepareStatement(LOAD_EVENTS)) {
@@ -654,11 +655,10 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
         }
         conn.commit();
       } catch (SQLException | RuntimeException e) {
-        conn.rollback();
+        PostgresTransactions.endFailedRead(conn, e);
         throw e;
-      } finally {
-        conn.setAutoCommit(true);
       }
+      conn.setAutoCommit(true);
     } catch (SQLException e) {
       throw new EventStoreException("Failed to load stream: " + streamText(streamId), e);
     }
@@ -700,7 +700,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
       return;
     }
     String stateType;
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SNAPSHOT_STATE_TYPE_FOR_WARNING)) {
       statementTimeout.applyTo(ps);
       try (var rs = ps.executeQuery()) {
@@ -1366,7 +1366,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     EventReadPath.requireMaxCount(maxCount);
     Instant started = traced ? Instant.now() : null;
     List<RawEventRow> rawRows;
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(READ_GLOBAL)) {
       statementTimeout.applyTo(ps);
       ps.setLong(1, afterOffset.value());
@@ -1417,12 +1417,13 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    */
   @Override
   public GlobalOffset lastGlobalOffset() {
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(LAST_GLOBAL_OFFSET)) {
       statementTimeout.applyTo(ps);
       try (var rs = ps.executeQuery()) {
         rs.next();
-        return GlobalOffset.of(rs.getLong(1));
+        return StoredValues.decode(
+            "Failed to read last global offset", () -> GlobalOffset.of(rs.getLong(1)));
       }
     } catch (SQLException e) {
       throw new EventStoreException("Failed to read last global offset", e);
@@ -1440,7 +1441,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     EventReadPath.requireMaxCount(maxCount);
     Instant started = traced ? Instant.now() : null;
     List<RawEventRow> rawRows;
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(READ_STREAM)) {
       statementTimeout.applyTo(ps);
       StreamKeys.bind(ps, 1, streamId);

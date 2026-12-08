@@ -106,6 +106,32 @@ class PgAdvisoryLockerThrowableLeakTest {
   }
 
   @Test
+  void aRollbackAndACloseThatFailWithSqlExceptionsAfterAFailureAreSuppressedOnIt() {
+    var primary = new IllegalStateException("connection is closed");
+    var rollbackFailure = new SQLException("rollback failed", "08006");
+    var closeFailure = new SQLException("close failed", "08006");
+    Connection connection =
+        stub(
+            Connection.class,
+            (method, args) ->
+                switch (method) {
+                  case "setAutoCommit" -> throw primary;
+                  case "rollback" -> throw rollbackFailure;
+                  case "close" -> throw closeFailure;
+                  default -> null;
+                });
+    var locker = new PgAdvisoryLocker(new SingleConnectionDataSource(() -> connection));
+
+    var thrown =
+        assertThrows(
+            IllegalStateException.class,
+            () -> locker.acquireLock(TestStreams.stream("victim"), Duration.ofSeconds(5)));
+
+    assertSame(primary, thrown, "the acquisition's own failure propagates");
+    assertArrayEquals(new Throwable[] {rollbackFailure, closeFailure}, thrown.getSuppressed());
+  }
+
+  @Test
   void aCloseThatThrowsAfterAFailedCommitIsSuppressedOnTheCommitFailure() throws Exception {
     var rolledBack = new AtomicBoolean(false);
     var closed = new AtomicBoolean(false);

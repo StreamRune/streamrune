@@ -16,6 +16,8 @@ import org.streamrune.core.PageRequest;
 import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.audit.EventAuditQuery;
 import org.streamrune.core.types.*;
+import org.streamrune.runtime.jdbc.Connections;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -143,7 +145,7 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
     Objects.requireNonNull(streamId, "streamId is required");
     Objects.requireNonNull(from, FROM_REQUIRED);
     Objects.requireNonNull(to, TO_REQUIRED);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND_BY_STREAM)) {
       StreamKeys.bind(ps, 1, streamId);
       ps.setTimestamp(3, Timestamp.from(from));
@@ -227,7 +229,7 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
   private Page<EventAuditEntry> queryPage(
       String sql, int filterParams, Filter filter, PageRequest pageRequest) {
     Objects.requireNonNull(pageRequest, "pageRequest is required");
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(sql)) {
       filter.bind(ps, 1);
       filter.bind(ps, filterParams + 1);
@@ -243,8 +245,6 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
             content.add(readEntry(rs));
           }
         }
-      } catch (IllegalArgumentException e) {
-        throw new EventStoreException("Failed to decode an event audit log row", e);
       }
       return new Page<>(content, total, pageRequest.page(), pageRequest.size());
     } catch (SQLException e) {
@@ -253,7 +253,7 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
   }
 
   private List<EventAuditEntry> queryWithSingleParam(String sql, String param) {
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(sql)) {
       ps.setString(1, param);
       return readEntries(ps);
@@ -264,7 +264,7 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
 
   private List<EventAuditEntry> queryWithTimeRange(
       String sql, String param, Instant from, Instant to) {
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(sql)) {
       ps.setString(1, param);
       ps.setTimestamp(2, Timestamp.from(from));
@@ -281,15 +281,19 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
       while (rs.next()) {
         entries.add(readEntry(rs));
       }
-    } catch (IllegalArgumentException e) {
-      // A hand-written row the id types refuse on decode (an empty id passes NOT NULL and the
-      // column length): surface it as a store failure, not a raw argument error.
-      throw new EventStoreException("Failed to decode an event audit log row", e);
     }
     return entries;
   }
 
+  /**
+   * The entry of the current row. A hand-written row the id types refuse on decode (an empty id
+   * passes NOT NULL and the column length) is a store failure, not a raw argument error.
+   */
   private EventAuditEntry readEntry(ResultSet rs) throws SQLException {
+    return StoredValues.decode("Failed to decode an event audit log row", () -> decodedEntry(rs));
+  }
+
+  private EventAuditEntry decodedEntry(ResultSet rs) throws SQLException {
     String causationId = rs.getString("causation_id");
     String userId = rs.getString("user_id");
     return new EventAuditEntry(

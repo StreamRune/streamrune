@@ -16,6 +16,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.EventStoreContract;
+import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -154,5 +155,21 @@ class PostgresEventStoreContractTest extends EventStoreContract {
         List.of(GlobalOffset.of(1)),
         fresh.append(B, events(B, 1, 1), Version.initial()).globalOffsets(),
         "the first event of emptied storage takes offset 1, as in a freshly created database");
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store over a data source of its own that wraps the shared one and fails every borrow. */
+  @Override
+  protected EventStore storeWithFailingStorage(StorageFailure kind) {
+    var failing = new FaultInjectingDataSource(dataSource).failEveryCall(kind);
+    return PostgresEventStore.builder()
+        .dataSource(failing)
+        .typeRegistry(Setup.defaults().registry())
+        .commandInbox(new PostgresCommandInbox(failing))
+        .build();
   }
 }

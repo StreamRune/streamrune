@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.test.ProjectionDeadLetterStoreContract;
+import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -45,5 +46,17 @@ class PostgresProjectionDeadLetterStoreContractTest extends ProjectionDeadLetter
       throw new IllegalStateException(e);
     }
     return new PostgresProjectionDeadLetterStore(dataSource);
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store over a data source of its own that wraps the shared one and fails every borrow. */
+  @Override
+  protected ProjectionDeadLetterStore storeWithFailingStorage(StorageFailure kind) {
+    var failing = new FaultInjectingDataSource(dataSource).failEveryCall(kind);
+    return new PostgresProjectionDeadLetterStore(failing);
   }
 }

@@ -39,6 +39,7 @@ import org.postgresql.util.PSQLException;
 import org.postgresql.util.PSQLState;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.saga.SagaId;
@@ -911,7 +912,7 @@ class AppendBatcherTest {
 
     assertThat((Throwable) queued.getFirst().get().failure()).isSameAs(refused);
     assertThat(thrown.get())
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(StoreBusyException.class)
         .hasMessage("Append to stream 'test:h' gave up after 1000 ms waiting for its batch")
         .cause()
         .isInstanceOfSatisfying(
@@ -1296,7 +1297,7 @@ class AppendBatcherTest {
     await().until(() -> batcher.queued() == 0);
 
     assertThat(thrown.get())
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(StoreBusyException.class)
         .hasMessage("Append to stream 'test:late' gave up after 50 ms waiting for its batch")
         .cause()
         .isInstanceOfSatisfying(
@@ -1463,7 +1464,7 @@ class AppendBatcherTest {
             GroupCommitPath.ended(Outcome.STOPPED_IN_FLIGHT, passed, "s"), Ended.UNKNOWN, "XX000")
         .hasNoCause();
     assertThat(GroupCommitPath.ended(Outcome.EXPIRED, passed, "s"))
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(StoreBusyException.class)
         .hasMessage("Append to stream 's' gave up after 1 ms waiting for its batch")
         .cause()
         .isInstanceOfSatisfying(

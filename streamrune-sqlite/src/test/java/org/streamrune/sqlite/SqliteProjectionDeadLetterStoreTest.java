@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.projection.ProjectionDeadLetterEntry;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
@@ -154,7 +155,7 @@ class SqliteProjectionDeadLetterStoreTest {
         long started = System.nanoTime();
         assertThatThrownBy(write.getValue()::run)
             .as(write.getKey())
-            .isExactlyInstanceOf(EventStoreException.class)
+            .isExactlyInstanceOf(StoreBusyException.class)
             .hasMessageContaining("busy_timeout");
         assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
             .as(write.getKey() + " waited")
@@ -234,7 +235,8 @@ class SqliteProjectionDeadLetterStoreTest {
     for (Runnable call : calls) {
       assertThatThrownBy(call::run)
           .isExactlyInstanceOf(EventStoreException.class)
-          .hasCauseInstanceOf(IllegalStateException.class);
+          .hasCauseExactlyInstanceOf(SQLException.class)
+          .hasRootCauseInstanceOf(IllegalStateException.class);
     }
   }
 }

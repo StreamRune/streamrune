@@ -30,6 +30,7 @@ import org.streamrune.postgres.GroupCommitFlight.Decision;
 import org.streamrune.postgres.GroupCommitFlight.Sent;
 import org.streamrune.runtime.GuardedMetrics;
 import org.streamrune.runtime.jdbc.CommittedWrites;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The batcher of the group-commit append: one platform thread per event store sends the appends
@@ -465,6 +466,7 @@ final class AppendBatcher {
     try {
       batches();
     } catch (Throwable death) {
+      // Error exemption (thread top): report the failure, then the thread ends.
       // The top of the batcher's thread, whatever ended it: also a checked exception that a
       // DataSource, a connection or a driver wrapper let out undeclared. Its appends get their
       // outcome, then the failure is logged with the stop.
@@ -483,6 +485,7 @@ final class AppendBatcher {
         recordDeferrals();
         attempt(batch, false);
       } catch (RuntimeException | Error unexpected) {
+        // Error exemption (worker hand-off): it becomes the callers' outcome; the worker goes on.
         // The top of the batcher's thread: the appends get their outcome first, then the failure
         // is logged, and the thread goes on with the next batch.
         int unknown = failHeld(Outcome.unexpected(unexpected), Outcome.unknown(unexpected));
@@ -709,7 +712,7 @@ final class AppendBatcher {
     Thread.interrupted();
     Connection conn;
     try {
-      conn = dataSource.getConnection();
+      conn = Connections.borrow(dataSource);
     } catch (SQLException borrow) {
       fail(batch, borrow, true);
       return;
@@ -781,7 +784,7 @@ final class AppendBatcher {
   private static void restoreAutoCommitQuietly(Connection conn) {
     try {
       conn.setAutoCommit(true);
-    } catch (SQLException restoreEx) {
+    } catch (SQLException | RuntimeException restoreEx) {
       log.debug(
           "Failed to restore autoCommit before returning connection to pool (benign — pool"
               + " resets on return): {}",

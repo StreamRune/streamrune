@@ -301,8 +301,9 @@ public final class EventReadPath {
    * resolvable stored type. Otherwise the load replays every event. Reads {@code purge_generation},
    * {@code state_type} and {@code snapshot_version}, and {@code state_payload} and {@code version}
    * only when the snapshot is usable. A purged row has no state and is no snapshot; its purge
-   * generation is read all the same. The caller handles a stream without a row as {@link
-   * StoredSnapshot#NONE}.
+   * generation is read all the same. A stored {@code version} below zero (only hand-written SQL
+   * stores one) makes the snapshot unusable, and the load replays every event. The caller handles a
+   * stream without a row as {@link StoredSnapshot#NONE}.
    *
    * @param row the caller's result set, positioned on the stream's snapshot row
    * @param expectedSnapshotVersion the snapshot version the load expects; {@code 0} accepts any
@@ -323,14 +324,17 @@ public final class EventReadPath {
     boolean usable =
         stateClass != null
             && (compatible || snapshotMigrations.canReach(storedVersion, expectedSnapshotVersion));
-    if (!usable) {
+    // A stored version the type refuses (only hand-written SQL makes one) is a snapshot the load
+    // cannot start from: replay every event, as for a retired state type.
+    long snapshotVersion = usable ? row.getLong("version") : -1;
+    if (!usable || snapshotVersion < 0) {
       return new StoredSnapshot(true, null, null, Version.initial(), -1, purgeGeneration);
     }
     return new StoredSnapshot(
         true,
         row.getString("state_payload"),
         stateClass,
-        new Version(row.getLong("version")),
+        new Version(snapshotVersion),
         compatible ? -1 : storedVersion,
         purgeGeneration);
   }
@@ -377,6 +381,7 @@ public final class EventReadPath {
       scope.recordSuccess();
       return history;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {
@@ -469,6 +474,7 @@ public final class EventReadPath {
       scope.recordSuccess();
       return state;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {
@@ -581,6 +587,7 @@ public final class EventReadPath {
       scope.recordSuccess();
       return events;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {
@@ -594,7 +601,7 @@ public final class EventReadPath {
     }
     long count = 0;
     for (RawEventRow row : rows) {
-      if (row.schemaVersion() < upcasterChain.currentVersion(new EventType(row.eventType()))) {
+      if (row.schemaVersion() < upcasterChain.currentVersion(storedEventType(row))) {
         count++;
       }
     }
@@ -673,6 +680,7 @@ public final class EventReadPath {
       scope.recordSuccess();
       return events;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {
@@ -737,12 +745,14 @@ public final class EventReadPath {
    * EventSchemaAheadException} for a row stored above the reader's version, a plain {@link
    * EventStoreException} for a transient crypto failure, {@link EventDeserializationException} for
    * every other failure to bind the stored row; an {@link EventStoreException} raised inside passes
-   * through unwrapped. The event type is resolved before that handling, so an unregistered type is
-   * the registry's {@link UnknownEventTypeException}. Package-private: stores reach it through
-   * {@link #readEvents}, {@link #assembleHistory} and {@link #historyIgnoringSnapshot}.
+   * through unwrapped. A stored type name the type refuses is an {@link
+   * EventDeserializationException} too. The event type is resolved before that handling, so an
+   * unregistered type is the registry's {@link UnknownEventTypeException}. Package-private: stores
+   * reach it through {@link #readEvents}, {@link #assembleHistory} and {@link
+   * #historyIgnoringSnapshot}.
    */
   EventEnvelope toEnvelope(RawEventRow row) {
-    EventType eventType = new EventType(row.eventType());
+    EventType eventType = storedEventType(row);
     int schemaVersion = row.schemaVersion();
     Class<?> eventClass = typeRegistry.resolveEventType(eventType);
     try {
@@ -784,6 +794,24 @@ public final class EventReadPath {
       }
       throw new EventDeserializationException(
           "Failed to deserialize event data for stream: " + row.streamText(), e);
+    }
+  }
+
+  /**
+   * The stored event type of {@code row}; a name the type refuses (blank or too long, only
+   * hand-written SQL stores one) makes the row an unreadable stored event.
+   *
+   * @throws EventDeserializationException if the stored name is not an event type
+   */
+  private static EventType storedEventType(RawEventRow row) {
+    try {
+      return new EventType(row.eventType());
+    } catch (RuntimeException e) {
+      throw new EventDeserializationException(
+          "Failed to deserialize event data for stream: "
+              + row.streamText()
+              + " (the stored event type is not an event type name)",
+          e);
     }
   }
 

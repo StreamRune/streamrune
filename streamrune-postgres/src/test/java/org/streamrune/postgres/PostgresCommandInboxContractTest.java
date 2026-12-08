@@ -14,6 +14,7 @@ import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.test.CommandInboxContract;
 import org.streamrune.test.EventStoreContract.CrashPoint;
+import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -126,5 +127,24 @@ class PostgresCommandInboxContractTest extends CommandInboxContract {
   @Override
   protected int retentionDeleteBatchSize() {
     return RETENTION_BATCH;
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store over a data source of its own that wraps the shared one and fails every borrow. */
+  @Override
+  protected Inboxed storeWithFailingStorage(StorageFailure kind) {
+    var failing = new FaultInjectingDataSource(dataSource).failEveryCall(kind);
+    var inbox = new PostgresCommandInbox(failing);
+    var events =
+        PostgresEventStore.builder()
+            .dataSource(failing)
+            .typeRegistry(typeRegistry)
+            .commandInbox(inbox)
+            .build();
+    return new Inboxed(events, inbox);
   }
 }

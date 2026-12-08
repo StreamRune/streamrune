@@ -20,7 +20,9 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -226,7 +228,7 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
   public List<DeadLetterEntry> read(int limit) {
     requirePositiveLimit(limit);
     List<DeadLetterEntry> results = new ArrayList<>();
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT)) {
       ps.setInt(1, limit);
       try (var rs = ps.executeQuery()) {
@@ -248,7 +250,7 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
   @Override
   public Optional<DeadLetterEntry> find(CommandId commandId) {
     requireArgument(commandId, COMMAND_ID_ARGUMENT);
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_BY_ID)) {
       ps.setString(1, commandId.value());
       try (var rs = ps.executeQuery()) {
@@ -270,7 +272,7 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
   public List<DeadLetterEntry> findByIdempotencyKey(IdempotencyKey key) {
     requireArgument(key, "key");
     List<DeadLetterEntry> results = new ArrayList<>();
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_BY_IDEMPOTENCY_KEY)) {
       ps.setString(1, key.value());
       try (var rs = ps.executeQuery()) {
@@ -334,7 +336,7 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
       int maxRetries, int limit, boolean includeUnkeyed, Instant keyedFirstAttemptAtOrAfter) {
     requirePositiveLimit(limit);
     List<DeadLetterEntry> results = new ArrayList<>();
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_RETRYABLE)) {
       Timestamp cutoff =
           keyedFirstAttemptAtOrAfter == null ? null : Timestamp.from(keyedFirstAttemptAtOrAfter);
@@ -356,7 +358,7 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
 
   @Override
   public long countPending() {
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement("SELECT COUNT(*) FROM dead_letter_queue");
         var rs = ps.executeQuery()) {
       return rs.next() ? rs.getLong(1) : 0L;
@@ -368,7 +370,7 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
   @Override
   public long countAwaitingOperator(
       int maxRetries, boolean countUnkeyed, Instant keyedFirstAttemptBefore) {
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(COUNT_AWAITING_OPERATOR)) {
       ps.setInt(1, maxRetries);
       ps.setBoolean(2, countUnkeyed);
@@ -418,7 +420,13 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
     }
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private DeadLetterEntry readEntry(ResultSet rs) throws SQLException {
+    return StoredValues.decode(
+        "Failed to decode a dead letter queue row", () -> decodedReadEntry(rs));
+  }
+
+  private DeadLetterEntry decodedReadEntry(ResultSet rs) throws SQLException {
     Instant firstAttemptAt = rs.getTimestamp("first_attempt_at").toInstant();
     Instant publishedAt = rs.getTimestamp("published_at").toInstant();
     int dlqAttempts = rs.getInt("dlq_attempts");

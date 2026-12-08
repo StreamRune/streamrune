@@ -33,6 +33,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.runtime.jdbc.AfterCommitActions;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.ReadModelRules;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 
@@ -263,7 +264,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     }
     ensureTableExists(projectionName);
     Optional<String> json;
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       json = findJsonByIdOn(conn, projectionName, id);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -298,20 +299,19 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     }
     ensureTableExists(projectionName);
     List<String> rows;
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       // Read inside an explicit transaction so the driver streams the rows in
       // FIND_ALL_FETCH_SIZE batches instead of materializing the whole result set twice.
       conn.setAutoCommit(false);
       try {
         rows = findAllJsonOn(conn, projectionName);
         conn.commit();
-      } catch (RuntimeException e) {
-        conn.rollback();
+      } catch (SQLException | RuntimeException e) {
+        PostgresTransactions.endFailedRead(conn, e);
         throw e;
-      } finally {
-        // Restore auto-commit before the connection returns to the pool
-        conn.setAutoCommit(true);
       }
+      // Restore auto-commit before the connection returns to the pool
+      conn.setAutoCommit(true);
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to find all projections: " + ReadModelRules.shown(projectionName), e);
@@ -410,7 +410,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     String sql = pageSql(projectionName, filter, pageRequest.sort()); // validates before any I/O
     ensureTableExists(projectionName);
     Page<String> rows;
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       rows = pageJsonOn(conn, projectionName, sql, filter, pageRequest);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -754,7 +754,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     }
     ensureTableExists(projectionName);
     Optional<Versioned<String>> row;
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       row = findVersionedJsonByIdOn(conn, projectionName, id, lockMode);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -1038,8 +1038,13 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * @param projectionUpdater callback that performs the projection update(s) through the supplied
    *     transaction-scoped repository
    * @param offsetStore ignored (offset is saved internally)
-   * @throws RuntimeException if the transaction fails; in this case the offset is NOT saved and the
-   *     updater's effects are rolled back
+   * @throws IllegalArgumentException if {@code projectionName} is outside the table-name rule,
+   *     before any I/O
+   * @throws org.streamrune.core.projection.ProjectionCommitFencedException if a guard rejects the
+   *     batch; nothing is written
+   * @throws EventStoreException if the storage fails; the offset is not saved and the updater's
+   *     writes are rolled back. An exception from {@code projectionUpdater} propagates unchanged,
+   *     the same instance, after the rollback
    */
   @Override
   public void executeAtomically(
@@ -1130,6 +1135,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * @param batch the re-read range (not inspected here)
    * @param projectionUpdater applies the range through the supplied transaction-scoped repository
    * @throws IllegalArgumentException if {@code projectionName} is outside the table-name rule
+   * @throws EventStoreException if the storage fails (rolled back). An exception from {@code
+   *     projectionUpdater} propagates unchanged, the same instance, after the rollback
    */
   @Override
   public void executeReplay(

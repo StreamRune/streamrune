@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.Proxy;
+import java.sql.SQLException;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.EventStoreException;
@@ -14,7 +15,8 @@ import org.streamrune.core.types.SagaType;
 /**
  * Every failure of a saga-row read reaches the caller as {@link EventStoreException}, the storage
  * failure the runner and the dead-letter stores handle: a full load and the read of the row's facts
- * alike, whether the driver throws a checked or an unchecked exception.
+ * alike. An unchecked failure of the connection request reaches it as the cause of the {@link
+ * SQLException} the borrow reports.
  */
 class PostgresSagaStoreReadFailureTest {
 
@@ -41,10 +43,12 @@ class PostgresSagaStoreReadFailureTest {
 
     assertThatThrownBy(() -> store.load(ID, TYPE, SagaState.class))
         .isInstanceOf(EventStoreException.class)
+        .hasCauseExactlyInstanceOf(SQLException.class)
         .hasRootCauseInstanceOf(IllegalStateException.class);
     assertThatThrownBy(() -> store.loadRowFacts(ID, TYPE))
         .isInstanceOf(EventStoreException.class)
         .hasMessageContaining("read-failure-1")
+        .hasCauseExactlyInstanceOf(SQLException.class)
         .hasRootCauseInstanceOf(IllegalStateException.class);
   }
 }

@@ -339,8 +339,8 @@ database. A store or the command bus called outside every transaction works as o
 SQLite allows one writer at a time per database file. Every StreamRune write transaction holds the
 write lock from its `BEGIN IMMEDIATE` to its `COMMIT`, so writes of every kind (appends, saga steps,
 outbox claims, projection batches, retention sweeps) run one after another. A writer waits for the
-lock at most the connection's `busy_timeout`, then fails with an `EventStoreException` saying the
-write lock was not granted.
+lock at most the connection's `busy_timeout`, then fails with a `StoreBusyException` (an
+`EventStoreException`, caused by SQLite's `SQLITE_BUSY`) saying the write lock was not granted.
 
 The stores' writers of one process queue for the lock in arrival order, and they wait in Java, not
 inside the driver, holding no connection of the pool: a waiting writer on a virtual thread parks
@@ -375,9 +375,10 @@ The consequences:
   routed to a SQLite store, which the runner hands no repository, is applied in one transaction
   with its checkpoint, a stronger promise than the mode makes on PostgreSQL. Everything else does
   not join: a write through the event store or any other store of the same file, made on the
-  updater's own thread, cannot run before the batch ends, so it is refused at once, and the failure
-  says that the thread's own batch holds the write lock; made on a thread the updater started, it
-  waits for the batch and fails after `busy_timeout`.
+  updater's own thread, cannot run before the batch ends, so it is refused at once with an
+  `IllegalStateException` that says the thread's own batch holds the write lock: a misuse no retry
+  heals; made on a thread the updater started, it waits for the batch and fails after
+  `busy_timeout`.
 - **A write-lock timeout inside a batch is a failed batch, and the projection's error strategy
   decides what follows.** A batch that does not get the write lock within `busy_timeout`, or whose
   updater makes a write that does not, fails like any other batch. `HALT` retries it from the

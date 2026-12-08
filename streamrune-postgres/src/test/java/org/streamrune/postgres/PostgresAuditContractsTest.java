@@ -14,6 +14,7 @@ import org.streamrune.test.CommandAuditQueryContract;
 import org.streamrune.test.ComplianceReportQueryContract;
 import org.streamrune.test.EventAuditQueryContract;
 import org.streamrune.test.EventAuditStoreContract;
+import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -65,6 +66,16 @@ class PostgresAuditContractsTest {
     protected AuditStore newStore() {
       return new PostgresAuditStore(cleanDataSource());
     }
+
+    @Override
+    protected boolean supportsStorageOutage() {
+      return true;
+    }
+
+    @Override
+    protected AuditStore storeWithFailingStorage(StorageFailure kind) {
+      return new PostgresAuditStore(new FaultInjectingDataSource(dataSource).failEveryCall(kind));
+    }
   }
 
   @Nested
@@ -72,6 +83,17 @@ class PostgresAuditContractsTest {
     @Override
     protected EventAuditStore newStore() {
       return new PostgresEventAuditStore(cleanDataSource());
+    }
+
+    @Override
+    protected boolean supportsStorageOutage() {
+      return true;
+    }
+
+    @Override
+    protected EventAuditStore storeWithFailingStorage(StorageFailure kind) {
+      return new PostgresEventAuditStore(
+          new FaultInjectingDataSource(dataSource).failEveryCall(kind));
     }
   }
 

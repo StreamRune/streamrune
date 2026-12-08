@@ -19,6 +19,7 @@ import org.streamrune.core.types.SubjectId;
 import org.streamrune.core.types.Version;
 import org.streamrune.sqlite.SqliteCrashPoints.Kill;
 import org.streamrune.test.EventStoreContract;
+import org.streamrune.test.StorageFailure;
 
 /**
  * The shared event-store contract against {@link SqliteEventStore}, built by {@link
@@ -141,5 +142,22 @@ class SqliteEventStoreContractTest extends EventStoreContract {
         List.of(GlobalOffset.of(1)),
         fresh.append(B, events(B, 1, 1), Version.initial()).globalOffsets(),
         "the first event of empty storage takes offset 1, as in a freshly created database");
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store on a database file of its own whose data source fails once the store is built. */
+  @Override
+  protected EventStore storeWithFailingStorage(StorageFailure kind) {
+    var outage = StorageOutages.open(dir.resolve("outage-" + files++ + ".db"));
+    EventStore store =
+        new SqliteEventStoreFactory(outage.database(), Setup.defaults().registry())
+            .commandInbox(new SqliteCommandInbox(outage.database()))
+            .create();
+    outage.begin(kind);
+    return store;
   }
 }

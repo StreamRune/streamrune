@@ -11,6 +11,7 @@ import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.SagaDeadLetterStoreContract;
+import org.streamrune.test.StorageFailure;
 
 /**
  * The shared saga dead-letter contract: a {@link SqliteSagaDeadLetterStore} and the {@link
@@ -50,5 +51,19 @@ class SqliteSagaDeadLetterStoreContractTest extends SagaDeadLetterStoreContract 
   @Override
   protected int retentionDeleteBatchSize() {
     return RETENTION_BATCH;
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store on a database file of its own whose data source fails once the store is built. */
+  @Override
+  protected SagaDeadLetterStore storeWithFailingStorage(StorageFailure kind) {
+    var outage = StorageOutages.eventStoreDatabase(dir.resolve("outage-" + files++ + ".db"));
+    var store = new SqliteSagaDeadLetterStore(outage.database());
+    outage.begin(kind);
+    return store;
   }
 }

@@ -237,7 +237,7 @@ class SqliteTransactionsTest {
                   SqliteTransactions.inTransaction(
                       conn, "test", c -> execute(c, "INSERT INTO scratch VALUES (2)")))
           .isInstanceOfSatisfying(
-              SQLException.class, e -> assertThat(SqliteEventStore.isBusy(e)).isTrue());
+              SQLException.class, e -> assertThat(SqliteTransactions.isBusy(e)).isTrue());
       assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
           .as("the write gave up after one busy_timeout, not an unbounded wait")
           .isLessThan(10L * BUSY_MILLIS);

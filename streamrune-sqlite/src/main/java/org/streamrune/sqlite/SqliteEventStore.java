@@ -26,6 +26,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SnapshotMigrationChain;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEntry;
@@ -43,6 +44,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.core.upcasting.UpcasterChain;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.Causes;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
 import org.streamrune.runtime.jdbc.EventAppendSupport.JsonGuard;
@@ -51,6 +53,7 @@ import org.streamrune.runtime.jdbc.EventReadPath;
 import org.streamrune.runtime.jdbc.EventReadPath.RawEventRow;
 import org.streamrune.runtime.jdbc.EventReadPath.StoredSnapshot;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -79,12 +82,15 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  *
  * <p><b>One writer at a time, readers alongside.</b> Appends, snapshot saves and purges wait for
  * the write lock for at most the connection's {@code busy_timeout}; an append that does not get it
- * in time fails with an {@link EventStoreException} naming {@code busy_timeout} and stores nothing.
- * Reads run in autocommit and, under WAL, never wait for a writer. A read borrows one connection
- * from the {@link SqliteDatabase}'s {@link DataSource} and returns it when it ends; a write runs on
- * the handle's write connection, one write of the file at a time ({@code SqliteWriter}).
- * Connections must be handed out in autocommit, the pool's default (see {@code
- * SqliteTransactions}). There is no statement timeout: SQLite has none.
+ * in time fails with a {@link org.streamrune.core.StoreBusyException} naming {@code busy_timeout}
+ * and stores nothing. One made from inside this thread's own projection batch on the same file is
+ * refused at once with an {@link IllegalStateException} naming that batch, with no {@link
+ * java.sql.SQLException} in its chain, a misuse no retry heals. Reads run in autocommit and, under
+ * WAL, never wait for a writer. A read borrows one connection from the {@link SqliteDatabase}'s
+ * {@link DataSource} and returns it when it ends; a write runs on the handle's write connection,
+ * one write of the file at a time ({@code SqliteWriter}). Connections must be handed out in
+ * autocommit, the pool's default (see {@code SqliteTransactions}). There is no statement timeout:
+ * SQLite has none.
  *
  * <p><b>Failures.</b> A version conflict, behind or beyond the head, is an {@link
  * OptimisticLockException}: the head check inside the write transaction finds it, and the unique
@@ -179,6 +185,15 @@ public final class SqliteEventStore implements EventStore {
    * is missing; the PostgreSQL store's server reports the same fault with the same code.
    */
   static final String COUNTER_MISSING = "SR414";
+
+  /**
+   * The message of the failure of an append whose counter row holds a value no offset can have, a
+   * row changed outside the event store.
+   */
+  private static final String COUNTER_INVALID =
+      "global_offset_counter holds a value no offset can have; re-seed it with: UPDATE"
+          + " global_offset_counter SET next_value = (SELECT COALESCE(max(global_offset), 0) FROM"
+          + " event_stream) WHERE id = 1";
 
   private static final String RESERVE_OFFSETS =
       "UPDATE global_offset_counter SET next_value = next_value + ? WHERE id = 1"
@@ -314,7 +329,7 @@ public final class SqliteEventStore implements EventStore {
     // an @Encrypted field) runs after it is returned, as on Postgres.
     StoredSnapshot snapshot;
     List<RawEventRow> rawRows;
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       snapshot = readSnapshot(conn, streamId, expectedSnapshotVersion);
       rawRows = readRawEvents(conn, streamId, snapshot.version());
     } catch (SQLException e) {
@@ -361,7 +376,7 @@ public final class SqliteEventStore implements EventStore {
 
   /** The raw rows of a stream after {@code afterVersion}, on a connection of their own. */
   private List<RawEventRow> readRawEvents(StreamId streamId, Version afterVersion) {
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       return readRawEvents(conn, streamId, afterVersion);
     } catch (SQLException e) {
       throw new EventStoreException("Failed to load stream: " + streamText(streamId), e);
@@ -384,7 +399,7 @@ public final class SqliteEventStore implements EventStore {
       return;
     }
     String stateType;
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SNAPSHOT_STATE_TYPE_FOR_WARNING);
         var rs = ps.executeQuery()) {
       if (!rs.next()) {
@@ -773,7 +788,9 @@ public final class SqliteEventStore implements EventStore {
    * the {@link EventStoreException} an {@code SQLException} with SQLState {@value #COUNTER_MISSING}
    * as its cause, as the PostgreSQL store does with its server's error: a saga's forward command
    * that meets it is retried later rather than compensated, so the saga goes on once the row is
-   * back.
+   * back. A counter row that holds a value no offset can have fails the append as an {@link
+   * EventStoreException} with the refusal as its direct cause and no {@code SQLException}: a retry
+   * does not heal it.
    *
    * @throws OptimisticLockException if the stream's head is not {@code expectedVersion}
    */
@@ -820,7 +837,7 @@ public final class SqliteEventStore implements EventStore {
         insert.setLong(8, createdAt);
         insert.setInt(9, row.schemaVersion());
         insert.addBatch();
-        offsets.add(GlobalOffset.of(offset));
+        offsets.add(StoredValues.decode(COUNTER_INVALID, () -> GlobalOffset.of(offset)));
       }
       insert.executeBatch();
     }
@@ -860,19 +877,6 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * True when {@code e}'s cause chain holds {@code SQLITE_BUSY} or {@code SQLITE_BUSY_TIMEOUT}: the
-   * write lock was not granted within {@code busy_timeout}.
-   */
-  static boolean isBusy(SQLException e) {
-    SQLiteException sqlite = Causes.find(e, SQLiteException.class);
-    if (sqlite == null) {
-      return false;
-    }
-    SQLiteErrorCode code = sqlite.getResultCode();
-    return code == SQLiteErrorCode.SQLITE_BUSY || code == SQLiteErrorCode.SQLITE_BUSY_TIMEOUT;
-  }
-
-  /**
    * True when {@code e}'s cause chain holds {@code SQLITE_LOCKED} or one of its extended codes: a
    * conflict with another statement or transaction on the same connection (or, with a shared cache,
    * the same cache), for which SQLite does not wait, whatever {@code busy_timeout} says.
@@ -889,15 +893,29 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * The {@link EventStoreException} of a write SQLite refused for a lock, naming {@code what}:
-   * {@link #busyMessage} for {@code SQLITE_BUSY}, or {@link #ownBatchMessage} when the refused
-   * thread's own projection batch held the lock; {@link #lockedMessage} for {@code SQLITE_LOCKED};
-   * {@code null} for any other failure.
+   * The exception of a write SQLite refused for a lock, naming {@code what}, or {@code null} for
+   * any other failure:
+   *
+   * <ul>
+   *   <li>a lock not granted in time ({@link SqliteTransactions#isBusy}): a {@link
+   *       StoreBusyException} with {@link #busyMessage} and {@code e} as its cause;
+   *   <li>the refused thread's own projection batch holds the file's write lock ({@link
+   *       SqliteTransactions#isHeldByOwnBatch}): an {@link IllegalStateException} with {@link
+   *       #ownBatchMessage}, a misuse no retry heals. {@code e} is attached as suppressed, not as
+   *       its cause, so that no classifier reads the {@code SQLException} as a condition of the
+   *       storage;
+   *   <li>{@code SQLITE_LOCKED} and its extended codes: an {@link EventStoreException} with {@link
+   *       #lockedMessage} and {@code e} as its cause.
+   * </ul>
    */
-  static EventStoreException lockFailure(SQLException e, String what) {
-    if (isBusy(e)) {
-      return new EventStoreException(
-          SqliteTransactions.isHeldByOwnBatch(e) ? ownBatchMessage(what) : busyMessage(what), e);
+  static RuntimeException lockFailure(SQLException e, String what) {
+    if (SqliteTransactions.isBusy(e)) {
+      if (SqliteTransactions.isHeldByOwnBatch(e)) {
+        IllegalStateException misuse = new IllegalStateException(ownBatchMessage(what));
+        misuse.addSuppressed(e);
+        return misuse;
+      }
+      return new StoreBusyException(busyMessage(what), e);
     }
     if (isLocked(e)) {
       return new EventStoreException(lockedMessage(what), e);
@@ -1031,7 +1049,7 @@ public final class SqliteEventStore implements EventStore {
                 }
               });
     } catch (SQLException e) {
-      EventStoreException lockFailure = lockFailure(e, "snapshot save of stream " + shownStream);
+      RuntimeException lockFailure = lockFailure(e, "snapshot save of stream " + shownStream);
       if (lockFailure != null) {
         throw lockFailure;
       }
@@ -1062,7 +1080,7 @@ public final class SqliteEventStore implements EventStore {
     EventReadPath.requireMaxCount(maxCount);
     Instant started = traced ? Instant.now() : null;
     List<RawEventRow> rawRows = new ArrayList<>();
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(READ_GLOBAL)) {
       ps.setLong(1, afterOffset.value());
       ps.setInt(2, maxCount);
@@ -1089,11 +1107,12 @@ public final class SqliteEventStore implements EventStore {
    */
   @Override
   public GlobalOffset lastGlobalOffset() {
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(LAST_GLOBAL_OFFSET);
         var rs = ps.executeQuery()) {
       rs.next();
-      return GlobalOffset.of(rs.getLong(1));
+      return StoredValues.decode(
+          "Failed to read last global offset", () -> GlobalOffset.of(rs.getLong(1)));
     } catch (SQLException e) {
       throw new EventStoreException("Failed to read last global offset", e);
     }
@@ -1112,7 +1131,7 @@ public final class SqliteEventStore implements EventStore {
     EventReadPath.requireMaxCount(maxCount);
     Instant started = traced ? Instant.now() : null;
     List<RawEventRow> rawRows = new ArrayList<>();
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(READ_STREAM)) {
       StreamKeys.bind(ps, 1, streamId);
       ps.setLong(3, afterVersion.value());

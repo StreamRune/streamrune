@@ -100,7 +100,10 @@ import software.amazon.awssdk.services.kms.model.NotFoundException;
  * the durable {@code JdbcForgottenSubjectStore} (in {@code streamrune-postgres-crypto}) in
  * production (the framework auto-configs do this automatically when a {@code DataSource} is
  * present); {@link InMemoryForgottenSubjectStore} may be passed explicitly for tests and
- * single-process/ephemeral use.
+ * single-process/ephemeral use. A failure of the store is a bare {@link CryptoOperationException}
+ * with the store's exception as its cause, whatever the store threw (a {@link KeyNotFoundException}
+ * included: the store has no key verdict to give), unless it is a {@link CryptoOperationException}
+ * of its own, which passes unchanged.
  *
  * <p><b>Every CMK-level failure fails closed, never redacts.</b> On this backend the ONLY thing
  * that produces the {@code [REDACTED]} tombstone is the per-subject tombstone short-circuit at the
@@ -273,7 +276,7 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     // Read before the tombstone: a forget that evicts after this read makes the store below a
     // no-op, so a data key generated while that forget ran is never cached after its eviction.
     long epoch = dataKeys.epoch();
-    if (forgottenSubjects.isForgotten(subjectId)) {
+    if (isForgotten(subjectId)) {
       // Terminal erasure: refuse to re-encrypt for a crypto-shredded subject, matching the
       // filesystem/PostgreSQL backends. Lift via reinstate(subjectId) for legitimate
       // re-registration.
@@ -313,7 +316,7 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     // backend: the CALLER persists the returned ciphertext, so an erasure committing between this
     // check and that write is still not caught here — ForgetSubjectService is idempotent and a
     // re-run converges.
-    if (forgottenSubjects.isForgotten(subjectId)) {
+    if (isForgotten(subjectId)) {
       throw new SubjectForgottenException(
           "Subject was crypto-shredded (GDPR erasure) while this encrypt was in flight — the"
               + " ciphertext is discarded and never returned: "
@@ -335,7 +338,7 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
       throw new IllegalArgumentException("ciphertext must not be null");
     }
     long epoch = dataKeys.epoch();
-    if (forgottenSubjects.isForgotten(subjectId)) {
+    if (isForgotten(subjectId)) {
       // Crypto-shredded subject: old ciphertext is unreadable. KeyNotFoundException is mapped to
       // the [REDACTED] tombstone by CryptoShreddingModule, so replay/read models surface no PII.
       // This read precedes every cache lookup, so a data key still cached here or on any other
@@ -367,7 +370,7 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     // Shared CMK: no per-subject key to hard-delete. Record a per-subject tombstone so decrypt
     // yields [REDACTED] and encrypt throws SubjectForgottenException — the auto-wired
     // ForgetSubjectService then completes (crypto-shred step + read-model purge). Idempotent.
-    forgottenSubjects.forget(subjectId);
+    onTombstones("forget", subjectId, () -> forgottenSubjects.forget(subjectId));
     // The tombstone already stops every use of the subject's data keys on every replica; this
     // drops this replica's copies from heap. Other replicas drop theirs when the entries expire.
     dataKeys.evict(subjectId);
@@ -380,7 +383,7 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     }
     // Clears the tombstone so a future encrypt is allowed again. The shared CMK was never modified,
     // so pre-erasure ciphertext this subject had is decryptable once more.
-    forgottenSubjects.reinstate(subjectId);
+    onTombstones("reinstate", subjectId, () -> forgottenSubjects.reinstate(subjectId));
   }
 
   @Override
@@ -398,7 +401,7 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     if (subjectId == null) {
       throw new IllegalArgumentException("subjectId must not be null");
     }
-    if (forgottenSubjects.isForgotten(subjectId)) {
+    if (isForgotten(subjectId)) {
       return false;
     }
     try {
@@ -518,6 +521,47 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     } finally {
       Arrays.fill(material, (byte) 0);
     }
+  }
+
+  /**
+   * Whether the tombstone store holds {@code subjectId}; a failure of the store is reported as
+   * {@link #onTombstones} reports it.
+   */
+  private boolean isForgotten(SubjectId subjectId) {
+    try {
+      return forgottenSubjects.isForgotten(subjectId);
+    } catch (CryptoOperationException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw tombstoneFailure("isForgotten", subjectId, e);
+    }
+  }
+
+  /**
+   * Runs one call of the tombstone store by the crypto rule, whatever store the application
+   * supplied: a {@link CryptoOperationException} of the store's own (a {@link
+   * CryptoMappingException} included) passes unchanged; any other {@link RuntimeException} becomes
+   * a bare {@link CryptoOperationException} with it as the cause, so a caller reads a failed store
+   * as an outage a retry may heal. That includes a {@link KeyNotFoundException} or a {@link
+   * SubjectForgottenException} of the store: a tombstone store answers whether a subject is
+   * forgotten and has no verdict on a key to give, so {@code decrypt} never reads one as an
+   * erasure. An {@link Error} passes.
+   */
+  private static void onTombstones(String operation, SubjectId subjectId, Runnable call) {
+    try {
+      call.run();
+    } catch (CryptoOperationException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw tombstoneFailure(operation, subjectId, e);
+    }
+  }
+
+  /** The bare failure of a tombstone store call; the message names the subject by its hash only. */
+  private static CryptoOperationException tombstoneFailure(
+      String operation, SubjectId subjectId, RuntimeException e) {
+    return new CryptoOperationException(
+        "AWS KMS tombstone store " + operation + " failed for subject: " + subjectId.redacted(), e);
   }
 
   /**

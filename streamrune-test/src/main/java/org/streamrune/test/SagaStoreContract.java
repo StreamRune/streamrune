@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.streamrune.test.StorageOutageAssertions.assertStoreFailure;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -48,6 +50,32 @@ public abstract class SagaStoreContract {
 
   /** A fresh, empty store for each test. */
   protected abstract SagaStore newStore();
+
+  /**
+   * Whether the suite can build a store whose storage fails, with {@link
+   * #storeWithFailingStorage(StorageFailure)}; {@code false} by default, since failing the storage
+   * takes a hook into it that only the store's own test can give. For a store that returns {@code
+   * true} the outage cases check that a call during a storage outage throws the store's exception
+   * with an {@link java.sql.SQLException} in its cause chain, whether the storage failed with one
+   * or with an unchecked exception (see {@link org.streamrune.core.EventStoreException}).
+   *
+   * @return whether {@link #storeWithFailingStorage(StorageFailure)} is implemented
+   */
+  protected boolean supportsStorageOutage() {
+    return false;
+  }
+
+  /**
+   * A store of its own whose every request for a connection fails as {@code kind} says. It never
+   * shares a data source, a pool or a handle with the store under test, which the other cases go on
+   * using. Called only when {@link #supportsStorageOutage()}.
+   *
+   * @param kind how the storage fails
+   * @return a store whose storage fails
+   */
+  protected SagaStore storeWithFailingStorage(StorageFailure kind) {
+    throw new UnsupportedOperationException("the suite cannot fail the storage of the store");
+  }
 
   public record ContractState(SagaStatus status, String marker) implements SagaState {
     @JsonCreator
@@ -1303,5 +1331,64 @@ public abstract class SagaStoreContract {
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  /**
+   * During a storage outage that throws an {@link java.sql.SQLException}, every call throws the
+   * store's exception with it in the cause chain.
+   */
+  @Test
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException() {
+    assertStorageOutage(StorageFailure.CHECKED);
+  }
+
+  /**
+   * During a storage outage whose data source throws an unchecked exception, every call throws the
+   * store's exception with an {@link java.sql.SQLException} in the cause chain: the store converts
+   * the failed borrow, so a caller reads it as a failure a retry may heal.
+   */
+  @Test
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked() {
+    assertStorageOutage(StorageFailure.UNCHECKED);
+  }
+
+  private void assertStorageOutage(StorageFailure kind) {
+    assumeTrue(supportsStorageOutage(), "the suite cannot fail the storage of the store");
+    SagaStore failing = storeWithFailingStorage(kind);
+    assertStoreFailure(kind, "create", () -> failing.create(ID, TYPE, INITIAL, SagaStatus.STARTED));
+    assertStoreFailure(
+        kind, "update", () -> failing.update(ID, TYPE, EVOLVED, SagaStatus.RUNNING, 1L));
+    assertStoreFailure(
+        kind,
+        "applyEvent",
+        () ->
+            failing.applyEvent(
+                ID,
+                TYPE,
+                EVOLVED,
+                SagaStatus.RUNNING,
+                1L,
+                SagaStore.AppliedEvent.live(GlobalOffset.of(1))));
+    assertStoreFailure(
+        kind, "claimCompensating", () -> failing.claimCompensating(ID, TYPE, EVOLVED, 1L));
+    assertStoreFailure(kind, "createFaulted", () -> failing.createFaulted(ID, TYPE, INITIAL));
+    assertStoreFailure(kind, "load", () -> failing.load(ID, TYPE, ContractState.class));
+    assertStoreFailure(kind, "loadRowFacts", () -> failing.loadRowFacts(ID, TYPE));
+    assertStoreFailure(kind, "markFaulted", () -> failing.markFaulted(ID, TYPE, 0L));
+    assertStoreFailure(
+        kind, "setDeadLetterPending", () -> failing.setDeadLetterPending(ID, TYPE, true));
+    assertStoreFailure(
+        kind,
+        "findTimedOut",
+        () -> failing.findTimedOut(TYPE, Instant.parse("2026-01-01T00:00:00Z"), 10));
+    assertStoreFailure(
+        kind, "findByStatus", () -> failing.findByStatus(TYPE, SagaStatus.RUNNING, 10));
+    assertStoreFailure(
+        kind, "countByStatus", () -> failing.countByStatus(TYPE, SagaStatus.RUNNING));
+    assertStoreFailure(
+        kind,
+        "findCompensating",
+        () -> failing.findCompensating(TYPE, Instant.parse("2026-01-01T00:00:00Z"), 10));
+    assertStoreFailure(kind, "delete", () -> failing.delete(ID, TYPE));
   }
 }

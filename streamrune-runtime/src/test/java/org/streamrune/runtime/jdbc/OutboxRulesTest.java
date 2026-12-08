@@ -422,11 +422,6 @@ class OutboxRulesTest {
       throw new AssertionError("an outbox row has no flag column: " + column);
     }
 
-    @Override
-    public void bindInstant(PreparedStatement ps, int index, Instant instant) throws SQLException {
-      ps.setLong(index, micros(instant));
-    }
-
     private static Instant nullable(ResultSet rs, String column) throws SQLException {
       long micros = rs.getLong(column);
       return rs.wasNull() ? null : fromMicros(micros);

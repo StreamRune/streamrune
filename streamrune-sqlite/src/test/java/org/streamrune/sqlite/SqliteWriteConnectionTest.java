@@ -365,9 +365,16 @@ class SqliteWriteConnectionTest {
     batch.get(60, TimeUnit.SECONDS);
 
     assertThat(refusal.get())
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(IllegalStateException.class)
         .hasMessage(SqliteEventStore.ownBatchMessage("offset save of projection inside"))
-        .satisfies(e -> assertThat(SqliteTransactions.isHeldByOwnBatch(e)).isTrue());
+        .hasNoCause()
+        .satisfies(
+            e ->
+                assertThat(e.getSuppressed())
+                    .singleElement()
+                    .satisfies(
+                        driver ->
+                            assertThat(SqliteTransactions.isHeldByOwnBatch(driver)).isTrue()));
     assertThat(waitedMillis.get())
         .as("refused without waiting for busy_timeout")
         .isLessThan(busyTimeoutMillis / 4L);

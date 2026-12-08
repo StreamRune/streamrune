@@ -145,7 +145,8 @@ public final class OutboxRules {
    * @return the entry
    * @throws SQLException if a read fails
    * @throws IllegalArgumentException if the status column holds no {@link OutboxStatus}, or a
-   *     stored value breaks an invariant of {@link OutboxEntry}
+   *     stored value breaks an invariant of {@link OutboxEntry}; the stores call it through {@link
+   *     StoredValues#decode}, which makes that a store failure
    */
   public static OutboxEntry mapRow(ResultSet rs, JdbcInstantCodec codec, boolean claimed)
       throws SQLException {

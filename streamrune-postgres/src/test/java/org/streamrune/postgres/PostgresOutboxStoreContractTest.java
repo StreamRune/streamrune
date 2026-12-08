@@ -8,6 +8,7 @@ import org.streamrune.core.outbox.OutboxOrderingMode;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.types.EventType;
 import org.streamrune.test.OutboxStoreContract;
+import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -76,5 +77,17 @@ class PostgresOutboxStoreContractTest extends OutboxStoreContract {
   @Override
   protected int retentionDeleteBatchSize() {
     return RETENTION_BATCH;
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store over a data source of its own that wraps the shared one and fails every borrow. */
+  @Override
+  protected OutboxStore storeWithFailingStorage(StorageFailure kind) {
+    var failing = new FaultInjectingDataSource(dataSource).failEveryCall(kind);
+    return new PostgresOutboxStore(failing);
   }
 }

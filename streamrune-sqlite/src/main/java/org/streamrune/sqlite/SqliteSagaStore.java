@@ -34,8 +34,10 @@ import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.crypto.CryptoShreddingModule;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.SagaRows;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * The SQLite {@link SagaStore}: saga state as JSON text in the {@code saga_state} table of a {@link
@@ -87,13 +89,13 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  *
  * <p><b>The row-write bound.</b> A write waits for the write lock at most the connection's {@code
  * busy_timeout} (5000 ms is the documented value, the bound {@code PostgresSagaStore} gives its row
- * writes) and then fails with an {@link EventStoreException} naming {@code busy_timeout}, having
- * written nothing; the caller retries, as it does after a Postgres write past its bound. Reads run
- * in autocommit and, under WAL, never wait for a writer. SQLite has no statement timeout; a write
- * holds the lock only for its own statements, which this store runs back to back. The one call out
- * of the store made while the lock is held is the injected {@link Clock}, read once per write for
- * its timestamps: it must return at once and never block, or every writer of the database waits for
- * it.
+ * writes) and then fails with a {@link org.streamrune.core.StoreBusyException} naming {@code
+ * busy_timeout}, having written nothing; the caller retries, as it does after a Postgres write past
+ * its bound. Reads run in autocommit and, under WAL, never wait for a writer. SQLite has no
+ * statement timeout; a write holds the lock only for its own statements, which this store runs back
+ * to back. The one call out of the store made while the lock is held is the injected {@link Clock},
+ * read once per write for its timestamps: it must return at once and never block, or every writer
+ * of the database waits for it.
  *
  * <p><b>Durable when it returns.</b> A write returns after its {@code COMMIT}. The explicit
  * transaction also guards a single-statement write: on a connection where the application left a
@@ -129,6 +131,8 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
 public final class SqliteSagaStore implements SagaStore {
 
   private static final Logger log = LoggerFactory.getLogger(SqliteSagaStore.class);
+
+  private static final String COMPENSATING_FAILURE = "Failed to find compensating sagas";
 
   // The three creates insert at version 1 and do nothing when the id exists (0 rows: the conflict
   // is resolved by reading the stored type in the same transaction). The episode stamp of a row
@@ -366,8 +370,8 @@ public final class SqliteSagaStore implements SagaStore {
    * @throws SagaTypeCollisionException if a saga of another type owns {@code sagaId}
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void create(
@@ -384,8 +388,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void createGenesisPending(
@@ -405,8 +409,8 @@ public final class SqliteSagaStore implements SagaStore {
    * @throws SagaTypeCollisionException if a saga of another type owns {@code sagaId}
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void createFaulted(SagaId sagaId, SagaType sagaType, SagaState initialState) {
@@ -493,8 +497,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void update(
@@ -511,8 +515,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void claimCompensating(
@@ -574,8 +578,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void applyEvent(
@@ -632,8 +636,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public boolean markFaulted(SagaId sagaId, SagaType sagaType, long expectedVersion) {
@@ -674,8 +678,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void setDeadLetterPending(SagaId sagaId, SagaType sagaType, boolean pending) {
@@ -699,8 +703,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void delete(SagaId sagaId, SagaType sagaType) {
@@ -731,16 +735,21 @@ public final class SqliteSagaStore implements SagaStore {
     if (stateType == null) {
       throw new IllegalArgumentException("stateType must not be null");
     }
+    String failure = "Failed to load saga state: " + SagaRows.forLog(sagaId);
     SagaRows.StoredRow row;
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_BY_TYPE)) {
       ps.setString(1, sagaId.value());
       ps.setString(2, sagaType.value());
       try (ResultSet rs = ps.executeQuery()) {
-        row = rs.next() ? SagaRows.StoredRow.of(rs, SqliteInstantCodec.SAGA_ROWS) : null;
+        row =
+            rs.next()
+                ? StoredValues.decode(
+                    failure, () -> SagaRows.StoredRow.of(rs, SqliteInstantCodec.SAGA_ROWS))
+                : null;
       }
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException("Failed to load saga state: " + SagaRows.forLog(sagaId), e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
     // Deserialize (and decrypt, if any field is @Encrypted) after the connection is returned.
     return row == null
@@ -752,17 +761,20 @@ public final class SqliteSagaStore implements SagaStore {
   @Override
   public Optional<RowFacts> loadRowFacts(SagaId sagaId, SagaType sagaType) {
     SagaRows.requireKey(sagaId, sagaType);
-    try (Connection conn = dataSource.getConnection();
+    String failure = "Failed to load saga row facts: " + SagaRows.forLog(sagaId);
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_ROW_FACTS)) {
       ps.setString(1, sagaId.value());
       ps.setString(2, sagaType.value());
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next()
-            ? Optional.of(SagaRows.rowFacts(rs, SqliteInstantCodec.SAGA_ROWS))
+            ? Optional.of(
+                StoredValues.decode(
+                    failure, () -> SagaRows.rowFacts(rs, SqliteInstantCodec.SAGA_ROWS)))
             : Optional.empty();
       }
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException("Failed to load saga row facts: " + SagaRows.forLog(sagaId), e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
   }
 
@@ -821,14 +833,17 @@ public final class SqliteSagaStore implements SagaStore {
   public long countByStatus(SagaType sagaType, SagaStatus status) {
     SagaRows.requireType(sagaType);
     SagaRows.requireStatus(status);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(COUNT_BY_STATUS)) {
       ps.setString(1, sagaType.value());
       ps.setString(2, status.name());
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() ? rs.getLong(1) : 0L;
       }
-    } catch (SQLException | RuntimeException e) {
+    } catch (SQLException | UnsupportedOperationException e) {
+      // The compensation sweeper reads an UnsupportedOperationException from this read as "this
+      // store cannot count" and switches its gauges off; one the driver raises is a failure of the
+      // storage.
       throw new EventStoreException("Failed to count sagas by status", e);
     }
   }
@@ -846,20 +861,24 @@ public final class SqliteSagaStore implements SagaStore {
       throw new IllegalArgumentException("updatedBefore must not be null");
     }
     requirePositiveLimit(limit);
-    try (Connection conn = dataSource.getConnection();
+    long updatedBeforeMicros = SqliteTimestamps.toMicros(updatedBefore);
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_COMPENSATING)) {
       ps.setString(1, sagaType.value());
-      SqliteInstantCodec.SAGA_ROWS.bindInstant(ps, 2, updatedBefore);
+      ps.setLong(2, updatedBeforeMicros);
       ps.setInt(3, limit);
       try (ResultSet rs = ps.executeQuery()) {
         List<CompensatingSaga> result = new ArrayList<>();
         while (rs.next()) {
-          result.add(SagaRows.compensatingSaga(rs, SqliteInstantCodec.SAGA_ROWS));
+          result.add(
+              StoredValues.decode(
+                  COMPENSATING_FAILURE,
+                  () -> SagaRows.compensatingSaga(rs, SqliteInstantCodec.SAGA_ROWS)));
         }
         return result;
       }
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException("Failed to find compensating sagas", e);
+    } catch (SQLException e) {
+      throw new EventStoreException(COMPENSATING_FAILURE, e);
     }
   }
 

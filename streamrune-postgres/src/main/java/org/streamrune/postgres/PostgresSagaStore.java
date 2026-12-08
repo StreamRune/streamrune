@@ -33,8 +33,10 @@ import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.crypto.CryptoShreddingModule;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.SagaRows;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * PostgreSQL-backed {@link SagaStore}. Persists saga state as JSONB in the {@code saga_state} table
@@ -140,6 +142,10 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
 public final class PostgresSagaStore implements SagaStore {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresSagaStore.class);
+
+  private static final String TIMED_OUT_FAILURE = "Failed to find timed-out sagas";
+  private static final String BY_STATUS_FAILURE = "Failed to find sagas by status";
+  private static final String COMPENSATING_FAILURE = "Failed to find compensating sagas";
 
   // Atomic insert at version 1; ON CONFLICT DO NOTHING — 0 rows → already exists. The episode stamp
   // rule: a row born COMPENSATING is born stamped — episode_version = 1 (the version it
@@ -606,7 +612,7 @@ public final class PostgresSagaStore implements SagaStore {
                     ? Optional.of(Optional.ofNullable(readSagaType(conn, sagaId)))
                     : Optional.<Optional<String>>empty();
               });
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException("Failed to create saga state: " + SagaRows.forLog(sagaId), e);
     }
     // Thrown after the connection is closed: a close failure cannot hide the refusal.
@@ -674,7 +680,7 @@ public final class PostgresSagaStore implements SagaStore {
                 ps.setLong(9, expectedVersion);
                 return ps.executeUpdate();
               });
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(failureMessage + SagaRows.forLog(sagaId), e);
     }
     if (updated == 0) {
@@ -728,7 +734,7 @@ public final class PostgresSagaStore implements SagaStore {
                 ps.setLong(13, expectedVersion);
                 return ps.executeUpdate();
               });
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to apply event to saga state: " + SagaRows.forLog(sagaId), e);
     }
@@ -767,7 +773,7 @@ public final class PostgresSagaStore implements SagaStore {
                   }
                 }
               });
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException("Failed to mark saga FAULTED: " + SagaRows.forLog(sagaId), e);
     }
     // Thrown after the connection is closed: a close failure after the commit cannot hide the
@@ -800,7 +806,7 @@ public final class PostgresSagaStore implements SagaStore {
               return ps.executeUpdate();
             }
           });
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to set saga dead-letter shield: " + SagaRows.forLog(sagaId), e);
     }
@@ -960,8 +966,11 @@ public final class PostgresSagaStore implements SagaStore {
   private static void restoreAutoCommitQuietly(Connection conn, boolean autoCommit) {
     try {
       conn.setAutoCommit(autoCommit);
-    } catch (SQLException | RuntimeException _) {
-      // the pool resets autoCommit on return; the exception in flight is what matters
+    } catch (SQLException | RuntimeException restoreFailure) {
+      // The pool resets autoCommit on return; the exception in flight is what matters.
+      log.debug(
+          "Failed to restore autoCommit after a rollback (the pool resets it on return): {}",
+          restoreFailure.toString());
     }
   }
 
@@ -990,16 +999,21 @@ public final class PostgresSagaStore implements SagaStore {
     if (stateType == null) {
       throw new IllegalArgumentException("stateType must not be null");
     }
+    String failure = "Failed to load saga state: " + SagaRows.forLog(sagaId);
     SagaRows.StoredRow row;
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_BY_TYPE)) {
       ps.setString(1, sagaId.value());
       ps.setString(2, sagaType.value());
       try (ResultSet rs = ps.executeQuery()) {
-        row = rs.next() ? SagaRows.StoredRow.of(rs, PostgresInstantCodec.INSTANCE) : null;
+        row =
+            rs.next()
+                ? StoredValues.decode(
+                    failure, () -> SagaRows.StoredRow.of(rs, PostgresInstantCodec.INSTANCE))
+                : null;
       }
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to load saga state: " + SagaRows.forLog(sagaId), e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
     // Deserialize (and decrypt, if any field is @Encrypted) AFTER the connection is released.
     // A mapping/crypto failure here is a STATE-CONVERSION failure, not a storage one —
@@ -1013,18 +1027,20 @@ public final class PostgresSagaStore implements SagaStore {
   @Override
   public Optional<RowFacts> loadRowFacts(SagaId sagaId, SagaType sagaType) {
     SagaRows.requireKey(sagaId, sagaType);
-    try (Connection conn = dataSource.getConnection();
+    String failure = "Failed to load saga row facts: " + SagaRows.forLog(sagaId);
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_ROW_FACTS)) {
       ps.setString(1, sagaId.value());
       ps.setString(2, sagaType.value());
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next()
-            ? Optional.of(SagaRows.rowFacts(rs, PostgresInstantCodec.INSTANCE))
+            ? Optional.of(
+                StoredValues.decode(
+                    failure, () -> SagaRows.rowFacts(rs, PostgresInstantCodec.INSTANCE)))
             : Optional.empty();
       }
-    } catch (Exception e) {
-      // Every read failure, a driver's unchecked one included, is a storage failure, as in load.
-      throw new EventStoreException("Failed to load saga row facts: " + SagaRows.forLog(sagaId), e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
   }
 
@@ -1049,7 +1065,7 @@ public final class PostgresSagaStore implements SagaStore {
             ps.setString(2, sagaType.value());
             return ps.executeUpdate();
           });
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException("Failed to delete saga state: " + SagaRows.forLog(sagaId), e);
     }
   }
@@ -1061,9 +1077,9 @@ public final class PostgresSagaStore implements SagaStore {
       throw new IllegalArgumentException("cutoff must not be null");
     }
     requirePositiveLimit(limit);
-    try (Connection conn = dataSource.getConnection();
+    java.sql.Timestamp cutoffTs = java.sql.Timestamp.from(cutoff);
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_TIMED_OUT)) {
-      java.sql.Timestamp cutoffTs = java.sql.Timestamp.from(cutoff);
       // forward timeouts: absolute from the start (created_at)
       ps.setString(1, sagaType.value());
       ps.setTimestamp(2, cutoffTs);
@@ -1077,12 +1093,12 @@ public final class PostgresSagaStore implements SagaStore {
       try (ResultSet rs = ps.executeQuery()) {
         List<SagaId> result = new ArrayList<>();
         while (rs.next()) {
-          result.add(SagaId.of(rs.getString("saga_id")));
+          result.add(StoredValues.decode(TIMED_OUT_FAILURE, () -> sagaId(rs)));
         }
         return result;
       }
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to find timed-out sagas", e);
+    } catch (SQLException e) {
+      throw new EventStoreException(TIMED_OUT_FAILURE, e);
     }
   }
 
@@ -1091,7 +1107,7 @@ public final class PostgresSagaStore implements SagaStore {
     SagaRows.requireType(sagaType);
     SagaRows.requireStatus(status);
     requirePositiveLimit(limit);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_BY_STATUS)) {
       ps.setString(1, sagaType.value());
       ps.setString(2, status.name());
@@ -1099,12 +1115,12 @@ public final class PostgresSagaStore implements SagaStore {
       try (ResultSet rs = ps.executeQuery()) {
         List<SagaId> result = new ArrayList<>();
         while (rs.next()) {
-          result.add(SagaId.of(rs.getString("saga_id")));
+          result.add(StoredValues.decode(BY_STATUS_FAILURE, () -> sagaId(rs)));
         }
         return result;
       }
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to find sagas by status", e);
+    } catch (SQLException e) {
+      throw new EventStoreException(BY_STATUS_FAILURE, e);
     }
   }
 
@@ -1112,14 +1128,17 @@ public final class PostgresSagaStore implements SagaStore {
   public long countByStatus(SagaType sagaType, SagaStatus status) {
     SagaRows.requireType(sagaType);
     SagaRows.requireStatus(status);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(COUNT_BY_STATUS)) {
       ps.setString(1, sagaType.value());
       ps.setString(2, status.name());
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() ? rs.getLong(1) : 0L;
       }
-    } catch (Exception e) {
+    } catch (SQLException | UnsupportedOperationException e) {
+      // The compensation sweeper reads an UnsupportedOperationException from this read as "this
+      // store cannot count" and switches its gauges off; one the driver raises is a failure of the
+      // storage.
       throw new EventStoreException("Failed to count sagas by status", e);
     }
   }
@@ -1132,10 +1151,11 @@ public final class PostgresSagaStore implements SagaStore {
       throw new IllegalArgumentException("updatedBefore must not be null");
     }
     requirePositiveLimit(limit);
-    try (Connection conn = dataSource.getConnection();
+    java.sql.Timestamp updatedBeforeTs = java.sql.Timestamp.from(updatedBefore);
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_COMPENSATING)) {
       ps.setString(1, sagaType.value());
-      PostgresInstantCodec.INSTANCE.bindInstant(ps, 2, updatedBefore);
+      ps.setTimestamp(2, updatedBeforeTs);
       ps.setInt(3, limit);
       try (ResultSet rs = ps.executeQuery()) {
         List<CompensatingSaga> result = new ArrayList<>();
@@ -1143,12 +1163,19 @@ public final class PostgresSagaStore implements SagaStore {
           // The durable claim instant — the sweeper's give-up anchor — is never NULL on a
           // COMPENSATING row here (the episode stamp rule + the CHECK constraint); the record stays
           // nullable so a non-conforming store is refused per saga by the sweeper.
-          result.add(SagaRows.compensatingSaga(rs, PostgresInstantCodec.INSTANCE));
+          result.add(
+              StoredValues.decode(
+                  COMPENSATING_FAILURE,
+                  () -> SagaRows.compensatingSaga(rs, PostgresInstantCodec.INSTANCE)));
         }
         return result;
       }
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to find compensating sagas", e);
+    } catch (SQLException e) {
+      throw new EventStoreException(COMPENSATING_FAILURE, e);
     }
+  }
+
+  private static SagaId sagaId(ResultSet rs) throws SQLException {
+    return SagaId.of(rs.getString("saga_id"));
   }
 }

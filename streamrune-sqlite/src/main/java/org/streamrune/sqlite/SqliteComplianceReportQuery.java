@@ -13,6 +13,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.ComplianceReport;
 import org.streamrune.core.audit.ComplianceReportQuery;
 import org.streamrune.core.types.UserId;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The SQLite {@link ComplianceReportQuery}: aggregates over the {@code audit_log} table {@link
@@ -28,9 +29,9 @@ import org.streamrune.core.types.UserId;
  * <p>A report is four reads in autocommit, as on Postgres, which under WAL never wait for a writer:
  * an entry written between them can count in one figure and not another.
  *
- * <p><b>Failures.</b> A storage failure is an {@link EventStoreException} (on Postgres a plain
- * {@link RuntimeException} with the same message); a {@code null} argument is refused with {@link
- * NullPointerException}, as the interface says.
+ * <p><b>Failures.</b> A storage failure is an {@link EventStoreException} with the same message as
+ * on Postgres; a {@code null} argument is refused with {@link NullPointerException}, as the
+ * interface says.
  */
 public final class SqliteComplianceReportQuery implements ComplianceReportQuery {
 
@@ -104,7 +105,7 @@ public final class SqliteComplianceReportQuery implements ComplianceReportQuery 
   private ComplianceReport buildReport(Instant from, Instant to, String userIdFilter) {
     long fromMicros = SqliteTimestamps.toMicros(from);
     long toMicros = SqliteTimestamps.toMicros(to);
-    try (Connection conn = dataSource.getConnection()) {
+    try (Connection conn = Connections.borrow(dataSource)) {
       long[] counts;
       try (PreparedStatement ps =
               conn.prepareStatement(userIdFilter != null ? COUNTS_USER_SQL : COUNTS_SQL);
@@ -143,7 +144,7 @@ public final class SqliteComplianceReportQuery implements ComplianceReportQuery 
               userIdFilter);
       return new ComplianceReport(
           from, to, counts[0], counts[1], counts[2], commandCounts, queryCounts, activity);
-    } catch (SQLException | RuntimeException e) {
+    } catch (SQLException e) {
       throw new EventStoreException("Failed to generate compliance report", e);
     }
   }

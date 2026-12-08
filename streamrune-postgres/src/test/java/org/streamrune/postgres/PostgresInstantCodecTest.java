@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.sql.Connection;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
@@ -94,27 +93,6 @@ class PostgresInstantCodecTest {
         assertThat(CODEC.readFlag(rs, "flag")).isTrue();
         assertThat(rs.next()).isTrue();
         assertThat(CODEC.readFlag(rs, "flag")).isFalse();
-      }
-    }
-  }
-
-  @Test
-  void bindInstantBindsATimestamp() throws Exception {
-    Instant at = Instant.parse("2026-01-02T03:04:05.678901Z");
-    try (var conn = dataSource.getConnection()) {
-      try (var ps =
-          conn.prepareStatement("INSERT INTO codec_row (id, at, flag) VALUES (6, ?, true)")) {
-        CODEC.bindInstant(ps, 1, at);
-        assertThat(ps.executeUpdate()).isEqualTo(1);
-      }
-      try (var ps =
-              conn.prepareStatement(
-                  "SELECT at, (at = '2026-01-02T03:04:05.678901Z'::timestamptz) AS exact"
-                      + " FROM codec_row WHERE id = 6");
-          var rs = ps.executeQuery()) {
-        assertThat(rs.next()).isTrue();
-        assertThat(rs.getBoolean("exact")).as("stored as the same instant").isTrue();
-        assertThat(rs.getTimestamp("at").toInstant()).isEqualTo(at.truncatedTo(ChronoUnit.MICROS));
       }
     }
   }

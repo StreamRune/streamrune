@@ -81,12 +81,24 @@ public final class PostgresEventAuditStore implements EventAuditStore {
     this.dataSource = dataSource;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * @throws IllegalArgumentException if {@code entry.occurredAt()} is beyond what a {@link
+   *     Timestamp} holds, before any I/O
+   */
   @Override
   public void save(EventAuditEntry entry) {
     Objects.requireNonNull(entry, "entry is required");
     saveAll(List.of(entry));
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * @throws IllegalArgumentException if an entry's {@code occurredAt} is beyond what a {@link
+   *     Timestamp} holds, before any I/O
+   */
   @Override
   public void saveAll(List<EventAuditEntry> entries) {
     Objects.requireNonNull(entries, "entries is required");
@@ -96,6 +108,7 @@ public final class PostgresEventAuditStore implements EventAuditStore {
     if (entries.isEmpty()) {
       return;
     }
+    List<Timestamp> occurredAt = entries.stream().map(e -> Timestamp.from(e.occurredAt())).toList();
 
     try {
       PostgresTransactions.onBorrowed(
@@ -103,23 +116,24 @@ public final class PostgresEventAuditStore implements EventAuditStore {
           log,
           "event audit save",
           c -> {
-            saveAll(entries, c);
+            saveAll(entries, occurredAt, c);
             return null;
           });
-    } catch (EventStoreException e) {
-      throw e;
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException("Failed to save event audit entries", e);
     }
   }
 
   /**
-   * Saves the entries on {@code conn}, in its transaction. An append writes its entries with {@link
-   * #flightFragment()}.
+   * Saves the entries, with their {@code occurredAt} as {@code occurredAt}, on {@code conn}, in its
+   * transaction. An append writes its entries with {@link #flightFragment()}.
    */
-  private static void saveAll(List<EventAuditEntry> entries, Connection conn) {
+  private static void saveAll(
+      List<EventAuditEntry> entries, List<Timestamp> occurredAt, Connection conn)
+      throws SQLException {
     try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
-      for (EventAuditEntry entry : entries) {
+      for (int i = 0; i < entries.size(); i++) {
+        EventAuditEntry entry = entries.get(i);
         ps.setString(1, entry.eventId().value());
         ps.setString(2, entry.eventType().value());
         StreamKeys.bind(ps, 3, entry.streamId());
@@ -128,12 +142,10 @@ public final class PostgresEventAuditStore implements EventAuditStore {
         ps.setString(7, entry.correlationId().value());
         ps.setString(8, entry.causationId() != null ? entry.causationId().value() : null);
         ps.setString(9, entry.userId() != null ? entry.userId().value() : null);
-        ps.setTimestamp(10, Timestamp.from(entry.occurredAt()));
+        ps.setTimestamp(10, occurredAt.get(i));
         ps.addBatch();
       }
       ps.executeBatch();
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to save event audit entries", e);
     }
   }
 

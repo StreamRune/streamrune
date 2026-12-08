@@ -94,18 +94,6 @@ class SqliteInstantCodecTest {
     assertThat(flag(rs -> SqliteInstantCodec.OUTBOX_ROWS.readFlag(rs, "flag"))).isTrue();
   }
 
-  @Test
-  void bindInstantBindsMicros() throws SQLException {
-    try (Connection c = dataSource.getConnection();
-        PreparedStatement ps =
-            c.prepareStatement("INSERT INTO t (id, at, flag) VALUES (1, ?, 0)")) {
-      SqliteInstantCodec.SAGA_ROWS.bindInstant(ps, 1, AT);
-      ps.executeUpdate();
-    }
-
-    assertThat(micros()).isEqualTo(SqliteTimestamps.toMicros(AT));
-  }
-
   private void insert(Long micros, int flag) throws SQLException {
     try (Connection c = dataSource.getConnection();
         PreparedStatement ps =

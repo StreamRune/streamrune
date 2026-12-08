@@ -15,6 +15,7 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.sqlite.SqliteCrashPoints.Kill;
 import org.streamrune.test.CommandInboxContract;
 import org.streamrune.test.EventStoreContract.CrashPoint;
+import org.streamrune.test.StorageFailure;
 
 /**
  * The shared command-inbox contract against {@code command_inbox}, written by the keyed append of a
@@ -94,5 +95,21 @@ class SqliteCommandInboxContractTest extends CommandInboxContract {
   @Override
   protected int retentionDeleteBatchSize() {
     return RETENTION_BATCH;
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store on a database file of its own whose data source fails once the store is built. */
+  @Override
+  protected Inboxed storeWithFailingStorage(StorageFailure kind) {
+    var outage = StorageOutages.open(dir.resolve("outage-" + files++ + ".db"));
+    var inbox = new SqliteCommandInbox(outage.database());
+    var events =
+        new SqliteEventStoreFactory(outage.database(), REGISTRY).commandInbox(inbox).create();
+    outage.begin(kind);
+    return new Inboxed(events, inbox);
   }
 }

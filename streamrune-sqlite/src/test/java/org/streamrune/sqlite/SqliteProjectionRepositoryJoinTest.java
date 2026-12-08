@@ -31,6 +31,7 @@ import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.PageRequest;
 import org.streamrune.core.Sort;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.BaseProjection;
 import org.streamrune.core.projection.FieldEquals;
@@ -489,7 +490,7 @@ class SqliteProjectionRepositoryJoinTest {
                         otherThread
                             .submit(() -> repo.save(ORDERS, "b", new View("b", "waits")))
                             .get(30, TimeUnit.SECONDS))
-                .hasCauseExactlyInstanceOf(EventStoreException.class)
+                .hasCauseExactlyInstanceOf(StoreBusyException.class)
                 .hasMessageContaining("save of projection orders/b stored nothing")
                 .hasMessageNotContaining("own projection batch");
           } catch (Exception e) {
@@ -519,13 +520,13 @@ class SqliteProjectionRepositoryJoinTest {
           handed.save(ORDERS, "a", new View("a", "kept"));
           try {
             repo.resetOffset(CUSTOMERS);
-          } catch (EventStoreException e) {
+          } catch (IllegalStateException e) {
             failures.add(e);
           }
           try {
             repo.executeAtomically(
                 CUSTOMERS, List.of(), GlobalOffset.of(1), 0L, nested -> {}, checkpoints);
-          } catch (EventStoreException e) {
+          } catch (IllegalStateException e) {
             failures.add(e);
           }
           try {
@@ -548,17 +549,18 @@ class SqliteProjectionRepositoryJoinTest {
     assertThat(failures).hasSize(3);
     for (RuntimeException failure : failures) {
       assertThat(failure)
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(IllegalStateException.class)
           .hasMessageContaining(
               "was refused and stored nothing: this thread's own projection batch")
-          .hasMessageNotContaining("application transaction");
+          .hasMessageNotContaining("application transaction")
+          .hasNoCause();
+      assertThat(failure.getSuppressed())
+          .singleElement()
+          .isInstanceOf(SqliteTransactions.WriteLockHeldByOwnBatch.class);
     }
     assertThat(failures.get(0)).hasMessageStartingWith("The offset reset of projection customers");
     assertThat(failures.get(1)).hasMessageContaining("projection batch of projection customers");
-    assertThat(failures.get(2))
-        .hasMessage(SqliteEventStore.ownBatchMessage("one-statement write"))
-        .cause()
-        .isInstanceOf(SqliteTransactions.WriteLockHeldByOwnBatch.class);
+    assertThat(failures.get(2)).hasMessage(SqliteEventStore.ownBatchMessage("one-statement write"));
     assertThat(committed(ORDERS, "a")).isPresent();
     assertThat(checkpoints.getLastOffset(ORDERS)).isEqualTo(GlobalOffset.of(1));
   }

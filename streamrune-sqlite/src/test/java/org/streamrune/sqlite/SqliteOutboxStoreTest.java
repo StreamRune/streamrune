@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.backend.OutboxOptions;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
@@ -588,6 +589,7 @@ class SqliteOutboxStoreTest {
     assertThatThrownBy(call::run)
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage(message)
+        .hasCauseExactlyInstanceOf(SQLException.class)
         .hasRootCauseInstanceOf(IllegalStateException.class);
   }
 
@@ -618,7 +620,7 @@ class SqliteOutboxStoreTest {
     try (Connection holder = TestDatabases.dataSource(file).getConnection()) {
       SqliteTransactions.begin(holder);
       assertThatThrownBy(() -> store.save(pending("e1", stream("a"))))
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessageContaining("busy_timeout");
       SqliteTransactions.rollback(holder, "test");
     }

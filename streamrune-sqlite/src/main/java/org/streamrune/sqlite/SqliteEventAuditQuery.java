@@ -22,6 +22,8 @@ import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.Connections;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -169,11 +171,11 @@ public final class SqliteEventAuditQuery implements EventAuditQuery {
   @Override
   public List<EventAuditEntry> traceFullCausationChain(EventId eventId) {
     Objects.requireNonNull(eventId, "eventId is required");
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(TRACE_CHAIN)) {
       ps.setString(1, eventId.value());
       return readEntries(ps);
-    } catch (SQLException | RuntimeException e) {
+    } catch (SQLException e) {
       throw new EventStoreException(FAILED, e);
     }
   }
@@ -210,11 +212,11 @@ public final class SqliteEventAuditQuery implements EventAuditQuery {
 
   /** Every entry {@code SELECT COLUMNS + from} finds, in the finders' order. */
   private List<EventAuditEntry> list(String from, Binder binder) {
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement("SELECT " + COLUMNS + from + ORDER)) {
       binder.bind(ps, 1);
       return readEntries(ps);
-    } catch (SQLException | RuntimeException e) {
+    } catch (SQLException e) {
       throw new EventStoreException(FAILED, e);
     }
   }
@@ -250,7 +252,7 @@ public final class SqliteEventAuditQuery implements EventAuditQuery {
   private Page<EventAuditEntry> page(
       String from, int parameters, Binder binder, PageRequest pageRequest) {
     Objects.requireNonNull(pageRequest, "pageRequest is required");
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(pageSql(from))) {
       binder.bind(ps, 1);
       binder.bind(ps, parameters + 1);
@@ -269,7 +271,7 @@ public final class SqliteEventAuditQuery implements EventAuditQuery {
         }
       }
       return new Page<>(content, total, pageRequest.page(), pageRequest.size());
-    } catch (SQLException | RuntimeException e) {
+    } catch (SQLException e) {
       throw new EventStoreException(FAILED, e);
     }
   }
@@ -284,7 +286,12 @@ public final class SqliteEventAuditQuery implements EventAuditQuery {
     return entries;
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private static EventAuditEntry readEntry(ResultSet rs) throws SQLException {
+    return StoredValues.decode(FAILED, () -> decodedEntry(rs));
+  }
+
+  private static EventAuditEntry decodedEntry(ResultSet rs) throws SQLException {
     String causationId = rs.getString("causation_id");
     String userId = rs.getString("user_id");
     return new EventAuditEntry(

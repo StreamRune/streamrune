@@ -39,6 +39,7 @@ import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -360,11 +361,11 @@ class SqliteEventStoreTest {
     try (Connection holder = TestDatabases.dataSource(file).getConnection()) {
       holder.setAutoCommit(false);
       assertThatThrownBy(() -> store.append(A, events(A, 1), new Version(1)))
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessageContaining("busy_timeout")
           .hasRootCauseInstanceOf(SQLiteException.class);
       assertThatThrownBy(() -> store.saveSnapshot(A, new Version(1), new ContractState("s"), 1, 0))
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessageContaining("busy_timeout");
       holder.rollback();
       holder.setAutoCommit(true);
@@ -469,19 +470,63 @@ class SqliteEventStoreTest {
   @Test
   void busyIsRecognizedThroughTheCauseChain() {
     assertThat(
-            SqliteEventStore.isBusy(
+            SqliteTransactions.isBusy(
                 new SQLException(
                     "wrapped", new SQLiteException("busy", SQLiteErrorCode.SQLITE_BUSY))))
         .isTrue();
     assertThat(
-            SqliteEventStore.isBusy(
+            SqliteTransactions.isBusy(
                 new SQLiteException("timeout", SQLiteErrorCode.SQLITE_BUSY_TIMEOUT)))
         .isTrue();
     assertThat(
-            SqliteEventStore.isBusy(new SQLiteException("locked", SQLiteErrorCode.SQLITE_LOCKED)))
+            SqliteTransactions.isBusy(
+                new SQLiteException("recovery", SQLiteErrorCode.SQLITE_BUSY_RECOVERY)))
+        .as("another process recovers a WAL file: the lock is granted once it is done")
+        .isTrue();
+    assertThat(
+            SqliteTransactions.isBusy(
+                new SQLiteException("snapshot", SQLiteErrorCode.SQLITE_BUSY_SNAPSHOT)))
+        .as("a stale snapshot is a version conflict, not a lock not granted")
+        .isFalse();
+    assertThat(
+            SqliteTransactions.isBusy(new SQLiteException("locked", SQLiteErrorCode.SQLITE_LOCKED)))
         .as("SQLITE_LOCKED is not governed by busy_timeout")
         .isFalse();
-    assertThat(SqliteEventStore.isBusy(new SQLException("plain"))).isFalse();
+    assertThat(SqliteTransactions.isBusy(new SQLException("plain"))).isFalse();
+    assertThat(SqliteTransactions.isBusy(null)).isFalse();
+  }
+
+  /**
+   * A lock not granted in time is a {@link StoreBusyException} caused by the driver's failure; the
+   * thread's own batch holding the lock is a misuse, an {@link IllegalStateException} with no
+   * {@link SQLException} in its cause chain.
+   */
+  @Test
+  void busyIsAStoreBusyExceptionAndTheOwnBatchAMisuse() {
+    for (SQLiteErrorCode code :
+        List.of(
+            SQLiteErrorCode.SQLITE_BUSY,
+            SQLiteErrorCode.SQLITE_BUSY_TIMEOUT,
+            SQLiteErrorCode.SQLITE_BUSY_RECOVERY)) {
+      SQLiteException busy = new SQLiteException("busy", code);
+      assertThat(SqliteEventStore.lockFailure(busy, "purge"))
+          .as(code.name())
+          .isExactlyInstanceOf(StoreBusyException.class)
+          .hasMessage(SqliteEventStore.busyMessage("purge"))
+          .hasCause(busy);
+    }
+
+    SQLiteException own =
+        new SqliteTransactions.WriteLockHeldByOwnBatch(SqliteWriter.OWN_WRITE_LOCK);
+    RuntimeException misuse =
+        SqliteEventStore.lockFailure(new SQLException("wrapped", own), "purge");
+    assertThat(misuse)
+        .isExactlyInstanceOf(IllegalStateException.class)
+        .hasMessage(SqliteEventStore.ownBatchMessage("purge"))
+        .hasNoCause();
+    assertThat(misuse.getSuppressed())
+        .singleElement()
+        .satisfies(suppressed -> assertThat(suppressed.getCause()).isSameAs(own));
   }
 
   /** SQLITE_BUSY names busy_timeout; SQLITE_LOCKED, which no timeout governs, says so instead. */
@@ -528,7 +573,7 @@ class SqliteEventStoreTest {
     SQLException first = new SQLException("first");
     SQLException second = new SQLException("second", first);
     first.initCause(second);
-    assertThat(SqliteEventStore.isBusy(first)).isFalse();
+    assertThat(SqliteTransactions.isBusy(first)).isFalse();
     assertThat(SqliteEventStore.isRetryableConflict(first)).isFalse();
     assertThat(SqliteEventStore.isGlobalOffsetCollision(first)).isFalse();
   }

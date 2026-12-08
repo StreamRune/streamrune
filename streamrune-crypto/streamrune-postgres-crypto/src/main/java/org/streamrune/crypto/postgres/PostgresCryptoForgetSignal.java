@@ -344,6 +344,7 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
     try {
       listenUntilClosed(listenSource);
     } catch (Error fatal) {
+      // Error exemption (thread top): report the failure, then the thread ends.
       // An Error is not retried: the thread ends here. The state is written before the log call,
       // so that what health reads does not depend on the call succeeding. Not rethrown: standing
       // down and reporting is the handling, and the log record keeps the Error.
@@ -385,7 +386,9 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
       }
       closeListenPool(pool);
     } catch (Throwable _) {
-      // Nothing is left to do on this thread; close() finds no pool and has nothing to release.
+      // Error exemption (thread top): swallowed without a report, then the thread ends; the
+      // pool's own close failures are WARNed by closeListenPool. Nothing is left to do on this
+      // thread; close() finds no pool and has nothing to release.
     }
   }
 

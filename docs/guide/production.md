@@ -1658,7 +1658,7 @@ Capacity implications an operator **must** plan for:
 
 | Failure of an append | Exception | Stored? |
 |---|---|---|
-| Waited a statement timeout for a permit, its batch (group commit), its key or its saga | `EventStoreException` `… gave up after <n> ms waiting for an append permit` / `its batch` / `its idempotency key` / `its saga's fence lock`, caused by SQLState `57014` | No |
+| Waited a statement timeout for a permit, its batch (group commit), its key or its saga | `StoreBusyException` `… gave up after <n> ms waiting for an append permit` / `its batch` / `its idempotency key` / `its saga's fence lock`, caused by SQLState `57014` | No |
 | Interrupted in such a wait (the interrupt status stays set) | `EventStoreException` `… was interrupted waiting for …`, caused by SQLState `57014` | No |
 | A statement over the bound (`57014`), or the operator's `lock_timeout` (`55P03`) | `EventStoreException` | No |
 | The stream's version differs, or a concurrent append stored it first | `OptimisticLockException` (the command bus retries) | No |
@@ -1788,7 +1788,7 @@ batcher idle is sent at once, alone, so an idle store does not wait.
   the batch. The batcher splits it in halves until the refused append is alone, at most `log2(n) +
   1` flights for it, and the others commit (`batch.split`).
 - An append waits for its batch within its deadline, the statement timeout, and fails past it with
-  an `EventStoreException` that says it waited for its batch, caused by SQLState `57014`; nothing is
+  a `StoreBusyException` that says it waited for its batch, caused by SQLState `57014`; nothing is
   stored. Interrupted while queued, it leaves and is never sent, and its interrupt status stays set.
   Once a batch took it, it waits for the batch's outcome and keeps its interrupt status.
 

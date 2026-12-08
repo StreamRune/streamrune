@@ -2,6 +2,7 @@ package org.streamrune.postgres;
 
 import java.sql.SQLTimeoutException;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 
 /**
  * The exceptions of an append that gave up a wait, for a permit or for a lock another transaction
@@ -13,6 +14,9 @@ import org.streamrune.core.EventStoreException;
  * command. Every classifier of a failure reads it like the cancelled statement of an append that
  * waited inside the database. A saga's forward command is tried again at the next delivery and its
  * flow is not undone. It is no connection failure.
+ *
+ * <p>An append whose deadline passed is a {@link StoreBusyException}: a permit or a lock it needed
+ * was not granted in time. An interrupted one is a plain {@link EventStoreException}.
  */
 final class AppendGaveUp {
 
@@ -21,12 +25,12 @@ final class AppendGaveUp {
   private AppendGaveUp() {}
 
   /**
-   * The deadline passed.
+   * The deadline passed: a {@link StoreBusyException}.
    *
    * @param shownStream the stream, already sanitized for a message
    * @param waitingFor what the append waited for
    */
-  static EventStoreException expired(
+  static StoreBusyException expired(
       AppendDeadline deadline, String shownStream, String waitingFor) {
     String message =
         "Append to stream '"
@@ -35,7 +39,7 @@ final class AppendGaveUp {
             + deadline.millis()
             + " ms waiting for "
             + waitingFor;
-    return new EventStoreException(message, new SQLTimeoutException(message, QUERY_CANCELED));
+    return new StoreBusyException(message, new SQLTimeoutException(message, QUERY_CANCELED));
   }
 
   /**

@@ -3,6 +3,8 @@ package org.streamrune.postgres;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.concurrent.Executor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Proves a long-lived {@code LISTEN} connection alive.
@@ -25,6 +27,8 @@ import java.util.concurrent.Executor;
  * <p>Not thread-safe: one instance belongs to one listen thread.
  */
 final class ListenConnectionProbe {
+
+  private static final Logger log = LoggerFactory.getLogger(ListenConnectionProbe.class);
 
   private static final Executor CALLING_THREAD = Runnable::run;
 
@@ -100,8 +104,11 @@ final class ListenConnectionProbe {
   private static void restoreNetworkTimeout(Connection conn, int timeoutMs) {
     try {
       conn.setNetworkTimeout(CALLING_THREAD, timeoutMs);
-    } catch (SQLException _) {
-      // the connection is broken; the caller replaces it
+    } catch (SQLException restoreFailure) {
+      // The connection is broken; the caller replaces it.
+      log.debug(
+          "Restoring the network timeout of a probed LISTEN connection failed: {}",
+          restoreFailure.toString());
     }
   }
 }

@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
@@ -221,7 +222,7 @@ class SqliteSagaStoreTest {
         long started = System.nanoTime();
         assertThatThrownBy(write.getValue()::run)
             .as(write.getKey())
-            .isExactlyInstanceOf(EventStoreException.class)
+            .isExactlyInstanceOf(StoreBusyException.class)
             .hasMessageContaining("busy_timeout");
         long waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
         assertThat(waited).as(write.getKey() + " waited").isLessThan(BUSY_MILLIS + SLACK_MILLIS);

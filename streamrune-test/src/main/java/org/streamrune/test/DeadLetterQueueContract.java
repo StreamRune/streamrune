@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.streamrune.test.StorageOutageAssertions.assertStoreFailure;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -55,6 +57,32 @@ public abstract class DeadLetterQueueContract {
 
   /** A fresh, empty queue. */
   protected abstract DeadLetterQueue newQueue();
+
+  /**
+   * Whether the suite can build a queue whose storage fails, with {@link
+   * #storeWithFailingStorage(StorageFailure)}; {@code false} by default, since failing the storage
+   * takes a hook into it that only the store's own test can give. For a store that returns {@code
+   * true} the outage cases check that a call during a storage outage throws the store's exception
+   * with an {@link java.sql.SQLException} in its cause chain, whether the storage failed with one
+   * or with an unchecked exception (see {@link org.streamrune.core.EventStoreException}).
+   *
+   * @return whether {@link #storeWithFailingStorage(StorageFailure)} is implemented
+   */
+  protected boolean supportsStorageOutage() {
+    return false;
+  }
+
+  /**
+   * A queue of its own whose every request for a connection fails as {@code kind} says. It never
+   * shares a data source, a pool or a handle with the store under test, which the other cases go on
+   * using. Called only when {@link #supportsStorageOutage()}.
+   *
+   * @param kind how the storage fails
+   * @return a queue whose storage fails
+   */
+  protected DeadLetterQueue storeWithFailingStorage(StorageFailure kind) {
+    throw new UnsupportedOperationException("the suite cannot fail the storage of the store");
+  }
 
   /**
    * The most rows one batch of the store's retention delete removes; the stop cases seed one row
@@ -691,5 +719,45 @@ public abstract class DeadLetterQueueContract {
     assertEquals(0, queue.deleteOlderThan(published.minusNanos(1_000), StopSignal.NEVER));
     assertEquals(1, queue.deleteOlderThan(published.plusNanos(1_000), StopSignal.NEVER));
     assertEquals(0, queue.countPending());
+  }
+
+  /**
+   * During a storage outage that throws an {@link java.sql.SQLException}, every call throws the
+   * store's exception with it in the cause chain.
+   */
+  @Test
+  void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException() {
+    assertStorageOutage(StorageFailure.CHECKED);
+  }
+
+  /**
+   * During a storage outage whose data source throws an unchecked exception, every call throws the
+   * store's exception with an {@link java.sql.SQLException} in the cause chain: the store converts
+   * the failed borrow, so a caller reads it as a failure a retry may heal.
+   */
+  @Test
+  void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked() {
+    assertStorageOutage(StorageFailure.UNCHECKED);
+  }
+
+  private void assertStorageOutage(StorageFailure kind) {
+    assumeTrue(supportsStorageOutage(), "the suite cannot fail the storage of the store");
+    DeadLetterQueue failing = storeWithFailingStorage(kind);
+    assertStoreFailure(kind, "publish", () -> failing.publish(unkeyed("outage-1")));
+    assertStoreFailure(kind, "read", () -> failing.read(10));
+    assertStoreFailure(kind, "find", () -> failing.find(CommandId.of("outage-1")));
+    assertStoreFailure(
+        kind,
+        "findByIdempotencyKey",
+        () -> failing.findByIdempotencyKey(IdempotencyKey.of("outage-key")));
+    assertStoreFailure(kind, "discard", () -> failing.discard(CommandId.of("outage-1")));
+    assertStoreFailure(
+        kind, "updateAttempts", () -> failing.updateAttempts(CommandId.of("outage-1"), 1, T0));
+    assertStoreFailure(kind, "readRetryable", () -> failing.readRetryable(3, 10, true, T0));
+    assertStoreFailure(kind, "countPending", () -> failing.countPending());
+    assertStoreFailure(
+        kind, "countAwaitingOperator", () -> failing.countAwaitingOperator(3, true, T0));
+    assertStoreFailure(
+        kind, "deleteOlderThan", () -> failing.deleteOlderThan(T0, StopSignal.NEVER));
   }
 }

@@ -21,6 +21,7 @@ import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxEventMapper;
@@ -377,7 +378,7 @@ class SqliteEventStoreOutboxInboxTest {
               () ->
                   store.appendWithKey(
                       STREAM, events(1, 1), Version.initial(), IdempotencyKey.of("k"), COMMAND))
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessageContaining("busy_timeout");
       SqliteTransactions.rollback(holder, "test");
     }

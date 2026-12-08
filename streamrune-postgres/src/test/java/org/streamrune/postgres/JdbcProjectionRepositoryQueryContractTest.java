@@ -28,6 +28,7 @@ import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.test.ProjectionRepositoryQueryContract;
+import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -509,5 +510,17 @@ class JdbcProjectionRepositoryQueryContractTest extends ProjectionRepositoryQuer
         throw e.getCause();
       }
     }
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store over a data source of its own that wraps the shared one and fails every borrow. */
+  @Override
+  protected ProjectionRepository storeWithFailingStorage(StorageFailure kind) {
+    var failing = new FaultInjectingDataSource(dataSource).failEveryCall(kind);
+    return new JdbcProjectionRepository(failing);
   }
 }

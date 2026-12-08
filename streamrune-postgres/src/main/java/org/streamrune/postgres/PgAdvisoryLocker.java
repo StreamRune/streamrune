@@ -23,6 +23,7 @@ import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.runtime.GuardedTracing;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * PostgreSQL advisory-lock based {@link AggregateLocker}. Uses transaction-scoped advisory locks
@@ -380,6 +381,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
     try {
       lock = acquire(streamId, timeout, timedOut);
     } catch (Throwable notAcquired) {
+      // Error exemption (trace then rethrow unchanged).
       // Nothing is held: acquire() returned the connection it checked out. The span ends with
       // the outcome, and the caller sees the acquisition's own failure whatever the span does.
       try {
@@ -393,6 +395,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
           scope.close();
         }
       } catch (Throwable tracingFailure) {
+        // Error exemption (trace then rethrow unchanged).
         if (tracingFailure != notAcquired) {
           notAcquired.addSuppressed(tracingFailure);
         }
@@ -414,6 +417,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
         scope.close();
       }
     } catch (Throwable afterAcquisition) {
+      // Error exemption (cleanup then rethrow unchanged).
       releaseAfterFailure(lock, afterAcquisition);
       throw afterAcquisition;
     }
@@ -425,6 +429,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
     try {
       lock.close();
     } catch (Throwable releaseFailure) {
+      // Error exemption (cleanup then rethrow unchanged).
       if (releaseFailure != failure) {
         failure.addSuppressed(releaseFailure);
       }
@@ -449,7 +454,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
 
     Connection conn;
     try {
-      conn = dataSource.getConnection();
+      conn = Connections.borrow(dataSource);
     } catch (SQLException e) {
       throw new LockException("Failed to acquire database connection for stream: " + sanitized, e);
     }
@@ -493,6 +498,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
         throw new LockException("Failed to execute advisory lock attempt", e);
       }
     } catch (Throwable t) {
+      // Error exemption (cleanup then rethrow unchanged).
       // The connection was checked out; release it before propagating, whatever the throwable
       // (LockException from the inner catches, an escaped RuntimeException, or an Error).
       closeAfterFailure(conn, t);
@@ -513,6 +519,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
       try {
         conn.commit();
       } catch (Throwable commitFailure) {
+        // Error exemption (cleanup then rethrow unchanged).
         endAfterCommitFailure(conn, commitFailure);
         throw commitFailure;
       }
@@ -530,6 +537,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
     try {
       conn.rollback();
     } catch (Throwable rollbackFailure) {
+      // Error exemption (cleanup then rethrow unchanged).
       if (rollbackFailure != commitFailure) {
         commitFailure.addSuppressed(rollbackFailure);
       }
@@ -596,8 +604,8 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
 
   /**
    * Rolls back and closes {@code conn} after {@code failure}, which the caller then throws. A
-   * runtime exception of either call (a proxying or instrumented pool) is suppressed on {@code
-   * failure} rather than thrown in its place.
+   * failure of either call, an {@code SQLException} or a runtime exception of a proxying or
+   * instrumented pool, is suppressed on {@code failure} rather than thrown in its place.
    */
   private static void closeAfterFailure(Connection conn, Throwable failure) {
     if (conn == null) {
@@ -608,16 +616,14 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
     // connection to the pool however rollback() fares.
     try {
       conn.rollback(); // Release any held locks before closing
-    } catch (SQLException _) {
+    } catch (SQLException | RuntimeException rollbackFailure) {
       // The connection is being discarded; a failed rollback is expected on a dead connection.
-    } catch (RuntimeException rollbackFailure) {
       suppressOn(failure, rollbackFailure);
     } finally {
       try {
         conn.close();
-      } catch (SQLException _) {
-        // best effort — the pool evicts a connection that fails to close
-      } catch (RuntimeException closeFailure) {
+      } catch (SQLException | RuntimeException closeFailure) {
+        // Best effort: the pool evicts a connection that fails to close.
         suppressOn(failure, closeFailure);
       }
     }

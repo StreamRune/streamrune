@@ -8,6 +8,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.EventType;
 import org.streamrune.test.SagaStoreContract;
+import org.streamrune.test.StorageFailure;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -60,5 +61,17 @@ class PostgresSagaStoreContractTest extends SagaStoreContract {
       throw new IllegalStateException(e);
     }
     return new PostgresSagaStore(dataSource, objectMapper);
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store over a data source of its own that wraps the shared one and fails every borrow. */
+  @Override
+  protected SagaStore storeWithFailingStorage(StorageFailure kind) {
+    var failing = new FaultInjectingDataSource(dataSource).failEveryCall(kind);
+    return new PostgresSagaStore(failing, objectMapper);
   }
 }

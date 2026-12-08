@@ -28,6 +28,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionCommitFencedException.Guard;
 import org.streamrune.core.projection.ProjectionEpochRegressionException;
@@ -422,35 +423,33 @@ class SqliteCheckpointFenceCharacterizationTest {
   }
 
   /**
-   * An unchecked failure of the connection request: the writes run it inside {@link
-   * SqliteWriter#write}, which wraps it with the operation's message; the reads catch only {@link
-   * SQLException}, so it reaches their caller as itself.
+   * An unchecked failure of the connection request: the borrow reports it as an {@link
+   * SQLException} with it as the cause, and every operation wraps that with its message.
    */
   @Test
-  void anUncheckedConnectionFailure_isWrappedByTheWritesOnly() {
+  void anUncheckedConnectionFailure_isWrappedByEveryOperation() {
     var fence = fenceOver(CheckpointTable.SUBSCRIPTION);
     IllegalStateException closed = new IllegalStateException("pool closed");
     DataSource ds = failingWith(closed);
 
-    Map<String, Executable> writes =
+    Map<String, Executable> calls =
         Map.of(
+            "Failed to read fencing epoch for projection: p", () -> fence.readEpoch(ds, P),
+            "Failed to read offset for projection: p", () -> fence.lastOffset(ds, P),
             "Failed to reset offset for projection: p", () -> fence.reset(writer(ds), P),
             "Failed to save offset for projection: p",
                 () -> fence.saveUnlocked(writer(ds), P, GlobalOffset.of(1)),
             "Failed to stamp fencing epoch 3 for projection: p",
                 () -> fence.stampEpoch(writer(ds), P, 3L));
-    writes.forEach(
+    calls.forEach(
         (message, call) -> {
           Throwable thrown = catchThrowable(call::execute);
           assertThat(thrown.getClass()).as(message).isSameAs(EventStoreException.class);
           assertThat(thrown.getMessage()).isEqualTo(message);
-          assertThat(thrown.getCause()).as(message).isSameAs(closed);
+          assertThat(thrown.getCause()).as(message).isExactlyInstanceOf(SQLException.class);
+          assertThat(thrown.getCause().getCause()).as(message).isSameAs(closed);
           assertThat(thrown.getSuppressed()).as(message).isEmpty();
         });
-    for (Executable read :
-        List.<Executable>of(() -> fence.readEpoch(ds, P), () -> fence.lastOffset(ds, P))) {
-      assertThat(catchThrowable(read::execute)).isSameAs(closed);
-    }
   }
 
   /**
@@ -477,7 +476,7 @@ class SqliteCheckpointFenceCharacterizationTest {
       writes.forEach(
           (what, call) -> {
             Throwable thrown = catchThrowable(call::execute);
-            assertThat(thrown.getClass()).as(what).isSameAs(EventStoreException.class);
+            assertThat(thrown.getClass()).as(what).isSameAs(StoreBusyException.class);
             assertThat(thrown.getMessage()).isEqualTo(lead + what + BUSY_ADVICE);
             assertThat(thrown.getCause()).as(what).isExactlyInstanceOf(SQLiteException.class);
             assertThat(((SQLiteException) thrown.getCause()).getResultCode())

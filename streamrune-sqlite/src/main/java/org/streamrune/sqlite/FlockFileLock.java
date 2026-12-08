@@ -100,8 +100,10 @@ final class FlockFileLock implements ExclusiveFileLock {
       }
       throw failure(natives, "cannot lock the lock file " + lockFile, error);
     } catch (IOException | RuntimeException | Error e) {
+      // Error exemption (native call: invokeExact declares Throwable).
       throw e;
     } catch (Throwable e) {
+      // Error exemption (native call: invokeExact declares Throwable).
       throw new IllegalStateException("native call failed for the lock file " + lockFile, e);
     }
   }
@@ -123,8 +125,10 @@ final class FlockFileLock implements ExclusiveFileLock {
         throw failure(natives, "cannot close the lock file " + lockFile, errno(state));
       }
     } catch (IOException | RuntimeException | Error e) {
+      // Error exemption (native call: invokeExact declares Throwable).
       throw e;
     } catch (Throwable e) {
+      // Error exemption (native call: invokeExact declares Throwable).
       throw new IllegalStateException("native call failed for the lock file " + lockFile, e);
     }
   }
