@@ -386,8 +386,9 @@ public final class PostgresCryptoForgetSignal implements CryptoForgetSignal {
       }
       closeListenPool(pool);
     } catch (Throwable _) {
-      // Error exemption (thread top): report the failure, then the thread ends.
-      // Nothing is left to do on this thread; close() finds no pool and has nothing to release.
+      // Error exemption (thread top): swallowed without a report, then the thread ends; the
+      // pool's own close failures are WARNed by closeListenPool. Nothing is left to do on this
+      // thread; close() finds no pool and has nothing to release.
     }
   }
 

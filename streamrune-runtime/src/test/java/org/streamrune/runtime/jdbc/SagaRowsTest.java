@@ -491,11 +491,6 @@ class SagaRowsTest {
       reads.add("flag " + column);
       return rs.getInt(column) != 0;
     }
-
-    @Override
-    public void bindInstant(PreparedStatement ps, int index, Instant instant) throws SQLException {
-      ps.setLong(index, micros(instant));
-    }
   }
 
   @FunctionalInterface

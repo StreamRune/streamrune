@@ -41,7 +41,8 @@ import org.streamrune.postgres.GroupCommitFlight.Decided;
  *   <li>The batcher's own failure ({@link AppendBatcher.Ended#UNEXPECTED} and {@link
  *       AppendBatcher.Ended#UNKNOWN}): {@code XX000}, an internal error, with what the batcher
  *       threw as its cause. Most such failures are of the batch, not of the append (a heap
- *       exhausted by a large batch, a pool that throws), so the command is tried again; a failure
+ *       exhausted by a large batch), so the command is tried again; a failed borrow is not one of
+ *       them, it fails the batch's appends as a storage failure before anything is sent; a failure
  *       that proves the command wrong (an {@link IllegalArgumentException} in the chain) still ends
  *       its retries. An unknown outcome is never sent again by the store; a keyed retry is answered
  *       by the stored claim, a plain one by its expected version.

@@ -1,6 +1,5 @@
 package org.streamrune.sqlite;
 
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -53,10 +52,5 @@ final class SqliteInstantCodec implements JdbcInstantCodec {
   @Override
   public boolean readFlag(ResultSet rs, String column) throws SQLException {
     return rs.getInt(column) != 0;
-  }
-
-  @Override
-  public void bindInstant(PreparedStatement ps, int index, Instant instant) throws SQLException {
-    ps.setLong(index, SqliteTimestamps.toMicros(instant));
   }
 }

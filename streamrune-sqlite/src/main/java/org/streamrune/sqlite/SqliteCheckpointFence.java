@@ -334,8 +334,8 @@ final class SqliteCheckpointFence {
                   ? OptionalLong.of(readStoredEpoch(c, name))
                   : OptionalLong.empty();
             });
-    // Thrown here, after the write committed or rolled back: inside the callback it would be
-    // wrapped as an EventStoreException.
+    // Thrown here, after the transaction ended: it stamped nothing, and the refusal is raised
+    // without the file's write lock held.
     if (unstamped.isPresent()) {
       CheckpointFenceRules.rejectEpochRegression(name, fencingEpoch, unstamped.getAsLong());
     }

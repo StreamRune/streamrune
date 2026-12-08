@@ -1,6 +1,5 @@
 package org.streamrune.postgres;
 
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -38,10 +37,5 @@ final class PostgresInstantCodec implements JdbcInstantCodec {
   @Override
   public boolean readFlag(ResultSet rs, String column) throws SQLException {
     return rs.getBoolean(column);
-  }
-
-  @Override
-  public void bindInstant(PreparedStatement ps, int index, Instant instant) throws SQLException {
-    ps.setTimestamp(index, Timestamp.from(instant));
   }
 }

@@ -1,6 +1,5 @@
 package org.streamrune.runtime.jdbc;
 
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -52,14 +51,4 @@ public interface JdbcInstantCodec {
    * @throws SQLException if the read fails
    */
   boolean readFlag(ResultSet rs, String column) throws SQLException;
-
-  /**
-   * Binds a timestamp parameter as the backend stores it.
-   *
-   * @param ps the caller's statement
-   * @param index the parameter index
-   * @param instant the instant to bind
-   * @throws SQLException if the bind fails
-   */
-  void bindInstant(PreparedStatement ps, int index, Instant instant) throws SQLException;
 }
