@@ -671,6 +671,27 @@ class SqliteWriteMutexTest {
   }
 
   /**
+   * A borrow of the write connection that fails with an {@link SQLException} is a store failure
+   * with it as the cause, and holds nothing either.
+   */
+  @Test
+  void aBorrowOfTheWriteConnectionThatFailsCheckedHoldsNothing() throws Exception {
+    var source = new SwitchableDataSource(TestDatabases.dataSource(file));
+    SqliteDatabase database = handle(source);
+    var down = new SQLException("database unreachable", "08006");
+    source.failWithChecked(() -> down);
+
+    assertThatThrownBy(() -> write(database, "refused"))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Failed to write refused")
+        .cause()
+        .isSameAs(down);
+
+    assertFreeForAnotherThread("after");
+    assertThat(rows()).containsExactly("after");
+  }
+
+  /**
    * The write connection on a recording data source: the first write borrows it, the next writes
    * run on it without a borrow or a return, and close returns it. Each write runs the same
    * statements as on a connection of its own.

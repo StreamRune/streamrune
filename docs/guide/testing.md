@@ -1065,17 +1065,18 @@ class MyEventStoreContractTest extends EventStoreContract {
   isolation, `reset` and the monotonic guard; a store without the guard overrides
   `guardsAgainstRegression()` to return `false`.
 
-A store whose storage the suite can fail overrides `supportsStorageOutage()` (`false` by default) and
-`storeWithFailingStorage(kind)` in `EventStoreContract`, `CommandInboxContract`,
-`OffsetStoreContract`, `OutboxStoreContract`, `SagaStoreContract`, `DeadLetterQueueContract`,
-`ProjectionDeadLetterStoreContract`, `ProjectionRepositoryQueryContract`, `AuditStoreContract` and
-`EventAuditStoreContract`. The hook returns a store of its own, never one that shares a data source,
-pool or handle with the store under test, whose every request for a connection fails as the
-`StorageFailure` names: `CHECKED` with an `SQLException`, `UNCHECKED` with an unchecked exception, as
-a closed pool or an application's routing data source throws. The cases then check that each read
-and write throws `EventStoreException` (or a subtype) with an `SQLException` in its cause chain, the
-shape every retry classifier of the framework reads as a failure a retry may heal. The PostgreSQL
-and SQLite suites implement it; the in-memory stores have no storage to fail and skip it.
+A store whose storage the suite can fail overrides `supportsStorageOutage()` (`false` by default)
+and `storeWithFailingStorage(kind)` in `EventStoreContract`, `CommandInboxContract`,
+`OffsetStoreContract`, `OutboxStoreContract`, `SagaStoreContract`, `SagaDeadLetterStoreContract`,
+`DeadLetterQueueContract`, `ProjectionDeadLetterStoreContract`, `ProjectionRepositoryQueryContract`,
+`AuditStoreContract` and `EventAuditStoreContract`. The hook returns a store of its own, never one
+that shares a data source, pool or handle with the store under test, whose every request for a
+connection fails as the `StorageFailure` names: `CHECKED` with an `SQLException`, `UNCHECKED` with
+an unchecked exception, as a closed pool or an application's routing data source throws. The cases
+then check that each read and write throws `EventStoreException` (or a subtype) with an
+`SQLException` in its cause chain, the shape the retry classifiers of the framework read as a
+failure a retry may heal. The PostgreSQL and SQLite suites implement it; the in-memory stores have
+no storage to fail and skip it.
 
 `InMemoryEventStoreContractTest`, `InMemoryCommandInboxContractTest` and
 `InMemoryOffsetStoreContractTest` in `streamrune-test`, and their `Postgres…ContractTest`

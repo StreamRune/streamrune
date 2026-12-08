@@ -756,6 +756,8 @@ public abstract class DeadLetterQueueContract {
     assertStoreFailure(kind, "readRetryable", () -> failing.readRetryable(3, 10, true, T0));
     assertStoreFailure(kind, "countPending", () -> failing.countPending());
     assertStoreFailure(
+        kind, "countAwaitingOperator", () -> failing.countAwaitingOperator(3, true, T0));
+    assertStoreFailure(
         kind, "deleteOlderThan", () -> failing.deleteOlderThan(T0, StopSignal.NEVER));
   }
 }

@@ -1356,6 +1356,22 @@ public abstract class SagaStoreContract {
     assumeTrue(supportsStorageOutage(), "the suite cannot fail the storage of the store");
     SagaStore failing = storeWithFailingStorage(kind);
     assertStoreFailure(kind, "create", () -> failing.create(ID, TYPE, INITIAL, SagaStatus.STARTED));
+    assertStoreFailure(
+        kind, "update", () -> failing.update(ID, TYPE, EVOLVED, SagaStatus.RUNNING, 1L));
+    assertStoreFailure(
+        kind,
+        "applyEvent",
+        () ->
+            failing.applyEvent(
+                ID,
+                TYPE,
+                EVOLVED,
+                SagaStatus.RUNNING,
+                1L,
+                SagaStore.AppliedEvent.live(GlobalOffset.of(1))));
+    assertStoreFailure(
+        kind, "claimCompensating", () -> failing.claimCompensating(ID, TYPE, EVOLVED, 1L));
+    assertStoreFailure(kind, "createFaulted", () -> failing.createFaulted(ID, TYPE, INITIAL));
     assertStoreFailure(kind, "load", () -> failing.load(ID, TYPE, ContractState.class));
     assertStoreFailure(kind, "loadRowFacts", () -> failing.loadRowFacts(ID, TYPE));
     assertStoreFailure(kind, "markFaulted", () -> failing.markFaulted(ID, TYPE, 0L));

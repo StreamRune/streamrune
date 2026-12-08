@@ -1183,8 +1183,10 @@ public static final record org.streamrune.test.RecordingStreamRuneMetrics$Sample
 public abstract class org.streamrune.test.SagaDeadLetterStoreContract
   protected abstract org.streamrune.core.saga.SagaDeadLetterStore newStore(org.streamrune.core.saga.SagaStore)
   protected abstract org.streamrune.core.saga.SagaStore newSagaStore()
+  protected boolean supportsStorageOutage()
   protected int retentionDeleteBatchSize()
   protected org.streamrune.core.saga.SagaDeadLetterStore store
+  protected org.streamrune.core.saga.SagaDeadLetterStore storeWithFailingStorage(org.streamrune.test.StorageFailure)
   protected org.streamrune.core.saga.SagaStore sagaStore
   protected static final java.time.Instant T0
   protected static final org.streamrune.core.saga.SagaId A
@@ -1193,6 +1195,8 @@ public abstract class org.streamrune.test.SagaDeadLetterStoreContract
   protected static org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry entry(org.streamrune.core.saga.SagaId, long, java.time.Instant)
   protected void row(org.streamrune.core.saga.SagaId, org.streamrune.core.saga.SagaStatus)
   public <init>()
+  public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
+  public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()
   public void anEntryWithTheLongestNamesAndALongErrorType_isStoredFoundAndDiscarded()
   public void clearShieldIfDrained_clearsOnlyWhenNoNamedAndNoResolvedEntryExists()
   public void clearShieldIfDrained_rejectsANullSagaIdOrType_andLeavesTheShield()

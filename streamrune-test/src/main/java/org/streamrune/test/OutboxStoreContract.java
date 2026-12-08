@@ -750,6 +750,24 @@ public abstract class OutboxStoreContract {
     OutboxStore failing = storeWithFailingStorage(kind);
     assertStoreFailure(kind, "save", () -> failing.save(pending("outage-1", A)));
     assertStoreFailure(kind, "loadPending", () -> failing.loadPending(10));
+    assertStoreFailure(
+        kind,
+        "markRetry",
+        () ->
+            failing.markRetry(
+                OutboxEntryId.of("outage-1"),
+                1,
+                "boom",
+                Duration.ofSeconds(1),
+                failing.claimedBy()));
+    assertStoreFailure(
+        kind,
+        "releaseClaims",
+        () -> failing.releaseClaims(List.of(pending("outage-1", A)), failing.claimedBy()));
+    assertStoreFailure(
+        kind,
+        "deleteSkipped",
+        () -> failing.deleteSkipped(Instant.parse("2026-01-01T00:00:00Z"), StopSignal.NEVER));
     assertStoreFailure(kind, "findByStatus", () -> failing.findByStatus(OutboxStatus.PENDING, 10));
     assertStoreFailure(kind, "findById", () -> failing.findById(OutboxEntryId.of("outage-1")));
     assertStoreFailure(

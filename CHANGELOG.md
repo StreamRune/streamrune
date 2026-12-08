@@ -473,17 +473,17 @@ Changed
   extends `ProjectionRepositoryQueryContract` with the text semantics of numbers, booleans, `null`
   and mixed types. Each runs on PostgreSQL, SQLite and the in-memory stores where they exist.
   `EventStoreContract`, `CommandInboxContract`, `OffsetStoreContract`, `OutboxStoreContract`,
-  `SagaStoreContract`, `DeadLetterQueueContract`, `ProjectionDeadLetterStoreContract`,
-  `ProjectionRepositoryQueryContract`, `AuditStoreContract` and `EventAuditStoreContract` have
-  storage-outage cases: a suite whose store overrides `supportsStorageOutage()` and
-  `storeWithFailingStorage(StorageFailure)` checks that every read and write of a store whose data
-  source fails, with an `SQLException` (`StorageFailure.CHECKED`) or an unchecked exception
-  (`StorageFailure.UNCHECKED`), throws `EventStoreException` with an `SQLException` in its cause
-  chain; the PostgreSQL and SQLite suites run them. `AtomicBatchProcessorContract` checks that the
-  updater's exception reaches the caller of `executeAtomically` and `executeReplay` as the same
-  instance, and that an after-commit action that throws leaves the batch committed
-  (`rethrowsAfterCommitFailures()`, `true` for `InMemoryProjectionRepository`, which rethrows it so
-  that a test sees it).
+  `SagaStoreContract`, `SagaDeadLetterStoreContract`, `DeadLetterQueueContract`,
+  `ProjectionDeadLetterStoreContract`, `ProjectionRepositoryQueryContract`, `AuditStoreContract` and
+  `EventAuditStoreContract` have storage-outage cases: a suite whose store overrides
+  `supportsStorageOutage()` and `storeWithFailingStorage(StorageFailure)` checks that every read and
+  write of a store whose data source fails, with an `SQLException` (`StorageFailure.CHECKED`) or an
+  unchecked exception (`StorageFailure.UNCHECKED`), throws `EventStoreException` with an
+  `SQLException` in its cause chain; the PostgreSQL and SQLite suites run them.
+  `AtomicBatchProcessorContract` checks that the updater's exception reaches the caller of
+  `executeAtomically` and `executeReplay` as the same instance, and that an after-commit action that
+  throws leaves the batch committed (`rethrowsAfterCommitFailures()`, `true` for
+  `InMemoryProjectionRepository`, which rethrows it so that a test sees it).
 - **Subscriptions are built through their builders.** `PollingEventSubscription`,
   `StreamEventSubscription` and `HybridEventSubscription` have no public constructor; build each
   with its `builder()`.
