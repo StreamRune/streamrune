@@ -80,7 +80,10 @@ import org.streamrune.crypto.InMemoryForgottenSubjectStore;
  * silent in-memory default. Wire the durable {@code JdbcForgottenSubjectStore} (in {@code
  * streamrune-postgres-crypto}) in production (the framework auto-configs do this automatically when
  * a {@code DataSource} is present); {@link InMemoryForgottenSubjectStore} may be passed explicitly
- * for tests and single-process/ephemeral use.
+ * for tests and single-process/ephemeral use. A failure of the store is a bare {@link
+ * CryptoOperationException} with the store's exception as its cause, whatever the store threw,
+ * unless it is a {@link KeyNotFoundException}, a {@link SubjectForgottenException} or a {@link
+ * CryptoOperationException} of its own, which pass unchanged.
  *
  * <p><b>400 disambiguation.</b> Vault transit's {@code /decrypt} returns HTTP 400 for several
  * distinct causes — a missing encryption key, invalid/malformed ciphertext, a bad key version,
@@ -148,7 +151,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
     if (plaintext == null) {
       throw new IllegalArgumentException("plaintext must not be null");
     }
-    if (forgottenSubjects.isForgotten(subjectId)) {
+    if (isForgotten(subjectId)) {
       // Terminal erasure: refuse to re-encrypt for a crypto-shredded subject, matching the
       // filesystem/PostgreSQL/KMS backends. Vault transit would otherwise silently upsert a fresh
       // key. Lift via reinstate(subjectId) for legitimate re-registration.
@@ -190,7 +193,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
       // upserted, and the ciphertext (whether returned here or refused below) is permanently
       // undecryptable — no resurrection either way. Every interleaving is caught by at least one
       // of {pre-check, deleteKey's DELETE, this post-check}.
-      if (forgottenSubjects.isForgotten(subjectId)) {
+      if (isForgotten(subjectId)) {
         bestEffortDeleteResurrectedKey(subjectId);
         throw new SubjectForgottenException(
             "Subject was crypto-shredded (GDPR erasure) while this encrypt was in flight — the"
@@ -266,7 +269,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
     if (ciphertext == null) {
       throw new IllegalArgumentException("ciphertext must not be null");
     }
-    if (forgottenSubjects.isForgotten(subjectId)) {
+    if (isForgotten(subjectId)) {
       // Crypto-shredded subject: old ciphertext is unreadable. KeyNotFoundException is mapped to
       // the [REDACTED] tombstone by CryptoShreddingModule, so replay/read models surface no PII —
       // and we never send the ciphertext to Vault for a subject we already know is forgotten.
@@ -403,7 +406,8 @@ public final class VaultCryptoEngine implements CryptoEngine {
     // The identity-evidence read below happens BEFORE the tombstone and is read-only, so it does
     // not touch that invariant: it only widens the window in which an encrypt may still legally
     // run, and any key such an encrypt creates is destroyed by the DELETE that follows.
-    forgottenSubjects.forget(subjectId, readErasureIdentityEvidence(subjectId));
+    java.time.Instant keyCreatedAt = readErasureIdentityEvidence(subjectId);
+    writeTombstones("forget", subjectId, () -> forgottenSubjects.forget(subjectId, keyCreatedAt));
     String keyPath = "/v1/" + engineMount + KEYS_PATH + keyName(subjectId.value());
     try {
       int configStatus = enableDeletion(keyPath);
@@ -708,7 +712,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
     if (subjectId == null) {
       throw new IllegalArgumentException("subjectId must not be null");
     }
-    if (!forgottenSubjects.isForgotten(subjectId)) {
+    if (!isForgotten(subjectId)) {
       return; // idempotent no-op — nothing to lift, nothing to probe
     }
     TransitKeyProbe probe = probeTransitKey(subjectId);
@@ -741,7 +745,9 @@ public final class VaultCryptoEngine implements CryptoEngine {
     // holds only for the key that survived; deleteKey additionally refuses to record evidence for
     // a key that does not out-age the erasure by revivalIdentityMargin ON VAULT'S CLOCK, which is
     // what stops a re-creation inside one creation-time granule from colliding.
-    java.time.Instant recordedKeyCreatedAt = forgottenSubjects.keyCreatedAt(subjectId).orElse(null);
+    java.time.Instant recordedKeyCreatedAt =
+        readTombstones("keyCreatedAt", subjectId, () -> forgottenSubjects.keyCreatedAt(subjectId))
+            .orElse(null);
     java.time.Instant liveKeyCreatedAt = probe.oldestVersionCreatedAt();
     // The recorded instant round-tripped through a microsecond-resolution TIMESTAMPTZ; truncate
     // the live one the same way so a nanosecond-precision creation_time cannot make a key fail to
@@ -758,7 +764,9 @@ public final class VaultCryptoEngine implements CryptoEngine {
     if (!provenOriginal) {
       // forgotten_at is diagnostic context only — never a term of the proof above. A read failure
       // here throws and reinstate fails closed, which is the correct direction.
-      java.time.Instant forgottenAt = forgottenSubjects.forgottenAt(subjectId).orElse(null);
+      java.time.Instant forgottenAt =
+          readTombstones("forgottenAt", subjectId, () -> forgottenSubjects.forgottenAt(subjectId))
+              .orElse(null);
       String unprovenBecause;
       if (recordedKeyCreatedAt == null) {
         unprovenBecause =
@@ -848,7 +856,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
             + " tombstone; re-run the idempotent deleteKey whenever an erasure may have been"
             + " concurrent.",
         subjectId.redacted());
-    forgottenSubjects.reinstate(subjectId);
+    writeTombstones("reinstate", subjectId, () -> forgottenSubjects.reinstate(subjectId));
   }
 
   /**
@@ -982,6 +990,51 @@ public final class VaultCryptoEngine implements CryptoEngine {
     }
   }
 
+  /**
+   * Whether the tombstone store holds {@code subjectId}; a failure of the store is reported as
+   * {@link #readTombstones} reports it.
+   */
+  private boolean isForgotten(SubjectId subjectId) {
+    return readTombstones("isForgotten", subjectId, () -> forgottenSubjects.isForgotten(subjectId));
+  }
+
+  /**
+   * Runs one read of the tombstone store by the crypto rule, whatever store the application
+   * supplied: a typed verdict ({@link KeyNotFoundException}, {@link SubjectForgottenException}) and
+   * a {@link CryptoOperationException} of the store's own (a {@link CryptoMappingException}
+   * included) pass unchanged; any other {@link RuntimeException} becomes a bare {@link
+   * CryptoOperationException} with it as the cause, so a caller reads a failed store as an outage a
+   * retry may heal. An {@link Error} passes.
+   */
+  private static <T> T readTombstones(
+      String operation, SubjectId subjectId, java.util.function.Supplier<T> call) {
+    try {
+      return call.get();
+    } catch (KeyNotFoundException | SubjectForgottenException | CryptoOperationException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw tombstoneFailure(operation, subjectId, e);
+    }
+  }
+
+  /** Runs one write of the tombstone store as {@link #readTombstones} runs a read. */
+  private static void writeTombstones(String operation, SubjectId subjectId, Runnable call) {
+    try {
+      call.run();
+    } catch (KeyNotFoundException | SubjectForgottenException | CryptoOperationException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw tombstoneFailure(operation, subjectId, e);
+    }
+  }
+
+  /** The bare failure of a tombstone store call; the message names the subject by its hash only. */
+  private static CryptoOperationException tombstoneFailure(
+      String operation, SubjectId subjectId, RuntimeException e) {
+    return new CryptoOperationException(
+        "Vault tombstone store " + operation + " failed for subject: " + subjectId.redacted(), e);
+  }
+
   /** Whether the subject's transit key currently exists — see {@link #probeTransitKey}. */
   private boolean transitKeyExists(SubjectId subjectId) {
     return probeTransitKey(subjectId).exists();
@@ -1001,7 +1054,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
     if (subjectId == null) {
       throw new IllegalArgumentException("subjectId must not be null");
     }
-    if (forgottenSubjects.isForgotten(subjectId)) {
+    if (isForgotten(subjectId)) {
       // A crypto-shredded subject has no usable key, regardless of Vault state.
       return false;
     }
