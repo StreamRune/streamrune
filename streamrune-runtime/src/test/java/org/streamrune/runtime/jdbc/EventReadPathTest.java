@@ -729,6 +729,28 @@ class EventReadPathTest {
     assertThat(tracing.only(TraceAttributes.EVENT_STORE_READ).closed).isTrue();
   }
 
+  /**
+   * A stored event type name the type refuses is an unreadable stored event whether or not the load
+   * is traced: with upcasters registered, the traced load counts upcasts before it deserializes,
+   * and must throw what the untraced one throws.
+   */
+  @Test
+  void aStoredEventTypeNameTheTypeRefuses_isTheSameFailureTracedOrNot() {
+    var blank = new RawEventRow(1, "Account", "a-1", 1, "  ", "{\"title\":\"t\"}", META, 1);
+    UpcasterChain upcasters = chainOf(titleToName());
+    EventReadPath untraced = path(upcasters, noMigrations());
+    EventReadPath traced = path(upcasters, noMigrations(), metrics, new RecordingTracing(), true);
+
+    var untracedFailure =
+        assertThrows(
+            EventDeserializationException.class, () -> untraced.deserialize(List.of(blank)));
+    var tracedFailure =
+        assertThrows(EventDeserializationException.class, () -> traced.deserialize(List.of(blank)));
+
+    assertThat(tracedFailure).isExactlyInstanceOf(untracedFailure.getClass());
+    assertThat(tracedFailure.getMessage()).isEqualTo(untracedFailure.getMessage());
+  }
+
   // ── Arguments, logger, statics ─────────────────────────────────────────────────────────────────
 
   @Test
