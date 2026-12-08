@@ -398,6 +398,59 @@ class PostgresSubscriptionCheckpointProcessorTest {
     assertEquals(GlobalOffset.initial(), offset(name), "the failed commit rolled back");
   }
 
+  /**
+   * A connection that fails with an unchecked exception at the save or the commit, after the
+   * updater returned, is a checkpoint-save failure too: the batch is applied, so it must never be
+   * skipped or dead-lettered as the updater's own failure would be.
+   */
+  @Test
+  void anUncheckedFailureAtTheSaveOrTheCommitAfterTheUpdaterIsACheckpointSaveException() {
+    var name = freshName();
+    processor.executeAtomically(name, batch(1, 2), GlobalOffset.of(2), 0L, repo -> {}, null);
+    var atSave = new IllegalStateException("the proxy refused the save");
+    var atCommit = new IllegalStateException("the proxy refused the commit");
+    var failingSave =
+        new PostgresSubscriptionCheckpointProcessor(
+            failingUncheckedOn(
+                (method, args) ->
+                    "prepareStatement".equals(method)
+                        && ((String) args[0]).contains("last_offset = EXCLUDED.last_offset"),
+                atSave));
+    var failingCommit =
+        new PostgresSubscriptionCheckpointProcessor(
+            failingUncheckedOn((method, args) -> "commit".equals(method), atCommit));
+    var ran = new AtomicInteger();
+
+    var saveFailed =
+        assertThrows(
+            ProjectionCheckpointSaveException.class,
+            () ->
+                failingSave.executeAtomically(
+                    name,
+                    batch(3, 4),
+                    GlobalOffset.of(4),
+                    0L,
+                    repo -> ran.incrementAndGet(),
+                    null));
+    var commitFailed =
+        assertThrows(
+            ProjectionCheckpointSaveException.class,
+            () ->
+                failingCommit.executeAtomically(
+                    name,
+                    batch(3, 4),
+                    GlobalOffset.of(4),
+                    0L,
+                    repo -> ran.incrementAndGet(),
+                    null));
+
+    assertEquals(2, ran.get(), "the updater returned both times");
+    assertSame(atSave, saveFailed.getCause());
+    assertSame(atCommit, commitFailed.getCause());
+    assertEquals(GlobalOffset.of(4), commitFailed.offset());
+    assertEquals(GlobalOffset.of(2), offset(name), "neither moved the checkpoint");
+  }
+
   /** A connection that cannot be had fails before the lock: nothing ran, nothing moved. */
   @Test
   void aFailedConnectionFailsBeforeTheUpdater() {
@@ -619,6 +672,42 @@ class PostgresSubscriptionCheckpointProcessorTest {
                   (p, m, a) -> {
                     if (fault.fails(m.getName(), a)) {
                       throw new SQLException("injected " + m.getName() + " failure", "08006");
+                    }
+                    try {
+                      return m.invoke(real, a);
+                    } catch (InvocationTargetException e) {
+                      throw e.getCause();
+                    }
+                  });
+            });
+  }
+
+  /**
+   * {@link #dataSource}'s connections, with every call {@code fault} picks failing with {@code
+   * failure}, an unchecked exception, before it reaches the real connection.
+   */
+  private static DataSource failingUncheckedOn(ConnectionFault fault, RuntimeException failure) {
+    return (DataSource)
+        Proxy.newProxyInstance(
+            DataSource.class.getClassLoader(),
+            new Class<?>[] {DataSource.class},
+            (proxy, method, args) -> {
+              Object result;
+              try {
+                result = method.invoke(dataSource, args);
+              } catch (InvocationTargetException e) {
+                throw e.getCause();
+              }
+              if (!"getConnection".equals(method.getName())) {
+                return result;
+              }
+              Connection real = (Connection) result;
+              return Proxy.newProxyInstance(
+                  Connection.class.getClassLoader(),
+                  new Class<?>[] {Connection.class},
+                  (p, m, a) -> {
+                    if (fault.fails(m.getName(), a)) {
+                      throw failure;
                     }
                     try {
                       return m.invoke(real, a);

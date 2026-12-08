@@ -49,9 +49,10 @@ import org.streamrune.core.types.ProjectionName;
  *       re-applies the batch (at-least-once).
  *   <li>After the updater returned, the monotonic guard rejects the advance: a {@link
  *       ProjectionCommitFencedException}, the checkpoint is as it was.
- *   <li>After the updater returned, the save or the commit fails: the batch is applied and the
- *       checkpoint did not move — or, when {@code commit()} itself threw, its outcome is unknown. A
- *       {@link ProjectionCheckpointSaveException}: the runners back off and re-read from the stored
+ *   <li>After the updater returned, the save or the commit fails, with a storage failure or any
+ *       other unchecked exception: the batch is applied and the checkpoint did not move — or, when
+ *       {@code commit()} itself threw, its outcome is unknown. A {@link
+ *       ProjectionCheckpointSaveException}: the runners back off and re-read from the stored
  *       checkpoint, so the batch is applied again if the checkpoint did not move, and the overlap
  *       guard rejects the re-read range if it did. Never skipped, never dead-lettered. A process
  *       that dies there leaves the same state: the server rolls the open transaction back, and the
@@ -102,7 +103,7 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
    * @param offsetStore ignored: the checkpoint is saved in this processor's transaction
    * @throws ProjectionCommitFencedException if a guard rejects the batch
    * @throws ProjectionCheckpointSaveException if the save or the commit failed after the updater
-   *     returned
+   *     returned, for any reason but the monotonic guard's rejection
    * @throws EventStoreException if the transaction failed before the updater ran
    * @throws IllegalArgumentException if {@code projectionName} is {@code null}
    */
@@ -132,8 +133,12 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
             checkpointFence.saveLocked(conn, projectionName, newOffset, fencingEpoch);
             return null;
           });
-    } catch (EventStoreException failure) {
-      if (!updaterReturned[0]) {
+    } catch (RuntimeException failure) {
+      // Before the updater returned: the lock's failure, a guard's rejection or the updater's own
+      // exception, unchanged. After it: the monotonic guard's rejection stays a fence rejection
+      // (the runners re-read on it); anything else of the save or the commit leaves an applied
+      // batch with the checkpoint unmoved.
+      if (!updaterReturned[0] || failure instanceof ProjectionCommitFencedException) {
         throw failure;
       }
       // The updater's writes are its own and stay applied; the checkpoint did not move.
