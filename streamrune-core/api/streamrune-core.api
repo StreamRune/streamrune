@@ -497,6 +497,9 @@ public interface org.streamrune.core.StopSignal
   public abstract boolean stopRequested()
   public static final org.streamrune.core.StopSignal NEVER
 
+public class org.streamrune.core.StoreBusyException extends org.streamrune.core.EventStoreException
+  public <init>(java.lang.String, java.lang.Throwable)
+
 public final class org.streamrune.core.StreamRuneContext
   public static <T> java.util.concurrent.Callable<T> wrap(java.util.concurrent.Callable<T>)
   public static boolean isSagaDispatch()

@@ -50,7 +50,9 @@ import org.streamrune.core.types.Version;
  *             store failed, with a database error or with a {@link
  *             org.streamrune.core.crypto.CryptoOperationException} that is not a {@code
  *             CryptoMappingException} (a key-store outage, a disabled or inaccessible key). A retry
- *             may succeed.
+ *             may succeed. The one subtype that reports such a failure is {@link
+ *             StoreBusyException}: the store refused the operation because a lock or a permit it
+ *             needed was not granted in time, with the database error as its cause.
  *       </ul>
  *       Callers act on the split. The command bus dead-letters a command that fails with any of
  *       them, and counts toward its circuit breaker only the plain one (see {@link

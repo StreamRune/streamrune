@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -53,6 +52,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.SnapshotMigration;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.CryptoMappingException;
@@ -3052,10 +3052,11 @@ public abstract class EventStoreContract {
   }
 
   private static void assertPlainEventStoreException(EventStoreException thrown) {
-    assertSame(
-        EventStoreException.class,
-        thrown.getClass(),
-        "a failure a retry may heal is a plain EventStoreException, none of its subtypes: "
+    assertTrue(
+        thrown.getClass() == EventStoreException.class
+            || thrown.getClass() == StoreBusyException.class,
+        "a failure a retry may heal is a plain EventStoreException, or a StoreBusyException, and"
+            + " none of the other subtypes: "
             + thrown);
   }
 
