@@ -229,6 +229,25 @@ class SqliteStoreFailureOriginTest {
     }
   }
 
+  /**
+   * The saga dead-letter replayer reads an {@link UnsupportedOperationException} from the shield
+   * clear, a write, as "this store does not implement it". One the driver raises in a store write
+   * is a failure of the storage, so every write reports it as a store failure.
+   */
+  @Test
+  void anUnsupportedOperationOfTheDriverInAWriteIsAStoreFailure() {
+    SqliteDatabase database = database("unsupported-write.db");
+    var sagaDeadLetters = new SqliteSagaDeadLetterStore(database);
+    var refused = new UnsupportedOperationException("not supported by this proxy");
+    statements.set(() -> refused);
+
+    assertThatThrownBy(
+            () -> sagaDeadLetters.clearShieldIfDrained(SagaId.of("s-1"), SagaType.of("Origin")))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .cause()
+        .isSameAs(refused);
+  }
+
   /** A stored row the types refuse on decode is a store failure, not an argument error. */
   @Test
   void aStoredRowTheTypesRefuseIsAStoreFailureWithTheRefusalAsItsDirectCause() throws Exception {

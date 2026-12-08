@@ -211,8 +211,11 @@ final class SqliteWriter {
    *   <li>any other {@link SQLException}, from borrowing the connection (an unchecked failure of
    *       the {@link DataSource} included, which the borrow reports as one), the work or the {@code
    *       COMMIT}: an {@link EventStoreException} with {@code failureMessage};
-   *   <li>a {@link RuntimeException} raised by the work itself, or by the checks before the write
-   *       (a connection in manual-commit mode: {@link IllegalStateException} ({@link
+   *   <li>an {@link UnsupportedOperationException}, of the driver, a connection wrapper or the
+   *       work: an {@link EventStoreException} with {@code failureMessage}, since a runner reads
+   *       one from a store write it probes as "this store does not implement it";
+   *   <li>any other {@link RuntimeException} raised by the work itself, or by the checks before the
+   *       write (a connection in manual-commit mode: {@link IllegalStateException} ({@link
    *       SqliteTransactions#MANUAL_COMMIT_CONNECTION}), before anything is written, a
    *       configuration error a retry cannot heal): unchanged.
    * </ul>
@@ -230,7 +233,8 @@ final class SqliteWriter {
    * @return the work's result
    * @throws IllegalStateException if the connection is in manual-commit mode, or the write is made
    *     from inside the thread's own batch
-   * @throws EventStoreException if the write fails
+   * @throws EventStoreException if the write fails, also with an {@link
+   *     UnsupportedOperationException} of the driver or the work as the cause
    */
   <T> T write(
       Logger storeLog,
@@ -243,6 +247,11 @@ final class SqliteWriter {
     } catch (SQLException e) {
       RuntimeException lockFailure = SqliteEventStore.lockFailure(e, what);
       throw lockFailure != null ? lockFailure : new EventStoreException(failureMessage, e);
+    } catch (UnsupportedOperationException e) {
+      // A runner reads one from a store write it probes (the saga dead-letter shield clear) as
+      // "this store does not implement it"; one the driver or a connection wrapper raises is a
+      // failure of the storage.
+      throw new EventStoreException(failureMessage, e);
     }
   }
 
