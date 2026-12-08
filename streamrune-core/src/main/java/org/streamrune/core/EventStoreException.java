@@ -29,7 +29,12 @@ package org.streamrune.core;
  *       </ul>
  *   <li><b>The store's own code</b> between storage calls. A {@link RuntimeException} raised there
  *       is a bug and passes unchanged, as does an unchecked failure of a statement on an
- *       instrumented or proxied connection: only the borrow converts unchecked failures.
+ *       instrumented or proxied connection: only the borrow converts unchecked failures. The one
+ *       exception is an {@link UnsupportedOperationException} raised there, by the driver, a
+ *       connection wrapper or the work of the SQLite store's writes and its counting and lookup
+ *       reads: it is reported as an {@code EventStoreException} with it as the cause, because a
+ *       runner reads a bare one from a store operation it probes as "this store does not implement
+ *       it" and would switch the feature off for the process.
  * </ol>
  *
  * <p>An exception of a callback the caller supplied passes unchanged: a projection updater's, an
