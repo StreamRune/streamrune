@@ -20,7 +20,9 @@ package org.streamrune.core;
  *         <li>a failure of the borrow, a statement or the commit carries an {@link
  *             java.sql.SQLException} in its cause chain, also when the application's {@code
  *             DataSource} failed with an unchecked exception (the store converts it at the borrow).
- *             Every caller of the framework reads that chain as a failure a retry may heal;
+ *             The callers of the framework read that chain as a failure a retry may heal, except
+ *             that a saga's forward command reads an {@link IllegalArgumentException} anywhere in
+ *             the chain as permanent;
  *         <li>a stored value that cannot be decoded (a corrupt row) is a plain {@code
  *             EventStoreException} whose direct cause is the decode failure, with no {@link
  *             java.sql.SQLException} in the chain: retrying does not heal it.
@@ -32,10 +34,14 @@ package org.streamrune.core;
  *
  * <p>An exception of a callback the caller supplied passes unchanged: a projection updater's, an
  * outbox event mapper's. An after-commit action that throws is logged and never fails the committed
- * batch. An {@link Error} is never caught. A method's own {@code @throws} names any translation
- * particular to it: a SQLite write from inside the thread's own projection batch, for one, is an
- * {@link IllegalStateException} with no {@link java.sql.SQLException} in its chain, a misuse no
- * retry heals.
+ * batch. A store never reports an {@link Error} raised on its caller's thread as a store failure,
+ * and never swallows one before a commit. Two places handle an {@link Error} that is not the
+ * caller's: the group-commit hand-off reports a batcher thread's {@link Error} to each waiting
+ * caller as an {@code EventStoreException} caused by an {@link java.sql.SQLException}, and the
+ * signals after a commit isolate one, so that a committed write never fails. A method's own
+ * {@code @throws} names any translation particular to it: a SQLite write from inside the thread's
+ * own projection batch, for one, is an {@link IllegalStateException} with no {@link
+ * java.sql.SQLException} in its chain, a misuse no retry heals.
  *
  * <p>{@link StoreBusyException} is the one subtype that reports a condition of the storage: a lock
  * or a permit the operation needed was not granted in time; it keeps its {@link

@@ -576,17 +576,23 @@ Unreleased changes to store failure reporting (Changed):
   connections through one helper that turns an unchecked exception of the application's
   `DataSource.getConnection()` (a closed pool, a routing, lazy or transaction-aware proxy) into an
   `SQLException` with it as the cause. So a store reports it as `EventStoreException` with an
-  `SQLException` in its chain, and every retry classifier of the framework reads it as a failure a
+  `SQLException` in its chain, and the retry classifiers of the framework read it as a failure a
   retry may heal: a command counts it toward the circuit breaker, a projection retries it, a saga's
-  forward command is tried again instead of compensated. `PgAdvisoryLocker` reports it as
-  `LockException`; a group-commit batch whose borrow fails fails its appends that way.
+  forward command is tried again instead of compensated (unless the data source's failure is, or
+  is caused by, an `IllegalArgumentException`, which that classifier reads as permanent). A
+  checked exception the data source lets out undeclared, and a `null` connection, are reported the
+  same way. `PgAdvisoryLocker` reports it as `LockException`; a group-commit batch whose borrow
+  fails fails its appends that way.
 - **A stored row the store cannot decode is a store failure.** A row with a value the types refuse
   (an unknown status, a blank id, a stored offset or a SQLite offset counter below zero, a blank
   stored saga type) is a plain `EventStoreException` whose direct cause is the refusal, with no
   `SQLException` in its chain, on both backends. It is never a top-level `IllegalArgumentException`,
-  which a command bus reads as the caller's mistake; and a projection does not retry it as an
-  outage. An append whose SQLite offset counter cannot be decoded stores nothing. A caller's audit
-  instant the store cannot keep is refused with `IllegalArgumentException` before any I/O.
+  which a command bus reads as the caller's mistake; a saga's forward command that meets it is
+  compensated, not redelivered without bound, and a projection retries it up to its bound. A stored
+  event whose type name the types refuse is an `EventDeserializationException`, and a snapshot
+  whose stored version the types refuse is not used: the load replays every event. An append whose
+  SQLite offset counter cannot be decoded stores nothing. A caller's audit instant the store cannot
+  keep is refused with `IllegalArgumentException` before any I/O.
 - **`StoreBusyException`.** A new subtype of `EventStoreException` in `streamrune-core` for an
   operation whose lock or permit was not granted in time; nothing was stored and the same operation
   can succeed later. It keeps the `SQLException` that reports the refusal as its cause, so every
@@ -610,9 +616,14 @@ Unreleased changes to store failure reporting (Changed):
   `DirectoryIteratorException`, a closed file system) as a bare `CryptoOperationException` with it
   as the cause, in `encrypt`, `decrypt`, `deleteKey`, `reinstate` and `isKeyAvailable`. The AWS KMS
   and Vault engines run every call of their `ForgottenSubjectStore` by the same rule, whatever store
-  the application supplied: `KeyNotFoundException`, `SubjectForgottenException` and a
-  `CryptoOperationException` of the store pass unchanged, anything else becomes a bare
-  `CryptoOperationException`. The messages name the subject by its hash only.
+  the application supplied: a `CryptoOperationException` of the store passes unchanged, anything
+  else becomes a bare `CryptoOperationException`, a `KeyNotFoundException` or
+  `SubjectForgottenException` of the store included (a tombstone store has no key verdict to give,
+  so `decrypt` never reads one as an erasure). The messages name the subject by its hash only.
+- **An `UnsupportedOperationException` in a SQLite store write is a store failure.**
+  `SqliteWriter` reports one the driver or a connection wrapper raises as `EventStoreException`, as
+  the probed reads do, so the saga dead-letter replayer does not read it as a store that lacks
+  `clearShieldIfDrained`.
 
 Unreleased fixes to failure reporting (Fixed):
 
@@ -707,14 +718,16 @@ Unreleased fixes to failure reporting (Fixed):
 - **A cleanup failure does not hide the original failure.** When `PgAdvisoryLocker` fails to take
   a lock and the connection's `rollback()` or `close()` throws an `SQLException` or a
   `RuntimeException` (a proxying or instrumented pool), the acquisition's own failure propagates
-  with the cleanup failure suppressed on it, and the connection is closed. When a read of
-  `PostgresEventStore` (`load`, the raw event read) or `JdbcProjectionRepository.findAll` fails and
-  the rollback or the restore of autoCommit after it fails too, the read's failure propagates with
-  the cleanup failure suppressed on it. When releasing a held lock fails to commit and the
-  connection's `close()` throws too, the commit failure propagates with the close failure
-  suppressed on it. When `OpenTelemetryTracing` cannot hand a started span's scope to the caller, a
-  failure to close that scope or end the span is suppressed on the original failure, and the span
-  ends although the scope fails to close.
+  with the cleanup failure suppressed on it, and the connection is closed. When releasing a held
+  lock fails to commit and the connection's `close()` throws too, the commit failure propagates
+  with the close failure suppressed on it. When a read of `PostgresEventStore` (`load`, the raw
+  event read) or `JdbcProjectionRepository.findAll` fails and the rollback or the restore of
+  autoCommit after it fails too, the read's failure propagates with the cleanup failure suppressed
+  on it (unless the connection throws the read's own failure again). After an append's rollback,
+  an unchecked failure to restore autoCommit is logged at DEBUG, in single flight and in group
+  commit, and the append's own failure propagates. When `OpenTelemetryTracing` cannot hand a
+  started span's scope to the caller, a failure to close that scope or end the span is suppressed
+  on the original failure, and the span ends although the scope fails to close.
 
 Unreleased fixes to the startup line (Fixed):
 
