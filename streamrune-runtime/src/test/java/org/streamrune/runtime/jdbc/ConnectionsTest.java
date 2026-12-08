@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import javax.sql.DataSource;
@@ -41,6 +42,34 @@ class ConnectionsTest {
         .hasMessageContaining("IllegalStateException")
         .hasCause(routing)
         .satisfies(e -> assertThat(((SQLException) e).getSQLState()).isNull());
+  }
+
+  @Test
+  void anUndeclaredCheckedFailureOfTheBorrowBecomesAnSqlExceptionWithItAsCause()
+      throws SQLException {
+    DataSource dataSource = mock(DataSource.class);
+    IOException undeclared = new IOException("socket closed");
+    when(dataSource.getConnection()).thenAnswer(invocation -> sneakyThrow(undeclared));
+
+    assertThatThrownBy(() -> Connections.borrow(dataSource))
+        .isExactlyInstanceOf(SQLException.class)
+        .hasMessageContaining("IOException")
+        .hasCause(undeclared);
+  }
+
+  @Test
+  void aNullConnectionOfTheBorrowIsAnSqlException() throws SQLException {
+    DataSource dataSource = mock(DataSource.class);
+    when(dataSource.getConnection()).thenReturn(null);
+
+    assertThatThrownBy(() -> Connections.borrow(dataSource))
+        .isExactlyInstanceOf(SQLException.class)
+        .hasMessageContaining("null");
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <E extends Throwable> Connection sneakyThrow(Throwable failure) throws E {
+    throw (E) failure;
   }
 
   @Test
