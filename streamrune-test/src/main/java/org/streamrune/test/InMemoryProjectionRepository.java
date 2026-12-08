@@ -790,7 +790,8 @@ public final class InMemoryProjectionRepository
    * Runs the updater against a transaction-scoped view under the projection's lock, then applies
    * its writes and moves the checkpoint together. {@code offsetStore} is ignored: the checkpoint
    * this processor advances is its own. The view refuses every read and write once this method has
-   * committed or rolled back.
+   * committed or rolled back. An exception from {@code projectionUpdater} propagates unchanged, the
+   * same instance, and drops the staged writes.
    */
   @Override
   public void executeAtomically(
@@ -820,8 +821,8 @@ public final class InMemoryProjectionRepository
   /**
    * Runs the updater against a transaction-scoped view under the projection's lock — the lock
    * {@link #executeAtomically} takes — and applies its writes together; the checkpoint is not
-   * touched. An updater exception drops the staged writes. After-commit actions behave as in {@link
-   * #executeAtomically}.
+   * touched. An updater exception propagates unchanged, the same instance, and drops the staged
+   * writes. After-commit actions behave as in {@link #executeAtomically}.
    */
   @Override
   public void executeReplay(

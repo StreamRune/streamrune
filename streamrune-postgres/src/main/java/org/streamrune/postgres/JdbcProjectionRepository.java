@@ -1038,8 +1038,13 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * @param projectionUpdater callback that performs the projection update(s) through the supplied
    *     transaction-scoped repository
    * @param offsetStore ignored (offset is saved internally)
-   * @throws RuntimeException if the transaction fails; in this case the offset is NOT saved and the
-   *     updater's effects are rolled back
+   * @throws IllegalArgumentException if {@code projectionName} is outside the table-name rule,
+   *     before any I/O
+   * @throws org.streamrune.core.projection.ProjectionCommitFencedException if a guard rejects the
+   *     batch; nothing is written
+   * @throws EventStoreException if the storage fails; the offset is not saved and the updater's
+   *     writes are rolled back. An exception from {@code projectionUpdater} propagates unchanged,
+   *     the same instance, after the rollback
    */
   @Override
   public void executeAtomically(
@@ -1130,6 +1135,8 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * @param batch the re-read range (not inspected here)
    * @param projectionUpdater applies the range through the supplied transaction-scoped repository
    * @throws IllegalArgumentException if {@code projectionName} is outside the table-name rule
+   * @throws EventStoreException if the storage fails (rolled back). An exception from {@code
+   *     projectionUpdater} propagates unchanged, the same instance, after the rollback
    */
   @Override
   public void executeReplay(

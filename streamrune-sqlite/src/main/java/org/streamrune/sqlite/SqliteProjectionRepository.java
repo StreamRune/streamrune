@@ -1315,7 +1315,8 @@ public final class SqliteProjectionRepository
    * @throws IllegalArgumentException if {@code projectionName} is {@code null} or outside the
    *     table-name rule
    * @throws ProjectionCommitFencedException if a guard rejects the batch (rolled back)
-   * @throws EventStoreException if the transaction fails (rolled back)
+   * @throws EventStoreException if the transaction fails (rolled back). An exception from {@code
+   *     projectionUpdater} propagates unchanged, the same instance, after the rollback
    */
   @Override
   public void executeAtomically(
@@ -1361,12 +1362,12 @@ public final class SqliteProjectionRepository
    * The transaction holds SQLite's write lock, so a live batch waits for the replay's commit and
    * the replay for an open batch; whichever comes second reads the rows the first one committed.
    * The lock covers the whole file, not one projection: the replay also waits for an open batch of
-   * any other projection, at most {@code busy_timeout}, and fails with an {@link
-   * EventStoreException} naming the replay when that batch holds the lock longer. The updater is
-   * handed a repository bound to the transaction, with the after-commit behaviour and the abort on
-   * a failed statement of a batch; failures are reported as for {@link #executeAtomically}, with
-   * the messages "Transaction failed during projection dead-letter replay" and "Failed to replay a
-   * projection dead-letter range".
+   * any other projection, at most {@code busy_timeout}, and fails with a {@link
+   * org.streamrune.core.StoreBusyException} naming the replay when that batch holds the lock
+   * longer. The updater is handed a repository bound to the transaction, with the after-commit
+   * behaviour and the abort on a failed statement of a batch; failures are reported as for {@link
+   * #executeAtomically}, with the messages "Transaction failed during projection dead-letter
+   * replay" and "Failed to replay a projection dead-letter range".
    *
    * <p>Crash points: killed before the {@code COMMIT}, the range's writes are gone and the
    * checkpoint row is as it was; killed after it, the range is in the read model and the caller,
@@ -1378,7 +1379,8 @@ public final class SqliteProjectionRepository
    * @param projectionUpdater applies the range through the transaction-scoped repository
    * @throws IllegalArgumentException if {@code projectionName} is {@code null} or outside the
    *     table-name rule
-   * @throws EventStoreException if the transaction fails (rolled back)
+   * @throws EventStoreException if the transaction fails (rolled back). An exception from {@code
+   *     projectionUpdater} propagates unchanged, the same instance, after the rollback
    */
   @Override
   public void executeReplay(

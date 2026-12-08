@@ -104,7 +104,8 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
    * @throws ProjectionCommitFencedException if a guard rejects the batch
    * @throws ProjectionCheckpointSaveException if the save or the commit failed after the updater
    *     returned, for any reason but the monotonic guard's rejection
-   * @throws EventStoreException if the transaction failed before the updater ran
+   * @throws EventStoreException if the transaction failed before the updater ran. An exception from
+   *     {@code projectionUpdater} propagates unchanged, the same instance
    * @throws IllegalArgumentException if {@code projectionName} is {@code null}
    */
   @Override
@@ -161,7 +162,8 @@ public final class PostgresSubscriptionCheckpointProcessor implements AtomicBatc
    * Applies a dead-lettered range in one transaction that first locks the projection's checkpoint
    * row {@code FOR UPDATE} (seeding a {@code 0} row if none exists) — the lock {@link
    * #executeAtomically} takes — and never writes that row: neither the offset nor the epoch moves.
-   * {@code projectionUpdater} is handed {@code null}; its exception propagates after the rollback.
+   * {@code projectionUpdater} is handed {@code null}; its exception propagates unchanged, the same
+   * instance, after the rollback.
    *
    * @param projectionName the projection whose dead-lettered range is replayed
    * @param batch the re-read range (not inspected here)

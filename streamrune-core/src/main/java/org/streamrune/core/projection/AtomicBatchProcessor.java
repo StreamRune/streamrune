@@ -60,6 +60,11 @@ public interface AtomicBatchProcessor {
    * Executes projection update and offset save. Implementations may run these in a single database
    * transaction for atomicity.
    *
+   * <p>An exception from {@code projectionUpdater} propagates unchanged, the same instance: the
+   * implementation neither wraps nor replaces it, and a transactional one rolls back first. A
+   * failure of the implementation's own storage is reported as {@link
+   * org.streamrune.core.EventStoreException} describes.
+   *
    * @param projectionName the name of the projection
    * @param batch the batch of events to process
    * @param newOffset the global offset to save after successful processing
@@ -291,8 +296,8 @@ public interface AtomicBatchProcessor {
    * applied all-or-nothing. It never writes the checkpoint: neither the offset nor the fencing
    * epoch moves.
    *
-   * <p>An exception from {@code projectionUpdater} propagates; a transactional implementation rolls
-   * the range back first.
+   * <p>An exception from {@code projectionUpdater} propagates unchanged, the same instance; a
+   * transactional implementation rolls the range back first.
    *
    * <p>The default refuses: a processor whose {@link #serializesReplay()} is {@code false} has no
    * lock to take, and running the range unlocked beside a live batch loses one of the two writes
