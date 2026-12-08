@@ -18,6 +18,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.streamrune.core.EventDeserializationException;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditOutcome;
@@ -28,14 +29,19 @@ import org.streamrune.core.outbox.OutboxStatus;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.EventType;
+import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.EventStoreContract;
+import org.streamrune.test.EventStoreFixture;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -374,6 +380,73 @@ class PostgresStoreFailureOriginTest {
       }
     } finally {
       execute("DELETE FROM event_stream WHERE global_offset = -5");
+    }
+  }
+
+  /**
+   * A stored event whose type the types refuse is an unreadable stored event on every read, never a
+   * top-level argument error.
+   */
+  @Test
+  void aStoredEventTypeTheTypesRefuseIsAnUnreadableStoredEvent() throws Exception {
+    var events =
+        new PostgresEventStoreFactory(dataSource, EventStoreContract.Setup.defaults().registry())
+            .create();
+    var stream = StreamId.of(AggregateType.of("origin"), AggregateId.of("blank-type"));
+    events.append(
+        stream,
+        List.of(
+            EventStoreFixture.event(
+                stream,
+                new Version(1),
+                EventStoreContract.EVENT_TYPE,
+                new EventStoreContract.ContractEvent("v1"))),
+        Version.initial());
+    execute("UPDATE event_stream SET event_type = '' WHERE aggregate_id = 'blank-type'");
+    try {
+      Map<String, Runnable> calls = new LinkedHashMap<>();
+      calls.put("load", () -> events.load(stream));
+      calls.put("readStream", () -> events.readStream(stream, Version.initial(), 10));
+      calls.put("readGlobalStream", () -> events.readGlobalStream(GlobalOffset.initial(), 10_000));
+      for (var call : calls.entrySet()) {
+        assertThatThrownBy(call.getValue()::run)
+            .as(call.getKey())
+            .isExactlyInstanceOf(EventDeserializationException.class)
+            .hasCauseExactlyInstanceOf(IllegalArgumentException.class);
+      }
+    } finally {
+      execute("DELETE FROM event_stream WHERE aggregate_id = 'blank-type'");
+    }
+  }
+
+  /** A snapshot whose stored version the types refuse is not used: the load replays the events. */
+  @Test
+  void aSnapshotWhoseStoredVersionTheTypesRefuseIsNotUsed() throws Exception {
+    var events =
+        new PostgresEventStoreFactory(dataSource, EventStoreContract.Setup.defaults().registry())
+            .create();
+    var stream = StreamId.of(AggregateType.of("origin"), AggregateId.of("bad-snapshot"));
+    try {
+      events.append(
+          stream,
+          List.of(
+              EventStoreFixture.event(
+                  stream,
+                  new Version(1),
+                  EventStoreContract.EVENT_TYPE,
+                  new EventStoreContract.ContractEvent("v1"))),
+          Version.initial());
+      events.saveSnapshot(stream, new Version(1), new EventStoreContract.ContractState("snap"));
+      execute("UPDATE snapshot_store SET version = -1 WHERE aggregate_id = 'bad-snapshot'");
+
+      var history = events.load(stream);
+
+      assertThat(history.snapshotState()).isNull();
+      assertThat(history.events()).hasSize(1);
+      assertThat(history.version()).isEqualTo(new Version(1));
+    } finally {
+      execute("DELETE FROM snapshot_store WHERE aggregate_id = 'bad-snapshot'");
+      execute("DELETE FROM event_stream WHERE aggregate_id = 'bad-snapshot'");
     }
   }
 

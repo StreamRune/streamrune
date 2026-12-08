@@ -22,6 +22,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.streamrune.core.EventDeserializationException;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStoreException;
@@ -318,6 +319,49 @@ class SqliteStoreFailureOriginTest {
           .isExactlyInstanceOf(EventStoreException.class)
           .hasCauseExactlyInstanceOf(IllegalArgumentException.class);
     }
+  }
+
+  /**
+   * A stored event whose type the types refuse is an unreadable stored event on every read, never a
+   * top-level argument error.
+   */
+  @Test
+  void aStoredEventTypeTheTypesRefuseIsAnUnreadableStoredEvent() throws Exception {
+    SqliteDatabase database = database("event-type.db");
+    var events =
+        new SqliteEventStoreFactory(database, EventStoreContract.Setup.defaults().registry())
+            .create();
+    events.append(ORDER, List.of(envelope(1, Instant.EPOCH)), Version.initial());
+    execute(database, "UPDATE event_stream SET event_type = '' WHERE aggregate_id = 'order-1'");
+
+    Map<String, Runnable> calls = new LinkedHashMap<>();
+    calls.put("load", () -> events.load(ORDER));
+    calls.put("readStream", () -> events.readStream(ORDER, Version.initial(), 10));
+    calls.put("readGlobalStream", () -> events.readGlobalStream(GlobalOffset.initial(), 10));
+    for (var call : calls.entrySet()) {
+      assertThatThrownBy(call.getValue()::run)
+          .as(call.getKey())
+          .isExactlyInstanceOf(EventDeserializationException.class)
+          .hasCauseExactlyInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  /** A snapshot whose stored version the types refuse is not used: the load replays the events. */
+  @Test
+  void aSnapshotWhoseStoredVersionTheTypesRefuseIsNotUsed() throws Exception {
+    SqliteDatabase database = database("snapshot-version.db");
+    var events =
+        new SqliteEventStoreFactory(database, EventStoreContract.Setup.defaults().registry())
+            .create();
+    events.append(ORDER, List.of(envelope(1, Instant.EPOCH)), Version.initial());
+    events.saveSnapshot(ORDER, new Version(1), new EventStoreContract.ContractState("snap"));
+    execute(database, "UPDATE snapshot_store SET version = -1 WHERE aggregate_id = 'order-1'");
+
+    var history = events.load(ORDER);
+
+    assertThat(history.snapshotState()).isNull();
+    assertThat(history.events()).hasSize(1);
+    assertThat(history.version()).isEqualTo(new Version(1));
   }
 
   /**
