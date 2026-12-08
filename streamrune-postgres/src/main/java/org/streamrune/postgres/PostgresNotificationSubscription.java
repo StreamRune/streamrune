@@ -641,6 +641,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
         }
       }
     } catch (Throwable t) {
+      // Error exemption (thread top): report the failure, then the thread ends.
       // Everything above retries RuntimeException/SQLException, so
       // what reaches here is a java.lang.Error — AssertionError, NoClassDefFoundError/LinkageError
       // from a missing optional dependency, StackOverflowError on pathological data,

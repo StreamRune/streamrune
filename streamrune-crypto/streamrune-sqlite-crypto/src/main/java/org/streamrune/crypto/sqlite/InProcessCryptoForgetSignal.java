@@ -122,6 +122,7 @@ public final class InProcessCryptoForgetSignal implements CryptoForgetSignal {
       try {
         onForget.accept(token);
       } catch (Throwable failure) {
+        // Error exemption (fan-out: a VirtualMachineError is rethrown after the loop).
         if (failure instanceof VirtualMachineError fatal) {
           throw fatal;
         }
@@ -160,8 +161,10 @@ public final class InProcessCryptoForgetSignal implements CryptoForgetSignal {
           subscriber.signal().terminate(failure);
         }
       } catch (VirtualMachineError e) {
+        // Error exemption (fan-out: a VirtualMachineError is rethrown after the loop).
         fatal = firstOf(fatal, e);
       } catch (Exception | Error reportFailure) {
+        // Error exemption (fan-out: a VirtualMachineError is rethrown after the loop).
         // Reporting this subscriber's failure failed: a log call threw, for one on a throwable
         // whose getMessage() throws. What health reads is written before any log call, so the
         // remaining subscribers still get the token, and nothing is left to report it with.
@@ -185,6 +188,7 @@ public final class InProcessCryptoForgetSignal implements CryptoForgetSignal {
       try {
         first.addSuppressed(next);
       } catch (VirtualMachineError _) {
+        // Error exemption (fan-out: a VirtualMachineError is rethrown after the loop).
         // The first error is what the publish throws; only the note of the later one is lost.
       }
     }
@@ -223,6 +227,7 @@ public final class InProcessCryptoForgetSignal implements CryptoForgetSignal {
       try {
         onListening.run();
       } catch (Error e) {
+        // Error exemption (fan-out: a VirtualMachineError is rethrown after the loop).
         // Marked under its monitor, so a token waiting for onListening is not delivered to it.
         subscriber.removed = true;
         failure = e;

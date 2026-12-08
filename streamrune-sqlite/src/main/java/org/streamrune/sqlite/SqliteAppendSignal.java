@@ -67,6 +67,7 @@ final class SqliteAppendSignal implements AppendSignal {
         wake(thread);
       }
     } catch (OutOfMemoryError e) {
+      // Error exemption (post-commit signal isolation, OutOfMemoryError included).
       reportQuietly(e);
     }
   }
@@ -76,6 +77,7 @@ final class SqliteAppendSignal implements AppendSignal {
     try {
       unpark.accept(thread);
     } catch (RuntimeException | OutOfMemoryError e) {
+      // Error exemption (post-commit signal isolation, OutOfMemoryError included).
       reportQuietly(e);
     }
   }
@@ -88,6 +90,7 @@ final class SqliteAppendSignal implements AppendSignal {
               + " polling interval",
           failure);
     } catch (RuntimeException | OutOfMemoryError _) {
+      // Error exemption (post-commit signal isolation, OutOfMemoryError included).
       // Nothing may follow the commit as a failure of the append.
     }
   }

@@ -377,6 +377,7 @@ public final class EventReadPath {
       scope.recordSuccess();
       return history;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {
@@ -469,6 +470,7 @@ public final class EventReadPath {
       scope.recordSuccess();
       return state;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {
@@ -581,6 +583,7 @@ public final class EventReadPath {
       scope.recordSuccess();
       return events;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {
@@ -673,6 +676,7 @@ public final class EventReadPath {
       scope.recordSuccess();
       return events;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {

@@ -145,9 +145,11 @@ final class PostgresCryptoTransactions {
     try {
       result = work.run(conn);
     } catch (Throwable workFailure) {
+      // Error exemption (cleanup then rethrow unchanged).
       try {
         conn.close();
       } catch (Throwable closeFailure) {
+        // Error exemption (cleanup then rethrow unchanged).
         closeFailedOnFailure(workFailure, closeFailure);
       }
       throw workFailure;

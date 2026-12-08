@@ -182,9 +182,11 @@ public final class SqliteTransactions {
     try {
       result = work.run(conn);
     } catch (Throwable workFailure) {
+      // Error exemption (cleanup then rethrow unchanged).
       try {
         conn.close();
       } catch (Throwable closeFailure) {
+        // Error exemption (cleanup then rethrow unchanged).
         CommittedWrites.cleanupFailedOnFailure(workFailure, closeFailure);
       }
       throw workFailure;
@@ -249,6 +251,7 @@ public final class SqliteTransactions {
     try {
       begin(conn);
     } catch (Throwable beginFailure) {
+      // Error exemption (cleanup then rethrow unchanged).
       undoBegin(conn, transaction, beginFailure);
       throw beginFailure;
     }
@@ -275,6 +278,7 @@ public final class SqliteTransactions {
         rollback(conn, transaction);
       }
     } catch (Throwable rollbackFailure) {
+      // Error exemption (cleanup then rethrow unchanged).
       if (rollbackFailure != failure) {
         failure.addSuppressed(rollbackFailure);
       }

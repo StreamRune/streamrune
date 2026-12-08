@@ -169,9 +169,11 @@ final class PostgresTransactions {
     try {
       result = work.run(conn);
     } catch (Throwable workFailure) {
+      // Error exemption (cleanup then rethrow unchanged).
       try {
         conn.close();
       } catch (Throwable closeFailure) {
+        // Error exemption (cleanup then rethrow unchanged).
         CommittedWrites.cleanupFailedOnFailure(workFailure, closeFailure);
       }
       throw workFailure;

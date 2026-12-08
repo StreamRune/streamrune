@@ -361,6 +361,7 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       try {
         renewHeldLeases();
       } catch (Error e) {
+        // Error exemption (thread top): report the failure, then the thread ends.
         standDownTerminally(e);
         return;
       } catch (Exception t) {

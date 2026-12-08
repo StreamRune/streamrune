@@ -72,6 +72,7 @@ final class AppendInterrupts {
     try {
       start.accept(sender);
     } catch (RuntimeException | VirtualMachineError refused) {
+      // Error exemption (rethrow unchanged, multi-catch).
       // The JVM may still run a thread whose start it reported as failed. The flight is the
       // sender's once the sender took it.
       if (taken.compareAndSet(false, true)) {

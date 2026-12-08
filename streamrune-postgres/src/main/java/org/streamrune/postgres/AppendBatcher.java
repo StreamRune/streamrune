@@ -466,6 +466,7 @@ final class AppendBatcher {
     try {
       batches();
     } catch (Throwable death) {
+      // Error exemption (thread top): report the failure, then the thread ends.
       // The top of the batcher's thread, whatever ended it: also a checked exception that a
       // DataSource, a connection or a driver wrapper let out undeclared. Its appends get their
       // outcome, then the failure is logged with the stop.
@@ -484,6 +485,7 @@ final class AppendBatcher {
         recordDeferrals();
         attempt(batch, false);
       } catch (RuntimeException | Error unexpected) {
+        // Error exemption (worker hand-off): it becomes the callers' outcome; the worker goes on.
         // The top of the batcher's thread: the appends get their outcome first, then the failure
         // is logged, and the thread goes on with the next batch.
         int unknown = failHeld(Outcome.unexpected(unexpected), Outcome.unknown(unexpected));

@@ -217,6 +217,7 @@ public final class EventAppendSupport {
       scope.setAttribute(TraceAttributes.APPEND_OUTCOME, "FENCED");
       throw fenced;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {
@@ -252,6 +253,7 @@ public final class EventAppendSupport {
       scope.recordSuccess();
       return serialized;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {
@@ -286,6 +288,7 @@ public final class EventAppendSupport {
       scope.recordSuccess();
       return saved;
     } catch (Throwable t) {
+      // Error exemption (trace then rethrow unchanged).
       scope.recordError(t);
       throw t;
     } finally {

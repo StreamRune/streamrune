@@ -122,6 +122,7 @@ final class AppendNotifier {
       starter.execute(this::flush);
       started = true;
     } catch (RuntimeException | OutOfMemoryError refused) {
+      // Error exemption (post-commit signal isolation, OutOfMemoryError included).
       dropped(refused);
     } finally {
       if (!started) {

@@ -96,6 +96,7 @@ public final class AfterCommitActions {
     try {
       commitUnderLock.accept(afterCommitActions);
     } catch (Throwable inFlight) {
+      // Error exemption (cleanup then rethrow unchanged).
       // An action's Error leaves from here, carrying inFlight; otherwise inFlight goes on.
       afterCommitActions.runIfCommitIssued(inFlight);
       throw inFlight;
@@ -140,6 +141,7 @@ public final class AfterCommitActions {
         runGuarded(action);
       }
     } catch (Error actionError) {
+      // Error exemption (cleanup then rethrow unchanged).
       // An Error ends the run and is never demoted. With nothing in flight it propagates. Under
       // the COMMIT's exception it propagates carrying that exception; under an Error the first
       // Error stays primary; the same instance thrown twice stays itself (the shared rule).
