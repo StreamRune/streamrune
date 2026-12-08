@@ -16,6 +16,7 @@ import org.streamrune.core.projection.ProjectionEpochRegressionException;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.runtime.jdbc.CheckpointFenceRules;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The checkpoint-row fence over one {@link CheckpointTable}: every read and write of a projection's
@@ -350,7 +351,7 @@ final class SqliteCheckpointFence {
    */
   long readEpoch(DataSource ds, ProjectionName name) {
     requireName(name);
-    try (Connection conn = ds.getConnection()) {
+    try (Connection conn = Connections.borrow(ds)) {
       return readStoredEpoch(conn, name);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -370,7 +371,7 @@ final class SqliteCheckpointFence {
    */
   GlobalOffset lastOffset(DataSource ds, ProjectionName name) {
     requireName(name);
-    try (Connection conn = ds.getConnection();
+    try (Connection conn = Connections.borrow(ds);
         PreparedStatement ps = conn.prepareStatement(lastOffsetSql)) {
       ps.setString(1, name.value());
       try (ResultSet rs = ps.executeQuery()) {

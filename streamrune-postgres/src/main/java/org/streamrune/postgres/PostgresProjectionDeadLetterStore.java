@@ -17,6 +17,7 @@ import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * PostgreSQL-backed {@link ProjectionDeadLetterStore}. Stores failed projection batches in the
@@ -108,7 +109,7 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
       throw new IllegalArgumentException("projectionName is required");
     }
     requirePositiveLimit(limit);
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_BY_NAME)) {
       ps.setString(1, projectionName.value());
       ps.setInt(2, limit);
@@ -124,7 +125,7 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
   @Override
   public List<ProjectionDeadLetterEntry> readAll(int limit) {
     requirePositiveLimit(limit);
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_ALL)) {
       ps.setInt(1, limit);
       return readEntries(ps);
@@ -168,7 +169,7 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
    */
   @Override
   public long countPending() {
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement("SELECT COUNT(*) FROM projection_dead_letters");
         var rs = ps.executeQuery()) {
       return rs.next() ? rs.getLong(1) : 0L;

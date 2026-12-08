@@ -22,6 +22,7 @@ import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -169,7 +170,7 @@ public final class SqliteEventAuditQuery implements EventAuditQuery {
   @Override
   public List<EventAuditEntry> traceFullCausationChain(EventId eventId) {
     Objects.requireNonNull(eventId, "eventId is required");
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(TRACE_CHAIN)) {
       ps.setString(1, eventId.value());
       return readEntries(ps);
@@ -210,7 +211,7 @@ public final class SqliteEventAuditQuery implements EventAuditQuery {
 
   /** Every entry {@code SELECT COLUMNS + from} finds, in the finders' order. */
   private List<EventAuditEntry> list(String from, Binder binder) {
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement("SELECT " + COLUMNS + from + ORDER)) {
       binder.bind(ps, 1);
       return readEntries(ps);
@@ -250,7 +251,7 @@ public final class SqliteEventAuditQuery implements EventAuditQuery {
   private Page<EventAuditEntry> page(
       String from, int parameters, Binder binder, PageRequest pageRequest) {
     Objects.requireNonNull(pageRequest, "pageRequest is required");
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(pageSql(from))) {
       binder.bind(ps, 1);
       binder.bind(ps, parameters + 1);

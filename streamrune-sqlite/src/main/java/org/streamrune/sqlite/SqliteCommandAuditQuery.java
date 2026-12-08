@@ -21,6 +21,7 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.UserId;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The SQLite {@link CommandAuditQuery} over the {@code audit_log} table {@link SqliteAuditStore}
@@ -103,7 +104,7 @@ public final class SqliteCommandAuditQuery implements CommandAuditQuery {
   @Override
   public Optional<AuditEntry> findByCommandId(CommandId commandId) {
     Objects.requireNonNull(commandId, "commandId is required");
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND_BY_COMMAND)) {
       ps.setString(1, commandId.value());
       try (ResultSet rs = ps.executeQuery()) {
@@ -142,7 +143,7 @@ public final class SqliteCommandAuditQuery implements CommandAuditQuery {
     Objects.requireNonNull(pageRequest, "pageRequest is required");
     long fromMicros = SqliteTimestamps.toMicros(from);
     long toMicros = SqliteTimestamps.toMicros(to);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(sql)) {
       ps.setString(1, filter);
       ps.setLong(2, fromMicros);

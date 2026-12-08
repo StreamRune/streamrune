@@ -588,6 +588,7 @@ class SqliteOutboxStoreTest {
     assertThatThrownBy(call::run)
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage(message)
+        .hasCauseExactlyInstanceOf(SQLException.class)
         .hasRootCauseInstanceOf(IllegalStateException.class);
   }
 

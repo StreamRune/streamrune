@@ -59,6 +59,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.runtime.jdbc.AfterCommitActions;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.ReadModelRules;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 
@@ -420,7 +421,7 @@ public final class SqliteProjectionRepository
     }
     ensureTableExists(projectionName);
     Optional<String> json;
-    try (Connection conn = dataSource.getConnection()) {
+    try (Connection conn = Connections.borrow(dataSource)) {
       json = findJsonById(conn, projectionName, id);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -452,7 +453,7 @@ public final class SqliteProjectionRepository
     }
     ensureTableExists(projectionName);
     List<String> rows;
-    try (Connection conn = dataSource.getConnection()) {
+    try (Connection conn = Connections.borrow(dataSource)) {
       rows = findAllJson(conn, projectionName);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -553,7 +554,7 @@ public final class SqliteProjectionRepository
     String sql = pageSql(projectionName, filter, pageRequest.sort()); // validates before any I/O
     ensureTableExists(projectionName);
     Page<String> rows;
-    try (Connection conn = dataSource.getConnection()) {
+    try (Connection conn = Connections.borrow(dataSource)) {
       rows = pageJson(conn, sql, filter, pageRequest);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -824,7 +825,7 @@ public final class SqliteProjectionRepository
     }
     ensureTableExists(projectionName);
     Optional<Versioned<String>> row;
-    try (Connection conn = dataSource.getConnection()) {
+    try (Connection conn = Connections.borrow(dataSource)) {
       row = findVersionedJsonById(conn, projectionName, id);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -1167,7 +1168,7 @@ public final class SqliteProjectionRepository
    * @throws EventStoreException if the schema cannot be read
    */
   private boolean tableExists(String table) {
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(TABLE_EXISTS)) {
       ps.setString(1, table);
       try (ResultSet rs = ps.executeQuery()) {

@@ -33,6 +33,7 @@ import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.crypto.CryptoShreddingModule;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.SagaRows;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 
@@ -991,7 +992,7 @@ public final class PostgresSagaStore implements SagaStore {
       throw new IllegalArgumentException("stateType must not be null");
     }
     SagaRows.StoredRow row;
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_BY_TYPE)) {
       ps.setString(1, sagaId.value());
       ps.setString(2, sagaType.value());
@@ -1013,7 +1014,7 @@ public final class PostgresSagaStore implements SagaStore {
   @Override
   public Optional<RowFacts> loadRowFacts(SagaId sagaId, SagaType sagaType) {
     SagaRows.requireKey(sagaId, sagaType);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_ROW_FACTS)) {
       ps.setString(1, sagaId.value());
       ps.setString(2, sagaType.value());
@@ -1061,7 +1062,7 @@ public final class PostgresSagaStore implements SagaStore {
       throw new IllegalArgumentException("cutoff must not be null");
     }
     requirePositiveLimit(limit);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_TIMED_OUT)) {
       java.sql.Timestamp cutoffTs = java.sql.Timestamp.from(cutoff);
       // forward timeouts: absolute from the start (created_at)
@@ -1091,7 +1092,7 @@ public final class PostgresSagaStore implements SagaStore {
     SagaRows.requireType(sagaType);
     SagaRows.requireStatus(status);
     requirePositiveLimit(limit);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_BY_STATUS)) {
       ps.setString(1, sagaType.value());
       ps.setString(2, status.name());
@@ -1112,7 +1113,7 @@ public final class PostgresSagaStore implements SagaStore {
   public long countByStatus(SagaType sagaType, SagaStatus status) {
     SagaRows.requireType(sagaType);
     SagaRows.requireStatus(status);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(COUNT_BY_STATUS)) {
       ps.setString(1, sagaType.value());
       ps.setString(2, status.name());
@@ -1132,7 +1133,7 @@ public final class PostgresSagaStore implements SagaStore {
       throw new IllegalArgumentException("updatedBefore must not be null");
     }
     requirePositiveLimit(limit);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_COMPENSATING)) {
       ps.setString(1, sagaType.value());
       PostgresInstantCodec.INSTANCE.bindInstant(ps, 2, updatedBefore);

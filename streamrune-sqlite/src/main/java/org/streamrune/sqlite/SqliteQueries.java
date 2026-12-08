@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The read scaffolding the SQLite stores share: open a connection, bind the parameters, run the
@@ -45,7 +46,7 @@ final class SqliteQueries {
       String sql,
       String failureMessage,
       Binder binder) {
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(sql)) {
       binder.bind(ps);
       List<T> rows = new ArrayList<>();
@@ -67,7 +68,7 @@ final class SqliteQueries {
    * @throws EventStoreException with {@code failureMessage} when the query fails
    */
   static long count(DataSource dataSource, String sql, String failureMessage, Binder binder) {
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(sql)) {
       binder.bind(ps);
       try (ResultSet rs = ps.executeQuery()) {

@@ -357,7 +357,8 @@ class SqliteAuditStoresTest {
       assertThatThrownBy(call.getValue()::run)
           .as(call.getKey())
           .isExactlyInstanceOf(EventStoreException.class)
-          .hasCauseInstanceOf(IllegalStateException.class);
+          .hasCauseExactlyInstanceOf(SQLException.class)
+          .hasRootCauseInstanceOf(IllegalStateException.class);
     }
   }
 

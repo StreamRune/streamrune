@@ -30,6 +30,7 @@ import org.streamrune.postgres.GroupCommitFlight.Decision;
 import org.streamrune.postgres.GroupCommitFlight.Sent;
 import org.streamrune.runtime.GuardedMetrics;
 import org.streamrune.runtime.jdbc.CommittedWrites;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The batcher of the group-commit append: one platform thread per event store sends the appends
@@ -709,7 +710,7 @@ final class AppendBatcher {
     Thread.interrupted();
     Connection conn;
     try {
-      conn = dataSource.getConnection();
+      conn = Connections.borrow(dataSource);
     } catch (SQLException borrow) {
       fail(batch, borrow, true);
       return;

@@ -23,6 +23,7 @@ import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.runtime.GuardedTracing;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * PostgreSQL advisory-lock based {@link AggregateLocker}. Uses transaction-scoped advisory locks
@@ -449,7 +450,7 @@ public final class PgAdvisoryLocker implements AggregateLocker, AutoCloseable {
 
     Connection conn;
     try {
-      conn = dataSource.getConnection();
+      conn = Connections.borrow(dataSource);
     } catch (SQLException e) {
       throw new LockException("Failed to acquire database connection for stream: " + sanitized, e);
     }

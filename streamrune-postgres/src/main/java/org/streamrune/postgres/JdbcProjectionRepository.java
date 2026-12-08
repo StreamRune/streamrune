@@ -33,6 +33,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.runtime.jdbc.AfterCommitActions;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.ReadModelRules;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 
@@ -263,7 +264,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     }
     ensureTableExists(projectionName);
     Optional<String> json;
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       json = findJsonByIdOn(conn, projectionName, id);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -298,7 +299,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     }
     ensureTableExists(projectionName);
     List<String> rows;
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       // Read inside an explicit transaction so the driver streams the rows in
       // FIND_ALL_FETCH_SIZE batches instead of materializing the whole result set twice.
       conn.setAutoCommit(false);
@@ -410,7 +411,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     String sql = pageSql(projectionName, filter, pageRequest.sort()); // validates before any I/O
     ensureTableExists(projectionName);
     Page<String> rows;
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       rows = pageJsonOn(conn, projectionName, sql, filter, pageRequest);
     } catch (SQLException e) {
       throw new EventStoreException(
@@ -754,7 +755,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     }
     ensureTableExists(projectionName);
     Optional<Versioned<String>> row;
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       row = findVersionedJsonByIdOn(conn, projectionName, id, lockMode);
     } catch (SQLException e) {
       throw new EventStoreException(

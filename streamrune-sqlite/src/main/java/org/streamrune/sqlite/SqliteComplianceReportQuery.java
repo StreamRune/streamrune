@@ -13,6 +13,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.ComplianceReport;
 import org.streamrune.core.audit.ComplianceReportQuery;
 import org.streamrune.core.types.UserId;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The SQLite {@link ComplianceReportQuery}: aggregates over the {@code audit_log} table {@link
@@ -104,7 +105,7 @@ public final class SqliteComplianceReportQuery implements ComplianceReportQuery 
   private ComplianceReport buildReport(Instant from, Instant to, String userIdFilter) {
     long fromMicros = SqliteTimestamps.toMicros(from);
     long toMicros = SqliteTimestamps.toMicros(to);
-    try (Connection conn = dataSource.getConnection()) {
+    try (Connection conn = Connections.borrow(dataSource)) {
       long[] counts;
       try (PreparedStatement ps =
               conn.prepareStatement(userIdFilter != null ? COUNTS_USER_SQL : COUNTS_SQL);

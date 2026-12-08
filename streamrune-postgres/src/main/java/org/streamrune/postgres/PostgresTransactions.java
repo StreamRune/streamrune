@@ -7,6 +7,7 @@ import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.runtime.jdbc.CommittedWrites;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The exit rule the Postgres stores share for a write transaction that did not commit.
@@ -163,7 +164,7 @@ final class PostgresTransactions {
       ConnectionWork<T> work,
       Predicate<? super T> committed)
       throws SQLException {
-    Connection conn = dataSource.getConnection();
+    Connection conn = Connections.borrow(dataSource);
     T result;
     try {
       result = work.run(conn);

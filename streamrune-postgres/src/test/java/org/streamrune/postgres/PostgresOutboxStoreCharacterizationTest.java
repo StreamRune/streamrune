@@ -1470,12 +1470,11 @@ class PostgresOutboxStoreCharacterizationTest {
   }
 
   /**
-   * A pool that cannot hand out a connection: a SQLException is wrapped by every operation; a
-   * RuntimeException is wrapped by every operation except the set-based marks and the retention
-   * sweeps.
+   * A pool that cannot hand out a connection: a SQLException is wrapped by every operation, and so
+   * is a RuntimeException, which the borrow reports as an SQLException.
    */
   @Test
-  void connectionFailures_wrappedOrNot() {
+  void connectionFailures_areWrappedByEveryOperation() {
     SQLException refused = new SQLException("no connection", "08001");
     PostgresOutboxStore down = new PostgresOutboxStore(failingPool(refused), LEASE);
     String c = down.claimedBy();
@@ -1526,28 +1525,52 @@ class PostgresOutboxStoreCharacterizationTest {
 
     RuntimeException broken = new RuntimeException("pool closed");
     PostgresOutboxStore closed = new PostgresOutboxStore(failingPool(broken), LEASE);
-    assertWrapped(broken, () -> closed.save(one.getFirst()), "Failed to save outbox entry: e1");
-    assertWrapped(broken, () -> closed.loadPending(1), "Failed to load pending outbox entries");
-    assertWrapped(
+    assertBorrowWrapped(
+        broken, () -> closed.save(one.getFirst()), "Failed to save outbox entry: e1");
+    assertBorrowWrapped(
+        broken, () -> closed.loadPending(1), "Failed to load pending outbox entries");
+    assertBorrowWrapped(
         broken,
         () -> closed.findByStatus(OutboxStatus.PENDING, 1),
         "Failed to find outbox entries by status: PENDING");
-    assertWrapped(
+    assertBorrowWrapped(
         broken,
         () -> closed.countByStatus(OutboxStatus.PENDING),
         "Failed to count outbox entries by status: PENDING");
-    assertWrapped(broken, () -> closed.delete(e), "Failed to delete outbox entry: e1");
-    assertWrapped(broken, closed::sampleBlockage, "Failed to sample outbox blockage");
-    assertThat(catchThrowable(() -> closed.markDeliveredAll(List.of(e), c))).isSameAs(broken);
+    assertBorrowWrapped(broken, () -> closed.delete(e), "Failed to delete outbox entry: e1");
+    assertBorrowWrapped(broken, closed::sampleBlockage, "Failed to sample outbox blockage");
+    assertBorrowWrapped(
+        broken,
+        () -> closed.markDeliveredAll(List.of(e), c),
+        "Failed to mark outbox entries delivered");
+    assertBorrowWrapped(
+        broken, () -> closed.releaseClaims(one, c), "Failed to release unattempted outbox claims");
+    assertBorrowWrapped(
+        broken,
+        () -> closed.deleteDelivered(FIXED, StopSignal.NEVER),
+        "Failed to delete delivered outbox entries");
+    assertBorrowWrapped(
+        broken,
+        () -> closed.deleteSkipped(FIXED, StopSignal.NEVER),
+        "Failed to delete skipped outbox entries");
     IllegalStateException state = new IllegalStateException("pool shut down");
     PostgresOutboxStore shutDown = new PostgresOutboxStore(failingPool(state), LEASE);
-    assertThat(catchThrowable(() -> shutDown.delete(e))).isSameAs(state);
-    assertWrapped(state, () -> shutDown.save(one.getFirst()), "Failed to save outbox entry: e1");
-    assertThat(catchThrowable(() -> closed.releaseClaims(one, c))).isSameAs(broken);
-    assertThat(catchThrowable(() -> closed.deleteDelivered(FIXED, StopSignal.NEVER)))
-        .isSameAs(broken);
-    assertThat(catchThrowable(() -> closed.deleteSkipped(FIXED, StopSignal.NEVER)))
-        .isSameAs(broken);
+    assertBorrowWrapped(state, () -> shutDown.delete(e), "Failed to delete outbox entry: e1");
+    assertBorrowWrapped(
+        state, () -> shutDown.save(one.getFirst()), "Failed to save outbox entry: e1");
+  }
+
+  /**
+   * An unchecked failure of the connection request reaches the store as the cause of the {@link
+   * SQLException} the borrow reports, and the store wraps that.
+   */
+  private static void assertBorrowWrapped(
+      Throwable unchecked, ThrowingCallable call, String message) {
+    Throwable thrown = catchThrowable(call);
+    assertThat(thrown).isExactlyInstanceOf(EventStoreException.class).hasMessage(message);
+    assertThat(thrown.getCause()).isExactlyInstanceOf(SQLException.class);
+    assertThat(thrown.getCause().getCause()).isSameAs(unchecked);
+    assertThat(thrown.getSuppressed()).isEmpty();
   }
 
   private static void assertWrapped(Throwable cause, ThrowingCallable call, String message) {

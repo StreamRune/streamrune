@@ -658,7 +658,8 @@ class SqliteWriteMutexTest {
     assertThatThrownBy(() -> write(database, "refused"))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed to write refused")
-        .hasCause(down);
+        .hasCauseExactlyInstanceOf(SQLException.class)
+        .hasRootCause(down);
 
     assertFreeForAnotherThread("after");
     assertThat(rows()).containsExactly("after");

@@ -47,6 +47,7 @@ import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.crypto.EncryptedTypeGuard;
 import org.streamrune.runtime.GuardedMetrics;
 import org.streamrune.runtime.GuardedTracing;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
 import org.streamrune.runtime.jdbc.EventAppendSupport.SnapshotPayload;
@@ -573,7 +574,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     StoredSnapshot snapshot;
     List<RawEventRow> rawRows;
 
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       // Read inside an explicit transaction so the driver streams the event rows in
       // LOAD_FETCH_SIZE batches instead of materializing the whole stream — see LOAD_FETCH_SIZE.
       conn.setAutoCommit(false);
@@ -638,7 +639,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    */
   private List<RawEventRow> readRawEvents(StreamId streamId, Version afterVersion) {
     List<RawEventRow> rows = new ArrayList<>();
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       conn.setAutoCommit(false);
       try {
         try (var ps = conn.prepareStatement(LOAD_EVENTS)) {
@@ -700,7 +701,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
       return;
     }
     String stateType;
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SNAPSHOT_STATE_TYPE_FOR_WARNING)) {
       statementTimeout.applyTo(ps);
       try (var rs = ps.executeQuery()) {
@@ -1366,7 +1367,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     EventReadPath.requireMaxCount(maxCount);
     Instant started = traced ? Instant.now() : null;
     List<RawEventRow> rawRows;
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(READ_GLOBAL)) {
       statementTimeout.applyTo(ps);
       ps.setLong(1, afterOffset.value());
@@ -1417,7 +1418,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    */
   @Override
   public GlobalOffset lastGlobalOffset() {
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(LAST_GLOBAL_OFFSET)) {
       statementTimeout.applyTo(ps);
       try (var rs = ps.executeQuery()) {
@@ -1440,7 +1441,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     EventReadPath.requireMaxCount(maxCount);
     Instant started = traced ? Instant.now() : null;
     List<RawEventRow> rawRows;
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(READ_STREAM)) {
       statementTimeout.applyTo(ps);
       StreamKeys.bind(ps, 1, streamId);

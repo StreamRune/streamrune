@@ -393,7 +393,8 @@ class SqliteDeadLetterQueueTest {
     for (Runnable call : calls) {
       assertThatThrownBy(call::run)
           .isExactlyInstanceOf(EventStoreException.class)
-          .hasCauseInstanceOf(IllegalStateException.class);
+          .hasCauseExactlyInstanceOf(SQLException.class)
+          .hasRootCauseInstanceOf(IllegalStateException.class);
     }
   }
 

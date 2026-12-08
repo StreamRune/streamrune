@@ -16,6 +16,7 @@ import org.sqlite.SQLiteConnection;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * The store writes of one {@link SqliteDatabase} handle: every write of a SQLite store runs here,
@@ -402,12 +403,12 @@ final class SqliteWriter {
    * broken one is still held, so the pool hands out another, and the broken one is returned.
    */
   private Connection borrowUsable() throws SQLException {
-    Connection borrowed = dataSource.getConnection();
+    Connection borrowed = Connections.borrow(dataSource);
     if (usable(borrowed)) {
       return borrowed;
     }
     try {
-      return dataSource.getConnection();
+      return Connections.borrow(dataSource);
     } finally {
       returnQuietly(borrowed);
     }

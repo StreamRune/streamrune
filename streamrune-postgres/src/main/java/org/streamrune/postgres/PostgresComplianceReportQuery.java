@@ -14,6 +14,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.ComplianceReport;
 import org.streamrune.core.audit.ComplianceReportQuery;
 import org.streamrune.core.types.UserId;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * PostgreSQL implementation of {@link ComplianceReportQuery}. Generates compliance reports by
@@ -81,7 +82,7 @@ public final class PostgresComplianceReportQuery implements ComplianceReportQuer
   }
 
   private ComplianceReport buildReport(Instant from, Instant to, String userIdFilter) {
-    try (Connection conn = dataSource.getConnection()) {
+    try (Connection conn = Connections.borrow(dataSource)) {
       long[] counts = queryCounts(conn, from, to, userIdFilter);
       Map<String, Long> commandCounts = queryTypeCounts(conn, from, to, true, userIdFilter);
       Map<String, Long> queryCounts = queryTypeCounts(conn, from, to, false, userIdFilter);

@@ -24,6 +24,7 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.RetentionBatches;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
@@ -177,7 +178,7 @@ public final class SqliteCommandInbox implements CommandInbox {
   @Override
   public Optional<InboxResult> find(IdempotencyKey key) {
     Objects.requireNonNull(key, "key is required");
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND)) {
       ps.setString(1, key.value());
       try (ResultSet rs = ps.executeQuery()) {

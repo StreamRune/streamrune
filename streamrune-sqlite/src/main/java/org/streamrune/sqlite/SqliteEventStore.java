@@ -43,6 +43,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.core.upcasting.UpcasterChain;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.Causes;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
 import org.streamrune.runtime.jdbc.EventAppendSupport.JsonGuard;
@@ -314,7 +315,7 @@ public final class SqliteEventStore implements EventStore {
     // an @Encrypted field) runs after it is returned, as on Postgres.
     StoredSnapshot snapshot;
     List<RawEventRow> rawRows;
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       snapshot = readSnapshot(conn, streamId, expectedSnapshotVersion);
       rawRows = readRawEvents(conn, streamId, snapshot.version());
     } catch (SQLException e) {
@@ -361,7 +362,7 @@ public final class SqliteEventStore implements EventStore {
 
   /** The raw rows of a stream after {@code afterVersion}, on a connection of their own. */
   private List<RawEventRow> readRawEvents(StreamId streamId, Version afterVersion) {
-    try (var conn = dataSource.getConnection()) {
+    try (var conn = Connections.borrow(dataSource)) {
       return readRawEvents(conn, streamId, afterVersion);
     } catch (SQLException e) {
       throw new EventStoreException("Failed to load stream: " + streamText(streamId), e);
@@ -384,7 +385,7 @@ public final class SqliteEventStore implements EventStore {
       return;
     }
     String stateType;
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SNAPSHOT_STATE_TYPE_FOR_WARNING);
         var rs = ps.executeQuery()) {
       if (!rs.next()) {
@@ -1062,7 +1063,7 @@ public final class SqliteEventStore implements EventStore {
     EventReadPath.requireMaxCount(maxCount);
     Instant started = traced ? Instant.now() : null;
     List<RawEventRow> rawRows = new ArrayList<>();
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(READ_GLOBAL)) {
       ps.setLong(1, afterOffset.value());
       ps.setInt(2, maxCount);
@@ -1089,7 +1090,7 @@ public final class SqliteEventStore implements EventStore {
    */
   @Override
   public GlobalOffset lastGlobalOffset() {
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(LAST_GLOBAL_OFFSET);
         var rs = ps.executeQuery()) {
       rs.next();
@@ -1112,7 +1113,7 @@ public final class SqliteEventStore implements EventStore {
     EventReadPath.requireMaxCount(maxCount);
     Instant started = traced ? Instant.now() : null;
     List<RawEventRow> rawRows = new ArrayList<>();
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(READ_STREAM)) {
       StreamKeys.bind(ps, 1, streamId);
       ps.setLong(3, afterVersion.value());

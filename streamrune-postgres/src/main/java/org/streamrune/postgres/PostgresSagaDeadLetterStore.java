@@ -24,6 +24,7 @@ import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.RetentionBatches;
 
 /**
@@ -749,7 +750,7 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
   @Override
   public List<SagaDeadLetterEntry> findAll(int limit) {
     requirePositiveLimit(limit);
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_ALL)) {
       ps.setInt(1, limit);
       return readEntries(ps);
@@ -763,7 +764,7 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
     if (sagaId == null) {
       throw new IllegalArgumentException("sagaId is required");
     }
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_BY_SAGA)) {
       ps.setString(1, sagaId.value());
       return readEntries(ps);
@@ -795,7 +796,7 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
     if (eventOffset == null) {
       throw new IllegalArgumentException("eventOffset is required");
     }
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_NULL_SAGA_AT_OFFSET)) {
       ps.setLong(1, eventOffset.value());
       ps.setString(2, sagaType.value());
@@ -824,7 +825,7 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
     if (targetSagaId == null) {
       throw new IllegalArgumentException("targetSagaId is required");
     }
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(SELECT_NULL_SAGA_BY_RESOLVED_TARGET)) {
       ps.setString(1, targetSagaId.value());
       ps.setString(2, sagaType.value());
@@ -964,7 +965,7 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
    */
   @Override
   public long countFaultedBacklog() {
-    try (var conn = dataSource.getConnection();
+    try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(COUNT_FAULTED_BACKLOG);
         var rs = ps.executeQuery()) {
       return rs.next() ? rs.getLong(1) : 0L;

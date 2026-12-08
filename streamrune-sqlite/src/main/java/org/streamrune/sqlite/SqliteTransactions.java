@@ -13,6 +13,7 @@ import org.sqlite.SQLiteException;
 import org.streamrune.core.Internal;
 import org.streamrune.runtime.jdbc.Causes;
 import org.streamrune.runtime.jdbc.CommittedWrites;
+import org.streamrune.runtime.jdbc.Connections;
 
 /**
  * How the SQLite stores run a write transaction on a borrowed connection: with SQL statements, on a
@@ -176,7 +177,7 @@ public final class SqliteTransactions {
       Work<T> work,
       Predicate<? super T> committed)
       throws SQLException {
-    Connection conn = dataSource.getConnection();
+    Connection conn = Connections.borrow(dataSource);
     T result;
     try {
       result = work.run(conn);

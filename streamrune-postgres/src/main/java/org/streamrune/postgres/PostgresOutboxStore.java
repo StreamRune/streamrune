@@ -26,6 +26,7 @@ import org.streamrune.core.outbox.OutboxStatus;
 import org.streamrune.core.outbox.OutboxStore;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.runtime.jdbc.Causes;
+import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.OutboxRules;
 import org.streamrune.runtime.jdbc.RetentionBatches;
 import org.streamrune.runtime.jdbc.StreamKeys;
@@ -931,7 +932,7 @@ public final class PostgresOutboxStore implements OutboxStore {
       throw new IllegalArgumentException("status is required");
     }
     OutboxRules.requireClaimLimit(limit);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND_BY_STATUS)) {
       ps.setString(1, status.name());
       ps.setInt(2, limit);
@@ -952,7 +953,7 @@ public final class PostgresOutboxStore implements OutboxStore {
     if (status == null) {
       throw new IllegalArgumentException("status is required");
     }
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(COUNT_BY_STATUS)) {
       ps.setString(1, status.name());
       try (ResultSet rs = ps.executeQuery()) {
@@ -990,7 +991,7 @@ public final class PostgresOutboxStore implements OutboxStore {
   @Override
   public Optional<OutboxEntry> findById(OutboxEntryId id) {
     OutboxRules.requireId(id);
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND_BY_ID)) {
       ps.setString(1, id.value());
       try (ResultSet rs = ps.executeQuery()) {
@@ -1036,7 +1037,7 @@ public final class PostgresOutboxStore implements OutboxStore {
 
   @Override
   public BlockageSample sampleBlockage() {
-    try (Connection conn = dataSource.getConnection();
+    try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SAMPLE_BLOCKAGE);
         ResultSet rs = ps.executeQuery()) {
       rs.next();
