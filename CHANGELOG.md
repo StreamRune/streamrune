@@ -210,11 +210,12 @@ Unreleased changes to the PostgreSQL append:
 - **Size of one append.** All values of an append's events, outbox and audit entries together must
   stay below 1 GB, the server's limit of one `Bind` message; a larger append fails with SQLState
   `22023` and stores nothing.
-- **Giving up.** All waits of one append share one deadline, the statement timeout. Past it, or
-  interrupted in a wait, the append fails with an `EventStoreException` that names what it waited
-  for (an append permit, its idempotency key, its saga's fence lock), caused by an
-  `SQLTimeoutException` with SQLState `57014`; nothing is stored, and a saga's forward command is
-  retried, not compensated.
+- **Giving up.** All waits of one append share one deadline, the statement timeout. Past it the
+  append fails with a `StoreBusyException`, interrupted in a wait with a plain
+  `EventStoreException`; either names what it waited for (an append permit, its idempotency key, its
+  saga's fence lock) and is caused by an `SQLTimeoutException` with SQLState `57014`. Nothing is
+  stored, and a saga's forward command is retried, not compensated. A group-commit append past its
+  deadline fails the same way.
 - **Transaction bound.** `transaction_timeout`, one second above the statement timeout, bounds
   an append transaction as a whole (SQLState `25P04`), so a silent client holds a saga's fence lock
   at most that long. Keep the driver's `socketTimeout` above it: the event store logs a WARN at
@@ -471,6 +472,18 @@ Changed
   `EventAuditQuery`, `ComplianceReportQuery`, the crypto key store and `ForgottenSubjectStore`, and
   extends `ProjectionRepositoryQueryContract` with the text semantics of numbers, booleans, `null`
   and mixed types. Each runs on PostgreSQL, SQLite and the in-memory stores where they exist.
+  `EventStoreContract`, `CommandInboxContract`, `OffsetStoreContract`, `OutboxStoreContract`,
+  `SagaStoreContract`, `DeadLetterQueueContract`, `ProjectionDeadLetterStoreContract`,
+  `ProjectionRepositoryQueryContract`, `AuditStoreContract` and `EventAuditStoreContract` have
+  storage-outage cases: a suite whose store overrides `supportsStorageOutage()` and
+  `storeWithFailingStorage(StorageFailure)` checks that every read and write of a store whose data
+  source fails, with an `SQLException` (`StorageFailure.CHECKED`) or an unchecked exception
+  (`StorageFailure.UNCHECKED`), throws `EventStoreException` with an `SQLException` in its cause
+  chain; the PostgreSQL and SQLite suites run them. `AtomicBatchProcessorContract` checks that the
+  updater's exception reaches the caller of `executeAtomically` and `executeReplay` as the same
+  instance, and that an after-commit action that throws leaves the batch committed
+  (`rethrowsAfterCommitFailures()`, `true` for `InMemoryProjectionRepository`, which rethrows it so
+  that a test sees it).
 - **Subscriptions are built through their builders.** `PollingEventSubscription`,
   `StreamEventSubscription` and `HybridEventSubscription` have no public constructor; build each
   with its `builder()`.
@@ -547,6 +560,59 @@ Unreleased fixes to the SQLite backend (Fixed):
   for each write and returns it. The products of `SqliteCryptoBackend`, built on a handle it closes
   at once, write their keys and tombstones on the write connection of the open handle on the same
   `DataSource` (the bundle's), and borrow per write when none is open.
+
+Unreleased changes to store failure reporting (Changed):
+
+- **One rule for what a store wraps.** The PostgreSQL and SQLite stores (event store, outbox, saga
+  store, dead-letter queues, audit stores and queries, checkpoints, command inbox, read-model
+  repositories) report a failure of the storage (borrowing a connection, a statement, binding or
+  decoding a value, the commit) as `EventStoreException` with the original as its cause. A check of
+  an argument or of the store's state before any I/O throws `IllegalArgumentException`,
+  `NullPointerException` or `IllegalStateException`, unwrapped. An unchecked exception from the
+  store's own code between storage calls, and an unchecked failure of a statement on an
+  instrumented or proxied connection, reach the caller unchanged; a projection classifies such a
+  failure as poison, not as transient. The `EventStoreException` javadoc states the rule.
+- **An unchecked failure of the `DataSource` is a storage failure.** Every store borrows its
+  connections through one helper that turns an unchecked exception of the application's
+  `DataSource.getConnection()` (a closed pool, a routing, lazy or transaction-aware proxy) into an
+  `SQLException` with it as the cause. So a store reports it as `EventStoreException` with an
+  `SQLException` in its chain, and every retry classifier of the framework reads it as a failure a
+  retry may heal: a command counts it toward the circuit breaker, a projection retries it, a saga's
+  forward command is tried again instead of compensated. `PgAdvisoryLocker` reports it as
+  `LockException`; a group-commit batch whose borrow fails fails its appends that way.
+- **A stored row the store cannot decode is a store failure.** A row with a value the types refuse
+  (an unknown status, a blank id, a stored offset or a SQLite offset counter below zero, a blank
+  stored saga type) is a plain `EventStoreException` whose direct cause is the refusal, with no
+  `SQLException` in its chain, on both backends. It is never a top-level `IllegalArgumentException`,
+  which a command bus reads as the caller's mistake; and a projection does not retry it as an
+  outage. An append whose SQLite offset counter cannot be decoded stores nothing. A caller's audit
+  instant the store cannot keep is refused with `IllegalArgumentException` before any I/O.
+- **`StoreBusyException`.** A new subtype of `EventStoreException` in `streamrune-core` for an
+  operation whose lock or permit was not granted in time; nothing was stored and the same operation
+  can succeed later. It keeps the `SQLException` that reports the refusal as its cause, so every
+  consumer reads it as transient. SQLite throws it for a write lock not granted within
+  `busy_timeout` (`SQLITE_BUSY`, `SQLITE_BUSY_TIMEOUT`, `SQLITE_BUSY_RECOVERY`), PostgreSQL for an
+  append past its deadline (see Giving up above). `SQLITE_LOCKED` and an interrupted append wait
+  stay a plain `EventStoreException`. The `errorType` a dead-letter entry records for a busy failure
+  is `org.streamrune.core.StoreBusyException`.
+- **A SQLite write from inside the thread's own projection batch is a misuse.** A store write made
+  from a projection batch's updater on the batch's own file, without joining the batch, throws
+  `IllegalStateException` naming the thread's own batch, with no `SQLException` in its chain (the
+  driver's failure is attached as suppressed). It is not retried: an updater that lets it out makes
+  the batch poison for the projection's error strategy.
+- **A checkpoint save that fails after the updater returned.**
+  `PostgresSubscriptionCheckpointProcessor` reports every `RuntimeException` of the checkpoint save
+  or the commit after the updater returned as `ProjectionCheckpointSaveException`, except the
+  monotonic guard's `ProjectionCommitFencedException`, so an applied batch never reaches skip or
+  dead-letter.
+- **The crypto backends wrap every failure of their key and tombstone stores.**
+  `FileSystemCryptoEngine` reports an unchecked failure of the key directory (a
+  `DirectoryIteratorException`, a closed file system) as a bare `CryptoOperationException` with it
+  as the cause, in `encrypt`, `decrypt`, `deleteKey`, `reinstate` and `isKeyAvailable`. The AWS KMS
+  and Vault engines run every call of their `ForgottenSubjectStore` by the same rule, whatever store
+  the application supplied: `KeyNotFoundException`, `SubjectForgottenException` and a
+  `CryptoOperationException` of the store pass unchanged, anything else becomes a bare
+  `CryptoOperationException`. The messages name the subject by its hash only.
 
 Unreleased fixes to failure reporting (Fixed):
 
@@ -639,9 +705,12 @@ Unreleased fixes to failure reporting (Fixed):
   `CachedCryptoEngine.deleteKey` catches anything a signal's publish throws, an `Error` included,
   except a `VirtualMachineError`.
 - **A cleanup failure does not hide the original failure.** When `PgAdvisoryLocker` fails to take
-  a lock and the connection's `rollback()` or `close()` throws a `RuntimeException` (a proxying or
-  instrumented pool), the acquisition's own failure propagates with the cleanup failure suppressed
-  on it, and the connection is closed. When releasing a held lock fails to commit and the
+  a lock and the connection's `rollback()` or `close()` throws an `SQLException` or a
+  `RuntimeException` (a proxying or instrumented pool), the acquisition's own failure propagates
+  with the cleanup failure suppressed on it, and the connection is closed. When a read of
+  `PostgresEventStore` (`load`, the raw event read) or `JdbcProjectionRepository.findAll` fails and
+  the rollback or the restore of autoCommit after it fails too, the read's failure propagates with
+  the cleanup failure suppressed on it. When releasing a held lock fails to commit and the
   connection's `close()` throws too, the commit failure propagates with the close failure
   suppressed on it. When `OpenTelemetryTracing` cannot hand a started span's scope to the caller, a
   failure to close that scope or end the span is suppressed on the original failure, and the span
