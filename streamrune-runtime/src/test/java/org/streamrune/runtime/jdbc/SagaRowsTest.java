@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaId;
@@ -195,15 +196,21 @@ class SagaRowsTest {
   }
 
   @Test
-  void refuseConflict_presentBlankTypeFailsInSagaType() {
-    // The stored type is handed to SagaType.of as it is: a blank one fails there, and the caller's
-    // catch decides what that becomes.
+  void refuseConflict_aStoredTypeThatDoesNotDecodeIsAStoreFailure() {
+    // The stored type is a stored value: one SagaType refuses is corrupt data, never an argument
+    // error of the caller.
     var e =
         assertThrows(
-            IllegalArgumentException.class,
-            () -> SagaRows.refuseConflict(ID, TYPE, Optional.of("")));
+            EventStoreException.class,
+            () -> SagaRows.refuseConflict(UNSAFE_ID, TYPE, Optional.of("")));
 
-    assertThat(e).hasMessage("SagaType value must not be blank");
+    assertThat(e).isExactlyInstanceOf(EventStoreException.class);
+    assertThat(e)
+        .hasMessage(
+            "The stored type of saga " + SagaRows.forLog(UNSAFE_ID) + " could not be decoded");
+    assertThat(e.getCause())
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("SagaType value must not be blank");
   }
 
   // ---- row decoding ----
