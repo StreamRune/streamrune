@@ -21,6 +21,13 @@ import org.streamrune.core.types.SubjectId;
  * process-local — tombstones are lost on restart — so it is for tests / single-process ephemeral
  * use only. Supply the chosen store via the engine builder's {@code forgottenSubjectStore(...)}
  * method. Implementations must be safe for concurrent use.
+ *
+ * <p><b>Failures.</b> An engine reports any exception a store method throws, other than the {@link
+ * IllegalArgumentException} of a null argument, as a bare (transient) {@code
+ * CryptoOperationException} with the store's exception as its cause; a {@code
+ * CryptoOperationException} of the store's own passes unchanged. A store therefore cannot decide an
+ * erasure verdict by throwing {@code KeyNotFoundException} or {@code SubjectForgottenException}:
+ * the engine decides those from {@link #isForgotten(SubjectId)}.
  */
 public interface ForgottenSubjectStore {
 

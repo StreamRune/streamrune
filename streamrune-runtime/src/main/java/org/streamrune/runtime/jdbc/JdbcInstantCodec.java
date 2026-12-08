@@ -7,13 +7,13 @@ import org.streamrune.core.Internal;
 
 /**
  * How one backend stores a timestamp and a flag column: the seam through which shared row mapping
- * reads and binds them without knowing the backend. Each backend implements it with exactly the
- * decoding its stores use (for example a {@code TIMESTAMPTZ} read through {@link
- * ResultSet#getTimestamp} on PostgreSQL, epoch microseconds in an {@code INTEGER} on SQLite).
+ * reads them without knowing the backend. Each backend implements it with exactly the decoding its
+ * stores use (for example a {@code TIMESTAMPTZ} read through {@link ResultSet#getTimestamp} on
+ * PostgreSQL, epoch microseconds in an {@code INTEGER} on SQLite).
  *
- * <p>Each method works on the caller's statement or result set and lets every {@link SQLException}
- * propagate unwrapped. A shared read says, per column, whether the store reads it as required or as
- * nullable, and calls {@link #readInstant} or {@link #readNullableInstant} accordingly.
+ * <p>Each method reads from the caller's result set and lets every {@link SQLException} propagate
+ * unwrapped. A shared read says, per column, whether the store reads it as required or as nullable,
+ * and calls {@link #readInstant} or {@link #readNullableInstant} accordingly.
  *
  * @hidden
  */

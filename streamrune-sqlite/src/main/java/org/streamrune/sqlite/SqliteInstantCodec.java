@@ -12,8 +12,8 @@ import org.streamrune.runtime.jdbc.JdbcInstantCodec;
  * <p>Two instances, because SQLite's stores read their NOT NULL timestamp columns differently: the
  * saga store reads {@code getLong} without a NULL check, so an unexpected SQL NULL decodes as the
  * epoch ({@link #SAGA_ROWS}); the outbox store reads every timestamp column through {@code getLong}
- * and {@code wasNull}, so a SQL NULL is {@code null} ({@link #OUTBOX_ROWS}). Nullable reads, flags
- * and binds are the same on both.
+ * and {@code wasNull}, so a SQL NULL is {@code null} ({@link #OUTBOX_ROWS}). Nullable reads and
+ * flags are the same on both.
  */
 final class SqliteInstantCodec implements JdbcInstantCodec {
 

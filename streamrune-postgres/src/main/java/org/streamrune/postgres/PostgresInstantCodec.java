@@ -8,13 +8,13 @@ import org.streamrune.runtime.jdbc.JdbcInstantCodec;
 
 /**
  * The PostgreSQL implementation of {@link JdbcInstantCodec}: a {@code TIMESTAMPTZ} column read
- * through {@link ResultSet#getTimestamp} and bound as a {@link Timestamp}, a {@code BOOLEAN} column
- * read through {@link ResultSet#getBoolean} — exactly the decoding the Postgres stores use. A
- * required read of an unexpected SQL NULL throws {@link NullPointerException}, as {@code
+ * through {@link ResultSet#getTimestamp}, a {@code BOOLEAN} column read through {@link
+ * ResultSet#getBoolean} — exactly the decoding the Postgres stores use. A required read of an
+ * unexpected SQL NULL throws {@link NullPointerException}, as {@code
  * getTimestamp(column).toInstant()} does in the stores.
  *
- * <p>Stateless; every method works on the caller's statement or result set and lets {@link
- * SQLException} propagate unwrapped.
+ * <p>Stateless; every method reads from the caller's result set and lets {@link SQLException}
+ * propagate unwrapped.
  */
 final class PostgresInstantCodec implements JdbcInstantCodec {
 
