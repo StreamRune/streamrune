@@ -34,8 +34,8 @@ import org.streamrune.runtime.jdbc.StoredValues;
  * joined (its {@code BEGIN IMMEDIATE} fails), and a connection handed out in manual-commit mode is
  * refused with an {@link IllegalStateException} before anything is written, as every SQLite store
  * refuses it. A write waits for the write lock at most the connection's {@code busy_timeout} and
- * then fails with an {@link EventStoreException} naming {@code busy_timeout}, having written
- * nothing. Reads run in autocommit and never wait for a writer.
+ * then fails with a {@link org.streamrune.core.StoreBusyException} naming {@code busy_timeout},
+ * having written nothing. Reads run in autocommit and never wait for a writer.
  *
  * <p><b>Failures.</b> A storage failure is an {@link EventStoreException}. A {@code null} argument
  * and a non-positive {@code limit} are refused with {@link IllegalArgumentException} before any
@@ -101,8 +101,8 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void save(ProjectionDeadLetterEntry entry) {
@@ -163,8 +163,8 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void discard(ProjectionName projectionName, GlobalOffset fromOffset) {

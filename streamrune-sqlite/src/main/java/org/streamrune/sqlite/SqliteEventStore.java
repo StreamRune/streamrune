@@ -82,12 +82,15 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  *
  * <p><b>One writer at a time, readers alongside.</b> Appends, snapshot saves and purges wait for
  * the write lock for at most the connection's {@code busy_timeout}; an append that does not get it
- * in time fails with an {@link EventStoreException} naming {@code busy_timeout} and stores nothing.
- * Reads run in autocommit and, under WAL, never wait for a writer. A read borrows one connection
- * from the {@link SqliteDatabase}'s {@link DataSource} and returns it when it ends; a write runs on
- * the handle's write connection, one write of the file at a time ({@code SqliteWriter}).
- * Connections must be handed out in autocommit, the pool's default (see {@code
- * SqliteTransactions}). There is no statement timeout: SQLite has none.
+ * in time fails with a {@link org.streamrune.core.StoreBusyException} naming {@code busy_timeout}
+ * and stores nothing. One made from inside this thread's own projection batch on the same file is
+ * refused at once with an {@link IllegalStateException} naming that batch, with no {@link
+ * java.sql.SQLException} in its chain, a misuse no retry heals. Reads run in autocommit and, under
+ * WAL, never wait for a writer. A read borrows one connection from the {@link SqliteDatabase}'s
+ * {@link DataSource} and returns it when it ends; a write runs on the handle's write connection,
+ * one write of the file at a time ({@code SqliteWriter}). Connections must be handed out in
+ * autocommit, the pool's default (see {@code SqliteTransactions}). There is no statement timeout:
+ * SQLite has none.
  *
  * <p><b>Failures.</b> A version conflict, behind or beyond the head, is an {@link
  * OptimisticLockException}: the head check inside the write transaction finds it, and the unique

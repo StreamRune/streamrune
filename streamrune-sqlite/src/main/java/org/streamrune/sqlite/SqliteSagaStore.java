@@ -89,13 +89,13 @@ import org.streamrune.runtime.jdbc.StoredValues;
  *
  * <p><b>The row-write bound.</b> A write waits for the write lock at most the connection's {@code
  * busy_timeout} (5000 ms is the documented value, the bound {@code PostgresSagaStore} gives its row
- * writes) and then fails with an {@link EventStoreException} naming {@code busy_timeout}, having
- * written nothing; the caller retries, as it does after a Postgres write past its bound. Reads run
- * in autocommit and, under WAL, never wait for a writer. SQLite has no statement timeout; a write
- * holds the lock only for its own statements, which this store runs back to back. The one call out
- * of the store made while the lock is held is the injected {@link Clock}, read once per write for
- * its timestamps: it must return at once and never block, or every writer of the database waits for
- * it.
+ * writes) and then fails with a {@link org.streamrune.core.StoreBusyException} naming {@code
+ * busy_timeout}, having written nothing; the caller retries, as it does after a Postgres write past
+ * its bound. Reads run in autocommit and, under WAL, never wait for a writer. SQLite has no
+ * statement timeout; a write holds the lock only for its own statements, which this store runs back
+ * to back. The one call out of the store made while the lock is held is the injected {@link Clock},
+ * read once per write for its timestamps: it must return at once and never block, or every writer
+ * of the database waits for it.
  *
  * <p><b>Durable when it returns.</b> A write returns after its {@code COMMIT}. The explicit
  * transaction also guards a single-statement write: on a connection where the application left a
@@ -370,8 +370,8 @@ public final class SqliteSagaStore implements SagaStore {
    * @throws SagaTypeCollisionException if a saga of another type owns {@code sagaId}
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void create(
@@ -388,8 +388,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void createGenesisPending(
@@ -409,8 +409,8 @@ public final class SqliteSagaStore implements SagaStore {
    * @throws SagaTypeCollisionException if a saga of another type owns {@code sagaId}
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void createFaulted(SagaId sagaId, SagaType sagaType, SagaState initialState) {
@@ -497,8 +497,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void update(
@@ -515,8 +515,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void claimCompensating(
@@ -578,8 +578,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void applyEvent(
@@ -636,8 +636,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public boolean markFaulted(SagaId sagaId, SagaType sagaType, long expectedVersion) {
@@ -678,8 +678,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void setDeadLetterPending(SagaId sagaId, SagaType sagaType, boolean pending) {
@@ -703,8 +703,8 @@ public final class SqliteSagaStore implements SagaStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void delete(SagaId sagaId, SagaType sagaType) {

@@ -30,8 +30,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * is committed when the call returns. A connection on which the application left a transaction open
  * is refused rather than joined, and a connection handed out in manual-commit mode is refused with
  * an {@link IllegalStateException} before anything is written. A write waits for the write lock at
- * most the connection's {@code busy_timeout} and then fails with an {@link EventStoreException}
- * naming {@code busy_timeout}, having written nothing.
+ * most the connection's {@code busy_timeout} and then fails with a {@link
+ * org.streamrune.core.StoreBusyException} naming {@code busy_timeout}, having written nothing.
  *
  * <p><b>Failures.</b> An {@code eventId} already stored (the column is unique), also twice in one
  * batch, fails the whole batch with an {@link EventStoreException} and persists none of it, as any
@@ -79,8 +79,8 @@ public final class SqliteEventAuditStore implements EventAuditStore {
    *
    * @throws IllegalArgumentException if {@code entry.occurredAt()} is beyond what a 64-bit count of
    *     epoch microseconds holds, before any I/O
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void save(EventAuditEntry entry) {
@@ -93,8 +93,8 @@ public final class SqliteEventAuditStore implements EventAuditStore {
    *
    * @throws IllegalArgumentException if an entry's {@code occurredAt} is beyond what a 64-bit count
    *     of epoch microseconds holds, before any I/O
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void saveAll(List<EventAuditEntry> entries) {

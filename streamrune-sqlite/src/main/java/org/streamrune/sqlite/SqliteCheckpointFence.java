@@ -304,8 +304,8 @@ final class SqliteCheckpointFence {
    * @throws EventStoreException if the connection or a statement fails, including when SQLite's
    *     write lock is not granted within {@code busy_timeout} or the connection has a transaction
    *     open
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   void stampEpoch(SqliteWriter writer, ProjectionName name, long fencingEpoch) {
     requireName(name);
@@ -396,8 +396,8 @@ final class SqliteCheckpointFence {
    * @throws NullPointerException if {@code name} is {@code null}, before any I/O
    * @throws EventStoreException if the connection or the statement fails, as for {@link
    *     #stampEpoch}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   void reset(SqliteWriter writer, ProjectionName name) {
     requireName(name);
@@ -425,8 +425,8 @@ final class SqliteCheckpointFence {
    * @throws NullPointerException if an argument is {@code null}, before any I/O
    * @throws EventStoreException if the connection or the statement fails, as for {@link
    *     #stampEpoch}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   void saveUnlocked(SqliteWriter writer, ProjectionName name, GlobalOffset offset) {
     requireName(name);

@@ -62,9 +62,9 @@ import org.streamrune.runtime.jdbc.StoredValues;
  * A write that reads a row and then writes must keep both in one such transaction.
  *
  * <p><b>The row-write bound.</b> A write waits for the write lock at most the connection's {@code
- * busy_timeout} and then fails with an {@link EventStoreException} naming {@code busy_timeout},
- * having written nothing, as {@code PostgresSagaDeadLetterStore} fails a write past its bound.
- * Reads run in autocommit and never wait for a writer.
+ * busy_timeout} and then fails with a {@link org.streamrune.core.StoreBusyException} naming {@code
+ * busy_timeout}, having written nothing, as {@code PostgresSagaDeadLetterStore} fails a write past
+ * its bound. Reads run in autocommit and never wait for a writer.
  *
  * <p><b>Retention.</b> {@link #deleteOlderThan} deletes in batches of {@value #DELETE_BATCH_SIZE}
  * rows, each its own transaction, until a batch deletes nothing or the caller's stop signal asks to
@@ -261,8 +261,8 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void publish(SagaDeadLetterEntry entry) {
@@ -293,8 +293,8 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void publishShielded(SagaDeadLetterEntry entry) {
@@ -319,8 +319,8 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public HoldResult publishShieldedIfAbsent(SagaDeadLetterEntry entry) {
@@ -440,8 +440,8 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void establishFirstReplayAnchor(
@@ -472,8 +472,8 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void setResolvedTarget(SagaType sagaType, GlobalOffset eventOffset, SagaId targetSagaId) {
@@ -568,8 +568,8 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public boolean discard(SagaId sagaId, SagaType sagaType, GlobalOffset eventOffset) {
@@ -596,8 +596,8 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public boolean clearShieldIfDrained(SagaId sagaId, SagaType sagaType) {
@@ -630,8 +630,8 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
    * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}
    * @throws EventStoreException if a batch fails, including when the write lock is not granted
    *     within {@code busy_timeout}; the batches before it stay deleted
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public int deleteOlderThan(Instant cutoff, StopSignal stop) {

@@ -57,8 +57,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * joined (its {@code BEGIN IMMEDIATE} fails), and a connection handed out in manual-commit mode is
  * refused with an {@link IllegalStateException} before anything is written, as every SQLite store
  * refuses it. A write waits for the write lock at most the connection's {@code busy_timeout} and
- * then fails with an {@link EventStoreException} naming {@code busy_timeout}, having written
- * nothing. Reads run in autocommit and never wait for a writer.
+ * then fails with a {@link org.streamrune.core.StoreBusyException} naming {@code busy_timeout},
+ * having written nothing. Reads run in autocommit and never wait for a writer.
  *
  * <p><b>No row locks.</b> {@link #readRetryable} is a plain read: on Postgres its {@code FOR UPDATE
  * SKIP LOCKED} locks last only for that one autocommitted statement and claim nothing, and SQLite
@@ -188,8 +188,8 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
   /**
    * {@inheritDoc}
    *
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void publish(DeadLetterPublishRequest request) {
@@ -268,8 +268,8 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void discard(CommandId commandId) {
@@ -291,8 +291,8 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    *
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void updateAttempts(CommandId commandId, int dlqAttempts, Instant lastAttemptAt) {
@@ -362,8 +362,8 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
    * @throws IllegalArgumentException if {@code cutoff} or {@code stop} is {@code null}
    * @throws EventStoreException if a batch fails, including when the write lock is not granted
    *     within {@code busy_timeout}; the batches before it stay deleted
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public int deleteOlderThan(Instant cutoff, StopSignal stop) {

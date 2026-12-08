@@ -66,8 +66,8 @@ public final class SqliteAuditStore implements AuditStore {
    *     epoch microseconds holds, before any I/O
    * @throws EventStoreException if the write fails, including when the write lock is not granted
    *     within {@code busy_timeout}
-   * @throws IllegalStateException if the write connection is in manual-commit mode (nothing is
-   *     written)
+   * @throws IllegalStateException if the write connection is in manual-commit mode, or the write is
+   *     made from inside this thread's own projection batch on the same file (nothing is written)
    */
   @Override
   public void save(AuditEntry entry) {

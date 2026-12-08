@@ -71,10 +71,11 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * lock is held, so it must return at once. {@code entry.createdAt()} is ignored, as on Postgres.
  *
  * <p><b>Failures.</b> A write waits for the write lock at most the connection's {@code
- * busy_timeout} and then fails with an {@link EventStoreException} naming it, having written
- * nothing; any other storage failure is an {@link EventStoreException} with the Postgres store's
- * message. A connection handed out in manual-commit mode is refused with {@link
- * IllegalStateException} before anything is written, as every SQLite store refuses it.
+ * busy_timeout} and then fails with a {@link org.streamrune.core.StoreBusyException} naming it,
+ * having written nothing; any other storage failure is an {@link EventStoreException} with the
+ * Postgres store's message. A connection handed out in manual-commit mode, and a write made from
+ * inside this thread's own projection batch on the same file, are refused with {@link
+ * IllegalStateException} before anything is written, as every SQLite store refuses them.
  *
  * <p>The argument checks, the strict channel's stream refusal, the trace-link bind, the refusal of
  * a {@code FAILED} delete and the decoding of the rows read are {@link OutboxRules}'s; this store

@@ -115,15 +115,15 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * <p><b>One writer at a time.</b> SQLite's write lock covers the whole database file. A batch or a
  * replay holds it from its {@code BEGIN IMMEDIATE} to its {@code COMMIT}, so every other write to
  * the file, of any projection, through any connection, waits for it, at most the connection's
- * {@code busy_timeout}, and fails after it with an {@link EventStoreException} saying the write
- * lock was not granted. A store writer waits holding no connection of the pool: every store write
- * of a {@link SqliteDatabase} handle runs on the handle's write connection ({@link SqliteWriter}),
- * so reads find the pool's other connections free while writers queue. So the lock is not per
- * projection as on PostgreSQL: a dead-letter replay of one projection waits for an open batch of
- * any other, and the other way round; {@code busy_timeout} must exceed the longest batch or replay
- * the file runs. A read does not wait: in WAL mode it sees the last committed state. The one read
- * that does is the first read of a projection whose table does not exist yet, which creates the
- * table.
+ * {@code busy_timeout}, and fails after it with a {@link org.streamrune.core.StoreBusyException}
+ * saying the write lock was not granted. A store writer waits holding no connection of the pool:
+ * every store write of a {@link SqliteDatabase} handle runs on the handle's write connection
+ * ({@link SqliteWriter}), so reads find the pool's other connections free while writers queue. So
+ * the lock is not per projection as on PostgreSQL: a dead-letter replay of one projection waits for
+ * an open batch of any other, and the other way round; {@code busy_timeout} must exceed the longest
+ * batch or replay the file runs. A read does not wait: in WAL mode it sees the last committed
+ * state. The one read that does is the first read of a projection whose table does not exist yet,
+ * which creates the table.
  *
  * <p><b>Inside an updater.</b> The updater writes through the repository it is handed, on its own
  * thread: that repository refuses a call from any other thread. A call through this repository
@@ -137,14 +137,15 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * second connection. {@link #declareIndex} is refused there, and {@link #afterCommit} queues its
  * action with the batch's. Only these calls join. Every other store write of the file (the event
  * store, another store, a nested {@link #executeAtomically}) waits for the batch: made on the
- * updater's own thread, it is refused at once with an {@link EventStoreException} naming the
- * thread's own batch, since it could not run before the batch ends; made on a thread the updater
- * started, it waits for the file's write mutex the batch holds, at most {@code busy_timeout}, and
- * fails after it. A write outside the stores, on a connection the application borrowed itself, is
- * never safe there: once SQLite has rolled the updater's transaction back on its own ({@code
- * SQLITE_FULL}, an I/O error), the write lock is released, so such a write does not wait and
- * commits at once, on its own, outside the batch (which still throws and rolls back). The abort of
- * a batch on a failed statement covers the handed repository and the joined calls only.
+ * updater's own thread, it is refused at once with an {@link IllegalStateException} naming the
+ * thread's own batch, with no {@link SQLException} in its chain: it could not run before the batch
+ * ends, a misuse no retry heals; made on a thread the updater started, it waits for the file's
+ * write mutex the batch holds, at most {@code busy_timeout}, and fails after it. A write outside
+ * the stores, on a connection the application borrowed itself, is never safe there: once SQLite has
+ * rolled the updater's transaction back on its own ({@code SQLITE_FULL}, an I/O error), the write
+ * lock is released, so such a write does not wait and commits at once, on its own, outside the
+ * batch (which still throws and rolls back). The abort of a batch on a failed statement covers the
+ * handed repository and the joined calls only.
  *
  * <p>{@link #transactional()} and {@link #fencesCheckpoint()} are both {@code true}. No mode makes
  * an effect outside this database exactly-once.
@@ -1285,12 +1286,13 @@ public final class SqliteProjectionRepository
    * rejection, and an exception or {@link Error} of the updater, propagates unchanged. A {@link
    * SQLException} of a statement or of the {@code COMMIT} becomes an {@link EventStoreException}
    * "Transaction failed during projection update" (one that is the file's write mutex or SQLite's
-   * write lock not granted within {@code busy_timeout}, a batch started inside this thread's own
-   * batch, or {@code SQLITE_LOCKED}, says so instead), one of borrowing the write connection
-   * "Failed to process projection batch atomically". On a closed handle, a failure to close the
-   * connection after the {@code COMMIT} returned is logged at WARN and the batch succeeds. A
-   * connection handed out in manual-commit mode is refused with {@link IllegalStateException}
-   * before anything runs.
+   * write lock not granted within {@code busy_timeout} is a {@link
+   * org.streamrune.core.StoreBusyException}, one that is {@code SQLITE_LOCKED} says so), one of
+   * borrowing the write connection "Failed to process projection batch atomically". On a closed
+   * handle, a failure to close the connection after the {@code COMMIT} returned is logged at WARN
+   * and the batch succeeds. A connection handed out in manual-commit mode is refused with {@link
+   * IllegalStateException} before anything runs, and so is a batch started inside this thread's own
+   * batch on the same file, with no {@link SQLException} in its chain.
    *
    * <p><b>Crash points.</b> Killed before the {@code COMMIT}: SQLite rolls the transaction back
    * when the connection or the process dies, so neither the writes nor the advance (nor a table the
