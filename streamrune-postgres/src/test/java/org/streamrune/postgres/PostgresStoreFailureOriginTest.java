@@ -17,6 +17,8 @@ import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.EventDeserializationException;
 import org.streamrune.core.EventStoreException;
@@ -345,8 +347,9 @@ class PostgresStoreFailureOriginTest {
    * After an append's rollback, an unchecked failure to restore autoCommit never replaces the
    * append's own failure, in single flight and in group commit.
    */
-  @Test
-  void anUncheckedRestoreAfterAnAppendsRollbackNeverReplacesTheAppendsFailure() {
+  @ParameterizedTest
+  @EnumSource(AppendMode.class)
+  void anUncheckedRestoreAfterAnAppendsRollbackNeverReplacesTheAppendsFailure(AppendMode mode) {
     var statement = new SQLException("injected append failure", "XX000");
     DataSource failing =
         faulty(
@@ -356,29 +359,31 @@ class PostgresStoreFailureOriginTest {
               }
               return method.startsWith("prepare") ? statement : null;
             });
-    for (AppendMode mode : AppendMode.values()) {
-      try (var events =
-          PostgresEventStore.builder()
-              .dataSource(failing)
-              .typeRegistry(EventStoreContract.Setup.defaults().registry())
-              .appendMode(mode)
-              .build()) {
-        var stream = TestStreams.stream("restore-" + mode);
-        assertThatThrownBy(
-                () ->
-                    events.append(
-                        stream,
-                        List.of(
-                            EventStoreFixture.event(
-                                stream,
-                                new Version(1),
-                                EventStoreContract.EVENT_TYPE,
-                                new EventStoreContract.ContractEvent("v1"))),
-                        Version.initial()))
-            .as(mode.name())
-            .isInstanceOf(EventStoreException.class)
-            .hasRootCauseInstanceOf(SQLException.class);
-      }
+    try (var events =
+        PostgresEventStore.builder()
+            .dataSource(failing)
+            .typeRegistry(EventStoreContract.Setup.defaults().registry())
+            .appendMode(mode)
+            .build()) {
+      var stream = TestStreams.stream("restore-" + mode);
+      assertThatThrownBy(
+              () ->
+                  events.append(
+                      stream,
+                      List.of(
+                          EventStoreFixture.event(
+                              stream,
+                              new Version(1),
+                              EventStoreContract.EVENT_TYPE,
+                              new EventStoreContract.ContractEvent("v1"))),
+                      Version.initial()))
+          .isInstanceOf(EventStoreException.class)
+          .satisfies(
+              thrown ->
+                  assertThat(
+                          java.util.stream.Stream.iterate(
+                              thrown.getCause(), c -> c != null, Throwable::getCause))
+                      .anyMatch(cause -> cause == statement));
     }
   }
 
