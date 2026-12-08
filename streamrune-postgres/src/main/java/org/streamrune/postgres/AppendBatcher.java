@@ -784,7 +784,7 @@ final class AppendBatcher {
   private static void restoreAutoCommitQuietly(Connection conn) {
     try {
       conn.setAutoCommit(true);
-    } catch (SQLException restoreEx) {
+    } catch (SQLException | RuntimeException restoreEx) {
       log.debug(
           "Failed to restore autoCommit before returning connection to pool (benign — pool"
               + " resets on return): {}",

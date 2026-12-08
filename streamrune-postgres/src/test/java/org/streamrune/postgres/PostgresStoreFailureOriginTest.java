@@ -23,6 +23,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditOutcome;
 import org.streamrune.core.audit.EventAuditEntry;
+import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxStatus;
@@ -285,6 +286,99 @@ class PostgresStoreFailureOriginTest {
           .as(call.getKey())
           .isExactlyInstanceOf(EventStoreException.class)
           .hasCauseInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  /**
+   * A restore of autoCommit that fails unchecked after a failed read is suppressed on the read's
+   * failure; a connection that throws the read's own failure again from its rollback changes
+   * nothing (no self-suppression).
+   */
+  @Test
+  void aCleanupFailureAfterAFailedReadNeverReplacesTheReadsFailure() {
+    var statement = new SQLException("injected read failure", "XX000");
+    var restore = new IllegalStateException("injected autoCommit restore failure");
+    DataSource restoreFails =
+        faulty(
+            (method, args) -> {
+              if ("setAutoCommit".equals(method) && Boolean.TRUE.equals(args[0])) {
+                return restore;
+              }
+              return isLoadRead(method, args) ? statement : null;
+            });
+    var events =
+        PostgresEventStore.builder()
+            .dataSource(restoreFails)
+            .typeRegistry(EventStoreContract.Setup.defaults().registry())
+            .build();
+    assertThatThrownBy(() -> events.load(TestStreams.stream("cleanup-restore")))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .satisfies(
+            thrown -> {
+              assertThat(thrown.getCause()).isSameAs(statement);
+              assertThat(statement.getSuppressed()).containsExactly(restore);
+            });
+
+    var again = new SQLException("injected read failure, thrown again", "XX000");
+    DataSource sameInstance =
+        faulty(
+            (method, args) -> "rollback".equals(method) || isLoadRead(method, args) ? again : null);
+    var sameEvents =
+        PostgresEventStore.builder()
+            .dataSource(sameInstance)
+            .typeRegistry(EventStoreContract.Setup.defaults().registry())
+            .build();
+    assertThatThrownBy(() -> sameEvents.load(TestStreams.stream("cleanup-same")))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .satisfies(
+            thrown -> {
+              assertThat(thrown.getCause()).isSameAs(again);
+              assertThat(again.getSuppressed()).isEmpty();
+            });
+  }
+
+  private static boolean isLoadRead(String method, Object[] args) {
+    return method.startsWith("prepare") && ((String) args[0]).startsWith("SELECT global_offset");
+  }
+
+  /**
+   * After an append's rollback, an unchecked failure to restore autoCommit never replaces the
+   * append's own failure, in single flight and in group commit.
+   */
+  @Test
+  void anUncheckedRestoreAfterAnAppendsRollbackNeverReplacesTheAppendsFailure() {
+    var statement = new SQLException("injected append failure", "XX000");
+    DataSource failing =
+        faulty(
+            (method, args) -> {
+              if ("setAutoCommit".equals(method) && Boolean.TRUE.equals(args[0])) {
+                return new IllegalStateException("injected autoCommit restore failure");
+              }
+              return method.startsWith("prepare") ? statement : null;
+            });
+    for (AppendMode mode : AppendMode.values()) {
+      try (var events =
+          PostgresEventStore.builder()
+              .dataSource(failing)
+              .typeRegistry(EventStoreContract.Setup.defaults().registry())
+              .appendMode(mode)
+              .build()) {
+        var stream = TestStreams.stream("restore-" + mode);
+        assertThatThrownBy(
+                () ->
+                    events.append(
+                        stream,
+                        List.of(
+                            EventStoreFixture.event(
+                                stream,
+                                new Version(1),
+                                EventStoreContract.EVENT_TYPE,
+                                new EventStoreContract.ContractEvent("v1"))),
+                        Version.initial()))
+            .as(mode.name())
+            .isInstanceOf(EventStoreException.class)
+            .hasRootCauseInstanceOf(SQLException.class);
+      }
     }
   }
 
