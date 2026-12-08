@@ -81,9 +81,9 @@ import org.streamrune.crypto.InMemoryForgottenSubjectStore;
  * streamrune-postgres-crypto}) in production (the framework auto-configs do this automatically when
  * a {@code DataSource} is present); {@link InMemoryForgottenSubjectStore} may be passed explicitly
  * for tests and single-process/ephemeral use. A failure of the store is a bare {@link
- * CryptoOperationException} with the store's exception as its cause, whatever the store threw,
- * unless it is a {@link KeyNotFoundException}, a {@link SubjectForgottenException} or a {@link
- * CryptoOperationException} of its own, which pass unchanged.
+ * CryptoOperationException} with the store's exception as its cause, whatever the store threw (a
+ * {@link KeyNotFoundException} included: the store has no key verdict to give), unless it is a
+ * {@link CryptoOperationException} of its own, which passes unchanged.
  *
  * <p><b>400 disambiguation.</b> Vault transit's {@code /decrypt} returns HTTP 400 for several
  * distinct causes — a missing encryption key, invalid/malformed ciphertext, a bad key version,
@@ -1000,17 +1000,19 @@ public final class VaultCryptoEngine implements CryptoEngine {
 
   /**
    * Runs one read of the tombstone store by the crypto rule, whatever store the application
-   * supplied: a typed verdict ({@link KeyNotFoundException}, {@link SubjectForgottenException}) and
-   * a {@link CryptoOperationException} of the store's own (a {@link CryptoMappingException}
-   * included) pass unchanged; any other {@link RuntimeException} becomes a bare {@link
-   * CryptoOperationException} with it as the cause, so a caller reads a failed store as an outage a
-   * retry may heal. An {@link Error} passes.
+   * supplied: a {@link CryptoOperationException} of the store's own (a {@link
+   * CryptoMappingException} included) passes unchanged; any other {@link RuntimeException} becomes
+   * a bare {@link CryptoOperationException} with it as the cause, so a caller reads a failed store
+   * as an outage a retry may heal. That includes a {@link KeyNotFoundException} or a {@link
+   * SubjectForgottenException} of the store: a tombstone store answers whether a subject is
+   * forgotten and has no verdict on a key to give, so {@code decrypt} never reads one as an
+   * erasure. An {@link Error} passes.
    */
   private static <T> T readTombstones(
       String operation, SubjectId subjectId, java.util.function.Supplier<T> call) {
     try {
       return call.get();
-    } catch (KeyNotFoundException | SubjectForgottenException | CryptoOperationException e) {
+    } catch (CryptoOperationException e) {
       throw e;
     } catch (RuntimeException e) {
       throw tombstoneFailure(operation, subjectId, e);
@@ -1021,7 +1023,7 @@ public final class VaultCryptoEngine implements CryptoEngine {
   private static void writeTombstones(String operation, SubjectId subjectId, Runnable call) {
     try {
       call.run();
-    } catch (KeyNotFoundException | SubjectForgottenException | CryptoOperationException e) {
+    } catch (CryptoOperationException e) {
       throw e;
     } catch (RuntimeException e) {
       throw tombstoneFailure(operation, subjectId, e);

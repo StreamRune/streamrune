@@ -15,15 +15,16 @@ import org.junit.jupiter.api.function.Executable;
 import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.KeyNotFoundException;
+import org.streamrune.core.crypto.SubjectForgottenException;
 import org.streamrune.core.types.SubjectId;
 import org.streamrune.crypto.ForgottenSubjectStore;
 
 /**
  * The engine reports a failure of its tombstone store by the crypto rule, whatever store the
- * application supplied: a typed verdict ({@link KeyNotFoundException}, {@code
- * SubjectForgottenException}, a {@link CryptoOperationException}) passes unchanged, anything else
- * becomes a bare {@link CryptoOperationException} with the store's failure as its cause and no raw
- * subject id in its message, so the callers read it as an outage a retry may heal.
+ * application supplied: a {@link CryptoOperationException} of the store passes unchanged, anything
+ * else (a {@link KeyNotFoundException} or a {@link SubjectForgottenException} of the store
+ * included) becomes a bare {@link CryptoOperationException} with the store's failure as its cause
+ * and no raw subject id in its message, so the callers read it as an outage a retry may heal.
  */
 class AwsKmsCryptoEngineTombstoneStoreFailureTest {
 
@@ -62,18 +63,35 @@ class AwsKmsCryptoEngineTombstoneStoreFailureTest {
   }
 
   @Test
-  void aTypedVerdictOrACryptoOperationExceptionOfTheStorePassesUnchanged() {
-    for (RuntimeException verdict :
-        new RuntimeException[] {
-          new KeyNotFoundException("verdict"),
+  void aCryptoOperationExceptionOfTheStorePassesUnchanged() {
+    for (CryptoOperationException own :
+        new CryptoOperationException[] {
           new CryptoOperationException("the store's own outage"),
           new CryptoMappingException("the store's own mapping verdict")
         }) {
-      AwsKmsCryptoEngine engine = engineOver(new FailingStore(() -> verdict, 0));
-      assertSame(verdict, assertThrows(RuntimeException.class, () -> engine.deleteKey(SUBJECT)));
+      AwsKmsCryptoEngine engine = engineOver(new FailingStore(() -> own, 0));
+      assertSame(own, assertThrows(RuntimeException.class, () -> engine.deleteKey(SUBJECT)));
       assertSame(
-          verdict,
-          assertThrows(RuntimeException.class, () -> engine.decrypt(SUBJECT, new byte[1])));
+          own, assertThrows(RuntimeException.class, () -> engine.decrypt(SUBJECT, new byte[1])));
+    }
+  }
+
+  /**
+   * A tombstone store answers whether a subject is forgotten; it has no key verdict to give. A
+   * {@link KeyNotFoundException} or a {@code SubjectForgottenException} it throws is a failure of
+   * the store, never the engine's verdict on the subject: {@code decrypt} must not read it as an
+   * erasure.
+   */
+  @Test
+  void aKeyVerdictOfTheStoreIsAFailureOfTheStoreNotTheEnginesVerdict() {
+    for (RuntimeException verdict :
+        new RuntimeException[] {
+          new KeyNotFoundException("the store's backend missed"),
+          new SubjectForgottenException("the store's own refusal")
+        }) {
+      AwsKmsCryptoEngine engine = engineOver(new FailingStore(() -> verdict, 0));
+      assertWrapped(verdict, "decrypt", () -> engine.decrypt(SUBJECT, new byte[64]));
+      assertWrapped(verdict, "deleteKey", () -> engine.deleteKey(SUBJECT));
     }
   }
 

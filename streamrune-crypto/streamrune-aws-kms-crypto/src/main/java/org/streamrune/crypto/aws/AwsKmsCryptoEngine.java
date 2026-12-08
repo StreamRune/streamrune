@@ -101,9 +101,9 @@ import software.amazon.awssdk.services.kms.model.NotFoundException;
  * production (the framework auto-configs do this automatically when a {@code DataSource} is
  * present); {@link InMemoryForgottenSubjectStore} may be passed explicitly for tests and
  * single-process/ephemeral use. A failure of the store is a bare {@link CryptoOperationException}
- * with the store's exception as its cause, whatever the store threw, unless it is a {@link
- * KeyNotFoundException}, a {@link SubjectForgottenException} or a {@link CryptoOperationException}
- * of its own, which pass unchanged.
+ * with the store's exception as its cause, whatever the store threw (a {@link KeyNotFoundException}
+ * included: the store has no key verdict to give), unless it is a {@link CryptoOperationException}
+ * of its own, which passes unchanged.
  *
  * <p><b>Every CMK-level failure fails closed, never redacts.</b> On this backend the ONLY thing
  * that produces the {@code [REDACTED]} tombstone is the per-subject tombstone short-circuit at the
@@ -530,7 +530,7 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
   private boolean isForgotten(SubjectId subjectId) {
     try {
       return forgottenSubjects.isForgotten(subjectId);
-    } catch (KeyNotFoundException | SubjectForgottenException | CryptoOperationException e) {
+    } catch (CryptoOperationException e) {
       throw e;
     } catch (RuntimeException e) {
       throw tombstoneFailure("isForgotten", subjectId, e);
@@ -539,16 +539,18 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
 
   /**
    * Runs one call of the tombstone store by the crypto rule, whatever store the application
-   * supplied: a typed verdict ({@link KeyNotFoundException}, {@link SubjectForgottenException}) and
-   * a {@link CryptoOperationException} of the store's own (a {@link CryptoMappingException}
-   * included) pass unchanged; any other {@link RuntimeException} becomes a bare {@link
-   * CryptoOperationException} with it as the cause, so a caller reads a failed store as an outage a
-   * retry may heal. An {@link Error} passes.
+   * supplied: a {@link CryptoOperationException} of the store's own (a {@link
+   * CryptoMappingException} included) passes unchanged; any other {@link RuntimeException} becomes
+   * a bare {@link CryptoOperationException} with it as the cause, so a caller reads a failed store
+   * as an outage a retry may heal. That includes a {@link KeyNotFoundException} or a {@link
+   * SubjectForgottenException} of the store: a tombstone store answers whether a subject is
+   * forgotten and has no verdict on a key to give, so {@code decrypt} never reads one as an
+   * erasure. An {@link Error} passes.
    */
   private static void onTombstones(String operation, SubjectId subjectId, Runnable call) {
     try {
       call.run();
-    } catch (KeyNotFoundException | SubjectForgottenException | CryptoOperationException e) {
+    } catch (CryptoOperationException e) {
       throw e;
     } catch (RuntimeException e) {
       throw tombstoneFailure(operation, subjectId, e);
