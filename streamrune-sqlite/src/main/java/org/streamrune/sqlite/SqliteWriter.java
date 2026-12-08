@@ -202,19 +202,19 @@ final class SqliteWriter {
    * <p>Failures, the same for every store that calls it:
    *
    * <ul>
-   *   <li>a connection in manual-commit mode: {@link IllegalStateException} ({@link
-   *       SqliteTransactions#MANUAL_COMMIT_CONNECTION}), unwrapped and before anything is written.
-   *       It is a configuration error, not a storage failure (the pool or an application
-   *       transaction must change, a retry cannot succeed);
    *   <li>the file's write mutex or SQLite's write lock not granted within {@code busy_timeout}: a
    *       {@link org.streamrune.core.StoreBusyException} whose message names {@code what} and the
    *       cause; a write from inside the thread's own batch: an {@link IllegalStateException} that
    *       says so, with no cause; a same-connection lock ({@code SQLITE_LOCKED}): an {@link
    *       EventStoreException} whose message names {@code what} and the cause ({@link
    *       SqliteEventStore#lockFailure});
-   *   <li>any other {@link SQLException} or {@link RuntimeException}, from borrowing the
-   *       connection, the work or the {@code COMMIT}: an {@link EventStoreException} with {@code
-   *       failureMessage}.
+   *   <li>any other {@link SQLException}, from borrowing the connection (an unchecked failure of
+   *       the {@link DataSource} included, which the borrow reports as one), the work or the {@code
+   *       COMMIT}: an {@link EventStoreException} with {@code failureMessage};
+   *   <li>a {@link RuntimeException} raised by the work itself, or by the checks before the write
+   *       (a connection in manual-commit mode: {@link IllegalStateException} ({@link
+   *       SqliteTransactions#MANUAL_COMMIT_CONNECTION}), before anything is written, a
+   *       configuration error a retry cannot heal): unchanged.
    * </ul>
    *
    * Every failure before the commit rolls the transaction back.
@@ -243,12 +243,6 @@ final class SqliteWriter {
     } catch (SQLException e) {
       RuntimeException lockFailure = SqliteEventStore.lockFailure(e, what);
       throw lockFailure != null ? lockFailure : new EventStoreException(failureMessage, e);
-    } catch (RuntimeException e) {
-      if (e instanceof IllegalStateException
-          && SqliteTransactions.MANUAL_COMMIT_CONNECTION.equals(e.getMessage())) {
-        throw e;
-      }
-      throw new EventStoreException(failureMessage, e);
     }
   }
 

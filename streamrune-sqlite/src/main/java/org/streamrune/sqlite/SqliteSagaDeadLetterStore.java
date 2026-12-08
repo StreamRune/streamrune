@@ -22,6 +22,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * The SQLite {@link SagaDeadLetterStore}: poison saga events in the {@code saga_dead_letters} table
@@ -667,7 +668,12 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
     return writer.write(log, transaction, transaction, failureMessage, work);
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private static SagaDeadLetterEntry fromRow(ResultSet rs) throws SQLException {
+    return StoredValues.decode("Failed to decode a saga dead letter row", () -> decodedFromRow(rs));
+  }
+
+  private static SagaDeadLetterEntry decodedFromRow(ResultSet rs) throws SQLException {
     String sagaId = rs.getString("saga_id");
     long firstReplay = rs.getLong("first_replay_started_at");
     boolean noReplay = rs.wasNull();

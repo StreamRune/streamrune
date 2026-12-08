@@ -9,11 +9,18 @@ import java.util.List;
 import javax.sql.DataSource;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.runtime.jdbc.Connections;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * The read scaffolding the SQLite stores share: open a connection, bind the parameters, run the
- * query, map the rows, and wrap any failure in an {@link EventStoreException} that carries the
- * caller's message. Each call runs on its own pooled connection, outside any write transaction.
+ * query, map the rows. A failure of the borrow or a statement, and a stored value the row mapping
+ * cannot decode ({@link StoredValues#decode}), is an {@link EventStoreException} that carries the
+ * caller's message; any other unchecked exception, of a binder for one, propagates unchanged. Each
+ * call runs on its own pooled connection, outside any write transaction.
+ *
+ * <p>An {@link UnsupportedOperationException} the driver raises is reported as a store failure too:
+ * the runners read one from a store's counting or lookup read as "this store cannot answer" and
+ * switch a gauge or a lookup off for the process.
  */
 final class SqliteQueries {
 
@@ -38,7 +45,8 @@ final class SqliteQueries {
    * Every row {@code sql} finds, mapped by {@code reader}, in result order.
    *
    * @return an unmodifiable list
-   * @throws EventStoreException with {@code failureMessage} when the query or a mapping fails
+   * @throws EventStoreException with {@code failureMessage} when the query fails or a row does not
+   *     decode
    */
   static <T> List<T> list(
       DataSource dataSource,
@@ -52,11 +60,11 @@ final class SqliteQueries {
       List<T> rows = new ArrayList<>();
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
-          rows.add(reader.read(rs));
+          rows.add(StoredValues.decode(failureMessage, () -> reader.read(rs)));
         }
       }
       return List.copyOf(rows);
-    } catch (SQLException | RuntimeException e) {
+    } catch (SQLException | UnsupportedOperationException e) {
       throw new EventStoreException(failureMessage, e);
     }
   }
@@ -74,7 +82,7 @@ final class SqliteQueries {
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() ? rs.getLong(1) : 0L;
       }
-    } catch (SQLException | RuntimeException e) {
+    } catch (SQLException | UnsupportedOperationException e) {
       throw new EventStoreException(failureMessage, e);
     }
   }

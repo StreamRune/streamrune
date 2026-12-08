@@ -1,5 +1,6 @@
 package org.streamrune.sqlite;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -26,6 +27,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -178,31 +180,42 @@ public final class SqliteCommandInbox implements CommandInbox {
   @Override
   public Optional<InboxResult> find(IdempotencyKey key) {
     Objects.requireNonNull(key, "key is required");
+    // The key is caller-supplied and this message is logged and persisted: sanitized.
+    String failure =
+        "Failed to read command inbox for key: " + LogSanitizer.sanitizeForLog(key.value());
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND)) {
       ps.setString(1, key.value());
       try (ResultSet rs = ps.executeQuery()) {
-        if (!rs.next()) {
-          return Optional.empty();
-        }
-        List<GlobalOffset> offsets = new ArrayList<>();
-        for (long offset : JSON.readValue(rs.getString("global_offsets"), long[].class)) {
-          offsets.add(GlobalOffset.of(offset));
-        }
-        return Optional.of(
-            new InboxResult(
-                key,
-                rs.getString("command_type"),
-                StreamKeys.read(rs),
-                new Version(rs.getLong("final_version")),
-                offsets,
-                SqliteTimestamps.fromMicros(rs.getLong("processed_at"))));
+        return rs.next()
+            ? Optional.of(StoredValues.decode(failure, () -> decoded(key, rs, failure)))
+            : Optional.empty();
       }
-    } catch (Exception e) {
-      // The key is caller-supplied and this message is logged and persisted: sanitized.
-      throw new EventStoreException(
-          "Failed to read command inbox for key: " + LogSanitizer.sanitizeForLog(key.value()), e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
+  }
+
+  /** The result the current row records; its stored offsets are JSON. */
+  private static InboxResult decoded(IdempotencyKey key, ResultSet rs, String failure)
+      throws SQLException {
+    long[] stored;
+    try {
+      stored = JSON.readValue(rs.getString("global_offsets"), long[].class);
+    } catch (JsonProcessingException e) {
+      throw new EventStoreException(failure, e);
+    }
+    List<GlobalOffset> offsets = new ArrayList<>();
+    for (long offset : stored) {
+      offsets.add(GlobalOffset.of(offset));
+    }
+    return new InboxResult(
+        key,
+        rs.getString("command_type"),
+        StreamKeys.read(rs),
+        new Version(rs.getLong("final_version")),
+        offsets,
+        SqliteTimestamps.fromMicros(rs.getLong("processed_at")));
   }
 
   /**

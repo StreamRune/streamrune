@@ -24,6 +24,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -400,7 +401,13 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
     }
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private static DeadLetterEntry readEntry(ResultSet rs) throws SQLException {
+    return StoredValues.decode(
+        "Failed to decode a dead letter queue row", () -> decodedReadEntry(rs));
+  }
+
+  private static DeadLetterEntry decodedReadEntry(ResultSet rs) throws SQLException {
     long lastAttempt = rs.getLong("last_attempt_at");
     boolean neverRetried = rs.wasNull();
     String correlationId = rs.getString("correlation_id");

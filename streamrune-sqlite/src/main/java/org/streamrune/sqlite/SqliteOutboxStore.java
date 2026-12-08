@@ -32,6 +32,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.OutboxRules;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -82,6 +83,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
 public final class SqliteOutboxStore implements OutboxStore {
 
   private static final Logger log = LoggerFactory.getLogger(SqliteOutboxStore.class);
+
+  private static final String PENDING_FAILURE = "Failed to load pending outbox entries";
 
   // created_at is the store clock's instant; entry.createdAt() is ignored, as on Postgres.
   private static final String INSERT =
@@ -416,7 +419,7 @@ public final class SqliteOutboxStore implements OutboxStore {
     return write(
         "outbox claim",
         "outbox claim",
-        "Failed to load pending outbox entries",
+        PENDING_FAILURE,
         conn -> {
           long now = now();
           try (PreparedStatement reclaim = conn.prepareStatement(RECLAIM_EXPIRED)) {
@@ -433,7 +436,9 @@ public final class SqliteOutboxStore implements OutboxStore {
                 claimed.add(
                     new ClaimedRow(
                         rs.getLong("seq"),
-                        OutboxRules.mapRow(rs, SqliteInstantCodec.OUTBOX_ROWS, true)));
+                        StoredValues.decode(
+                            PENDING_FAILURE,
+                            () -> OutboxRules.mapRow(rs, SqliteInstantCodec.OUTBOX_ROWS, true))));
               }
             }
           }
@@ -696,6 +701,7 @@ public final class SqliteOutboxStore implements OutboxStore {
       throw new IllegalArgumentException("status is required");
     }
     OutboxRules.requireClaimLimit(limit);
+    String failure = "Failed to find outbox entries by status: " + status;
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND_BY_STATUS)) {
       ps.setString(1, status.name());
@@ -703,28 +709,33 @@ public final class SqliteOutboxStore implements OutboxStore {
       try (ResultSet rs = ps.executeQuery()) {
         List<OutboxEntry> result = new ArrayList<>();
         while (rs.next()) {
-          result.add(OutboxRules.mapRow(rs, SqliteInstantCodec.OUTBOX_ROWS, false));
+          result.add(
+              StoredValues.decode(
+                  failure, () -> OutboxRules.mapRow(rs, SqliteInstantCodec.OUTBOX_ROWS, false)));
         }
         return result;
       }
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to find outbox entries by status: " + status, e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
   }
 
   @Override
   public Optional<OutboxEntry> findById(OutboxEntryId id) {
     OutboxRules.requireId(id);
+    String failure = "Failed to find outbox entry: " + shown(id);
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND_BY_ID)) {
       ps.setString(1, id.value());
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next()
-            ? Optional.of(OutboxRules.mapRow(rs, SqliteInstantCodec.OUTBOX_ROWS, false))
+            ? Optional.of(
+                StoredValues.decode(
+                    failure, () -> OutboxRules.mapRow(rs, SqliteInstantCodec.OUTBOX_ROWS, false)))
             : Optional.empty();
       }
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to find outbox entry: " + shown(id), e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
   }
 
@@ -740,7 +751,9 @@ public final class SqliteOutboxStore implements OutboxStore {
         rs.next();
         return rs.getLong(1);
       }
-    } catch (Exception e) {
+    } catch (SQLException | UnsupportedOperationException e) {
+      // The poller reads an UnsupportedOperationException from this read as "this store cannot
+      // count" and switches its gauges off; one the driver raises is a failure of the storage.
       throw new EventStoreException("Failed to count outbox entries by status: " + status, e);
     }
   }
@@ -799,7 +812,9 @@ public final class SqliteOutboxStore implements OutboxStore {
       long oldest = rs.getLong(2);
       Instant oldestFailedAt = rs.wasNull() ? null : SqliteTimestamps.fromMicros(oldest);
       return new BlockageSample(failedAggregates, oldestFailedAt, rs.getLong(3));
-    } catch (Exception e) {
+    } catch (SQLException | UnsupportedOperationException e) {
+      // The poller reads an UnsupportedOperationException from this read as "this store cannot
+      // sample" and switches its gauges off; one the driver raises is a failure of the storage.
       throw new EventStoreException("Failed to sample outbox blockage", e);
     }
   }

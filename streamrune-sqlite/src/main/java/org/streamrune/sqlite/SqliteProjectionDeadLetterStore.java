@@ -15,6 +15,7 @@ import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * The SQLite {@link ProjectionDeadLetterStore}: failed projection batches in the {@code
@@ -203,7 +204,13 @@ public final class SqliteProjectionDeadLetterStore implements ProjectionDeadLett
     return writer.write(log, transaction, transaction, failureMessage, work);
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private static ProjectionDeadLetterEntry fromRow(ResultSet rs) throws SQLException {
+    return StoredValues.decode(
+        "Failed to decode a projection dead letter row", () -> decodedFromRow(rs));
+  }
+
+  private static ProjectionDeadLetterEntry decodedFromRow(ResultSet rs) throws SQLException {
     return new ProjectionDeadLetterEntry(
         ProjectionName.of(rs.getString("projection_name")),
         GlobalOffset.of(rs.getLong("from_offset")),

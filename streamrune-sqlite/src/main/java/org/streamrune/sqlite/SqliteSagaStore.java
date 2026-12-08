@@ -37,6 +37,7 @@ import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.SagaRows;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * The SQLite {@link SagaStore}: saga state as JSON text in the {@code saga_state} table of a {@link
@@ -130,6 +131,8 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
 public final class SqliteSagaStore implements SagaStore {
 
   private static final Logger log = LoggerFactory.getLogger(SqliteSagaStore.class);
+
+  private static final String COMPENSATING_FAILURE = "Failed to find compensating sagas";
 
   // The three creates insert at version 1 and do nothing when the id exists (0 rows: the conflict
   // is resolved by reading the stored type in the same transaction). The episode stamp of a row
@@ -732,16 +735,21 @@ public final class SqliteSagaStore implements SagaStore {
     if (stateType == null) {
       throw new IllegalArgumentException("stateType must not be null");
     }
+    String failure = "Failed to load saga state: " + SagaRows.forLog(sagaId);
     SagaRows.StoredRow row;
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_BY_TYPE)) {
       ps.setString(1, sagaId.value());
       ps.setString(2, sagaType.value());
       try (ResultSet rs = ps.executeQuery()) {
-        row = rs.next() ? SagaRows.StoredRow.of(rs, SqliteInstantCodec.SAGA_ROWS) : null;
+        row =
+            rs.next()
+                ? StoredValues.decode(
+                    failure, () -> SagaRows.StoredRow.of(rs, SqliteInstantCodec.SAGA_ROWS))
+                : null;
       }
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException("Failed to load saga state: " + SagaRows.forLog(sagaId), e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
     // Deserialize (and decrypt, if any field is @Encrypted) after the connection is returned.
     return row == null
@@ -753,17 +761,20 @@ public final class SqliteSagaStore implements SagaStore {
   @Override
   public Optional<RowFacts> loadRowFacts(SagaId sagaId, SagaType sagaType) {
     SagaRows.requireKey(sagaId, sagaType);
+    String failure = "Failed to load saga row facts: " + SagaRows.forLog(sagaId);
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_ROW_FACTS)) {
       ps.setString(1, sagaId.value());
       ps.setString(2, sagaType.value());
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next()
-            ? Optional.of(SagaRows.rowFacts(rs, SqliteInstantCodec.SAGA_ROWS))
+            ? Optional.of(
+                StoredValues.decode(
+                    failure, () -> SagaRows.rowFacts(rs, SqliteInstantCodec.SAGA_ROWS)))
             : Optional.empty();
       }
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException("Failed to load saga row facts: " + SagaRows.forLog(sagaId), e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
   }
 
@@ -829,7 +840,10 @@ public final class SqliteSagaStore implements SagaStore {
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() ? rs.getLong(1) : 0L;
       }
-    } catch (SQLException | RuntimeException e) {
+    } catch (SQLException | UnsupportedOperationException e) {
+      // The compensation sweeper reads an UnsupportedOperationException from this read as "this
+      // store cannot count" and switches its gauges off; one the driver raises is a failure of the
+      // storage.
       throw new EventStoreException("Failed to count sagas by status", e);
     }
   }
@@ -847,20 +861,24 @@ public final class SqliteSagaStore implements SagaStore {
       throw new IllegalArgumentException("updatedBefore must not be null");
     }
     requirePositiveLimit(limit);
+    long updatedBeforeMicros = SqliteTimestamps.toMicros(updatedBefore);
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_COMPENSATING)) {
       ps.setString(1, sagaType.value());
-      SqliteInstantCodec.SAGA_ROWS.bindInstant(ps, 2, updatedBefore);
+      ps.setLong(2, updatedBeforeMicros);
       ps.setInt(3, limit);
       try (ResultSet rs = ps.executeQuery()) {
         List<CompensatingSaga> result = new ArrayList<>();
         while (rs.next()) {
-          result.add(SagaRows.compensatingSaga(rs, SqliteInstantCodec.SAGA_ROWS));
+          result.add(
+              StoredValues.decode(
+                  COMPENSATING_FAILURE,
+                  () -> SagaRows.compensatingSaga(rs, SqliteInstantCodec.SAGA_ROWS)));
         }
         return result;
       }
-    } catch (SQLException | RuntimeException e) {
-      throw new EventStoreException("Failed to find compensating sagas", e);
+    } catch (SQLException e) {
+      throw new EventStoreException(COMPENSATING_FAILURE, e);
     }
   }
 
