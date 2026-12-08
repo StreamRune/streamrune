@@ -25,6 +25,7 @@ import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.test.ProjectionRepositoryQueryContract;
+import org.streamrune.test.StorageFailure;
 
 /**
  * {@link SqliteProjectionRepository} honours the paged-read contract with PostgreSQL's text
@@ -59,6 +60,26 @@ class SqliteProjectionRepositoryQueryContractTest extends ProjectionRepositoryQu
   @Override
   protected ProjectionRepository repository() {
     return repo;
+  }
+
+  private static int outages;
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A repository on a database file of its own whose data source fails once it is built. */
+  @Override
+  protected ProjectionRepository storeWithFailingStorage(StorageFailure kind) {
+    var outage = StorageOutages.readModelDatabase(dir.resolve("outage-" + outages++ + ".db"));
+    var failing =
+        new SqliteProjectionRepository(
+            outage.database(),
+            SqliteProjectionRepository.createObjectMapper(null, StreamRuneMetrics.NOOP),
+            new SqliteReadModelCheckpoints(outage.database()));
+    outage.begin(kind);
+    return failing;
   }
 
   private static List<String> explain(String sql, int parameters) throws SQLException {

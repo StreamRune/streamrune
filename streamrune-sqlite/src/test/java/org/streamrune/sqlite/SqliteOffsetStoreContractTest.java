@@ -14,6 +14,7 @@ import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.test.EventStoreContract;
 import org.streamrune.test.OffsetStoreContract;
+import org.streamrune.test.StorageFailure;
 
 /**
  * The shared offset-store contract against {@code subscription_checkpoint} of a database the event
@@ -53,5 +54,19 @@ class SqliteOffsetStoreContractTest extends OffsetStoreContract {
     assertThat(target.name()).isEqualTo(OffsetStore.SUBSCRIPTION_CHECKPOINT);
     assertThat(target.checkpoints()).isSameAs(store);
     assertThat(target.processor()).isSameAs(AtomicBatchProcessor.nonAtomicAtLeastOnce());
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store on a database file of its own whose data source fails once the store is built. */
+  @Override
+  protected OffsetStore storeWithFailingStorage(StorageFailure kind) {
+    var outage = StorageOutages.eventStoreDatabase(dir.resolve("outage-" + files++ + ".db"));
+    var store = new SqliteOffsetStore(outage.database());
+    outage.begin(kind);
+    return store;
   }
 }

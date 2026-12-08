@@ -20,6 +20,7 @@ import org.streamrune.test.ComplianceReportQueryContract;
 import org.streamrune.test.EventAuditQueryContract;
 import org.streamrune.test.EventAuditStoreContract;
 import org.streamrune.test.EventStoreContract;
+import org.streamrune.test.StorageFailure;
 
 /**
  * The shared audit contracts against the SQLite stores and queries, each case on a fresh database
@@ -73,6 +74,20 @@ class SqliteAuditContractsTest {
     protected AuditStore newStore() {
       return new SqliteAuditStore(fresh());
     }
+
+    @Override
+    protected boolean supportsStorageOutage() {
+      return true;
+    }
+
+    @Override
+    protected AuditStore storeWithFailingStorage(StorageFailure kind) {
+      var outage =
+          StorageOutages.eventStoreDatabase(dir.resolve("outage-audit-" + FILES.incrementAndGet()));
+      var store = new SqliteAuditStore(outage.database());
+      outage.begin(kind);
+      return store;
+    }
   }
 
   @Nested
@@ -88,6 +103,20 @@ class SqliteAuditContractsTest {
     @Override
     protected EventAuditStore newStore() {
       return new SqliteEventAuditStore(fresh());
+    }
+
+    @Override
+    protected boolean supportsStorageOutage() {
+      return true;
+    }
+
+    @Override
+    protected EventAuditStore storeWithFailingStorage(StorageFailure kind) {
+      var outage =
+          StorageOutages.eventStoreDatabase(dir.resolve("outage-audit-" + FILES.incrementAndGet()));
+      var store = new SqliteEventAuditStore(outage.database());
+      outage.begin(kind);
+      return store;
     }
   }
 

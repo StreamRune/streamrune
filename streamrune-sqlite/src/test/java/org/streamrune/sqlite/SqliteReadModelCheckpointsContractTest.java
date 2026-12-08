@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.test.OffsetStoreContract;
+import org.streamrune.test.StorageFailure;
 
 /**
  * The shared offset-store contract against {@code readmodel_checkpoint} of a database that holds
@@ -89,5 +90,19 @@ class SqliteReadModelCheckpointsContractTest extends OffsetStoreContract {
     assertThat(checkpoints.fence()).isSameAs(checkpoints.fence());
     assertThat(checkpoints.fence().clock()).isSameAs(clock);
     assertThat(checkpoints.fence().table()).isSameAs(CheckpointTable.READ_MODEL);
+  }
+
+  @Override
+  protected boolean supportsStorageOutage() {
+    return true;
+  }
+
+  /** A store on a database file of its own whose data source fails once the store is built. */
+  @Override
+  protected OffsetStore storeWithFailingStorage(StorageFailure kind) {
+    var outage = StorageOutages.readModelDatabase(dir.resolve("outage-" + files++ + ".db"));
+    var store = new SqliteReadModelCheckpoints(outage.database());
+    outage.begin(kind);
+    return store;
   }
 }
