@@ -29,6 +29,7 @@ import org.streamrune.runtime.jdbc.Causes;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.OutboxRules;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -117,6 +118,8 @@ public final class PostgresOutboxStore implements OutboxStore {
    * backend's outbox uses.
    */
   static final Duration DEFAULT_CLAIM_LEASE = OutboxOptions.DEFAULT_CLAIM_LEASE;
+
+  private static final String PENDING_FAILURE = "Failed to load pending outbox entries";
 
   // created_at uses NOW() server-side; entry.createdAt() is intentionally ignored so that
   // the database clock governs lease arithmetic (avoids clock-skew issues in distributed writers).
@@ -516,7 +519,7 @@ public final class PostgresOutboxStore implements OutboxStore {
               return ps.executeUpdate();
             }
           });
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to save outbox entry: " + LogSanitizer.sanitizeForLog(entry.id().value()), e);
     }
@@ -621,7 +624,10 @@ public final class PostgresOutboxStore implements OutboxStore {
               try (ResultSet rs = ps.executeQuery()) {
                 List<OutboxEntry> result = new ArrayList<>();
                 while (rs.next()) {
-                  result.add(OutboxRules.mapRow(rs, PostgresInstantCodec.INSTANCE, true));
+                  result.add(
+                      StoredValues.decode(
+                          PENDING_FAILURE,
+                          () -> OutboxRules.mapRow(rs, PostgresInstantCodec.INSTANCE, true)));
                 }
                 return result;
               }
@@ -644,9 +650,7 @@ public final class PostgresOutboxStore implements OutboxStore {
             e);
         return List.of();
       }
-      throw new EventStoreException("Failed to load pending outbox entries", e);
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to load pending outbox entries", e);
+      throw new EventStoreException(PENDING_FAILURE, e);
     }
   }
 
@@ -722,7 +726,7 @@ public final class PostgresOutboxStore implements OutboxStore {
                 }
               })
           == 1;
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to mark outbox entry as delivered: " + LogSanitizer.sanitizeForLog(id.value()),
           e);
@@ -747,7 +751,7 @@ public final class PostgresOutboxStore implements OutboxStore {
                 }
               })
           == 1;
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to mark outbox entry as failed: " + LogSanitizer.sanitizeForLog(id.value()), e);
     }
@@ -794,9 +798,7 @@ public final class PostgresOutboxStore implements OutboxStore {
                   }
                 }
               });
-    } catch (IllegalStateException e) {
-      throw e;
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to delete outbox entry: " + LogSanitizer.sanitizeForLog(id.value()), e);
     }
@@ -832,7 +834,7 @@ public final class PostgresOutboxStore implements OutboxStore {
                 }
               })
           == 1;
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to mark outbox entry for retry: " + LogSanitizer.sanitizeForLog(id.value()), e);
     }
@@ -932,6 +934,7 @@ public final class PostgresOutboxStore implements OutboxStore {
       throw new IllegalArgumentException("status is required");
     }
     OutboxRules.requireClaimLimit(limit);
+    String failure = "Failed to find outbox entries by status: " + status;
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND_BY_STATUS)) {
       ps.setString(1, status.name());
@@ -939,12 +942,14 @@ public final class PostgresOutboxStore implements OutboxStore {
       try (ResultSet rs = ps.executeQuery()) {
         List<OutboxEntry> result = new ArrayList<>();
         while (rs.next()) {
-          result.add(OutboxRules.mapRow(rs, PostgresInstantCodec.INSTANCE, false));
+          result.add(
+              StoredValues.decode(
+                  failure, () -> OutboxRules.mapRow(rs, PostgresInstantCodec.INSTANCE, false)));
         }
         return result;
       }
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to find outbox entries by status: " + status, e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
   }
 
@@ -960,7 +965,9 @@ public final class PostgresOutboxStore implements OutboxStore {
         rs.next();
         return rs.getLong(1);
       }
-    } catch (Exception e) {
+    } catch (SQLException | UnsupportedOperationException e) {
+      // The poller reads an UnsupportedOperationException from this read as "this store cannot
+      // count" and switches its gauges off; one the driver raises is a failure of the storage.
       throw new EventStoreException("Failed to count outbox entries by status: " + status, e);
     }
   }
@@ -980,7 +987,7 @@ public final class PostgresOutboxStore implements OutboxStore {
                 }
               })
           == 1;
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to reset failed outbox entry to pending: "
               + LogSanitizer.sanitizeForLog(id.value()),
@@ -991,17 +998,19 @@ public final class PostgresOutboxStore implements OutboxStore {
   @Override
   public Optional<OutboxEntry> findById(OutboxEntryId id) {
     OutboxRules.requireId(id);
+    String failure = "Failed to find outbox entry: " + LogSanitizer.sanitizeForLog(id.value());
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND_BY_ID)) {
       ps.setString(1, id.value());
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next()
-            ? Optional.of(OutboxRules.mapRow(rs, PostgresInstantCodec.INSTANCE, false))
+            ? Optional.of(
+                StoredValues.decode(
+                    failure, () -> OutboxRules.mapRow(rs, PostgresInstantCodec.INSTANCE, false)))
             : Optional.empty();
       }
-    } catch (Exception e) {
-      throw new EventStoreException(
-          "Failed to find outbox entry: " + LogSanitizer.sanitizeForLog(id.value()), e);
+    } catch (SQLException e) {
+      throw new EventStoreException(failure, e);
     }
   }
 
@@ -1029,7 +1038,7 @@ public final class PostgresOutboxStore implements OutboxStore {
                 }
               })
           == 1;
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to skip failed outbox entry: " + LogSanitizer.sanitizeForLog(id.value()), e);
     }
@@ -1044,7 +1053,9 @@ public final class PostgresOutboxStore implements OutboxStore {
       var oldest = rs.getTimestamp(2);
       return new BlockageSample(
           rs.getLong(1), oldest != null ? oldest.toInstant() : null, rs.getLong(3));
-    } catch (Exception e) {
+    } catch (SQLException | UnsupportedOperationException e) {
+      // The poller reads an UnsupportedOperationException from this read as "this store cannot
+      // sample" and switches its gauges off; one the driver raises is a failure of the storage.
       throw new EventStoreException("Failed to sample outbox blockage", e);
     }
   }

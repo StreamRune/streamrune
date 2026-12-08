@@ -26,6 +26,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * PostgreSQL-backed {@link SagaDeadLetterStore}. Persists poison saga events in the {@code
@@ -984,7 +985,12 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
     return List.copyOf(entries);
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private SagaDeadLetterEntry fromRow(ResultSet rs) throws SQLException {
+    return StoredValues.decode("Failed to decode a saga dead letter row", () -> decodedFromRow(rs));
+  }
+
+  private SagaDeadLetterEntry decodedFromRow(ResultSet rs) throws SQLException {
     String sagaIdVal = rs.getString("saga_id");
     // Nullable immutable first-replay-attempt anchor — NULL means no replay has been
     // attempted yet; the replayer establishes it before the entry's first feed.

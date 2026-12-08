@@ -1361,61 +1361,42 @@ class PostgresOutboxStoreCharacterizationTest {
   }
 
   /**
-   * Which failures are wrapped: a RuntimeException is wrapped as a storage failure by every
-   * operation except the set-based marks and the retention sweeps, which catch only SQLException
-   * and let it through unwrapped. delete passes every IllegalStateException through unwrapped, the
-   * way it passes its own refusal.
+   * An unchecked failure of a statement is not a storage failure the store knows about: every
+   * operation lets it through unchanged. The two sampling reads are the exception for an {@link
+   * UnsupportedOperationException}, which they report as a storage failure: the poller reads one
+   * from them as "this store cannot sample" and switches its gauges off.
    */
   @Test
-  void runtimeFailures_wrappedOrNot() {
+  void runtimeFailures_passUnchanged() {
     String c = availabilityFirst.claimedBy();
     OutboxEntryId e = id("e1");
     List<OutboxEntry> one = List.of(entry("e1", null));
 
-    assertRuntimeWrapped(
-        INSERT, () -> availabilityFirst.save(entry("e1", null)), "Failed to save outbox entry: e1");
-    assertRuntimeWrapped(
-        RECLAIM_EXPIRED,
-        () -> availabilityFirst.loadPending(1),
-        "Failed to load pending outbox entries");
-    assertRuntimeWrapped(
-        MARK_DELIVERED,
-        () -> availabilityFirst.markDelivered(e, c),
-        "Failed to mark outbox entry as delivered: e1");
-    assertRuntimeWrapped(
-        MARK_FAILED,
-        () -> availabilityFirst.markFailed(e, 1, "x", c),
-        "Failed to mark outbox entry as failed: e1");
-    assertRuntimeWrapped(
-        MARK_RETRY,
-        () -> availabilityFirst.markRetry(e, 1, "x", Duration.ZERO, c),
-        "Failed to mark outbox entry for retry: e1");
-    assertRuntimeWrapped(
-        DELETE_NON_FAILED, () -> availabilityFirst.delete(e), "Failed to delete outbox entry: e1");
-    assertRuntimeWrapped(
-        RESET_FAILED_TO_PENDING,
-        () -> availabilityFirst.resetFailedToPending(e),
-        "Failed to reset failed outbox entry to pending: e1");
-    assertRuntimeWrapped(
-        SKIP_FAILED,
-        () -> availabilityFirst.skipFailed(e, "op", "r"),
-        "Failed to skip failed outbox entry: e1");
-    assertRuntimeWrapped(
-        FIND_BY_STATUS,
-        () -> availabilityFirst.findByStatus(OutboxStatus.FAILED, 1),
-        "Failed to find outbox entries by status: FAILED");
-    assertRuntimeWrapped(
-        FIND_BY_ID, () -> availabilityFirst.findById(e), "Failed to find outbox entry: e1");
-    assertRuntimeWrapped(
-        COUNT_BY_STATUS,
-        () -> availabilityFirst.countByStatus(OutboxStatus.DELIVERED),
-        "Failed to count outbox entries by status: DELIVERED");
-    assertRuntimeWrapped(
-        SAMPLE_BLOCKAGE,
-        () -> availabilityFirst.sampleBlockage(),
-        "Failed to sample outbox blockage");
+    assertRuntimeUnwrapped(INSERT, () -> availabilityFirst.save(entry("e1", null)));
+    assertRuntimeUnwrapped(RECLAIM_EXPIRED, () -> availabilityFirst.loadPending(1));
+    assertRuntimeUnwrapped(MARK_DELIVERED, () -> availabilityFirst.markDelivered(e, c));
+    assertRuntimeUnwrapped(MARK_FAILED, () -> availabilityFirst.markFailed(e, 1, "x", c));
+    assertRuntimeUnwrapped(
+        MARK_RETRY, () -> availabilityFirst.markRetry(e, 1, "x", Duration.ZERO, c));
+    assertRuntimeUnwrapped(DELETE_NON_FAILED, () -> availabilityFirst.delete(e));
+    assertRuntimeUnwrapped(
+        RESET_FAILED_TO_PENDING, () -> availabilityFirst.resetFailedToPending(e));
+    assertRuntimeUnwrapped(SKIP_FAILED, () -> availabilityFirst.skipFailed(e, "op", "r"));
+    assertRuntimeUnwrapped(
+        FIND_BY_STATUS, () -> availabilityFirst.findByStatus(OutboxStatus.FAILED, 1));
+    assertRuntimeUnwrapped(FIND_BY_ID, () -> availabilityFirst.findById(e));
+    assertRuntimeUnwrapped(
+        COUNT_BY_STATUS, () -> availabilityFirst.countByStatus(OutboxStatus.DELIVERED));
+    assertRuntimeUnwrapped(SAMPLE_BLOCKAGE, () -> availabilityFirst.sampleBlockage());
+    assertRuntimeUnwrapped(
+        MARK_DELIVERED_ALL, () -> availabilityFirst.markDeliveredAll(List.of(e), c));
+    assertRuntimeUnwrapped(RELEASE_CLAIMS, () -> availabilityFirst.releaseClaims(one, c));
+    assertRuntimeUnwrapped(
+        DELETE_DELIVERED_BATCH, () -> availabilityFirst.deleteDelivered(FIXED, StopSignal.NEVER));
+    assertRuntimeUnwrapped(
+        DELETE_SKIPPED_BATCH, () -> availabilityFirst.deleteSkipped(FIXED, StopSignal.NEVER));
 
-    // delete lets any IllegalStateException through unwrapped, not only its own refusal.
+    // delete lets an IllegalStateException of its second statement through too.
     IllegalStateException state = new IllegalStateException("injected state");
     recorder.beforePrepare(
         EXISTS,
@@ -1427,17 +1408,18 @@ class PostgresOutboxStoreCharacterizationTest {
     assertThat(recorder.transcript())
         .containsExactly("open #1", "#1 prepare " + DELETE_NON_FAILED, "#1 close");
 
-    assertRuntimeUnwrapped(
-        MARK_DELIVERED_ALL, () -> availabilityFirst.markDeliveredAll(List.of(e), c));
-    assertRuntimeUnwrapped(RELEASE_CLAIMS, () -> availabilityFirst.releaseClaims(one, c));
-    assertRuntimeUnwrapped(
-        DELETE_DELIVERED_BATCH, () -> availabilityFirst.deleteDelivered(FIXED, StopSignal.NEVER));
-    assertRuntimeUnwrapped(
-        DELETE_SKIPPED_BATCH, () -> availabilityFirst.deleteSkipped(FIXED, StopSignal.NEVER));
+    assertUnsupportedWrapped(
+        COUNT_BY_STATUS,
+        () -> availabilityFirst.countByStatus(OutboxStatus.DELIVERED),
+        "Failed to count outbox entries by status: DELIVERED");
+    assertUnsupportedWrapped(
+        SAMPLE_BLOCKAGE,
+        () -> availabilityFirst.sampleBlockage(),
+        "Failed to sample outbox blockage");
   }
 
-  private void assertRuntimeWrapped(String prefix, ThrowingCallable call, String message) {
-    RuntimeException injected = new RuntimeException("injected runtime");
+  private void assertUnsupportedWrapped(String prefix, ThrowingCallable call, String message) {
+    RuntimeException injected = new UnsupportedOperationException("injected unsupported");
     recorder.beforePrepare(
         prefix,
         c -> {
@@ -1716,8 +1698,8 @@ class PostgresOutboxStoreCharacterizationTest {
   /**
    * A claim that fails with a {@code 23505} naming the one-inflight-per-stream index, anywhere in
    * the cause chain, returns no entries and logs one DEBUG line on the store's category, carrying
-   * the exception. Any other {@code 23505}, and a benign one wrapped in a RuntimeException, is a
-   * storage failure with no log line.
+   * the exception. Any other {@code 23505} is a storage failure with no log line; a benign one
+   * wrapped in a RuntimeException is no storage failure the store knows about and passes unchanged.
    */
   @Test
   void benignInflightUniqueViolation_isAnEmptyClaimAndOneDebugLine() {
@@ -1763,11 +1745,7 @@ class PostgresOutboxStoreCharacterizationTest {
 
       RuntimeException runtime = new IllegalStateException("wrapping", benign);
       injectAtClaim(runtime);
-      Throwable wrappedInRuntime = catchThrowable(() -> strict.loadPending(10));
-      assertThat(wrappedInRuntime)
-          .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("Failed to load pending outbox entries");
-      assertThat(wrappedInRuntime.getCause()).isSameAs(runtime);
+      assertThat(catchThrowable(() -> strict.loadPending(10))).isSameAs(runtime);
 
       assertThat(logs.events(Level.DEBUG)).hasSize(2);
       for (Level level : List.of(Level.TRACE, Level.INFO, Level.WARN, Level.ERROR)) {

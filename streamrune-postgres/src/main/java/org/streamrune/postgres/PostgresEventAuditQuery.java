@@ -17,6 +17,7 @@ import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.audit.EventAuditQuery;
 import org.streamrune.core.types.*;
 import org.streamrune.runtime.jdbc.Connections;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -244,8 +245,6 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
             content.add(readEntry(rs));
           }
         }
-      } catch (IllegalArgumentException e) {
-        throw new EventStoreException("Failed to decode an event audit log row", e);
       }
       return new Page<>(content, total, pageRequest.page(), pageRequest.size());
     } catch (SQLException e) {
@@ -282,15 +281,19 @@ public final class PostgresEventAuditQuery implements EventAuditQuery {
       while (rs.next()) {
         entries.add(readEntry(rs));
       }
-    } catch (IllegalArgumentException e) {
-      // A hand-written row the id types refuse on decode (an empty id passes NOT NULL and the
-      // column length): surface it as a store failure, not a raw argument error.
-      throw new EventStoreException("Failed to decode an event audit log row", e);
     }
     return entries;
   }
 
+  /**
+   * The entry of the current row. A hand-written row the id types refuse on decode (an empty id
+   * passes NOT NULL and the column length) is a store failure, not a raw argument error.
+   */
   private EventAuditEntry readEntry(ResultSet rs) throws SQLException {
+    return StoredValues.decode("Failed to decode an event audit log row", () -> decodedEntry(rs));
+  }
+
+  private EventAuditEntry decodedEntry(ResultSet rs) throws SQLException {
     String causationId = rs.getString("causation_id");
     String userId = rs.getString("user_id");
     return new EventAuditEntry(

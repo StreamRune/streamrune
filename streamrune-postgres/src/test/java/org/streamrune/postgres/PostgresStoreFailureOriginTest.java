@@ -1,0 +1,297 @@
+package org.streamrune.postgres;
+
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
+import org.streamrune.core.EventStoreException;
+import org.streamrune.core.audit.AuditEntry;
+import org.streamrune.core.audit.AuditOutcome;
+import org.streamrune.core.outbox.OutboxEntry;
+import org.streamrune.core.outbox.OutboxEntryId;
+import org.streamrune.core.outbox.OutboxStatus;
+import org.streamrune.core.saga.SagaId;
+import org.streamrune.core.saga.SagaState;
+import org.streamrune.core.saga.SagaStatus;
+import org.streamrune.core.types.CommandId;
+import org.streamrune.core.types.SagaType;
+import org.streamrune.testsupport.PostgresTestImage;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * Where a failure of a store operation comes from decides what the caller sees: a failure of the
+ * storage is an {@link EventStoreException} with the original as its cause; a stored value that
+ * does not decode is a plain {@link EventStoreException} with the decode failure as its direct
+ * cause; an unchecked failure raised between the storage calls is the store's or the caller's, and
+ * passes unchanged.
+ */
+@Testcontainers
+class PostgresStoreFailureOriginTest {
+
+  @Container
+  static final PostgreSQLContainer PG =
+      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("failure_origin");
+
+  static PGSimpleDataSource dataSource;
+
+  record OriginState(String step) implements SagaState {
+    @Override
+    public SagaStatus status() {
+      return SagaStatus.RUNNING;
+    }
+  }
+
+  @BeforeAll
+  static void migrate() {
+    dataSource = new PGSimpleDataSource();
+    dataSource.setUrl(PG.getJdbcUrl());
+    dataSource.setUser(PG.getUsername());
+    dataSource.setPassword(PG.getPassword());
+    org.flywaydb.core.Flyway.configure()
+        .dataSource(dataSource)
+        .locations(PostgresEventStoreFactory.EVENT_STORE_MIGRATION_LOCATION)
+        .table(PostgresEventStoreFactory.EVENT_STORE_HISTORY_TABLE)
+        .load()
+        .migrate();
+  }
+
+  /**
+   * {@link #dataSource}'s connections, with every statement preparation failing with {@code fault}.
+   */
+  private static DataSource statementsFailWith(Supplier<RuntimeException> fault) {
+    return faulty((method, args) -> method.startsWith("prepare") ? fault.get() : null);
+  }
+
+  /** Which connection call fails, and with what; {@code null} lets the call through. */
+  @FunctionalInterface
+  private interface Fault {
+    Throwable of(String method, Object[] args);
+  }
+
+  /** {@link #dataSource}'s connections, with the calls {@code fault} picks failing. */
+  private static DataSource faulty(Fault fault) {
+    return (DataSource)
+        Proxy.newProxyInstance(
+            DataSource.class.getClassLoader(),
+            new Class<?>[] {DataSource.class},
+            (proxy, method, args) -> {
+              Object result;
+              try {
+                result = method.invoke(dataSource, args);
+              } catch (InvocationTargetException e) {
+                throw e.getCause();
+              }
+              if (!"getConnection".equals(method.getName())) {
+                return result;
+              }
+              Connection real = (Connection) result;
+              return Proxy.newProxyInstance(
+                  Connection.class.getClassLoader(),
+                  new Class<?>[] {Connection.class},
+                  (p, m, a) -> {
+                    Throwable failure = fault.of(m.getName(), a);
+                    if (failure != null) {
+                      throw failure;
+                    }
+                    try {
+                      return m.invoke(real, a);
+                    } catch (InvocationTargetException e) {
+                      throw e.getCause();
+                    }
+                  });
+            });
+  }
+
+  private static void execute(String sql) throws SQLException {
+    try (Connection conn = dataSource.getConnection();
+        Statement st = conn.createStatement()) {
+      st.execute(sql);
+    }
+  }
+
+  /**
+   * An unchecked exception raised inside an operation, outside the borrow and the decode of a row,
+   * is not a storage failure the store knows about: it reaches the caller as the same instance.
+   */
+  @Test
+  void anUncheckedFailureBetweenTheStorageCallsPassesUnchanged() {
+    var bug = new IllegalStateException("a bug in the statement layer");
+    DataSource failing = statementsFailWith(() -> bug);
+    var outbox = new PostgresOutboxStore(failing);
+    var sagas = new PostgresSagaStore(failing, new ObjectMapper());
+    var audit = new PostgresAuditStore(failing);
+    var eventAudit = new PostgresEventAuditStore(failing);
+    var id = OutboxEntryId.of("origin-1");
+    var sagaId = SagaId.of("origin-saga-1");
+    var type = SagaType.of("Origin");
+    var state = new OriginState("one");
+
+    Map<String, Runnable> calls = new LinkedHashMap<>();
+    calls.put(
+        "outbox save",
+        () -> outbox.save(OutboxEntry.pending(id, "{}", "Event", TestStreams.stream("o-1"))));
+    calls.put("outbox claim", () -> outbox.loadPending(10));
+    calls.put("outbox mark delivered", () -> outbox.markDelivered(id, "me"));
+    calls.put("outbox mark failed", () -> outbox.markFailed(id, 1, "e", "me"));
+    calls.put(
+        "outbox mark retry", () -> outbox.markRetry(id, 1, "e", java.time.Duration.ZERO, "me"));
+    calls.put("outbox delete", () -> outbox.delete(id));
+    calls.put("outbox find", () -> outbox.findById(id));
+    calls.put("outbox find by status", () -> outbox.findByStatus(OutboxStatus.FAILED, 10));
+    calls.put("outbox reset", () -> outbox.resetFailedToPending(id));
+    calls.put("outbox skip", () -> outbox.skipFailed(id, "operator", "reason"));
+    calls.put("saga create", () -> sagas.create(sagaId, type, state, SagaStatus.RUNNING));
+    calls.put("saga update", () -> sagas.update(sagaId, type, state, SagaStatus.RUNNING, 1L));
+    calls.put("saga mark faulted", () -> sagas.markFaulted(sagaId, type, 1L));
+    calls.put("saga shield", () -> sagas.setDeadLetterPending(sagaId, type, true));
+    calls.put("saga load", () -> sagas.load(sagaId, type, OriginState.class));
+    calls.put("saga row facts", () -> sagas.loadRowFacts(sagaId, type));
+    calls.put("saga delete", () -> sagas.delete(sagaId, type));
+    calls.put("saga timed out", () -> sagas.findTimedOut(type, Instant.EPOCH, 10));
+    calls.put("saga by status", () -> sagas.findByStatus(type, SagaStatus.RUNNING, 10));
+    calls.put("saga compensating", () -> sagas.findCompensating(type, Instant.EPOCH, 10));
+    calls.put(
+        "audit save",
+        () ->
+            audit.save(
+                new AuditEntry(
+                    CommandId.of("c-1"),
+                    "Place",
+                    null,
+                    null,
+                    null,
+                    Instant.EPOCH,
+                    AuditOutcome.SUCCESS,
+                    null,
+                    0,
+                    null)));
+    calls.put(
+        "event audit save",
+        () ->
+            eventAudit.saveAll(
+                List.of(
+                    new org.streamrune.core.audit.EventAuditEntry(
+                        org.streamrune.core.types.EventId.of("e-1"),
+                        new org.streamrune.core.types.EventType("Placed"),
+                        TestStreams.stream("order-1"),
+                        new org.streamrune.core.types.Version(1),
+                        CommandId.of("c-1"),
+                        org.streamrune.core.types.CorrelationId.of("corr"),
+                        null,
+                        null,
+                        Instant.EPOCH))));
+    for (var call : calls.entrySet()) {
+      assertThatThrownBy(call.getValue()::run).as(call.getKey()).isSameAs(bug);
+    }
+  }
+
+  /**
+   * The runners read an {@link UnsupportedOperationException} from a sampling read as "this store
+   * cannot answer" and switch the gauge off for the process. One the driver raises is a failure of
+   * the storage, so those reads keep reporting it as a store failure.
+   */
+  @Test
+  void anUnsupportedOperationOfTheDriverInASamplingReadIsAStoreFailure() {
+    var refused = new UnsupportedOperationException("not supported by this proxy");
+    DataSource failing = statementsFailWith(() -> refused);
+    var outbox = new PostgresOutboxStore(failing);
+    var sagas = new PostgresSagaStore(failing, new ObjectMapper());
+
+    Map<String, Runnable> calls = new LinkedHashMap<>();
+    calls.put("outbox count", () -> outbox.countByStatus(OutboxStatus.PENDING));
+    calls.put("outbox blockage", outbox::sampleBlockage);
+    calls.put("saga count", () -> sagas.countByStatus(SagaType.of("Origin"), SagaStatus.FAULTED));
+    for (var call : calls.entrySet()) {
+      assertThatThrownBy(call.getValue()::run)
+          .as(call.getKey())
+          .isExactlyInstanceOf(EventStoreException.class)
+          .cause()
+          .isSameAs(refused);
+    }
+  }
+
+  /** A stored row the types refuse on decode is a store failure, not an argument error. */
+  @Test
+  void aStoredRowTheTypesRefuseIsAStoreFailureWithTheRefusalAsItsDirectCause() throws Exception {
+    execute(
+        "INSERT INTO outbox_events (entry_id, payload, payload_type, status)"
+            + " VALUES ('corrupt-1', '{}', 'Event', 'NOT_A_STATUS')");
+    // A blank id, which OutboxEntryId refuses, on a row the claim and a status read find.
+    execute(
+        "INSERT INTO outbox_events (entry_id, payload, payload_type, status, aggregate_type,"
+            + " aggregate_id) VALUES ('', '{}', 'Event', 'PENDING', 'test', 'corrupt-2')");
+    execute(
+        "INSERT INTO saga_state (saga_id, saga_type, status, state_json)"
+            + " VALUES ('corrupt-saga-1', 'Corrupt', 'NOT_A_STATUS', '{}')");
+    execute(
+        "INSERT INTO dead_letter_queue (command_id, command_type, payload, error_type, attempts,"
+            + " first_attempt_at) VALUES ('', 'Place', '{}', 'E', 1, NOW())");
+    execute(
+        "INSERT INTO audit_log (command_id, command_type, occurred_at, outcome)"
+            + " VALUES ('corrupt-c-1', 'Place', NOW(), 'NOT_AN_OUTCOME')");
+    execute(
+        "INSERT INTO projection_dead_letters (projection_name, from_offset, to_offset,"
+            + " batch_size, error_type, attempts) VALUES ('', 1, 2, 2, 'E', 1)");
+
+    var outbox = new PostgresOutboxStore(dataSource);
+    var sagas = new PostgresSagaStore(dataSource, new ObjectMapper());
+    var corruptSaga = SagaId.of("corrupt-saga-1");
+    var corruptType = SagaType.of("Corrupt");
+    Map<String, Runnable> calls = new LinkedHashMap<>();
+    calls.put("outbox find", () -> outbox.findById(OutboxEntryId.of("corrupt-1")));
+    calls.put("outbox find by status", () -> outbox.findByStatus(OutboxStatus.PENDING, 100));
+    calls.put("outbox claim", () -> outbox.loadPending(100));
+    calls.put("saga load", () -> sagas.load(corruptSaga, corruptType, OriginState.class));
+    calls.put("saga row facts", () -> sagas.loadRowFacts(corruptSaga, corruptType));
+    calls.put("dead letter read", () -> new PostgresDeadLetterQueue(dataSource).read(100));
+    calls.put(
+        "command audit",
+        () ->
+            new PostgresCommandAuditQuery(dataSource).findByCommandId(CommandId.of("corrupt-c-1")));
+    calls.put(
+        "projection dead letter",
+        () -> new PostgresProjectionDeadLetterStore(dataSource).readAll(100));
+    for (var call : calls.entrySet()) {
+      assertThatThrownBy(call.getValue()::run)
+          .as(call.getKey())
+          .isExactlyInstanceOf(EventStoreException.class)
+          .hasCauseInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  /**
+   * A saga type a conflicting create finds stored, but that does not decode, is a store failure.
+   */
+  @Test
+  void aConflictingRowWhoseTypeDoesNotDecodeIsAStoreFailure() throws Exception {
+    execute(
+        "INSERT INTO saga_state (saga_id, saga_type, status, state_json)"
+            + " VALUES ('blank-type-1', ' ', 'RUNNING', '{}')");
+    var sagas = new PostgresSagaStore(dataSource, new ObjectMapper());
+
+    assertThatThrownBy(
+            () ->
+                sagas.create(
+                    SagaId.of("blank-type-1"),
+                    SagaType.of("Origin"),
+                    new OriginState("one"),
+                    SagaStatus.RUNNING))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasCauseInstanceOf(IllegalArgumentException.class);
+  }
+}

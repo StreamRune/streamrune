@@ -18,6 +18,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.runtime.jdbc.Connections;
+import org.streamrune.runtime.jdbc.StoredValues;
 
 /**
  * PostgreSQL-backed {@link ProjectionDeadLetterStore}. Stores failed projection batches in the
@@ -189,7 +190,13 @@ public final class PostgresProjectionDeadLetterStore implements ProjectionDeadLe
     return List.copyOf(entries);
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private ProjectionDeadLetterEntry fromRow(ResultSet rs) throws SQLException {
+    return StoredValues.decode(
+        "Failed to decode a projection dead letter row", () -> decodedFromRow(rs));
+  }
+
+  private ProjectionDeadLetterEntry decodedFromRow(ResultSet rs) throws SQLException {
     return new ProjectionDeadLetterEntry(
         ProjectionName.of(rs.getString("projection_name")),
         GlobalOffset.of(rs.getLong("from_offset")),

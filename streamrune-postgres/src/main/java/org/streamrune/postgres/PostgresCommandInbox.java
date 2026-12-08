@@ -3,6 +3,7 @@ package org.streamrune.postgres;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,6 +23,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -77,37 +79,41 @@ public final class PostgresCommandInbox implements CommandInbox {
    */
   @Override
   public Optional<InboxResult> find(IdempotencyKey key) {
+    // The key is caller-supplied and this message is logged and persisted — sanitized.
+    String failure =
+        "Failed to read command inbox for key: " + LogSanitizer.sanitizeForLog(key.value());
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(FIND)) {
       ps.setString(1, key.value());
       try (ResultSet rs = ps.executeQuery()) {
-        if (!rs.next()) {
-          return Optional.empty();
-        }
-        List<GlobalOffset> offsets = new ArrayList<>();
-        for (Long offset : (Long[]) rs.getArray("global_offsets").getArray()) {
-          offsets.add(GlobalOffset.of(offset));
-        }
-        StreamId streamId = StreamKeys.read(rs);
-        long finalVersion = rs.getLong("final_version");
-        int eventCount = rs.getInt("event_count");
-        if (offsets.size() != eventCount) {
-          throw eventsMissing(key, streamId, finalVersion, eventCount, offsets.size());
-        }
-        return Optional.of(
-            new InboxResult(
-                key,
-                rs.getString("command_type"),
-                streamId,
-                new Version(finalVersion),
-                offsets,
-                rs.getTimestamp("processed_at").toInstant()));
+        return rs.next()
+            ? Optional.of(StoredValues.decode(failure, () -> decoded(key, rs)))
+            : Optional.empty();
       }
     } catch (java.sql.SQLException e) {
-      // The key is caller-supplied and this message is logged and persisted — sanitized.
-      throw new EventStoreException(
-          "Failed to read command inbox for key: " + LogSanitizer.sanitizeForLog(key.value()), e);
+      throw new EventStoreException(failure, e);
     }
+  }
+
+  /** The result the current row records, or the refusal of a row whose events are missing. */
+  private static InboxResult decoded(IdempotencyKey key, ResultSet rs) throws SQLException {
+    List<GlobalOffset> offsets = new ArrayList<>();
+    for (Long offset : (Long[]) rs.getArray("global_offsets").getArray()) {
+      offsets.add(GlobalOffset.of(offset));
+    }
+    StreamId streamId = StreamKeys.read(rs);
+    long finalVersion = rs.getLong("final_version");
+    int eventCount = rs.getInt("event_count");
+    if (offsets.size() != eventCount) {
+      throw eventsMissing(key, streamId, finalVersion, eventCount, offsets.size());
+    }
+    return new InboxResult(
+        key,
+        rs.getString("command_type"),
+        streamId,
+        new Version(finalVersion),
+        offsets,
+        rs.getTimestamp("processed_at").toInstant());
   }
 
   /** The refusal of a row whose events its stream does not hold; every id in it is sanitized. */

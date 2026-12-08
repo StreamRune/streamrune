@@ -22,6 +22,7 @@ import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
 /**
@@ -419,7 +420,13 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
     }
   }
 
+  /** The entry of the current row; a stored value the types refuse is a store failure. */
   private DeadLetterEntry readEntry(ResultSet rs) throws SQLException {
+    return StoredValues.decode(
+        "Failed to decode a dead letter queue row", () -> decodedReadEntry(rs));
+  }
+
+  private DeadLetterEntry decodedReadEntry(ResultSet rs) throws SQLException {
     Instant firstAttemptAt = rs.getTimestamp("first_attempt_at").toInstant();
     Instant publishedAt = rs.getTimestamp("published_at").toInstant();
     int dlqAttempts = rs.getInt("dlq_attempts");

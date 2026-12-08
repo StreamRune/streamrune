@@ -106,9 +106,7 @@ public final class PostgresEventAuditStore implements EventAuditStore {
             saveAll(entries, c);
             return null;
           });
-    } catch (EventStoreException e) {
-      throw e;
-    } catch (Exception e) {
+    } catch (SQLException e) {
       throw new EventStoreException("Failed to save event audit entries", e);
     }
   }
@@ -117,7 +115,7 @@ public final class PostgresEventAuditStore implements EventAuditStore {
    * Saves the entries on {@code conn}, in its transaction. An append writes its entries with {@link
    * #flightFragment()}.
    */
-  private static void saveAll(List<EventAuditEntry> entries, Connection conn) {
+  private static void saveAll(List<EventAuditEntry> entries, Connection conn) throws SQLException {
     try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
       for (EventAuditEntry entry : entries) {
         ps.setString(1, entry.eventId().value());
@@ -132,8 +130,6 @@ public final class PostgresEventAuditStore implements EventAuditStore {
         ps.addBatch();
       }
       ps.executeBatch();
-    } catch (Exception e) {
-      throw new EventStoreException("Failed to save event audit entries", e);
     }
   }
 
