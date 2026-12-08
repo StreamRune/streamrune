@@ -1,5 +1,6 @@
 package org.streamrune.postgres;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -27,7 +28,9 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.types.CommandId;
+import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.test.EventStoreContract;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -272,6 +275,47 @@ class PostgresStoreFailureOriginTest {
           .isExactlyInstanceOf(EventStoreException.class)
           .hasCauseInstanceOf(IllegalArgumentException.class);
     }
+  }
+
+  /**
+   * A read whose statement fails and whose rollback then fails too reports the statement's failure,
+   * with the rollback's attached as suppressed: a cleanup never replaces the failure in flight.
+   */
+  @Test
+  void aFailedRollbackAfterAFailedReadIsSuppressedOnTheReadsFailure() {
+    var statement = new SQLException("injected read failure", "XX000");
+    var rollback = new SQLException("injected rollback failure", "08006");
+    DataSource failing =
+        faulty(
+            (method, args) -> {
+              if ("rollback".equals(method)) {
+                return rollback;
+              }
+              boolean read =
+                  method.startsWith("prepare")
+                      && (((String) args[0]).startsWith("SELECT global_offset")
+                          || ((String) args[0]).startsWith("SELECT data FROM"));
+              return read ? statement : null;
+            });
+    var events =
+        new PostgresEventStoreFactory(failing, EventStoreContract.Setup.defaults().registry())
+            .create();
+    var readModels = new JdbcProjectionRepository(failing);
+
+    assertThatThrownBy(() -> events.load(TestStreams.stream("cleanup-1")))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .satisfies(
+            thrown -> {
+              assertThat(thrown.getCause()).isSameAs(statement);
+              assertThat(statement.getSuppressed()).containsExactly(rollback);
+            });
+    assertThatThrownBy(() -> readModels.findAll(ProjectionName.of("cleanup_view"), Object.class))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .satisfies(
+            thrown -> {
+              assertThat(thrown.getCause()).isSameAs(statement);
+              assertThat(thrown.getSuppressed()).containsExactly(rollback);
+            });
   }
 
   /**

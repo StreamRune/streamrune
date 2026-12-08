@@ -611,12 +611,11 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
 
         conn.commit();
       } catch (SQLException | RuntimeException e) {
-        conn.rollback();
+        PostgresTransactions.endFailedRead(conn, e);
         throw e;
-      } finally {
-        // Restore auto-commit before the connection returns to the pool
-        conn.setAutoCommit(true);
       }
+      // Restore auto-commit before the connection returns to the pool
+      conn.setAutoCommit(true);
     } catch (SQLException e) {
       throw new EventStoreException("Failed to load stream: " + streamText(streamId), e);
     }
@@ -655,11 +654,10 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
         }
         conn.commit();
       } catch (SQLException | RuntimeException e) {
-        conn.rollback();
+        PostgresTransactions.endFailedRead(conn, e);
         throw e;
-      } finally {
-        conn.setAutoCommit(true);
       }
+      conn.setAutoCommit(true);
     } catch (SQLException e) {
       throw new EventStoreException("Failed to load stream: " + streamText(streamId), e);
     }

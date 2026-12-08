@@ -306,13 +306,12 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       try {
         rows = findAllJsonOn(conn, projectionName);
         conn.commit();
-      } catch (RuntimeException e) {
-        conn.rollback();
+      } catch (SQLException | RuntimeException e) {
+        PostgresTransactions.endFailedRead(conn, e);
         throw e;
-      } finally {
-        // Restore auto-commit before the connection returns to the pool
-        conn.setAutoCommit(true);
       }
+      // Restore auto-commit before the connection returns to the pool
+      conn.setAutoCommit(true);
     } catch (SQLException e) {
       throw new EventStoreException(
           "Failed to find all projections: " + ReadModelRules.shown(projectionName), e);

@@ -239,6 +239,30 @@ final class PostgresTransactions {
   }
 
   /**
+   * Ends a read transaction on {@code conn} that did not commit, while {@code inFlight} propagates:
+   * rolls it back, then restores autoCommit. A {@link SQLException} or {@link RuntimeException}
+   * from either is added to {@code inFlight} as suppressed and never replaces it; after a failed
+   * rollback autoCommit is left alone (the pool resets it, and the transaction wrote nothing). An
+   * {@link Error} propagates.
+   *
+   * @param conn the connection of the read transaction
+   * @param inFlight the failure that ended the transaction
+   */
+  static void endFailedRead(Connection conn, Exception inFlight) {
+    try {
+      conn.rollback();
+    } catch (SQLException | RuntimeException rollbackFailure) {
+      inFlight.addSuppressed(rollbackFailure);
+      return;
+    }
+    try {
+      conn.setAutoCommit(true);
+    } catch (SQLException | RuntimeException restoreFailure) {
+      inFlight.addSuppressed(restoreFailure);
+    }
+  }
+
+  /**
    * Aborts the physical connection under {@code conn}, so the server discards its open transaction
    * and the pool's reset on the caller's {@code close()} fails on a closed connection: HikariCP
    * then evicts it, and Agroal destroys it under the PostgreSQL exception sorter Quarkus configures
