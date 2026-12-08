@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.test.EventStoreContract;
@@ -109,7 +110,7 @@ class SqliteOffsetStoreTest {
       st.execute("BEGIN IMMEDIATE");
 
       assertThatThrownBy(() -> store.saveOffset(P, GlobalOffset.of(3)))
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessageContaining("busy_timeout");
 
       st.execute("ROLLBACK");

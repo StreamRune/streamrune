@@ -36,6 +36,7 @@ import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxOrderingMode;
@@ -1238,7 +1239,7 @@ class SqliteOutboxStoreCharacterizationTest {
     recorder.clear();
     Throwable thrown = catchThrowable(call);
     assertThat(thrown)
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(StoreBusyException.class)
         .hasMessage(
             "SQLite's write lock was not granted within the connection's busy_timeout, so the "
                 + what

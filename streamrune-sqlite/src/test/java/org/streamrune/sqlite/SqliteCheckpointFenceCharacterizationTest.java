@@ -28,6 +28,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.projection.ProjectionCommitFencedException;
 import org.streamrune.core.projection.ProjectionCommitFencedException.Guard;
 import org.streamrune.core.projection.ProjectionEpochRegressionException;
@@ -475,7 +476,7 @@ class SqliteCheckpointFenceCharacterizationTest {
       writes.forEach(
           (what, call) -> {
             Throwable thrown = catchThrowable(call::execute);
-            assertThat(thrown.getClass()).as(what).isSameAs(EventStoreException.class);
+            assertThat(thrown.getClass()).as(what).isSameAs(StoreBusyException.class);
             assertThat(thrown.getMessage()).isEqualTo(lead + what + BUSY_ADVICE);
             assertThat(thrown.getCause()).as(what).isExactlyInstanceOf(SQLiteException.class);
             assertThat(((SQLiteException) thrown.getCause()).getResultCode())

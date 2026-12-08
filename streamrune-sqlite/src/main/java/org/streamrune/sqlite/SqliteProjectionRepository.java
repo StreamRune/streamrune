@@ -1506,7 +1506,7 @@ public final class SqliteProjectionRepository
                         return batchTransaction;
                       });
             } catch (SQLException e) {
-              EventStoreException lockFailure =
+              RuntimeException lockFailure =
                   SqliteEventStore.lockFailure(
                       e, kind.label + " of projection " + ReadModelRules.shown(projectionName));
               throw lockFailure != null
@@ -1525,7 +1525,7 @@ public final class SqliteProjectionRepository
       // Only the writer throws a SQLException here, before the body runs (the body's are mapped
       // above): the file's write mutex not granted within busy_timeout, a write from inside this
       // thread's own batch, or borrowing the write connection.
-      EventStoreException lockFailure =
+      RuntimeException lockFailure =
           SqliteEventStore.lockFailure(
               e, kind.label + " of projection " + ReadModelRules.shown(projectionName));
       throw lockFailure != null ? lockFailure : new EventStoreException(kind.connectionFailure, e);

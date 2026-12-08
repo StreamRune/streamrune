@@ -1,7 +1,6 @@
 package org.streamrune.sqlite;
 
 import java.sql.SQLException;
-import org.streamrune.core.EventStoreException;
 import org.streamrune.runtime.jdbc.AppendFailureClassifier;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 
@@ -35,7 +34,7 @@ final class SqliteAppendFailures implements AppendFailureClassifier {
 
   /** {@link SqliteEventStore#lockFailure}. */
   @Override
-  public EventStoreException lockFailure(SQLException e, String what) {
+  public RuntimeException lockFailure(SQLException e, String what) {
     return SqliteEventStore.lockFailure(e, what);
   }
 

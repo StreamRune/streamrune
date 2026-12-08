@@ -144,7 +144,7 @@ public final class SqliteSnapshotStorePurger implements SnapshotPurger {
                     }
                   });
     } catch (SQLException e) {
-      EventStoreException lockFailure =
+      RuntimeException lockFailure =
           SqliteEventStore.lockFailure(e, "purge of snapshot_store rows for subject");
       if (lockFailure != null) {
         throw lockFailure;

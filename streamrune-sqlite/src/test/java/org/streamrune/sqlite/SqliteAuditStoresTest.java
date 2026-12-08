@@ -23,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.Page;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.audit.AuditEntry;
 import org.streamrune.core.audit.AuditOutcome;
 import org.streamrune.core.audit.EventAuditEntry;
@@ -229,7 +230,7 @@ class SqliteAuditStoresTest {
       for (var write : writes(database).entrySet()) {
         assertThatThrownBy(write.getValue()::run)
             .as(write.getKey())
-            .isExactlyInstanceOf(EventStoreException.class)
+            .isExactlyInstanceOf(StoreBusyException.class)
             .hasMessageContaining("busy_timeout");
       }
       assertThat(commands.findByCommandId(CommandId.of("stored"))).isPresent();

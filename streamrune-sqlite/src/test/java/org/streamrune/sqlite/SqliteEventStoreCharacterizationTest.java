@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,6 +44,7 @@ import org.streamrune.core.IdGenerator;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.SnapshotMigration;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.crypto.CryptoEngine;
@@ -1270,7 +1272,7 @@ class SqliteEventStoreCharacterizationTest {
   }
 
   private static void assertBusy(Throwable thrown, String message) {
-    assertThat(thrown).isExactlyInstanceOf(EventStoreException.class).hasMessage(message);
+    assertThat(thrown).isExactlyInstanceOf(StoreBusyException.class).hasMessage(message);
     assertThat(thrown.getSuppressed()).isEmpty();
     assertThat(thrown.getCause()).isExactlyInstanceOf(SQLiteException.class);
     assertThat(((SQLiteException) thrown.getCause()).getResultCode())
@@ -1322,13 +1324,16 @@ class SqliteEventStoreCharacterizationTest {
   }
 
   private static void assertOwnBatch(Throwable thrown, String message) {
-    assertThat(thrown).isExactlyInstanceOf(EventStoreException.class).hasMessage(message);
-    assertThat(thrown.getSuppressed()).isEmpty();
-    assertThat(thrown.getCause())
+    assertThat(thrown)
+        .isExactlyInstanceOf(IllegalStateException.class)
+        .hasMessage(message)
+        .hasNoCause();
+    assertThat(thrown.getSuppressed())
+        .singleElement(InstanceOfAssertFactories.THROWABLE)
         .isExactlyInstanceOf(SqliteTransactions.WriteLockHeldByOwnBatch.class)
         .hasMessage(SqliteWriter.OWN_WRITE_LOCK)
         .hasNoCause();
-    assertThat(((SQLiteException) thrown.getCause()).getResultCode())
+    assertThat(((SQLiteException) thrown.getSuppressed()[0]).getResultCode())
         .isEqualTo(SQLiteErrorCode.SQLITE_BUSY);
   }
 

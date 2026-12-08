@@ -676,7 +676,8 @@ public final class EventAppendSupport {
    * none of these applies and the store reports its own: a collision on {@code global_offset} is a
    * desynced counter ({@link EventStoreException}), a retryable conflict a version conflict ({@link
    * OptimisticLockException}), a lock failure the classifier's exception. The mapped exception has
-   * {@code e} as its cause. Never call it for an append that committed.
+   * {@code e} as its cause, except a lock failure the classifier reports as a misuse ({@link
+   * AppendFailureClassifier#lockFailure}). Never call it for an append that committed.
    *
    * @param e the failure
    * @param classifier the backend's classifier
@@ -707,8 +708,9 @@ public final class EventAppendSupport {
    * The exception a keyed append that did not commit reports for {@code e}: a collision on {@code
    * global_offset} is a desynced counter, a retryable conflict a concurrent modification ({@link
    * OptimisticLockException}), a lock failure the classifier's exception, anything else a plain
-   * {@link EventStoreException}. The mapped exception has {@code e} as its cause. Never {@code
-   * null}; never call it for an append that committed.
+   * {@link EventStoreException}. The mapped exception has {@code e} as its cause, except a lock
+   * failure the classifier reports as a misuse ({@link AppendFailureClassifier#lockFailure}). Never
+   * {@code null}; never call it for an append that committed.
    *
    * @param e the failure
    * @param classifier the backend's classifier
@@ -723,7 +725,7 @@ public final class EventAppendSupport {
     if (classifier.isRetryableConflict(e)) {
       return new OptimisticLockException("Concurrent modification of stream: " + shownStream, e);
     }
-    EventStoreException lockFailure =
+    RuntimeException lockFailure =
         classifier.lockFailure(e, "idempotent append to stream '" + shownStream + "'");
     if (lockFailure != null) {
       return lockFailure;

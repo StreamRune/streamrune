@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,6 +37,7 @@ import org.sqlite.SQLiteErrorCode;
 import org.sqlite.SQLiteException;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.StreamId;
@@ -359,7 +361,7 @@ class SqliteWriteMutexTest {
     try (Holder holder = new Holder(patient, "held")) {
       long start = System.nanoTime();
       assertThatThrownBy(() -> write(impatient, "late"))
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessage(SqliteEventStore.busyMessage("write of late"))
           .cause()
           .isInstanceOf(SQLiteException.class)
@@ -401,7 +403,7 @@ class SqliteWriteMutexTest {
                 long start = System.nanoTime();
                 try {
                   write(database, "nested");
-                } catch (EventStoreException e) {
+                } catch (IllegalStateException e) {
                   refusals.add(e);
                 }
                 waited.add((System.nanoTime() - start) / 1_000_000);
@@ -412,8 +414,11 @@ class SqliteWriteMutexTest {
     assertThat(refusals).hasSize(2);
     for (Throwable refusal : refusals) {
       assertThat(refusal)
+          .isExactlyInstanceOf(IllegalStateException.class)
           .hasMessage(SqliteEventStore.ownBatchMessage("write of nested"))
-          .cause()
+          .hasNoCause();
+      assertThat(refusal.getSuppressed())
+          .singleElement(InstanceOfAssertFactories.THROWABLE)
           .isExactlyInstanceOf(SqliteTransactions.WriteLockHeldByOwnBatch.class)
           .hasMessage(SqliteWriter.OWN_WRITE_LOCK)
           .satisfies(

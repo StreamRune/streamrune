@@ -4,8 +4,6 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import org.slf4j.Logger;
-import org.sqlite.SQLiteErrorCode;
-import org.sqlite.SQLiteException;
 import org.streamrune.sqlite.SqliteDatabase;
 import org.streamrune.sqlite.SqliteTransactions;
 import org.streamrune.sqlite.SqliteWriteTransaction;
@@ -130,25 +128,11 @@ final class SqliteCryptoStatements {
   }
 
   /**
-   * Whether {@code e} is SQLite refusing the write lock within {@code busy_timeout}: the cause
-   * chain holds {@code SQLITE_BUSY} or one of its extended codes.
-   */
-  static boolean isBusy(Throwable e) {
-    for (Throwable t = e; t != null; t = t.getCause()) {
-      if (t instanceof SQLiteException sqlite) {
-        // An extended code keeps its primary code in its low byte.
-        return (sqlite.getResultCode().code & 0xff) == SQLiteErrorCode.SQLITE_BUSY.code;
-      }
-    }
-    return false;
-  }
-
-  /**
    * The part of a failure message that explains a write lock not granted: why it can happen to a
    * key-store write, and what to do. Empty for any other failure.
    */
   static String lockAdvice(Throwable e) {
-    if (!isBusy(e)) {
+    if (!SqliteTransactions.isBusy(e)) {
       return "";
     }
     return " — SQLite's write lock was not granted within busy_timeout. Another connection held"

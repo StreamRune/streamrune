@@ -286,14 +286,32 @@ public final class SqliteTransactions {
     return (failure instanceof IllegalStateException
             && MANUAL_COMMIT_CONNECTION.equals(failure.getMessage()))
         || (failure instanceof SQLiteException sqlite
-            && (isTransactionWithinTransaction(sqlite) || isLockRefused(sqlite)));
+            && (isTransactionWithinTransaction(sqlite) || isBusy(sqlite)));
   }
 
   /**
-   * Whether {@code e} is SQLite's refusal of the write lock: {@code SQLITE_BUSY} or an extension.
+   * Whether {@code e}'s cause chain holds SQLite's refusal of a lock it waited for: {@code
+   * SQLITE_BUSY}, {@code SQLITE_BUSY_TIMEOUT} or {@code SQLITE_BUSY_RECOVERY} on the first {@link
+   * SQLiteException} of the chain. Another connection, or another process, held the database's lock
+   * longer than {@code busy_timeout} (or was recovering a WAL file after a crash); this thread's
+   * own batch holding the file's write lock is reported with {@code SQLITE_BUSY} as well ({@link
+   * WriteLockHeldByOwnBatch}). {@code SQLITE_BUSY_SNAPSHOT} is not: it reports a stale read
+   * snapshot, which the append paths map as a version conflict, not a lock not granted.
+   *
+   * <p>Public for {@code streamrune-sqlite-crypto}, whose key store tells the same condition apart.
+   *
+   * @param e the failure, or {@code null}
+   * @return {@code true} when SQLite refused a lock it waited for
    */
-  private static boolean isLockRefused(SQLiteException e) {
-    return (e.getResultCode().code & 0xff) == SQLiteErrorCode.SQLITE_BUSY.code;
+  public static boolean isBusy(Throwable e) {
+    SQLiteException sqlite = Causes.find(e, SQLiteException.class);
+    if (sqlite == null) {
+      return false;
+    }
+    SQLiteErrorCode code = sqlite.getResultCode();
+    return code == SQLiteErrorCode.SQLITE_BUSY
+        || code == SQLiteErrorCode.SQLITE_BUSY_TIMEOUT
+        || code == SQLiteErrorCode.SQLITE_BUSY_RECOVERY;
   }
 
   /**
@@ -301,8 +319,9 @@ public final class SqliteTransactions {
    * projection batch or replay the thread runs on the same file, from inside whose updater the
    * write was made without joining the batch. It could not run before the updater returns, so it is
    * refused at once ({@link SqliteWriter}), with SQLite's code for a lock not granted, {@code
-   * SQLITE_BUSY}. {@link SqliteEventStore#lockFailure} says whose lock it is in its message instead
-   * of guessing at an application transaction.
+   * SQLITE_BUSY}. {@link SqliteEventStore#lockFailure} reports it as the misuse it is, an {@link
+   * IllegalStateException} whose message says whose lock it is, with this exception attached as
+   * suppressed, not as its cause.
    */
   static final class WriteLockHeldByOwnBatch extends SQLiteException {
 
@@ -314,9 +333,10 @@ public final class SqliteTransactions {
   }
 
   /**
-   * Whether {@code e}, or a cause of it, is a {@link WriteLockHeldByOwnBatch}.
+   * Whether {@code e}, or a cause of it, is a {@link WriteLockHeldByOwnBatch}: the driver-level
+   * failure that {@link SqliteEventStore#lockFailure} reports as an {@link IllegalStateException}.
    *
-   * @param e the failure of a write
+   * @param e the failure of a write, before it is mapped
    * @return {@code true} when this thread's own batch held the write lock the write waited for
    */
   static boolean isHeldByOwnBatch(Throwable e) {

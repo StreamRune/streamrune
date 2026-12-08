@@ -28,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.PageRequest;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.FieldEquals;
 import org.streamrune.core.types.GlobalOffset;
@@ -202,7 +203,7 @@ class SqliteProjectionRepositoryFirstReadTest {
       st.execute("BEGIN IMMEDIATE");
       try {
         assertThatThrownBy(() -> repo.findAll(unseen, View.class))
-            .isExactlyInstanceOf(EventStoreException.class)
+            .isExactlyInstanceOf(StoreBusyException.class)
             .hasMessageContaining("creation of projection table unseen_view stored nothing");
         assertThat(repo.findAll(ORDERS, View.class)).containsExactly(new View("o-0", "seed"));
       } finally {

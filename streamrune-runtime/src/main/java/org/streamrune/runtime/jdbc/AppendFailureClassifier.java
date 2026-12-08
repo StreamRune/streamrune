@@ -1,7 +1,6 @@
 package org.streamrune.runtime.jdbc;
 
 import java.sql.SQLException;
-import org.streamrune.core.EventStoreException;
 import org.streamrune.core.Internal;
 
 /**
@@ -39,15 +38,18 @@ public interface AppendFailureClassifier {
   boolean isRetryableConflict(SQLException e);
 
   /**
-   * The exception of a write the database refused for a lock, naming {@code what}, with {@code e}
-   * as its cause; {@code null} when {@code e} is not a lock failure. A backend whose lock failures
-   * the shared mapping does not single out (PostgreSQL) always returns {@code null}.
+   * The exception of a write the database refused for a lock, naming {@code what}; {@code null}
+   * when {@code e} is not a lock failure. A lock not granted in time is a {@link
+   * org.streamrune.core.StoreBusyException} with {@code e} as its cause; a refusal that is a misuse
+   * no retry heals (SQLite: a write from inside the thread's own projection batch) is an {@link
+   * IllegalStateException} with {@code e} attached as suppressed, not as its cause. A backend whose
+   * lock failures the shared mapping does not single out (PostgreSQL) always returns {@code null}.
    *
    * @param e the failure of an append that did not commit
    * @param what the write that failed, for the message
    * @return the exception to throw, or {@code null}
    */
-  EventStoreException lockFailure(SQLException e, String what);
+  RuntimeException lockFailure(SQLException e, String what);
 
   /**
    * The operator-facing message of a collision on {@code global_offset}: it names the desynced

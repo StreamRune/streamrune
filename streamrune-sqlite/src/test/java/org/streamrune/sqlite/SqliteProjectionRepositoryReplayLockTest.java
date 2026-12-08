@@ -18,7 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
-import org.streamrune.core.EventStoreException;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
@@ -140,7 +140,7 @@ class SqliteProjectionRepositoryReplayLockTest {
               () ->
                   replaying.executeReplay(
                       B, List.of(), tx -> tx.save(B, "b", new Row("b", "replay"))))
-          .isExactlyInstanceOf(EventStoreException.class)
+          .isExactlyInstanceOf(StoreBusyException.class)
           .hasMessageStartingWith(
               "SQLite's write lock was not granted within the connection's busy_timeout, so the"
                   + " projection dead-letter replay of projection replayed stored nothing.");

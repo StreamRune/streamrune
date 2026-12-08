@@ -230,7 +230,7 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
 
   /** Always {@code null}: PostgreSQL's lock failures take the store's plain failure path. */
   @Override
-  public EventStoreException lockFailure(SQLException e, String what) {
+  public RuntimeException lockFailure(SQLException e, String what) {
     return null;
   }
 

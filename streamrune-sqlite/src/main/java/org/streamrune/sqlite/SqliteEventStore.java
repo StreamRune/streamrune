@@ -26,6 +26,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SnapshotMigrationChain;
+import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEntry;
@@ -861,19 +862,6 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * True when {@code e}'s cause chain holds {@code SQLITE_BUSY} or {@code SQLITE_BUSY_TIMEOUT}: the
-   * write lock was not granted within {@code busy_timeout}.
-   */
-  static boolean isBusy(SQLException e) {
-    SQLiteException sqlite = Causes.find(e, SQLiteException.class);
-    if (sqlite == null) {
-      return false;
-    }
-    SQLiteErrorCode code = sqlite.getResultCode();
-    return code == SQLiteErrorCode.SQLITE_BUSY || code == SQLiteErrorCode.SQLITE_BUSY_TIMEOUT;
-  }
-
-  /**
    * True when {@code e}'s cause chain holds {@code SQLITE_LOCKED} or one of its extended codes: a
    * conflict with another statement or transaction on the same connection (or, with a shared cache,
    * the same cache), for which SQLite does not wait, whatever {@code busy_timeout} says.
@@ -890,15 +878,29 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * The {@link EventStoreException} of a write SQLite refused for a lock, naming {@code what}:
-   * {@link #busyMessage} for {@code SQLITE_BUSY}, or {@link #ownBatchMessage} when the refused
-   * thread's own projection batch held the lock; {@link #lockedMessage} for {@code SQLITE_LOCKED};
-   * {@code null} for any other failure.
+   * The exception of a write SQLite refused for a lock, naming {@code what}, or {@code null} for
+   * any other failure:
+   *
+   * <ul>
+   *   <li>a lock not granted in time ({@link SqliteTransactions#isBusy}): a {@link
+   *       StoreBusyException} with {@link #busyMessage} and {@code e} as its cause;
+   *   <li>the refused thread's own projection batch holds the file's write lock ({@link
+   *       SqliteTransactions#isHeldByOwnBatch}): an {@link IllegalStateException} with {@link
+   *       #ownBatchMessage}, a misuse no retry heals. {@code e} is attached as suppressed, not as
+   *       its cause, so that no classifier reads the {@code SQLException} as a condition of the
+   *       storage;
+   *   <li>{@code SQLITE_LOCKED} and its extended codes: an {@link EventStoreException} with {@link
+   *       #lockedMessage} and {@code e} as its cause.
+   * </ul>
    */
-  static EventStoreException lockFailure(SQLException e, String what) {
-    if (isBusy(e)) {
-      return new EventStoreException(
-          SqliteTransactions.isHeldByOwnBatch(e) ? ownBatchMessage(what) : busyMessage(what), e);
+  static RuntimeException lockFailure(SQLException e, String what) {
+    if (SqliteTransactions.isBusy(e)) {
+      if (SqliteTransactions.isHeldByOwnBatch(e)) {
+        IllegalStateException misuse = new IllegalStateException(ownBatchMessage(what));
+        misuse.addSuppressed(e);
+        return misuse;
+      }
+      return new StoreBusyException(busyMessage(what), e);
     }
     if (isLocked(e)) {
       return new EventStoreException(lockedMessage(what), e);
@@ -1032,7 +1034,7 @@ public final class SqliteEventStore implements EventStore {
                 }
               });
     } catch (SQLException e) {
-      EventStoreException lockFailure = lockFailure(e, "snapshot save of stream " + shownStream);
+      RuntimeException lockFailure = lockFailure(e, "snapshot save of stream " + shownStream);
       if (lockFailure != null) {
         throw lockFailure;
       }
