@@ -44,7 +44,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -56,6 +55,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A saga command that the command bus refuses for the bindings it reads, not for anything about the
@@ -692,6 +692,7 @@ class SagaBindingRefusalTest {
     final AnotherSagasContextInFront bus =
         new AnotherSagasContextInFront(
             VirtualThreadCommandBus.builder()
+                .eventTypeRegistry(TestEventTypes.simpleNames())
                 .eventStore(store)
                 .commandInbox(inbox)
                 .deadLetterQueue(deadLetterQueue)
@@ -749,7 +750,7 @@ class SagaBindingRefusalTest {
                   GlobalOffset.initial(),
                   orderStream,
                   Version.initial(),
-                  EventType.fromClass(OrderPlaced.class),
+                  TestEventTypes.simpleName(OrderPlaced.class),
                   new OrderPlaced(orderId),
                   new EventMetadata(
                       EventId.of("evt-order-" + orderId),

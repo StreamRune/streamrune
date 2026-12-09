@@ -199,19 +199,32 @@ class InMemoryEventStoreReadClassificationTest {
 
   // ── event path ──
 
+  /**
+   * A store over one {@link VEvent} appended to {@code s} under {@code VEvent} by a deployment that
+   * registers that name for {@link VEvent}, read by a later one that registers it for {@link
+   * VEventV2}.
+   */
+  private static InMemoryEventStore writtenAsV1ReadAsV2(StreamId s) {
+    var writer =
+        new InMemoryEventStore(
+            SimpleEventTypeRegistry.builder().registerEvent("VEvent", VEvent.class).build());
+    writer.append(
+        s, List.of(envelope(s, 1, new EventType("VEvent"), new VEvent("x"))), Version.initial());
+    return InMemoryEventStore.sharingStorageOf(
+        writer,
+        SimpleEventTypeRegistry.builder().registerEvent("VEvent", VEventV2.class).build(),
+        null);
+  }
+
   @Test
   void upcasterThrowSurfacesAsTypedDeserializationFailure() {
     // A user upcaster's own deterministic throw (here an NPE) escaped the
     // JsonProcessingException-only catch raw. It must surface as the typed frame, exactly like
     // PostgresEventStore.toEnvelope.
-    var registry =
-        SimpleEventTypeRegistry.builder().registerEvent("VEvent", VEventV2.class).build();
-    var store = new InMemoryEventStore(registry);
     StreamId s = StreamId.of(TYPE, AggregateId.of("stream-throwing-upcast"));
-    // Append while chainless (stamped schema_version 1), then register the v2 chain — the read
+    // Append while chainless (stamped schema_version 1), then read with the v2 chain — the read
     // takes the upcast branch (see withUpcasters' javadoc).
-    store.append(
-        s, List.of(envelope(s, 1, new EventType("VEvent"), new VEvent("x"))), Version.initial());
+    var store = writtenAsV1ReadAsV2(s);
     store.withUpcasters(
         List.of(
             upcasterTo2(
@@ -230,12 +243,8 @@ class InMemoryEventStoreReadClassificationTest {
     // convertValue's unchecked IllegalArgumentException on a malformed upcaster
     // output escaped raw — classifying as the CALLER's permanent rejection though the defect is
     // in stored data.
-    var registry =
-        SimpleEventTypeRegistry.builder().registerEvent("VEvent", VEventV2.class).build();
-    var store = new InMemoryEventStore(registry);
     StreamId s = StreamId.of(TYPE, AggregateId.of("stream-malformed-upcast"));
-    store.append(
-        s, List.of(envelope(s, 1, new EventType("VEvent"), new VEvent("x"))), Version.initial());
+    var store = writtenAsV1ReadAsV2(s);
     store.withUpcasters(
         List.of(
             upcasterTo2(

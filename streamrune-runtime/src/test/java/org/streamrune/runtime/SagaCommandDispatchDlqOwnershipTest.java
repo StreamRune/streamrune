@@ -21,6 +21,7 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryCommandInbox;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Verifies that commands dispatched via {@link SagaCommandDispatch#dispatch} are marked saga-owned
@@ -155,6 +156,7 @@ class SagaCommandDispatchDlqOwnershipTest {
       Decider<AlwaysFailingCommand, AlwaysFailingState, AlwaysFailingEvent> decider) {
     var inbox = new InMemoryCommandInbox();
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(new SimpleInMemoryEventStore())
         .locker(new LocalStripedLocker(16))
         .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

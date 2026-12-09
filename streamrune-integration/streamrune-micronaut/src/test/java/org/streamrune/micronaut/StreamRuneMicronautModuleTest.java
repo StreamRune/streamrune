@@ -95,6 +95,7 @@ class StreamRuneMicronautModuleTest {
     VirtualThreadCommandBus bus =
         module.virtualThreadCommandBus(
             eventStore,
+            TYPES,
             locker,
             StreamRuneMicronautProperties.withDefaults(),
             null, // no application SnapshotPolicy bean
@@ -139,6 +140,7 @@ class StreamRuneMicronautModuleTest {
             () ->
                 module.virtualThreadCommandBus(
                     eventStore,
+                    TYPES,
                     locker,
                     StreamRuneMicronautProperties.withDefaults(),
                     null, // no application SnapshotPolicy bean
@@ -179,6 +181,7 @@ class StreamRuneMicronautModuleTest {
     var bus =
         module.virtualThreadCommandBus(
             eventStore,
+            TYPES,
             locker,
             StreamRuneMicronautProperties.withDefaults(),
             null, // no application SnapshotPolicy bean
@@ -208,6 +211,7 @@ class StreamRuneMicronautModuleTest {
         () ->
             module.virtualThreadCommandBus(
                 eventStore,
+                TYPES,
                 locker,
                 StreamRuneMicronautProperties.withDefaults(),
                 null, // no application SnapshotPolicy bean
@@ -248,6 +252,7 @@ class StreamRuneMicronautModuleTest {
             () ->
                 module.virtualThreadCommandBus(
                     mock(EventStore.class),
+                    TYPES,
                     module.aggregateLocker(
                         StreamRuneMicronautProperties.withDefaults(),
                         org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -300,6 +305,7 @@ class StreamRuneMicronautModuleTest {
     var bus =
         module.virtualThreadCommandBus(
             eventStore,
+            TYPES,
             locker,
             StreamRuneMicronautProperties.withDefaults(),
             null, // no application SnapshotPolicy bean
@@ -359,6 +365,7 @@ class StreamRuneMicronautModuleTest {
     var bus =
         module.virtualThreadCommandBus(
             new org.streamrune.test.InMemoryEventStore(TYPES).withCommandInbox(inbox),
+            TYPES,
             module.aggregateLocker(
                 properties, org.streamrune.core.tracing.StreamRuneTracing.NOOP, null),
             properties,
@@ -1182,6 +1189,7 @@ class StreamRuneMicronautModuleTest {
     var bus =
         module.virtualThreadCommandBus(
             new org.streamrune.test.InMemoryEventStore(TYPES),
+            TYPES,
             module.aggregateLocker(
                 defaults, org.streamrune.core.tracing.StreamRuneTracing.NOOP, null),
             defaults,
@@ -1240,6 +1248,7 @@ class StreamRuneMicronautModuleTest {
     VirtualThreadCommandBus commandBus =
         module.virtualThreadCommandBus(
             eventStore,
+            TYPES,
             locker,
             StreamRuneMicronautProperties.withDefaults(),
             null, // no application SnapshotPolicy bean

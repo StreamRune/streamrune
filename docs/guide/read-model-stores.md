@@ -347,6 +347,7 @@ PostgresReadModelStore store = eventStoreFactory.createReadModelStore();
 
 StreamRune streamRune = StreamRune.builder()
     .eventStore(eventStore)
+    .eventTypeRegistry(typeRegistry)
     .registerProjection(ProjectionName.of("orders"), new OrderProjection(store.repository()),
         ProjectionDeliveryMode.TRANSACTIONAL_LOCAL, store)           // a ReadModelStore
     .registerProjection(ProjectionName.of("audit"), auditProjection,

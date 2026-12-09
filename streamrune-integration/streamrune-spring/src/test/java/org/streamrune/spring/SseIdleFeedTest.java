@@ -284,6 +284,12 @@ class SseIdleFeedTest {
       return new CountedReadsEventStore();
     }
 
+    /** The registry the event store reads with: the bus names the events through it. */
+    @Bean
+    EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     @Bean
     DeciderRegistration<OrderCommand, OrderState, OrderEvent> orderRegistration() {
       return new DeciderRegistration<>(

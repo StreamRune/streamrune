@@ -37,6 +37,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A page of sagas stepped in parallel over the SQLite stores runs to its end whatever the pool
@@ -236,6 +237,7 @@ class SqliteSagaParallelStepsTest {
 
   private static VirtualThreadCommandBus bus(EventStore eventStore, CommandInbox inbox) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(eventStore)
         .commandInbox(inbox)
         .register(

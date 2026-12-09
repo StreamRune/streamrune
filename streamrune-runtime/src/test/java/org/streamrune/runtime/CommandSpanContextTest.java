@@ -29,6 +29,7 @@ import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The span context the command bus writes into event metadata, recorded through {@link
@@ -85,6 +86,7 @@ class CommandSpanContextTest {
       InMemoryEventStore store, String lampId, StreamRuneTracing tracing) {
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
             .tracing(tracing)
@@ -192,6 +194,7 @@ class CommandSpanContextTest {
     InMemoryEventStore store = new InMemoryEventStore(TYPES);
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
             .interceptors(new TracingCommandInterceptor(tracing))
@@ -228,6 +231,7 @@ class CommandSpanContextTest {
         };
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
             .interceptors(dispatching)
@@ -262,6 +266,7 @@ class CommandSpanContextTest {
     InMemoryEventStore store = new InMemoryEventStore(TYPES);
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
             .tracing(tracing)

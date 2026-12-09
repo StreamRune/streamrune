@@ -21,6 +21,8 @@ import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
+import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.GlobalOffset;
@@ -73,6 +75,9 @@ class MetricsWiringAutoConfigurationTest {
     }
   }
 
+  private static final EventTypeRegistry TYPES =
+      SimpleEventTypeRegistry.builder().registerSealed(TestEvent.class).build();
+
   private static EventStore stubbedEventStore() {
     EventStore eventStore = mock(EventStore.class);
     when(eventStore.load(any())).thenReturn(AggregateHistory.empty());
@@ -91,6 +96,7 @@ class MetricsWiringAutoConfigurationTest {
               org.streamrune.core.audit.AuditStore.class,
               () -> mock(org.streamrune.core.audit.AuditStore.class))
           .withBean(EventStore.class, MetricsWiringAutoConfigurationTest::stubbedEventStore)
+          .withBean(EventTypeRegistry.class, () -> TYPES)
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
           .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
           .withBean(

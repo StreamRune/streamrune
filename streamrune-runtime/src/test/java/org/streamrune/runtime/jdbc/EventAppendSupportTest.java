@@ -42,6 +42,7 @@ import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
@@ -74,6 +75,9 @@ class EventAppendSupportTest {
   /** An event. */
   public record Opened(String name) implements DomainEvent {}
 
+  /** Another event. */
+  public record Closed(String name) implements DomainEvent {}
+
   /** A snapshot state, registered under its simple name. */
   public record CounterState(int count) implements AggregateState {}
 
@@ -98,6 +102,11 @@ class EventAppendSupportTest {
       SimpleEventTypeRegistry.builder()
           .registerEvent("Opened", Opened.class)
           .registerState("CounterState", CounterState.class)
+          .build();
+  private static final EventTypeRegistry WITH_CLOSED =
+      SimpleEventTypeRegistry.builder()
+          .registerEvent("Opened", Opened.class)
+          .registerEvent("Closed", Closed.class)
           .build();
   private static final String OUTBOX_NOT_CONFIGURED = "no outbox store on this test store";
   private static final Instant AT = Instant.parse("2026-11-27T09:00:00Z");
@@ -238,11 +247,12 @@ class EventAppendSupportTest {
   void serialize_tracesOnlyWhenTraced() throws Exception {
     EventAppendSupport support = support();
     List<EventRow> rows = List.of(new EventRow(1, "Opened", "{}", "{}", 1));
+    List<EventEnvelope> events = List.of(opened(1, "Opened"), opened(2, "Opened"));
 
-    assertSame(rows, support.serialize(2, false, () -> rows));
+    assertSame(rows, support.serialize(events, false, () -> rows));
     assertThat(tracing.names()).isEmpty();
 
-    assertSame(rows, support.serialize(2, true, () -> rows));
+    assertSame(rows, support.serialize(events, true, () -> rows));
     var span = tracing.only(TraceAttributes.EVENT_STORE_APPEND_SERIALIZE);
     assertThat(span.kind).isEqualTo(SpanKind.INTERNAL);
     assertThat(span.attributes()).containsOnlyKeys(TraceAttributes.EVENT_COUNT);
@@ -262,7 +272,7 @@ class EventAppendSupportTest {
             JsonProcessingException.class,
             () ->
                 support.serialize(
-                    1,
+                    List.of(opened(1, "Opened")),
                     true,
                     () -> {
                       throw failure;
@@ -273,6 +283,149 @@ class EventAppendSupportTest {
     assertSame(failure, span.error);
     assertThat(span.ok).isFalse();
     assertThat(span.closed).isTrue();
+  }
+
+  // ── Event type names ───────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void serialize_refusesAnUnreadableNameBeforeTheRowsSerializerRuns() {
+    List<String> calls = new ArrayList<>();
+    List<EventEnvelope> events = List.of(opened(1, "Opened"), opened(2, "Unknown"));
+
+    var refused =
+        assertThrows(
+            UnknownEventTypeException.class,
+            () -> support().serialize(events, false, recordingRows(calls)));
+
+    assertThat(refused).hasMessageContaining("'Unknown'");
+    assertThat(calls).isEmpty();
+  }
+
+  @Test
+  void serialize_refusesANameOfAnotherClass() {
+    List<String> calls = new ArrayList<>();
+    EventAppendSupport support = support(MAPPER, WITH_CLOSED, logger());
+
+    var refused =
+        assertThrows(
+            UnregisteredEventClassException.class,
+            () -> support.serialize(List.of(opened(1, "Closed")), false, recordingRows(calls)));
+
+    assertThat(refused.type()).isEqualTo(Opened.class);
+    assertThat(refused)
+        .hasMessage(
+            "Event type 'Closed' resolves to "
+                + Closed.class.getName()
+                + " in the EventTypeRegistry, but the event appended under it is "
+                + Opened.class.getName()
+                + ": it would be read back as the other class. Name each event with"
+                + " EventTypeRegistry#eventTypeOf of the store's registry");
+    assertThat(calls).isEmpty();
+  }
+
+  @Test
+  void serialize_acceptsANameUnderAnAliasOfTheEventsClass() throws Exception {
+    List<String> calls = new ArrayList<>();
+    EventTypeRegistry renamed =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent("account.opened", Opened.class)
+            .registerEventAlias("Opened", Opened.class)
+            .build();
+
+    support(MAPPER, renamed, logger())
+        .serialize(
+            List.of(opened(1, "Opened"), opened(2, "account.opened")), false, recordingRows(calls));
+
+    assertThat(calls).containsExactly("rows");
+  }
+
+  @Test
+  void serialize_acceptsAnInstanceOfTheClassTheNameResolvesTo() throws Exception {
+    List<String> calls = new ArrayList<>();
+    EventTypeRegistry polymorphic = resolvingEventsTo(DomainEvent.class);
+
+    support(MAPPER, polymorphic, logger())
+        .serialize(List.of(opened(1, "Anything")), false, recordingRows(calls));
+
+    assertThat(calls).containsExactly("rows");
+  }
+
+  @Test
+  void serialize_aRefusalIsTheSerializeSpansError() {
+    List<String> calls = new ArrayList<>();
+    EventAppendSupport support = support(MAPPER, WITH_CLOSED, logger());
+
+    var refused =
+        assertThrows(
+            UnregisteredEventClassException.class,
+            () -> support.serialize(List.of(opened(1, "Closed")), true, recordingRows(calls)));
+
+    var span = tracing.only(TraceAttributes.EVENT_STORE_APPEND_SERIALIZE);
+    assertSame(refused, span.error);
+    assertThat(span.ok).isFalse();
+    assertThat(span.closed).isTrue();
+    assertThat(calls).isEmpty();
+  }
+
+  /** The refused name is sanitized for the message: a control character is dropped. */
+  @Test
+  void requireReadableNames_refusesANameARegistryResolvesToNoClass() {
+    var refused =
+        assertThrows(
+            UnregisteredEventClassException.class,
+            () ->
+                EventAppendSupport.requireReadableNames(
+                    resolvingEventsTo(null), List.of(opened(1, "Opened\n"))));
+
+    assertThat(refused.type()).isEqualTo(Opened.class);
+    assertThat(refused)
+        .hasMessage(
+            "Event type 'Opened' resolves to no class in the EventTypeRegistry, so the event"
+                + " appended under it, "
+                + Opened.class.getName()
+                + ", could not be read back. Name each event with EventTypeRegistry#eventTypeOf"
+                + " of the store's registry");
+  }
+
+  @Test
+  void snapshotStateType_refusesANameTheRegistryResolvesToNoClass() {
+    EventTypeRegistry resolvingStatesToNull =
+        new EventTypeRegistry() {
+          @Override
+          public Class<?> resolveEventType(EventType eventType) {
+            return REGISTRY.resolveEventType(eventType);
+          }
+
+          @Override
+          public Class<?> resolveStateType(String stateType) {
+            return null;
+          }
+
+          @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return "CounterState";
+          }
+        };
+
+    var refused =
+        assertThrows(
+            EventStoreException.class,
+            () -> EventAppendSupport.snapshotStateType(resolvingStatesToNull, new CounterState(1)));
+
+    assertThat(refused)
+        .hasMessage(
+            "Snapshot state type 'CounterState', the name the EventTypeRegistry gives "
+                + CounterState.class.getName()
+                + ", resolves to no class: the snapshot could not be read back on load")
+        .hasNoCause();
+  }
+
+  @Test
+  void requireReadableNames_requiresItsArguments() {
+    assertThat(npe(() -> EventAppendSupport.requireReadableNames(null, List.of())))
+        .hasMessage("registry is required");
+    assertThat(npe(() -> EventAppendSupport.requireReadableNames(REGISTRY, null)))
+        .hasMessage("events is required");
   }
 
   // ── The append span ────────────────────────────────────────────────────────────────────────────
@@ -758,30 +911,44 @@ class EventAppendSupportTest {
     assertThat(guarded).containsExactly("snapshot state {\"count\":5}");
 
     guarded.clear();
+    var unregistered =
+        assertThrows(
+            UnregisteredEventClassException.class,
+            () -> support.serializeSnapshot(new UnregisteredState(1), SHOWN, guard));
+    assertThat(unregistered.type()).isEqualTo(UnregisteredState.class);
+
+    var sameSimpleName =
+        assertThrows(
+            UnregisteredEventClassException.class,
+            () -> support.serializeSnapshot(new Elsewhere.CounterState(1), SHOWN, guard));
+    assertThat(sameSimpleName.type()).isEqualTo(Elsewhere.CounterState.class);
+
     var unresolved =
         assertThrows(
             EventStoreException.class,
-            () -> support.serializeSnapshot(new UnregisteredState(1), SHOWN, guard));
+            () ->
+                support(MAPPER, namingStatesAs("Ghost"), logger())
+                    .serializeSnapshot(new CounterState(1), SHOWN, guard));
     assertThat(unresolved)
         .hasMessage(
-            "Snapshot state type 'UnregisteredState' does not resolve in the EventTypeRegistry —"
-                + " register "
-                + UnregisteredState.class.getName()
-                + " under its simple name so the snapshot can be rehydrated on load")
+            "Snapshot state type 'Ghost', the name the EventTypeRegistry gives "
+                + CounterState.class.getName()
+                + ", does not resolve in it: the snapshot could not be read back on load")
         .hasCauseInstanceOf(UnknownEventTypeException.class);
 
     var otherClass =
         assertThrows(
             EventStoreException.class,
-            () -> support.serializeSnapshot(new Elsewhere.CounterState(1), SHOWN, guard));
+            () ->
+                support(MAPPER, namingStatesAs("CounterState"), logger())
+                    .serializeSnapshot(new Elsewhere.CounterState(1), SHOWN, guard));
     assertThat(otherClass)
         .hasMessage(
-            "Snapshot state type 'CounterState' resolves to "
-                + CounterState.class.getName()
-                + " in the EventTypeRegistry, but the state being saved is "
+            "Snapshot state type 'CounterState', the name the EventTypeRegistry gives "
                 + Elsewhere.CounterState.class.getName()
-                + " — snapshots are stored by simple class name, so two state classes sharing a"
-                + " simple name would rehydrate as the wrong type")
+                + ", resolves to "
+                + CounterState.class.getName()
+                + ": the snapshot would be read back as the other class")
         .hasNoCause();
     assertThat(guarded).isEmpty();
 
@@ -812,9 +979,48 @@ class EventAppendSupportTest {
     assertThat(refused).hasMessage("refused snapshot state");
   }
 
+  @Test
+  void serializeSnapshot_storesTheRegistrysNameForTheState() {
+    EventTypeRegistry registeredName =
+        SimpleEventTypeRegistry.builder()
+            .registerState("counter-state", CounterState.class)
+            .build();
+
+    SnapshotPayload payload =
+        support(MAPPER, registeredName, logger())
+            .serializeSnapshot(new CounterState(2), SHOWN, JsonGuard.NONE);
+
+    assertThat(payload.stateType()).isEqualTo("counter-state");
+    assertThat(EventAppendSupport.snapshotStateType(registeredName, new CounterState(2)))
+        .isEqualTo("counter-state");
+  }
+
+  @Test
+  void serializeSnapshot_refusesAnUnregisteredStateClass() {
+    List<String> serialized = new ArrayList<>();
+    EventAppendSupport support =
+        support(new RecordingMapper(serialized, value -> false), REGISTRY, logger());
+
+    var refused =
+        assertThrows(
+            UnregisteredEventClassException.class,
+            () -> support.serializeSnapshot(new UnregisteredState(1), SHOWN, JsonGuard.NONE));
+
+    assertThat(refused.type()).isEqualTo(UnregisteredState.class);
+    assertThat(serialized).isEmpty();
+  }
+
+  @Test
+  void snapshotStateType_requiresItsArguments() {
+    assertThat(npe(() -> EventAppendSupport.snapshotStateType(null, new CounterState(1))))
+        .hasMessage("registry is required");
+    assertThat(npe(() -> EventAppendSupport.snapshotStateType(REGISTRY, null)))
+        .hasMessage("state is required");
+  }
+
   /**
-   * A state type name longer than the column is refused before the registry is asked, the state is
-   * serialized or the guard runs: each of them would fail too, with another exception.
+   * A state type name longer than the column is refused before the registry resolves it back, the
+   * state is serialized or the guard runs: each of them would fail too, with another exception.
    */
   @Test
   void serializeSnapshot_checksTheStateTypeNameBeforeAnythingElse() throws Exception {
@@ -822,7 +1028,10 @@ class EventAppendSupportTest {
     List<String> serialized = new ArrayList<>();
     List<String> guarded = new ArrayList<>();
     EventAppendSupport support =
-        support(new RecordingMapper(serialized, value -> true), REGISTRY, logger());
+        support(
+            new RecordingMapper(serialized, value -> true),
+            namingStatesAs(state.getClass().getSimpleName()),
+            logger());
 
     var refused =
         assertThrows(
@@ -906,6 +1115,66 @@ class EventAppendSupportTest {
 
   private EventAppendSupport support() {
     return support(MAPPER, REGISTRY, logger());
+  }
+
+  /** An {@link Opened} envelope of {@link #STREAM} at {@code version}, named {@code eventType}. */
+  private static EventEnvelope opened(long version, String eventType) {
+    return new EventEnvelope(
+        GlobalOffset.of(version),
+        STREAM,
+        new Version(version),
+        EventType.of(eventType),
+        new Opened("n"),
+        metadata("e-" + version, SpanLink.NONE));
+  }
+
+  /** A rows serializer that records its call in {@code calls} and returns no row. */
+  private static EventAppendSupport.RowsSerializer recordingRows(List<String> calls) {
+    return () -> {
+      calls.add("rows");
+      return List.of();
+    };
+  }
+
+  /**
+   * A registry that resolves every event type name to {@code type} (a base type, or {@code null})
+   * and every state type name to {@link CounterState}.
+   */
+  private static EventTypeRegistry resolvingEventsTo(Class<?> type) {
+    return new EventTypeRegistry() {
+      @Override
+      public Class<?> resolveEventType(EventType eventType) {
+        return type;
+      }
+
+      @Override
+      public Class<?> resolveStateType(String stateType) {
+        return CounterState.class;
+      }
+    };
+  }
+
+  /**
+   * A registry that names every state class {@code name} and resolves only {@code "CounterState"},
+   * to {@link CounterState}.
+   */
+  private static EventTypeRegistry namingStatesAs(String name) {
+    return new EventTypeRegistry() {
+      @Override
+      public Class<?> resolveEventType(EventType eventType) {
+        return REGISTRY.resolveEventType(eventType);
+      }
+
+      @Override
+      public Class<?> resolveStateType(String stateType) {
+        return REGISTRY.resolveStateType(stateType);
+      }
+
+      @Override
+      public String stateTypeOf(Class<?> stateClass) {
+        return name;
+      }
+    };
   }
 
   private EventAppendSupport support(

@@ -49,7 +49,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.ProjectionName;
@@ -69,6 +68,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryEventSubscription;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A listener that reacts to a stored event by dispatching a command inside {@link
@@ -161,6 +161,7 @@ class ListenerContinuationTest {
     final InMemoryDeadLetterQueue dlq = new InMemoryDeadLetterQueue();
     final VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -225,7 +226,7 @@ class ListenerContinuationTest {
               GlobalOffset.initial(),
               stream,
               Version.initial(),
-              EventType.fromClass(PaymentInitiated.class),
+              TestEventTypes.simpleName(PaymentInitiated.class),
               new PaymentInitiated("pay-1"),
               new EventMetadata(
                   EventId.of("evt-request-1"),

@@ -134,6 +134,16 @@ is `AutoCloseable`; close it to stop the batcher. The [production
 guide](../docs/guide/production.md#group-commit-opt-in) has when it pays off, with measured numbers,
 what it costs and why it is not the default.
 
+The `event_type` column holds the name each envelope carries, and the store refuses an append in
+which an envelope carries a name `typeRegistry` would not read back as the class of its event
+(`UnknownEventTypeException` for a name the registry does not know,
+`UnregisteredEventClassException` for a name of another class). The check runs on the caller's
+thread before the first event is serialized, before a permit, a connection or, in group-commit
+mode, a place in a batch: a refused append writes nothing, claims no key, creates no subject key of
+an `@Encrypted` field and fails no other caller's append. A command bus that names its events
+through the same registry never meets the refusal. The `state_type` column of `snapshot_store`
+holds the name the registry gives the state class (`stateTypeOf`).
+
 ## JSONB Event Format
 
 **Payload column:**

@@ -237,6 +237,18 @@ public interface EventStore {
    *       #appendWithKey} for an idempotent, effectively-once append: {@code appendWithKey} claims
    *       the {@link org.streamrune.core.types.IdempotencyKey} and appends events atomically so a
    *       redelivered call with the same key is a no-op.
+   *   <li><b>Event type names.</b> An implementation that resolves stored types through an {@link
+   *       EventTypeRegistry} refuses an append in which an envelope carries a name the registry
+   *       would not read back as the class of the envelope's event: {@link
+   *       EventTypeRegistry#resolveEventType} of the name must return a class the event is an
+   *       instance of. A name the registry does not know propagates its {@link
+   *       UnknownEventTypeException}; a name it resolves to another class is an {@link
+   *       UnregisteredEventClassException}. Every name is checked before the first event is
+   *       serialized and before anything is written: no event, no claimed idempotency key, no
+   *       outbox or audit row, and no key an {@code @Encrypted} field would create. A name under an
+   *       alias of the event's class is stored under that alias. The names a command bus writes
+   *       come from {@link EventTypeRegistry#eventTypeOf}, so a bus and a store that share one
+   *       registry never meet the refusal.
    * </ul>
    *
    * @param streamId the stream to append to
@@ -420,14 +432,15 @@ public interface EventStore {
    * IllegalArgumentException}: {@code 0} is reserved by {@link #load(StreamId, int)} as the
    * skip-the-check value and must never be persisted as a schema version.
    *
-   * <p>A store that reads the state back through an {@link EventTypeRegistry} stores with it a type
-   * name that {@link EventTypeRegistry#resolveStateType} resolves back to the state's class (the
-   * shipped stores use the simple name of the class), and refuses with {@link EventStoreException},
-   * storing nothing, a state whose type name does not resolve or resolves to another class: the
-   * snapshot could not be read back as the class it was saved from. A stored type that does not
-   * resolve when the stream is loaded discards the snapshot (see {@link #load(StreamId, int)}).
-   * Such a store first checks the type name with {@link #requireStateType}: a name longer than
-   * {@value #MAX_STATE_TYPE_LENGTH} characters is refused with {@link IllegalArgumentException}.
+   * <p>A store that reads the state back through an {@link EventTypeRegistry} stores the state
+   * under the name {@link EventTypeRegistry#stateTypeOf} gives its class, and refuses, storing
+   * nothing, a state class the registry has no name for ({@link UnregisteredEventClassException})
+   * and a state whose name does not resolve or resolves to another class ({@link
+   * EventStoreException}): the snapshot could not be read back as the class it was saved from. A
+   * stored type that does not resolve when the stream is loaded discards the snapshot (see {@link
+   * #load(StreamId, int)}). Such a store checks the type name with {@link #requireStateType}: a
+   * name longer than {@value #MAX_STATE_TYPE_LENGTH} characters is refused with {@link
+   * IllegalArgumentException}.
    *
    * @param streamId the stream to snapshot
    * @param version the event version at which the snapshot was taken
@@ -438,8 +451,10 @@ public interface EventStore {
    *     purged since the load and nothing was written
    * @throws IllegalArgumentException if {@code snapshotVersion < 1}, {@code snapshotPurgeGeneration
    *     < 0}, or the state's type name is longer than {@value #MAX_STATE_TYPE_LENGTH} characters
-   * @throws EventStoreException if the state's type does not resolve in the store's registry as its
-   *     own class
+   * @throws UnregisteredEventClassException if the store's registry has no name for the state's
+   *     class
+   * @throws EventStoreException if the state's type name does not resolve in the store's registry
+   *     as its own class
    */
   boolean saveSnapshot(
       StreamId streamId,
@@ -553,6 +568,10 @@ public interface EventStore {
    * alreadyApplied() == true}. An empty {@code events} list still claims the key so a zero-event
    * command is not re-run on redelivery; like an empty {@link #append} it does not consult the
    * stream's head, and it records {@code expectedVersion} as its final version.
+   *
+   * <p>The check of the event type names ({@link #append}'s contract) comes before the key is
+   * looked up: a call whose names the store refuses fails with that refusal, also when its key is
+   * already claimed, and claims nothing.
    *
    * <p>The atomicity guarantee is the foundation of effectively-once delivery for saga commands:
    * the inbox row and the command's events commit together, so either both are visible or neither

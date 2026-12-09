@@ -31,6 +31,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Regression: the effectively-once guarantee of {@code execute(command, IdempotencyKey)} must
@@ -176,6 +177,7 @@ class DlqReplayKeyedIdempotencyTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(faultStore)
             .commandInbox(inbox)
             .deadLetterQueue(dlq)

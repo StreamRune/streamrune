@@ -11,7 +11,6 @@ import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.saga.SagaState;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
@@ -63,7 +62,8 @@ public final class SagaEnvelopes {
 
   /**
    * An envelope for {@code event} as the first event of {@code streamId}, not yet stored (initial
-   * global offset and version), carrying {@link #metadataCausedBy(Class, SagaId)}.
+   * global offset and version), carrying {@link #metadataCausedBy(Class, SagaId)}. The event is
+   * named by its simple name ({@link TestEventTypes#simpleName(Class)}).
    *
    * <p>The envelope sits at global offset 0. A {@code SagaRunner} skips an event at or below the
    * offset its saga applied last, as a redelivery, so hand this envelope to a runner only after
@@ -82,7 +82,7 @@ public final class SagaEnvelopes {
         GlobalOffset.initial(),
         streamId,
         Version.initial(),
-        EventType.fromClass(event.getClass()),
+        TestEventTypes.simpleName(event.getClass()),
         event,
         metadataCausedBy(stateType, sagaId));
   }
@@ -115,7 +115,8 @@ public final class SagaEnvelopes {
   /**
    * An envelope for {@code event} as the first event of {@code streamId}, not yet stored (initial
    * global offset and version), carrying {@link #metadataOfContinuation(EventEnvelope)}: the event
-   * of a command a listener dispatched inside {@code StreamRuneContext.continuing(cause)}.
+   * of a command a listener dispatched inside {@code StreamRuneContext.continuing(cause)}. The
+   * event is named by its simple name ({@link TestEventTypes#simpleName(Class)}).
    *
    * <p>The note on the offset of {@link #causedBy(Class, SagaId, StreamId, DomainEvent)} applies.
    *
@@ -134,7 +135,7 @@ public final class SagaEnvelopes {
         GlobalOffset.initial(),
         streamId,
         Version.initial(),
-        EventType.fromClass(event.getClass()),
+        TestEventTypes.simpleName(event.getClass()),
         event,
         metadataOfContinuation(cause));
   }

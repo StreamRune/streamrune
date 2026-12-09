@@ -80,6 +80,7 @@ import org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * One saga step with a listener's continuation, on PostgreSQL, interrupted after each durable step
@@ -503,7 +504,8 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
                     PaymentRefunded.class,
                     CustomerPinged.class)
                 .collect(
-                    java.util.stream.Collectors.toMap(EventType::fromClass, Function.identity()));
+                    java.util.stream.Collectors.toMap(
+                        TestEventTypes::simpleName, Function.identity()));
 
         @Override
         public Class<?> resolveEventType(EventType eventType) {
@@ -565,6 +567,7 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
     Node(Faults faults, boolean withListener) {
       realBus =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(store)
               .locker(new LocalStripedLocker(16))
               .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -812,7 +815,7 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
             GlobalOffset.initial(),
             stream,
             new Version(1),
-            EventType.fromClass(event.getClass()),
+            TestEventTypes.simpleName(event.getClass()),
             event,
             new EventMetadata(
                 EventId.of("evt-" + UUID.randomUUID()),

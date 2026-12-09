@@ -21,6 +21,7 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Verifies {@link VirtualThreadCommandBus#execute(Command, IdempotencyKey)}: inbox pre-check, keyed
@@ -85,6 +86,7 @@ class VirtualThreadCommandBusIdempotencyTest {
   private static VirtualThreadCommandBus busWithInbox(
       InMemoryEventStore store, InMemoryCommandInbox inbox, Decider<?, ?, ?> decider) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .commandInbox(inbox)
         .register(
@@ -256,6 +258,7 @@ class VirtualThreadCommandBusIdempotencyTest {
     var store = new InMemoryEventStore(TYPES);
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(
                 TYPE,

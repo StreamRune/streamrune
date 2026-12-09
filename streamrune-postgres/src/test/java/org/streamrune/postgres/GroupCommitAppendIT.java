@@ -47,11 +47,13 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.backend.AppendMode;
 import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrigin;
+import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -499,6 +501,53 @@ class GroupCommitAppendIT {
     assertThatThrownBy(() -> append(store, TestStreams.stream("after"), 0))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("The event store is closed");
+  }
+
+  /**
+   * The names of an append are checked on the caller's thread, before it joins a batch: an append
+   * the registry refuses fails on its own while other appends wait in a batch, and they commit.
+   */
+  @Test
+  void aRefusedNameFailsOnlyItsOwnAppend() throws Exception {
+    StreamId bad = TestStreams.stream("bad");
+    Future<AppendResult> inFlight;
+    List<Future<AppendResult>> queued = new ArrayList<>();
+    try (Connection holder = real.getConnection()) {
+      holder.setAutoCommit(false);
+      execute(holder, "SELECT 1 FROM global_offset_sequence FOR UPDATE");
+      inFlight = threads.submit(() -> append(store, TestStreams.stream("flying"), 0));
+      awaitALockWait();
+      for (int i = 0; i < 3; i++) {
+        StreamId stream = TestStreams.stream("queued-" + i);
+        queued.add(threads.submit(() -> append(store, stream, 0)));
+      }
+      await().until(() -> batcherOf(store).queued() == 3);
+
+      assertThatThrownBy(
+              () ->
+                  store.append(
+                      bad,
+                      List.of(
+                          EventStoreFixture.event(
+                              bad, new Version(1), new EventType("Unknown"), new FenceEvent("x"))),
+                      Version.initial()))
+          .isExactlyInstanceOf(UnknownEventTypeException.class);
+      assertThat(inFlight.isDone()).isFalse();
+      assertThat(batcherOf(store).queued()).isEqualTo(3);
+      holder.commit();
+    }
+
+    List<GlobalOffset> offsets =
+        new ArrayList<>(inFlight.get(10, TimeUnit.SECONDS).globalOffsets());
+    for (Future<AppendResult> future : queued) {
+      offsets.addAll(future.get(10, TimeUnit.SECONDS).globalOffsets());
+    }
+    assertThat(offsets)
+        .containsExactlyInAnyOrder(
+            GlobalOffset.of(1), GlobalOffset.of(2), GlobalOffset.of(3), GlobalOffset.of(4));
+    assertThat(rows("SELECT count(*), min(global_offset), max(global_offset) FROM event_stream"))
+        .containsExactly("4,1,4");
+    assertThat(rows("SELECT aggregate_id FROM event_stream WHERE aggregate_id = 'bad'")).isEmpty();
   }
 
   @Test

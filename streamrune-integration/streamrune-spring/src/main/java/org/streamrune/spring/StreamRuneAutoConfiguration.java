@@ -591,7 +591,8 @@ public class StreamRuneAutoConfiguration {
   /**
    * Creates a default VirtualThreadCommandBus. The {@link org.streamrune.core.StreamRuneMetrics}
    * bean (e.g. the auto-configured {@link MicrometerStreamRuneMetrics}) is wired in when present so
-   * command and event metrics are actually recorded.
+   * command and event metrics are actually recorded. The bus names every event it appends through
+   * the {@link EventTypeRegistry} bean, the registry the event store reads with.
    *
    * <p><b>Interceptor ordering:</b> auto-registered interceptors carry explicit {@link Order}
    * values (the {@code ORDER_*} constants of {@link CommandInterceptorOrdering}), so the chain is
@@ -641,6 +642,7 @@ public class StreamRuneAutoConfiguration {
   @ConditionalOnMissingBean(VirtualThreadCommandBus.class)
   public VirtualThreadCommandBus virtualThreadCommandBus(
       EventStore eventStore,
+      EventTypeRegistry eventTypeRegistry,
       org.streamrune.core.AggregateLocker locker,
       StreamRuneProperties properties,
       ObjectProvider<SnapshotPolicy> snapshotPolicyProvider,
@@ -693,6 +695,7 @@ public class StreamRuneAutoConfiguration {
         VirtualThreadCommandBus.builder()
             .allowGraalJit(properties.jvm().allowGraalJit())
             .eventStore(eventStore)
+            .eventTypeRegistry(eventTypeRegistry)
             .locker(traced(locker, tracing))
             .tracing(tracing)
             .retryPolicy(retryPolicy)

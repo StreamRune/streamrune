@@ -167,6 +167,12 @@ class ContextPropagationHttpTest {
   @Requires(property = "spec.name", value = "ContextPropagationHttpTest")
   static class Fixtures {
 
+    /** The registry the event store reads with: the bus names the events through it. */
+    @Singleton
+    EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     @Singleton
     EventStore eventStore() {
       return new InMemoryEventStore(TYPES);

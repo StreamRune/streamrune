@@ -22,6 +22,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * An {@link Error} that leaves a command — from its decider, from an interceptor's {@code before()}
@@ -96,6 +97,7 @@ class CommandSpanErrorTest {
 
   private static VirtualThreadCommandBus bus(CommandInterceptor... interceptors) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(new InMemoryEventStore(TYPES))
         .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
         .tracing(tracing())
@@ -278,6 +280,7 @@ class CommandSpanErrorTest {
   private static VirtualThreadCommandBus bus(
       CountingMetrics metrics, CommandInterceptor... interceptors) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(new InMemoryEventStore(TYPES))
         .register(
             LAMP,
@@ -441,6 +444,7 @@ class CommandSpanErrorTest {
     InMemoryEventStore store = new InMemoryEventStore(TYPES);
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new FoldFails())
             .snapshotPolicy(org.streamrune.core.SnapshotPolicy.everyNEvents(1))
@@ -529,6 +533,7 @@ class CommandSpanErrorTest {
     CountingMetrics metrics = new CountingMetrics();
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
             .tracing(tracing())
@@ -574,6 +579,7 @@ class CommandSpanErrorTest {
     CountingMetrics metrics = new CountingMetrics();
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .register(
                 LAMP,
@@ -675,6 +681,7 @@ class CommandSpanErrorTest {
         };
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
             .metrics(broken)
@@ -716,6 +723,7 @@ class CommandSpanErrorTest {
     guardLog.addAppender(appender);
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
             .deadLetterQueue(deadLetters)
@@ -761,6 +769,7 @@ class CommandSpanErrorTest {
     InMemoryDeadLetterQueue deadLetters = new InMemoryDeadLetterQueue();
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
             .deadLetterQueue(deadLetters)
@@ -847,6 +856,7 @@ class CommandSpanErrorTest {
         };
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .lockTimeout(java.time.Duration.ofMillis(300))
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())

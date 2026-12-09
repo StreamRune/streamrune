@@ -28,7 +28,6 @@ import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
@@ -40,6 +39,7 @@ import org.streamrune.test.InMemoryOutboxStore;
 import org.streamrune.test.InMemoryProjectionDeadLetterStore;
 import org.streamrune.test.MutableClock;
 import org.streamrune.test.RecordingStreamRuneMetrics;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Every builder that reads the time takes a {@link java.time.Clock}: a {@link MutableClock} then
@@ -72,7 +72,7 @@ class ClockSeamTest {
             EventStoreFixture.event(
                 ORDER_1,
                 new Version(1),
-                EventType.fromClass(OrderPlaced.class),
+                TestEventTypes.simpleName(OrderPlaced.class),
                 new OrderPlaced("1"))),
         Version.initial());
     return store;
@@ -251,6 +251,7 @@ class ClockSeamTest {
         };
     try (var app =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(
                 AggregateType.of("order"),

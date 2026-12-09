@@ -135,16 +135,18 @@ class InMemoryEventStoreReadTransformParityTest {
 
   @Test
   void upcastsEventOnReadInSerializingMode() {
-    // Registry resolves "Evolving" to the CURRENT class (V2). The event is appended as a V1 shape.
+    // A prior deployment registers "Evolving" for the V1 class and appends a V1 payload with no
+    // upcaster configured, so it is stamped schema version 1. The current deployment resolves
+    // "Evolving" to the CURRENT class (V2).
+    var prior =
+        new InMemoryEventStore(
+            SimpleEventTypeRegistry.builder().registerEvent("Evolving", EvolvingV1.class).build());
+    StreamId s = StreamId.of(TYPE, AggregateId.of("agg-1"));
+    prior.append(
+        s, List.of(envelope(s, 1, new EvolvingV1("original"), "Evolving")), Version.initial());
     var registry =
         SimpleEventTypeRegistry.builder().registerEvent("Evolving", EvolvingV2.class).build();
-    var store = new InMemoryEventStore(registry);
-    StreamId s = StreamId.of(TYPE, AggregateId.of("agg-1"));
-
-    // Append a V1 payload BEFORE any upcaster is configured, so it is stamped schema version 1
-    // (mirroring an event written by a prior deployment).
-    store.append(
-        s, List.of(envelope(s, 1, new EvolvingV1("original"), "Evolving")), Version.initial());
+    var store = InMemoryEventStore.sharingStorageOf(prior, registry, null);
 
     // Now register an upcaster that adds "extra" when upgrading V1 -> V2.
     var upcaster =
@@ -277,6 +279,11 @@ class InMemoryEventStoreReadTransformParityTest {
               return CurrentState.class;
             }
             throw new UnknownEventTypeException("state type", stateType, List.of("CurrentState"));
+          }
+
+          @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return stateClass.getSimpleName();
           }
 
           @Override

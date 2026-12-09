@@ -40,6 +40,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.StoreBusyException;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -685,13 +686,13 @@ class SqliteEventStoreTest {
   }
 
   @Test
-  void aSnapshotStateTypeThatDoesNotResolveIsRefused() throws Exception {
+  void aSnapshotOfAStateClassTheRegistryDoesNotNameIsRefused() throws Exception {
     EventStore store = factory(migrated("unresolved.db")).create();
     record Unregistered(String x) implements org.streamrune.core.AggregateState {}
 
     assertThatThrownBy(() -> store.saveSnapshot(A, new Version(1), new Unregistered("x")))
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessageContaining("does not resolve");
+        .isExactlyInstanceOf(UnregisteredEventClassException.class)
+        .hasMessageContaining(Unregistered.class.getName());
   }
 
   @Test

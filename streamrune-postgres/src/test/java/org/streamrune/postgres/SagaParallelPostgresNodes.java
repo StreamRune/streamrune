@@ -51,7 +51,6 @@ import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.ProjectionName;
@@ -73,6 +72,7 @@ import org.streamrune.runtime.SagaTimeoutRunnerTestAccess;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.ForwardingCommandBus;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Processes of an application that steps the sagas of a page in parallel, over one PostgreSQL
@@ -530,7 +530,7 @@ final class SagaParallelPostgresNodes {
                   GlobalOffset.initial(),
                   stream,
                   Version.initial(),
-                  EventType.fromClass(event.getClass()),
+                  TestEventTypes.simpleName(event.getClass()),
                   event,
                   new EventMetadata(
                       IdGenerator.generateEventId(),
@@ -674,6 +674,7 @@ final class SagaParallelPostgresNodes {
               .build();
       realBus =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(locker)
               .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

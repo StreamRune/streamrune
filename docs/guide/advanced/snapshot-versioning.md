@@ -22,6 +22,8 @@ Do **not** use snapshots as a substitute for projections.
 
 A snapshot belongs to one typed stream: `snapshot_store` is keyed by the two columns `aggregate_type` and `aggregate_id`, so two aggregate types that share an id value keep separate snapshots.
 
+A snapshot is stored under the name the store's `EventTypeRegistry` gives its state class (`stateTypeOf`, the name passed to `registerState`) in the `state_type` column, and read back through `resolveStateType`. Saving a state class the registry has no name for fails with `UnregisteredEventClassException` and stores nothing; the command bus logs the failed save, and the command's events stay committed. A stored name the registry does not resolve discards the snapshot on load, and the stream is rebuilt from its events.
+
 On load, `EventStore.load(streamId, expectedSnapshotVersion)` returns an `AggregateHistory` including the snapshot state (if any) and only events after it.
 
 If the stored snapshot's `snapshotVersion` does not match `expectedSnapshotVersion`, the store first tries to **migrate** the snapshot up to the expected version using the registered `SnapshotMigration` chain. If a complete chain from the stored version to the expected version exists, the snapshot is transformed and used (only events after the snapshot replay). If no complete chain exists — no migrations were registered, or the chain has a gap — the snapshot is discarded and all events are replayed. Discard-and-replay is the safe fallback; migration is the faster path when a chain is available.
@@ -43,6 +45,7 @@ SnapshotPolicy never = SnapshotPolicy.never();
 // Register policy with the command bus
 VirtualThreadCommandBus bus = VirtualThreadCommandBus.builder()
     .eventStore(eventStore)
+    .eventTypeRegistry(typeRegistry)
     .locker(locker)
     .snapshotPolicy(SnapshotPolicy.everyNEvents(100, 1))
     .build();

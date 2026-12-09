@@ -82,6 +82,7 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.runtime.gdpr.ForgetResult;
 import org.streamrune.runtime.gdpr.ForgetSubjectService;
 import org.streamrune.sqlite.SqliteBackend;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A plain-Java application on the SQLite backend, with no DI container: the whole programming model
@@ -370,6 +371,7 @@ class SqliteEndToEndIT {
                 .create();
         commandBus =
             VirtualThreadCommandBus.builder()
+                .eventTypeRegistry(TestEventTypes.simpleNames())
                 .eventStore(eventStore)
                 .commandInbox(stores.commandInbox())
                 .register(

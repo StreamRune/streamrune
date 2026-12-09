@@ -42,6 +42,7 @@ import org.streamrune.test.CommandBusProvenanceContract;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /** Runs the provenance contract against {@link VirtualThreadCommandBus}. */
 class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract {
@@ -59,6 +60,7 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
 
   private static VirtualThreadCommandBus bus(EventStore eventStore) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(eventStore)
         .locker(new LocalStripedLocker(16))
         .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -176,6 +178,7 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
       CountingMetrics metrics = new CountingMetrics();
       VirtualThreadCommandBus bus =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(new LocalStripedLocker(16))
               // Three attempts, and a rule that dead-letters every failure: the refusal is neither
@@ -403,6 +406,7 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
     InMemoryEventStore eventStore = new InMemoryEventStore(TYPES);
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -447,6 +451,7 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
           new NestingInterceptor(() -> holder[0], "outer-1", "nested-1", nested -> nested);
       holder[0] =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(new LocalStripedLocker(16))
               .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -565,6 +570,7 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
             nested -> () -> ScopedValue.where(StreamRuneContext.CURRENT, own).run(nested));
     holder[0] =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -638,6 +644,7 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
           new NestingInterceptor(() -> holder[0], "outer-1", "nested-1", nestedBindings);
       holder[0] =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(new LocalStripedLocker(16))
               .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -730,6 +737,7 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
     Runnable[] captured = new Runnable[1];
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

@@ -27,7 +27,6 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CorrelationId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
@@ -80,7 +79,7 @@ class SagaEnvelopesTest {
     assertEquals(GlobalOffset.initial(), envelope.globalOffset());
     assertEquals(Version.initial(), envelope.version());
     assertEquals(streamId, envelope.streamId());
-    assertEquals(EventType.fromClass(StockReserved.class), envelope.eventType());
+    assertEquals(TestEventTypes.simpleName(StockReserved.class), envelope.eventType());
     assertSame(event, envelope.event());
     assertEquals(
         SagaOrigin.dispatchedBy(SagaType.fromClass(State.class), SAGA_ID),
@@ -147,7 +146,7 @@ class SagaEnvelopesTest {
     assertTrue(metadata.baggage().isEmpty());
     assertSame(event, reply.event());
     assertEquals(PAYMENT, reply.streamId());
-    assertEquals(EventType.fromClass(Captured.class), reply.eventType());
+    assertEquals(TestEventTypes.simpleName(Captured.class), reply.eventType());
     assertEquals(GlobalOffset.initial(), reply.globalOffset());
     assertEquals(Version.initial(), reply.version());
   }
@@ -159,7 +158,7 @@ class SagaEnvelopesTest {
             GlobalOffset.of(7),
             PAYMENT,
             Version.initial(),
-            EventType.fromClass(StockReserved.class),
+            TestEventTypes.simpleName(StockReserved.class),
             new StockReserved("order-42"),
             new EventMetadata(
                 IdGenerator.generateEventId(),

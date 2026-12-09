@@ -2,6 +2,7 @@ package org.streamrune.runtime;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,8 +23,9 @@ import org.streamrune.core.AggregateHistory;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
-import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
@@ -95,15 +97,39 @@ public class EventSerializationBenchmark {
     InMemoryEventStore store;
     StreamId stream;
 
+    /**
+     * The class the store's registry reads {@link #ORDER_RECORDED} as: the stored version's class
+     * while the events are appended, as the deployment that wrote them named it, then {@link
+     * OrderRecordedV3}, as the current deployment reads it.
+     */
+    volatile Class<?> readAs;
+
     @Setup(Level.Trial)
     public void appendEvents() {
-      store =
-          new InMemoryEventStore(
-              SimpleEventTypeRegistry.builder()
-                  .registerEvent(ORDER_RECORDED, OrderRecordedV3.class)
-                  .build(),
-              null);
+      EventTypeRegistry deployments =
+          new EventTypeRegistry() {
+            @Override
+            public Class<?> resolveEventType(EventType eventType) {
+              if (!ORDER_RECORDED.equals(eventType)) {
+                throw new UnknownEventTypeException(
+                    "event type", eventType.value(), List.of(ORDER_RECORDED.value()));
+              }
+              return readAs;
+            }
+
+            @Override
+            public Class<?> resolveStateType(String stateType) {
+              throw new UnknownEventTypeException("state type", stateType, List.of());
+            }
+
+            @Override
+            public Collection<Class<?>> registeredTypes() {
+              return List.of(OrderRecordedV1.class, OrderRecordedV2.class, OrderRecordedV3.class);
+            }
+          };
+      store = new InMemoryEventStore(deployments, null);
       int storedVersion = CURRENT_VERSION - upcastSteps;
+      readAs = eventAt(storedVersion, 0).getClass();
       // The store stamps each event with the current version of the chain in effect at append.
       store.withUpcasters(upcastersAt(storedVersion));
       stream = StreamId.of(TYPE, AggregateId.of("order-stream"));
@@ -112,6 +138,7 @@ public class EventSerializationBenchmark {
         events.add(envelope(stream, eventAt(storedVersion, i)));
       }
       store.append(stream, events, Version.initial());
+      readAs = OrderRecordedV3.class;
       store.withUpcasters(upcastersAt(CURRENT_VERSION));
     }
   }

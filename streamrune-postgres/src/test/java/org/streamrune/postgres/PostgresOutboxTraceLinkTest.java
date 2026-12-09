@@ -43,6 +43,7 @@ import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.OutboxPoller;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -417,6 +418,7 @@ class PostgresOutboxTraceLinkTest {
     var store = store(MAPPER);
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new PgAdvisoryLocker(dataSource))
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())

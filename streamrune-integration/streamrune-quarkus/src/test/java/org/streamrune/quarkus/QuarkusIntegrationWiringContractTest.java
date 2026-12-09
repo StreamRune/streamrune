@@ -310,6 +310,13 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
       return new InMemoryEventStore(TYPES);
     }
 
+    /** The registry the in-memory store reads with, which names the events the bus appends. */
+    @Produces
+    @Singleton
+    public EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     @Produces
     @Singleton
     public OffsetStore offsetStore() {

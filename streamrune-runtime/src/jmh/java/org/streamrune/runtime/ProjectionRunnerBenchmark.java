@@ -29,7 +29,6 @@ import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
@@ -151,7 +150,7 @@ public class ProjectionRunnerBenchmark {
         GlobalOffset.initial(),
         stream,
         new Version(version),
-        EventType.fromClass(event.getClass()),
+        TYPES.eventTypeOf(event.getClass()),
         event,
         new EventMetadata(
             IdGenerator.generateEventId(),

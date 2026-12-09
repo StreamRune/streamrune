@@ -20,6 +20,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.ThrowingTracing.Fault;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The traced {@link LocalStripedLocker} never leaks the lock it acquired when its tracing throws:
@@ -163,6 +164,7 @@ class TracedLockerLeakTest {
     InMemoryEventStore store = new InMemoryEventStore(TYPES);
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16).traced(broken))
             .lockTimeout(Duration.ofMillis(300))

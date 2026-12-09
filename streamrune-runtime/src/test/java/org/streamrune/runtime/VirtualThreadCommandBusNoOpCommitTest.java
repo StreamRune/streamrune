@@ -20,6 +20,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * An unkeyed command whose decider returns no events has nothing to persist, yet it has reached its
@@ -92,6 +93,7 @@ class VirtualThreadCommandBusNoOpCommitTest {
     var interceptor = new CountingInterceptor();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .locker(RELEASE_FAILS)
             .interceptors(interceptor)

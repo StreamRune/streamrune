@@ -28,6 +28,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * What {@link OpenTelemetryTracing} records for an error — the exception's type, its own message
@@ -198,6 +199,7 @@ class TracingErrorRecordingTest {
         };
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .register(
                 AggregateType.of("lamp"), Switch.class, c -> AggregateId.of(c.lampId()), failing)

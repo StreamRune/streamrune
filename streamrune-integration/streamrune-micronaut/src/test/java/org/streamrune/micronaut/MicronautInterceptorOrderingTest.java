@@ -91,6 +91,7 @@ class MicronautInterceptorOrderingTest {
     try (VirtualThreadCommandBus bus =
         module.virtualThreadCommandBus(
             new InMemoryEventStore(TYPES),
+            TYPES,
             module.aggregateLocker(
                 StreamRuneMicronautProperties.withDefaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,

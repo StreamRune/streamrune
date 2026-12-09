@@ -70,6 +70,7 @@ import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.runtime.SagaTimeoutRunnerTestAccess;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Processes of one application over one PostgreSQL database, in one JVM, for the forward fence's
@@ -143,7 +144,7 @@ final class SagaFenceNodes {
 
   private static final Map<String, Class<?>> EVENT_TYPES =
       List.of(Opened.class, Reserved.class, Shipped.class, Released.class, Refunded.class).stream()
-          .collect(Collectors.toMap(type -> EventType.fromClass(type).value(), type -> type));
+          .collect(Collectors.toMap(type -> TestEventTypes.simpleName(type).value(), type -> type));
 
   static final EventTypeRegistry REGISTRY =
       new EventTypeRegistry() {
@@ -393,6 +394,7 @@ final class SagaFenceNodes {
           };
       realBus =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(new LocalStripedLocker(64))
               .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -571,7 +573,7 @@ final class SagaFenceNodes {
                     GlobalOffset.initial(),
                     streamId,
                     Version.initial(),
-                    EventType.fromClass(event.getClass()),
+                    TestEventTypes.simpleName(event.getClass()),
                     event,
                     new EventMetadata(
                         EventId.of("evt-" + UUID.randomUUID()),

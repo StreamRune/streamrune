@@ -15,6 +15,7 @@ import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.Encrypted;
 import org.streamrune.core.saga.SagaId;
@@ -146,17 +147,18 @@ class InMemoryEventStoreSerializingTest {
 
   @Test
   void undeserializableEventFailsOnReadLikePostgres() {
-    // Event type registered under a shape-incompatible class: serialization succeeds at append
-    // (Postgres just writes the JSON), and the deserialization leg fails on READ — the same failure
-    // PostgresEventStore raises when reading the event back, at the same point in the lifecycle.
+    // A later deployment registers the stored event type under a shape-incompatible class: the
+    // deserialization leg fails on READ — the same failure PostgresEventStore raises when reading
+    // the event back, at the same point in the lifecycle.
+    var writer =
+        new InMemoryEventStore(
+            SimpleEventTypeRegistry.builder().registerEvent("Added", Added.class).build());
+    StreamId s = StreamId.of(TYPE, AggregateId.of("cart-1"));
+    writer.append(
+        s, List.of(envelope(s, 1, new Added("A", Instant.EPOCH), "Added")), Version.initial());
     var badRegistry =
         SimpleEventTypeRegistry.builder().registerEvent("Added", Incompatible.class).build();
-    var store = new InMemoryEventStore(badRegistry);
-    StreamId s = StreamId.of(TYPE, AggregateId.of("cart-1"));
-
-    // Append succeeds — serialization of a valid Added payload never fails.
-    store.append(
-        s, List.of(envelope(s, 1, new Added("A", Instant.EPOCH), "Added")), Version.initial());
+    var store = InMemoryEventStore.sharingStorageOf(writer, badRegistry, null);
 
     var ex = assertThrows(EventStoreException.class, () -> store.load(s));
     assertTrue(ex.getMessage().contains("deserialize"));
@@ -225,9 +227,9 @@ class InMemoryEventStoreSerializingTest {
 
     var ex =
         assertThrows(
-            EventStoreException.class,
+            UnregisteredEventClassException.class,
             () -> store.saveSnapshot(s, new Version(1), new CartState(1)));
-    assertTrue(ex.getMessage().contains("does not resolve"));
+    assertEquals(CartState.class, ex.type());
   }
 
   @Test
@@ -241,9 +243,9 @@ class InMemoryEventStoreSerializingTest {
 
     var ex =
         assertThrows(
-            EventStoreException.class,
+            UnregisteredEventClassException.class,
             () -> store.saveSnapshot(s, new Version(1), new CartState(1)));
-    assertTrue(ex.getMessage().contains("resolves to"));
+    assertEquals(CartState.class, ex.type());
   }
 
   @Test

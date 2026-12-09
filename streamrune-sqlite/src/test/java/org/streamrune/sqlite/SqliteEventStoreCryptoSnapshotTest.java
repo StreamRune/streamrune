@@ -143,6 +143,11 @@ class SqliteEventStoreCryptoSnapshotTest {
       }
 
       @Override
+      public String stateTypeOf(Class<?> type) {
+        return type.getSimpleName();
+      }
+
+      @Override
       public Collection<Class<?>> registeredTypes() {
         return List.of(stateClass);
       }

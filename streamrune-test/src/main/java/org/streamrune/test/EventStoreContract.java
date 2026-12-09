@@ -55,6 +55,7 @@ import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.SnapshotMigration;
 import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
@@ -87,9 +88,10 @@ import org.streamrune.core.upcasting.EventUpcaster;
 /**
  * The contract every {@link EventStore} must honour, so callers can switch backends without a
  * change in behaviour. Run by {@code InMemoryEventStoreContractTest}, {@code
- * InMemoryEventStoreWithoutInboxContractTest}, {@code MinimalEventStoreContractTest} and {@code
- * PostgresEventStoreContractTest}. To prove a custom store, extend it and implement the two
- * abstract hooks:
+ * InMemoryEventStoreWithoutInboxContractTest}, {@code MinimalEventStoreContractTest}, {@code
+ * PostgresEventStoreContractTest}, {@code PostgresEventStoreGroupCommitContractTest}, {@code
+ * SqliteEventStoreContractTest} and {@code SqliteEventStoreContractOnAPoolTest}. To prove a custom
+ * store, extend it and implement the two abstract hooks:
  *
  * <ul>
  *   <li>{@link #newStore(Setup)} — a store over empty storage, built with a {@link Setup}: the type
@@ -143,6 +145,17 @@ import org.streamrune.core.upcasting.EventUpcaster;
  *       {@value EventType#MAX_LENGTH} characters; a command type of {@value
  *       CommandInbox#MAX_COMMAND_TYPE_LENGTH} characters is recorded and replayed, and a longer one
  *       is refused with {@link IllegalArgumentException} before anything is written.
+ *   <li><b>Event type names.</b> An append whose envelopes carry a type name the store's registry
+ *       does not read back as the class of the envelope's event is refused as a whole before
+ *       anything is written: no event is stored, the global head stays, a keyed append claims no
+ *       key, and no {@code @Encrypted} field of an earlier envelope of the append creates a subject
+ *       key. A name the registry does not know is an {@link UnknownEventTypeException}; a name the
+ *       registry resolves to another class is an {@link UnregisteredEventClassException} whose
+ *       {@link UnregisteredEventClassException#type() type()} is the event's class. A name under an
+ *       alias of the event's class is stored under that alias. A store reopened with a registry
+ *       that renamed a class and keeps the former name as an alias reads the events stored under
+ *       either name as that class; two classes with one simple name, registered under different
+ *       names, each read back as its own class.
  *   <li><b>Null arguments.</b> {@code append}, {@code load}, {@code readStream}, {@code
  *       readGlobalStream} and {@code saveSnapshot} refuse a {@code null} stream, event list,
  *       version or offset with {@link NullPointerException}, and {@code saveSnapshot} a {@code
@@ -181,8 +194,11 @@ import org.streamrune.core.upcasting.EventUpcaster;
  *       deserializing or migrating a snapshot the store would use fails the load (a plain {@link
  *       EventStoreException} for a key-store outage, {@link EventDeserializationException} for a
  *       {@link CryptoMappingException}); a snapshot discarded for its type or version is not
- *       deserialized, so it raises none. A save whose state type name does not resolve to the
- *       state's own class is refused with {@link EventStoreException} and stores nothing.
+ *       deserialized, so it raises none. A snapshot is stored under the name {@link
+ *       EventTypeRegistry#stateTypeOf} gives its state's class, so a store reopened with a registry
+ *       that knows the state only under another name discards it. A save of a state class the
+ *       registry has no name for is refused with {@link UnregisteredEventClassException} and stores
+ *       nothing.
  *   <li><b>Idempotent append.</b> {@link EventStore#appendWithKey(StreamId, List, Version,
  *       IdempotencyKey, String)} stores the events once: a replay of the key returns the recorded
  *       offsets and version with {@code alreadyApplied()} and stores nothing, whatever it carries;
@@ -227,8 +243,9 @@ import org.streamrune.core.upcasting.EventUpcaster;
  * </ol>
  *
  * <p>The contract appends {@link ContractEvent}s under {@link #EVENT_TYPE} and saves {@link
- * ContractState} snapshots; the registry of {@link Setup#defaults()} resolves both, and a store
- * that resolves types through a registry must use the registry of its {@link Setup}.
+ * ContractState} snapshots; the registry of {@link Setup#defaults()} names and resolves both, and a
+ * store that resolves types through a registry must use the registry of its {@link Setup}, on write
+ * as on read.
  */
 public abstract class EventStoreContract {
 
@@ -238,13 +255,16 @@ public abstract class EventStoreContract {
    *
    * <p>Empty storage means no stored events, snapshots, purge records or command-inbox rows, and a
    * global offset counter that hands out {@code 1} to the first event appended, as a freshly
-   * created database does. The store must resolve stored types through {@code setup.registry()},
-   * protect {@code @Encrypted} fields with {@code setup.crypto()} when it is not {@code null}, and
-   * refuse a registry that holds an {@code @Encrypted} type when it is {@code null} (an {@link
-   * IllegalStateException}, thrown by this method: see {@code EncryptedTypeGuard}), upcast events
-   * read back through {@code setup.upcasters()} and migrate snapshots loaded back through {@code
-   * setup.migrations()}, exactly as the store's production configuration would. When {@link
-   * #supportsIdempotentAppend()} it has a command inbox, so {@code appendWithKey} records its keys.
+   * created database does. The store must use {@code setup.registry()} on write as on read: refuse
+   * an append whose event names it would not resolve back to the events' classes, store a snapshot
+   * under {@link org.streamrune.core.EventTypeRegistry#stateTypeOf} of its state's class, and
+   * resolve stored types through it; it must protect {@code @Encrypted} fields with {@code
+   * setup.crypto()} when it is not {@code null}, and refuse a registry that holds an
+   * {@code @Encrypted} type when it is {@code null} (an {@link IllegalStateException}, thrown by
+   * this method: see {@code EncryptedTypeGuard}), upcast events read back through {@code
+   * setup.upcasters()} and migrate snapshots loaded back through {@code setup.migrations()},
+   * exactly as the store's production configuration would. When {@link #supportsIdempotentAppend()}
+   * it has a command inbox, so {@code appendWithKey} records its keys.
    */
   protected abstract EventStore newStore(Setup setup);
 
@@ -417,8 +437,7 @@ public abstract class EventStoreContract {
    * How a store is configured: what {@link #newStore(Setup)} and {@link #reopen(EventStore, Setup)}
    * build it with.
    *
-   * @param registry resolves the stored event types by {@link EventType} name and snapshot state
-   *     types by simple class name (required)
+   * @param registry names and resolves the event types and snapshot state types (required)
    * @param crypto the crypto engine of {@code @Encrypted} fields; {@code null} for none
    * @param upcasters the event upcasters, applied on read; empty for none
    * @param migrations the snapshot migrations, applied on load; empty for none
@@ -442,9 +461,9 @@ public abstract class EventStoreContract {
     }
 
     /**
-     * The setup of every case that names none: a registry resolving {@link ContractEvent} under
-     * {@link #EVENT_TYPE} and {@link ContractState} under its simple class name, no crypto engine,
-     * no upcasters and no migrations.
+     * The setup of every case that names none: a registry naming {@link ContractEvent} {@link
+     * #EVENT_TYPE} and {@link ContractState} by its simple class name, no crypto engine, no
+     * upcasters and no migrations.
      */
     public static Setup defaults() {
       return new Setup(CONTRACT_REGISTRY, null, List.of(), List.of());
@@ -598,6 +617,10 @@ public abstract class EventStoreContract {
 
   protected static List<String> values(List<EventEnvelope> events) {
     return events.stream().map(e -> ((ContractEvent) e.event()).value()).toList();
+  }
+
+  private static List<DomainEvent> payloads(List<EventEnvelope> events) {
+    return events.stream().map(EventEnvelope::event).toList();
   }
 
   protected static void assertStrictlyIncreasing(List<GlobalOffset> offsets) {
@@ -2891,6 +2914,34 @@ public abstract class EventStoreContract {
     private record ContractState(String marker) implements AggregateState {}
   }
 
+  /** {@link ContractEvent} under a new class name: what a rename of the class leaves stored. */
+  private record RenamedContractEvent(String value) implements DomainEvent {
+    @JsonCreator
+    RenamedContractEvent(@JsonProperty("value") String value) {
+      this.value = value;
+    }
+  }
+
+  /** Holds an event whose simple name, {@code Created}, {@link NestedB} shares. */
+  private static final class NestedA {
+    private record Created(String value) implements DomainEvent {
+      @JsonCreator
+      Created(@JsonProperty("value") String value) {
+        this.value = value;
+      }
+    }
+  }
+
+  /** Holds an event whose simple name, {@code Created}, {@link NestedA} shares. */
+  private static final class NestedB {
+    private record Created(String value) implements DomainEvent {
+      @JsonCreator
+      Created(@JsonProperty("value") String value) {
+        this.value = value;
+      }
+    }
+  }
+
   /** Encrypts to the plaintext and fails every decrypt as a key-store outage would. */
   private static final class UnavailableKeyStore implements CryptoEngine {
     @Override
@@ -3532,29 +3583,257 @@ public abstract class EventStoreContract {
     }
   }
 
+  // ── Event type names ───────────────────────────────────────────────────────────────────────
+
+  /** A name the registry of {@link Setup#defaults()} does not know. */
+  private static final EventType UNKNOWN = new EventType("Unknown");
+
+  /** The envelope of {@code event} under {@code type}, at {@code version} of {@code streamId}. */
+  private static EventEnvelope named(
+      StreamId streamId, long version, EventType type, DomainEvent event) {
+    return EventStoreFixture.event(streamId, new Version(version), type, event);
+  }
+
+  /** The head of the store, or {@code null} for a store that does not report it. */
+  private GlobalOffset headOrNull() {
+    return supportsLastGlobalOffset() ? store.lastGlobalOffset() : null;
+  }
+
+  @Test
+  public void anAppendUnderANameTheRegistryDoesNotKnowIsRefusedAndStoresNothing() {
+    store.append(B, events(B, 1, 1), Version.initial());
+    GlobalOffset head = headOrNull();
+
+    assertThrows(
+        UnknownEventTypeException.class,
+        () ->
+            store.append(
+                A, List.of(named(A, 1, UNKNOWN, new ContractEvent("x"))), Version.initial()));
+
+    assertTrue(stored(A).isEmpty(), "nothing is stored");
+    assertEquals(head, headOrNull(), "the global head stays");
+  }
+
+  @Test
+  public void anAppendUnderAnotherClassesNameIsRefusedAndStoresNothing() {
+    store =
+        newStore(
+            Setup.defaults()
+                .withRegistry(contractTypes().registerEvent(RenamedContractEvent.class).build()));
+    EventType renamed = new EventType(RenamedContractEvent.class.getSimpleName());
+
+    var refused =
+        assertThrows(
+            UnregisteredEventClassException.class,
+            () ->
+                store.append(
+                    A, List.of(named(A, 1, renamed, new ContractEvent("x"))), Version.initial()));
+
+    assertEquals(ContractEvent.class, refused.type());
+    assertTrue(refused.getMessage().contains("'RenamedContractEvent'"), refused.getMessage());
+    assertTrue(
+        refused.getMessage().contains(RenamedContractEvent.class.getName()), refused.getMessage());
+    assertTrue(refused.getMessage().contains(ContractEvent.class.getName()), refused.getMessage());
+    assertTrue(stored(A).isEmpty(), "nothing is stored");
+  }
+
+  @Test
+  public void aRefusedNameRefusesTheWholeAppend() {
+    List<EventEnvelope> batch =
+        List.of(
+            named(A, 1, EVENT_TYPE, new ContractEvent("good")),
+            named(A, 2, UNKNOWN, new ContractEvent("bad")));
+
+    assertThrows(UnknownEventTypeException.class, () -> store.append(A, batch, Version.initial()));
+
+    assertTrue(stored(A).isEmpty(), "nothing is stored");
+  }
+
+  /**
+   * Every name of an append is checked before its first event is serialized: serializing an
+   * {@code @Encrypted} field creates the subject's key, a write of its own.
+   */
+  @Test
+  public void aRefusedNameCreatesNoSubjectKeyForAnEarlierEventOfTheAppend() {
+    var crypto = new InMemoryCryptoEngine();
+    store = newStore(secretTypes(crypto));
+    List<EventEnvelope> batch =
+        List.of(secret(A, "top-secret"), named(A, 2, UNKNOWN, new ContractEvent("bad")));
+
+    assertThrows(UnknownEventTypeException.class, () -> store.append(A, batch, Version.initial()));
+
+    assertFalse(crypto.isKeyAvailable(SubjectId.of(SUBJECT)), "no subject key is created");
+    assertTrue(stored(A).isEmpty(), "nothing is stored");
+  }
+
+  @Test
+  public void aKeyedAppendUnderAnUnreadableNameIsRefusedAndClaimsNoKey() {
+    assumeTrue(supportsIdempotentAppend(), "the store has no idempotent append");
+    IdempotencyKey key = IdempotencyKey.of("k");
+
+    assertThrows(
+        UnknownEventTypeException.class,
+        () ->
+            store.appendWithKey(
+                A,
+                List.of(named(A, 1, UNKNOWN, new ContractEvent("bad"))),
+                Version.initial(),
+                key,
+                COMMAND_TYPE));
+    assertTrue(stored(A).isEmpty(), "nothing is stored");
+
+    IdempotentAppendResult retried =
+        store.appendWithKey(A, events(A, 1, 1), Version.initial(), key, COMMAND_TYPE);
+
+    assertFalse(retried.alreadyApplied(), "the refused append claimed no key");
+    assertEquals(List.of("order-A@1"), values(stored(A)));
+  }
+
+  @Test
+  public void aKeyedAppendUnderAnUnreadableNameIsRefusedAlsoWhenItsKeyIsRecorded() {
+    assumeTrue(supportsIdempotentAppend(), "the store has no idempotent append");
+    IdempotencyKey key = IdempotencyKey.of("k");
+    store.appendWithKey(A, events(A, 1, 1), Version.initial(), key, COMMAND_TYPE);
+
+    assertThrows(
+        UnknownEventTypeException.class,
+        () ->
+            store.appendWithKey(
+                A,
+                List.of(named(A, 1, UNKNOWN, new ContractEvent("bad"))),
+                Version.initial(),
+                key,
+                COMMAND_TYPE));
+    assertEquals(List.of("order-A@1"), values(stored(A)));
+  }
+
+  @Test
+  public void anAppendUnderAnAliasOfTheEventsClassIsStoredUnderTheAlias() {
+    store =
+        newStore(
+            Setup.defaults()
+                .withRegistry(
+                    SimpleEventTypeRegistry.builder()
+                        .registerEvent("contract.event", ContractEvent.class)
+                        .registerEventAlias(EVENT_TYPE.value(), ContractEvent.class)
+                        .registerState(ContractState.class.getSimpleName(), ContractState.class)
+                        .build()));
+
+    store.append(A, events(A, 1, 1), Version.initial());
+
+    List<EventEnvelope> read = stored(A);
+    assertEquals(1, read.size());
+    assertEquals(EVENT_TYPE, read.getFirst().eventType());
+    assertEquals(new ContractEvent("order-A@1"), read.getFirst().event());
+  }
+
+  @Test
+  public void aRenamedClassReadsItsFormerNameAndWritesItsNewOne() {
+    store.append(A, events(A, 1, 1), Version.initial());
+    EventTypeRegistry renamed =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent("RenamedContractEvent", RenamedContractEvent.class)
+            .registerEventAlias(EVENT_TYPE.value(), RenamedContractEvent.class)
+            .registerState(ContractState.class.getSimpleName(), ContractState.class)
+            .build();
+
+    EventStore later = reopen(store, Setup.defaults().withRegistry(renamed));
+
+    assertEquals(List.of(new RenamedContractEvent("order-A@1")), payloads(later.load(A).events()));
+    later.append(
+        A,
+        List.of(
+            named(
+                A,
+                2,
+                renamed.eventTypeOf(RenamedContractEvent.class),
+                new RenamedContractEvent("order-A@2"))),
+        new Version(1));
+    assertEquals(
+        List.of(EVENT_TYPE, new EventType("RenamedContractEvent")),
+        later.readStream(A, Version.initial(), 10).stream().map(EventEnvelope::eventType).toList());
+    assertEquals(
+        List.of(new RenamedContractEvent("order-A@1"), new RenamedContractEvent("order-A@2")),
+        payloads(later.load(A).events()));
+  }
+
+  @Test
+  public void twoNestedRecordsWithOneSimpleNameRoundTripUnderTheirOwnNames() {
+    EventType nestedA = new EventType("nested-a.created");
+    EventType nestedB = new EventType("nested-b.created");
+    store =
+        newStore(
+            Setup.defaults()
+                .withRegistry(
+                    contractTypes()
+                        .registerEvent(nestedA, NestedA.Created.class)
+                        .registerEvent(nestedB, NestedB.Created.class)
+                        .build()));
+
+    store.append(A, List.of(named(A, 1, nestedA, new NestedA.Created("a"))), Version.initial());
+    store.append(B, List.of(named(B, 1, nestedB, new NestedB.Created("b"))), Version.initial());
+    var underTheOthersName =
+        assertThrows(
+            UnregisteredEventClassException.class,
+            () ->
+                store.append(
+                    B, List.of(named(B, 2, nestedA, new NestedB.Created("c"))), new Version(1)));
+
+    assertEquals(List.of(new NestedA.Created("a")), payloads(store.load(A).events()));
+    assertEquals(List.of(new NestedB.Created("b")), payloads(store.load(B).events()));
+    assertEquals(NestedB.Created.class, underTheOthersName.type());
+  }
+
+  @Test
+  public void aSnapshotIsStoredUnderTheStatesRegisteredName() {
+    assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
+    EventTypeRegistry registeredName =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent(EVENT_TYPE, ContractEvent.class)
+            .registerState("contract-state", ContractState.class)
+            .build();
+    store = newStore(Setup.defaults().withRegistry(registeredName));
+    store.append(A, events(A, 1, 2), Version.initial());
+    store.saveSnapshot(A, new Version(2), new ContractState("m"));
+
+    EventStore sameName = reopen(store, Setup.defaults().withRegistry(registeredName));
+    AggregateHistory loaded = sameName.load(A);
+    EventStore simpleName = reopen(sameName, Setup.defaults());
+    AggregateHistory discarded = simpleName.load(A);
+
+    assertEquals(new ContractState("m"), loaded.snapshotState());
+    assertTrue(loaded.events().isEmpty(), "only the events after the snapshot");
+    assertNull(discarded.snapshotState(), "a registry without the name discards the snapshot");
+    assertEquals(List.of(1L, 2L), versions(discarded.events()));
+  }
+
   // ── Snapshot state type ────────────────────────────────────────────────────────────────────
 
   @Test
-  public void aSnapshotOfAStateTypeTheRegistryDoesNotResolveIsRefused() {
+  public void aSnapshotOfAStateClassTheRegistryDoesNotNameIsRefused() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
     store.append(A, events(A, 1, 2), Version.initial());
 
-    assertThrows(
-        EventStoreException.class,
-        () -> store.saveSnapshot(A, new Version(2), new UnregisteredState("x"), 1, 0));
+    var refused =
+        assertThrows(
+            UnregisteredEventClassException.class,
+            () -> store.saveSnapshot(A, new Version(2), new UnregisteredState("x"), 1, 0));
 
+    assertEquals(UnregisteredState.class, refused.type());
     assertNull(store.load(A).snapshotState(), "nothing is stored");
   }
 
   @Test
-  public void aSnapshotWhoseTypeNameResolvesToAnotherClassIsRefused() {
+  public void aSnapshotOfAClassSharingTheRegisteredStatesSimpleNameIsRefused() {
     assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
     store.append(A, events(A, 1, 2), Version.initial());
 
-    assertThrows(
-        EventStoreException.class,
-        () -> store.saveSnapshot(A, new Version(2), new Shadowing.ContractState("x"), 1, 0));
+    var refused =
+        assertThrows(
+            UnregisteredEventClassException.class,
+            () -> store.saveSnapshot(A, new Version(2), new Shadowing.ContractState("x"), 1, 0));
 
+    assertEquals(Shadowing.ContractState.class, refused.type());
     assertNull(store.load(A).snapshotState(), "nothing is stored");
   }
 

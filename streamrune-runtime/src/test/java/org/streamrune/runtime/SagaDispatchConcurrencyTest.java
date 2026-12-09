@@ -37,7 +37,6 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
@@ -47,6 +46,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * One saga runner and its compensation retry sweeper on one command bus, each on a virtual thread
@@ -87,6 +87,7 @@ class SagaDispatchConcurrencyTest {
     ThreadLocal<StreamRuneContext.RequestContext> request = new ThreadLocal<>();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .unboundRequestContext(request::get)
@@ -217,7 +218,7 @@ class SagaDispatchConcurrencyTest {
                 GlobalOffset.initial(),
                 orderStream,
                 Version.initial(),
-                EventType.fromClass(OrderPlaced.class),
+                TestEventTypes.simpleName(OrderPlaced.class),
                 new OrderPlaced(orderId),
                 new EventMetadata(
                     EventId.of("evt-" + orderId),

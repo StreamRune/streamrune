@@ -394,6 +394,12 @@ class SseLiveFeedTest {
   @Requires(property = "spec.name", value = SPEC)
   static class ApplicationFixture {
 
+    /** The registry the event store reads with: the bus names the events through it. */
+    @Singleton
+    EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     /** Holds one event of {@code order/o-1} before the application starts. */
     @Singleton
     EventStore eventStore() {

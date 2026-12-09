@@ -509,6 +509,12 @@ class MicronautRequestContextBindingTest {
     private final InMemoryCommandInbox inbox = new InMemoryCommandInbox();
     private final InMemorySagaStore sagaStore = new InMemorySagaStore();
 
+    /** The registry the event store reads with: the bus names the events through it. */
+    @Singleton
+    EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     @Singleton
     EventStore eventStore() {
       return new InMemoryEventStore(TYPES).withCommandInbox(inbox).withSagaStore(sagaStore);

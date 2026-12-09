@@ -34,6 +34,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.UserId;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * {@link VirtualThreadCommandBus.Builder#unboundRequestContext}: where a command dispatched with
@@ -88,6 +89,7 @@ class VirtualThreadCommandBusUnboundRequestContextTest {
 
   private VirtualThreadCommandBus bus(Supplier<StreamRuneContext.RequestContext> source) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .commandInbox(inbox)
         .register(TYPE, Touch.class, touch -> AggregateId.of(touch.id()), new TouchDecider())
@@ -299,6 +301,7 @@ class VirtualThreadCommandBusUnboundRequestContextTest {
     var seen = new AtomicReference<UserId>();
     try (var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(TYPE, Touch.class, touch -> AggregateId.of(touch.id()), new TouchDecider())
             .unboundRequestContext(answering(FROM_SOURCE))

@@ -132,6 +132,11 @@ class AutoCommitDisabledPoolTest {
           }
 
           @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return stateClass.getSimpleName();
+          }
+
+          @Override
           public java.util.Collection<Class<?>> registeredTypes() {
             return List.of(SnapshotState.class);
           }

@@ -62,6 +62,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A saga's FORWARD command dispatch must classify its failure transient-vs-permanent before
@@ -122,6 +123,7 @@ class SagaForwardDispatchClassificationTest {
     var eventStore = new InMemoryEventStore(TYPES).withCommandInbox(inbox).withSagaStore(sagaStore);
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .commandInbox(inbox)
             .interceptors(breaker)

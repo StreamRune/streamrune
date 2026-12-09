@@ -33,7 +33,6 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
@@ -58,6 +57,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The executor reports a compensation episode opened underneath a forward step that executed a
@@ -173,6 +173,7 @@ class SagaCompensationUnderForwardStepSignalTest {
     private final AtomicInteger triggerIds = new AtomicInteger();
     final VirtualThreadCommandBus realBus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -260,7 +261,7 @@ class SagaCompensationUnderForwardStepSignalTest {
                       GlobalOffset.initial(),
                       streamId,
                       Version.initial(),
-                      EventType.fromClass(event.getClass()),
+                      TestEventTypes.simpleName(event.getClass()),
                       event,
                       new EventMetadata(
                           EventId.of("evt-" + triggerIds.incrementAndGet()),

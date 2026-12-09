@@ -48,6 +48,7 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.test.EventStoreFixture;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -80,7 +81,10 @@ class PostgresEventStoreKeyedAppendIT {
   }
 
   private static final EventTypeRegistry TYPES =
-      SimpleEventTypeRegistry.builder().registerEvent(TYPE, TestEvent.class).build();
+      SimpleEventTypeRegistry.builder()
+          .registerEvent(TYPE, TestEvent.class)
+          .registerEvent(Unserializable.class)
+          .build();
 
   private static final StreamId X = TestStreams.stream("x");
   private static final IdempotencyKey K = IdempotencyKey.of("k");
@@ -218,7 +222,16 @@ class PostgresEventStoreKeyedAppendIT {
     assertThatThrownBy(
             () ->
                 store.appendWithKey(
-                    X, List.of(event(1, new Unserializable())), Version.initial(), K, "Cmd"))
+                    X,
+                    List.of(
+                        EventStoreFixture.event(
+                            X,
+                            new Version(1),
+                            new EventType("Unserializable"),
+                            new Unserializable())),
+                    Version.initial(),
+                    K,
+                    "Cmd"))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed to serialize event for stream: test:x");
 

@@ -46,6 +46,7 @@ import org.streamrune.core.DomainException;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.Internal;
 import org.streamrune.core.LockException;
@@ -79,6 +80,12 @@ import org.streamrune.core.types.Version;
 /**
  * Command bus implementation that processes each command on a virtual thread with locking, retry on
  * optimistic lock conflicts, and optional snapshotting.
+ *
+ * <p>The bus names every event it appends through its {@link Builder#eventTypeRegistry
+ * EventTypeRegistry}: an event is stored under {@link EventTypeRegistry#eventTypeOf} of its class.
+ * An event whose class the registry has no name for fails the command with {@link
+ * org.streamrune.core.UnregisteredEventClassException} before the event store is called, so nothing
+ * of the command is written.
  */
 public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBus, AutoCloseable {
 
@@ -153,6 +160,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   private static final AutoCloseable NOOP_LOCK = () -> {};
 
   private final EventStore eventStore;
+  private final EventTypeRegistry eventTypeRegistry;
   private final AggregateLocker locker;
   private final RetryPolicy retryPolicy;
   private final SnapshotPolicy snapshotPolicy;
@@ -210,6 +218,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       Builder builder, List<CommandInterceptor> interceptors, boolean allowGraalJit) {
     this.allowGraalJit = allowGraalJit;
     this.eventStore = builder.eventStore;
+    this.eventTypeRegistry = builder.eventTypeRegistry;
     this.locker = builder.locker;
     this.retryPolicy = builder.retryPolicy;
     this.snapshotPolicy = builder.snapshotPolicy;
@@ -2372,7 +2381,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     Version version = currentVersion;
     for (E event : events) {
       version = version.next();
-      EventType eventType = EventType.fromClass(event.getClass());
+      // Every event is named before the first append call: an event the registry cannot name
+      // fails the command with nothing written, no event, no inbox claim, no outbox or audit row.
+      EventType eventType = eventTypeRegistry.eventTypeOf(event.getClass());
       EventMetadata metadata = buildMetadata(provenance, commandId);
       envelopes.add(
           new EventEnvelope(GlobalOffset.initial(), streamId, version, eventType, event, metadata));
@@ -2656,6 +2667,11 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     return registry.keySet();
   }
 
+  /** The registry this bus names its events through. */
+  EventTypeRegistry eventTypeRegistry() {
+    return eventTypeRegistry;
+  }
+
   /** Builder for {@link VirtualThreadCommandBus}. */
   public static final class Builder {
 
@@ -2671,6 +2687,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     static final int DEFAULT_MAX_IN_FLIGHT_ASYNC_COMMANDS = 10_000;
 
     private EventStore eventStore;
+    private EventTypeRegistry eventTypeRegistry;
     private AggregateLocker locker;
     private RetryPolicy retryPolicy = RetryPolicy.DEFAULT;
     private SnapshotPolicy snapshotPolicy = SnapshotPolicy.never();
@@ -2712,6 +2729,42 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      */
     EventStore eventStore() {
       return eventStore;
+    }
+
+    /**
+     * Sets the registry the bus names every event through: an event is appended under {@link
+     * EventTypeRegistry#eventTypeOf} of its class. Required. Give the bus the registry the event
+     * store reads with, so that every name the bus writes is one the store resolves back to the
+     * event's class:
+     *
+     * <pre>{@code
+     * EventTypeRegistry types =
+     *     SimpleEventTypeRegistry.builder().registerSealed(OrderEvent.class).build();
+     * VirtualThreadCommandBus.builder()
+     *     .eventStore(new PostgresEventStoreFactory(dataSource, types).create())
+     *     .eventTypeRegistry(types)
+     *     ...
+     * }</pre>
+     *
+     * <p>A command whose decider returns an event of a class the registry has no name for fails
+     * with {@link org.streamrune.core.UnregisteredEventClassException} before the store is called.
+     *
+     * @param eventTypeRegistry the registry that names the events this bus appends
+     * @return this builder
+     */
+    public Builder eventTypeRegistry(EventTypeRegistry eventTypeRegistry) {
+      this.eventTypeRegistry = eventTypeRegistry;
+      return this;
+    }
+
+    /**
+     * Whether a decider is registered on this builder.
+     *
+     * @apiNote This method is for internal use by {@link StreamRune.Builder}. It is not intended
+     *     for public use.
+     */
+    boolean hasDeciders() {
+      return !registry.isEmpty();
     }
 
     /** Sets the aggregate locker for concurrency control. */
@@ -2945,6 +2998,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      *
      * <pre>{@code
      * VirtualThreadCommandBus.builder()
+     *     .eventStore(eventStore)
+     *     .eventTypeRegistry(eventTypes)
      *     .asyncTaskWrapper(task -> {
      *       Map<String, String> mdc = MDC.getCopyOfContextMap();
      *       return () -> { MDC.setContextMap(mdc); try { task.run(); } finally { MDC.clear(); } };
@@ -3110,9 +3165,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     }
 
     /**
-     * Builds the command bus. Requires {@link #eventStore}; a {@link #locker} left unset defaults
-     * to an in-process {@link LocalStripedLocker} with {@link #stripeCount} stripes, traced through
-     * the {@link #tracing}.
+     * Builds the command bus. Requires {@link #eventStore} and {@link #eventTypeRegistry}; a {@link
+     * #locker} left unset defaults to an in-process {@link LocalStripedLocker} with {@link
+     * #stripeCount} stripes, traced through the {@link #tracing}.
      *
      * <p>A registered command type that declares {@code @RequireRole}/{@code @RequirePermission} —
      * on itself, a supertype, or a permitted subtype of a sealed registered type — must be enforced
@@ -3125,10 +3180,10 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * <p>It first runs {@code GraalJitGuard} on the running JVM.
      *
      * @throws IllegalStateException if the JVM is one {@code GraalJitGuard} refuses and {@link
-     *     #allowGraalJit(boolean)} does not allow it, if no event store was set, or if a registered
-     *     command type requires authorization and no {@link AnnotationAuthorizationInterceptor} is
-     *     among the interceptors — the annotations would be ignored and the command would run
-     *     unguarded
+     *     #allowGraalJit(boolean)} does not allow it, if no event store or no event type registry
+     *     was set, or if a registered command type requires authorization and no {@link
+     *     AnnotationAuthorizationInterceptor} is among the interceptors — the annotations would be
+     *     ignored and the command would run unguarded
      * @throws IllegalArgumentException if a dead letter queue is configured without an objectMapper
      *     — without one, {@code publishToDeadLetterQueue} cannot serialize the command, and failing
      *     fast here is clearer than a later NullPointerException that would shadow the original
@@ -3140,6 +3195,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       GraalJitGuard.check(graalJitAllowed);
       if (eventStore == null) {
         throw new IllegalStateException("eventStore is required");
+      }
+      if (eventTypeRegistry == null) {
+        throw new IllegalStateException(
+            "eventTypeRegistry is required: the bus names every event it appends through it."
+                + " Pass the registry the event store reads with, for example"
+                + " SimpleEventTypeRegistry.builder().registerSealed(OrderEvent.class).build()");
       }
       // The tracing meets the metrics here: its guard counts in them, and it is this guard the
       // default locker and the command span's interceptor are handed. A TracingCommandInterceptor

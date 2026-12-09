@@ -56,6 +56,7 @@ import org.streamrune.core.upcasting.UpcasterChain;
 import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.crypto.EncryptedTypeGuard;
 import org.streamrune.runtime.GuardedTracing;
+import org.streamrune.runtime.jdbc.EventAppendSupport;
 
 /**
  * In-memory implementation of {@link EventStore} for testing and development.
@@ -124,9 +125,13 @@ import org.streamrune.runtime.GuardedTracing;
  *       discarded (full replay) instead of crashing the load.
  * </ul>
  *
- * <p>Serialization failures surface where Postgres raises them: a payload Jackson cannot serialize
- * (or a {@code @Encrypted} field with no resolvable subject) fails at append; an unregistered or
- * shape-incompatible event type, and a crypto-shredded field, surface at read.
+ * <p>Failures surface where Postgres raises them: an envelope whose name the registry does not read
+ * back as the class of its event ({@link UnknownEventTypeException} for a name the registry does
+ * not know, {@link org.streamrune.core.UnregisteredEventClassException} for a name of another
+ * class), a state class the registry has no name for, and a payload Jackson cannot serialize (or a
+ * {@code @Encrypted} field with no resolvable subject) fail at append or snapshot save; a stored
+ * type a later registry does not resolve, a shape-incompatible event type, and a crypto-shredded
+ * field surface at read.
  *
  * <p><b>Tracing.</b> A store given a tracing ({@link #withTracing(StreamRuneTracing)}) starts the
  * event-store spans {@code PostgresEventStore} starts, with the same names, attributes and nesting:
@@ -953,15 +958,18 @@ public final class InMemoryEventStore implements EventStore {
   }
 
   /**
-   * Prepares events for storage: SERIALIZES each payload and metadata to JSON (the same
-   * store-the-ciphertext model as {@code PostgresEventStore}) and stamps the current schema version
-   * — deserialization, decryption, and upcasting are deferred to the read paths. A Jackson
+   * Prepares events for storage: checks that the registry reads every event's name back as its
+   * class ({@link EventAppendSupport#requireReadableNames}, before the first event is serialized),
+   * then SERIALIZES each payload and metadata to JSON (the same store-the-ciphertext model as
+   * {@code PostgresEventStore}) and stamps the current schema version — deserialization,
+   * decryption, and upcasting are deferred to the read paths. A refused name or a Jackson
    * serialization failure (an unmappable payload, or a {@code @Encrypted} field with no resolvable
    * subject) is raised here, before any state changes, so a failure on the third event leaves
    * nothing appended. Returned templates carry placeholder offset/version, stamped in {@link
    * #appendLocked}.
    */
   private List<StoredEvent> prepareForAppend(StreamId streamId, List<EventEnvelope> events) {
+    EventAppendSupport.requireReadableNames(typeRegistry, events);
     List<StoredEvent> templates = new ArrayList<>(events.size());
     for (var envelope : events) {
       String payloadJson;
@@ -991,8 +999,8 @@ public final class InMemoryEventStore implements EventStore {
 
   /**
    * Materializes a stored event into an {@link EventEnvelope}: DESERIALIZES the stored JSON on
-   * every read — resolving the event class through the registry (so an unregistered type surfaces
-   * here, not at append), upcasting a below-current-version payload through the {@link
+   * every read — resolving the event class through the registry (so a stored type the registry does
+   * not resolve surfaces here), upcasting a below-current-version payload through the {@link
    * #withUpcasters upcaster chain}, and decrypting {@code @Encrypted} fields (so a crypto-shredded
    * subject yields {@link CryptoShreddingModule#REDACTED}) — mirroring {@code
    * PostgresEventStore.toEnvelope}.
@@ -1127,34 +1135,10 @@ public final class InMemoryEventStore implements EventStore {
   /** The snapshot write. */
   private boolean writeSnapshot(
       StreamId streamId, Version version, AggregateState state, int snapshotVersion) {
-    // Validate the simple-name registry contract and store the SERIALIZED form
-    // (JSON / ciphertext), exactly like PostgresEventStore.saveSnapshot. Deserialization —
-    // including @Encrypted decryption and retired-type resolution — is deferred to load().
-    String stateType = state.getClass().getSimpleName();
-    EventStore.requireStateType(stateType);
-    Class<?> resolved;
-    try {
-      resolved = typeRegistry.resolveStateType(stateType);
-    } catch (RuntimeException e) {
-      throw new EventStoreException(
-          "Snapshot state type '"
-              + stateType
-              + "' does not resolve in the EventTypeRegistry — register "
-              + state.getClass().getName()
-              + " under its simple name so the snapshot can be rehydrated on load",
-          e);
-    }
-    if (resolved != state.getClass()) {
-      throw new EventStoreException(
-          "Snapshot state type '"
-              + stateType
-              + "' resolves to "
-              + resolved.getName()
-              + " in the EventTypeRegistry, but the state being saved is "
-              + state.getClass().getName()
-              + " — snapshots are stored by simple class name, so two state classes sharing a"
-              + " simple name would rehydrate as the wrong type");
-    }
+    // Name the state through the registry and store the SERIALIZED form (JSON / ciphertext),
+    // exactly like PostgresEventStore.saveSnapshot. Deserialization — including @Encrypted
+    // decryption and retired-type resolution — is deferred to load().
+    String stateType = EventAppendSupport.snapshotStateType(typeRegistry, state);
     String stateJson;
     try {
       stateJson = objectMapper.writeValueAsString(state);
@@ -1488,8 +1472,8 @@ public final class InMemoryEventStore implements EventStore {
       int schemaVersion) {}
 
   /**
-   * One stored snapshot: {@code stateJson} + {@code stateType} (the stored simple name),
-   * deserialized on read.
+   * One stored snapshot: {@code stateJson} + {@code stateType} (the name the registry gave the
+   * state class), deserialized on read.
    */
   private record Snapshot(
       Version version, int snapshotVersion, String stateJson, String stateType) {}

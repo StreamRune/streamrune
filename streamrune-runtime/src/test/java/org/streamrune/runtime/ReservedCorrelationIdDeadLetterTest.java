@@ -34,7 +34,6 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdConstraints;
 import org.streamrune.core.types.IdempotencyKey;
@@ -44,6 +43,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * No command the bus dead-letters carries a correlation id in the reserved form.
@@ -85,6 +85,7 @@ class ReservedCorrelationIdDeadLetterTest {
   private final InMemoryDeadLetterQueue deadLetters = new InMemoryDeadLetterQueue();
   private final VirtualThreadCommandBus bus =
       VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
           .eventStore(eventStore)
           .locker(new LocalStripedLocker(16))
           .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -231,7 +232,7 @@ class ReservedCorrelationIdDeadLetterTest {
             GlobalOffset.of(3),
             StreamId.of(AggregateType.of("order"), AggregateId.of("o-2")),
             Version.initial(),
-            EventType.fromClass(Charged.class),
+            TestEventTypes.simpleName(Charged.class),
             new Charged("pay-0"),
             new EventMetadata(
                 EventId.of("evt-request-1"),

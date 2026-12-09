@@ -51,6 +51,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A polling subscription woken by an append signal. Every subscription here polls once an hour, so
@@ -593,6 +594,7 @@ class PollingEventSubscriptionWakeUpTest {
     var rows = new InMemorySagaStore();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .commandInbox(new InMemoryCommandInbox())
             .build();

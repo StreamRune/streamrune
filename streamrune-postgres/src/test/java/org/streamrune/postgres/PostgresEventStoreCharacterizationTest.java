@@ -42,6 +42,7 @@ import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.SnapshotMigration;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.Encrypted;
@@ -99,6 +100,16 @@ class PostgresEventStoreCharacterizationTest {
   private static final StreamId B = StreamId.of(ORDER, AggregateId.of("B"));
   private static final String COMMAND = "com.example.PlaceOrder";
   private static final EventTypeRegistry REGISTRY = EventStoreContract.Setup.defaults().registry();
+
+  /**
+   * A registry that reads {@link EventStoreContract#EVENT_TYPE} as any {@link DomainEvent}, so an
+   * {@link Unserializable} event is appended under the name the throwing upcaster is registered
+   * for.
+   */
+  private static final EventTypeRegistry ANY_EVENT =
+      SimpleEventTypeRegistry.builder()
+          .registerEvent(EventStoreContract.EVENT_TYPE, DomainEvent.class)
+          .build();
 
   // ── today's statements, as literals ─────────────────────────────────────────────────────────
 
@@ -694,7 +705,8 @@ class PostgresEventStoreCharacterizationTest {
   @Test
   void schemaVersionIsAskedBeforeThePayloadIsSerialized() {
     var marker = new IllegalStateException("schema version asked");
-    PostgresEventStore store = builder().upcasters(List.of(throwingUpcaster(marker))).build();
+    PostgresEventStore store =
+        builder().typeRegistry(ANY_EVENT).upcasters(List.of(throwingUpcaster(marker))).build();
     recorder.clear();
     EventEnvelope unserializable = envelope(A, EventStoreContract.EVENT_TYPE, new Unserializable());
 
@@ -705,7 +717,8 @@ class PostgresEventStoreCharacterizationTest {
 
   @Test
   void unserializablePayload_isASerializationFailure() {
-    PostgresEventStore store = plain();
+    PostgresEventStore store = builder().typeRegistry(ANY_EVENT).build();
+    recorder.clear();
     EventEnvelope unserializable = envelope(A, EventStoreContract.EVENT_TYPE, new Unserializable());
 
     Throwable thrown =
@@ -1707,26 +1720,21 @@ class PostgresEventStoreCharacterizationTest {
         NullPointerException.class,
         "streamId is required");
 
-    Throwable unresolved =
-        catchThrowable(() -> store.saveSnapshot(A, new Version(1), new Unregistered("x")));
-    assertThat(unresolved)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage(
-            "Snapshot state type 'Unregistered' does not resolve in the EventTypeRegistry —"
-                + " register "
-                + Unregistered.class.getName()
-                + " under its simple name so the snapshot can be rehydrated on load");
-    assertThat(unresolved.getCause()).isExactlyInstanceOf(UnknownEventTypeException.class);
+    assertRefusal(
+        () -> store.saveSnapshot(A, new Version(1), new Unregistered("x")),
+        UnregisteredEventClassException.class,
+        "No state type name is registered for "
+            + Unregistered.class.getName()
+            + ": register the class in the EventTypeRegistry"
+            + " (SimpleEventTypeRegistry.Builder#registerState) before it is stored");
 
     assertRefusal(
         () -> store.saveSnapshot(A, new Version(1), new Elsewhere.ContractState("x")),
-        EventStoreException.class,
-        "Snapshot state type 'ContractState' resolves to"
-            + " org.streamrune.test.EventStoreContract$ContractState in the EventTypeRegistry, but"
-            + " the state being saved is "
+        UnregisteredEventClassException.class,
+        "No state type name is registered for "
             + Elsewhere.ContractState.class.getName()
-            + " — snapshots are stored by simple class name, so two state classes sharing a"
-            + " simple name would rehydrate as the wrong type");
+            + ": register the class in the EventTypeRegistry"
+            + " (SimpleEventTypeRegistry.Builder#registerState) before it is stored");
     assertThat(recorder.connectionsOpened()).isZero();
   }
 

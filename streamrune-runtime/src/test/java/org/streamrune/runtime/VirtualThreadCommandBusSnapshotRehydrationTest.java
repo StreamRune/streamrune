@@ -23,6 +23,7 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Bus-level snapshot-rehydration round trip. Every other bus snapshot test installs an event-store
@@ -102,6 +103,7 @@ class VirtualThreadCommandBusSnapshotRehydrationTest {
     var store = new InMemoryEventStore(TYPES);
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .snapshotPolicy(SnapshotPolicy.everyNEvents(k))

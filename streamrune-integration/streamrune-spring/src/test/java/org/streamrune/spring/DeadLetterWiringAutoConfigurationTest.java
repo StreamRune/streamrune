@@ -67,6 +67,7 @@ class DeadLetterWiringAutoConfigurationTest {
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
           .withBean(DataSource.class, () -> mock(DataSource.class))
           .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+          .withBean(EventTypeRegistry.class, () -> TYPES)
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
           .withBean(DeadLetterQueue.class, () -> deadLetterQueue);
 
@@ -217,6 +218,7 @@ class DeadLetterWiringAutoConfigurationTest {
         .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS, "streamrune.dead-letter.max-retries=1")
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(DeadLetterQueue.class, () -> queue)
         .withBean(
@@ -288,6 +290,7 @@ class DeadLetterWiringAutoConfigurationTest {
         .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(DeadLetterQueue.class, () -> realDlq)
         .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
@@ -338,6 +341,7 @@ class DeadLetterWiringAutoConfigurationTest {
         .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(DeadLetterQueue.class, () -> realDlq)
         .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
@@ -387,6 +391,7 @@ class DeadLetterWiringAutoConfigurationTest {
         .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(
             "piiDeciderRegistrationNoCrypto",
@@ -416,6 +421,7 @@ class DeadLetterWiringAutoConfigurationTest {
         .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
         .withBean(
@@ -454,6 +460,7 @@ class DeadLetterWiringAutoConfigurationTest {
         .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(DeadLetterQueue.class, () -> realDlq)
         .withUserConfiguration(PrimaryCryptoEngineConfig.class)
@@ -560,6 +567,7 @@ class DeadLetterWiringAutoConfigurationTest {
         // supportsIdempotentExecution() is false and the unkeyed execute(command) path is used —
         // exactly like the existing commandBusPublishesFailedCommandsToDeadLetterQueue test above.
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(DeadLetterQueue.class, () -> realDlq)
         .withBean(
@@ -633,6 +641,7 @@ class DeadLetterWiringAutoConfigurationTest {
         // No DataSource bean, as in autoConfiguredRunnerResolvesCommandTypeFromDeciderRegistry:
         // the replay takes the unkeyed execute(command) path.
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(DeadLetterQueue.class, () -> realDlq)
         .withBean(
@@ -698,6 +707,7 @@ class DeadLetterWiringAutoConfigurationTest {
         .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(DeadLetterQueue.class, () -> realDlq)
         .withBean(CryptoEngine.class, () -> cryptoEngine)

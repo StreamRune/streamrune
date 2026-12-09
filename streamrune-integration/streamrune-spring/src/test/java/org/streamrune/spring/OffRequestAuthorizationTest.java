@@ -158,6 +158,7 @@ class OffRequestAuthorizationTest {
         .withPropertyValues(PROPERTIES)
         .withBean(DataSource.class, () -> mock(DataSource.class))
         .withBean(EventStore.class, () -> eventStore)
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         // The DataSource is a mock, so the auto-configured Postgres inbox cannot open a connection;
         // an in-memory inbox keeps the keyed DLQ replay path (the production path) exercised.

@@ -858,9 +858,12 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
 
   /**
    * Everything an append does before it waits for a permit and borrows a connection: the check of
-   * the outbox entries, the serialization of the events (Jackson, including any {@code @Encrypted}
-   * field KMS/Vault calls) and the audit entries. So a slow crypto round trip never holds what
-   * another append could use, and the store refuses what it can refuse without the database.
+   * the outbox entries, the check of the events' type names against the registry ({@link
+   * EventAppendSupport#requireReadableNames}), the serialization of the events (Jackson, including
+   * any {@code @Encrypted} field KMS/Vault calls) and the audit entries. So a slow crypto round
+   * trip never holds what another append could use, and the store refuses what it can refuse
+   * without the database. It runs on the caller's thread, also in group-commit mode, before the
+   * append joins a batch: an append it refuses fails no other caller's append.
    *
    * @param claim the claim of a keyed append, or {@code null}
    * @param forwardOf the saga whose forward command this is, or {@code null}
@@ -881,8 +884,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     List<EventRow> rows;
     try {
       rows =
-          support.serialize(
-              events.size(), traced, () -> serializeRows(streamId, events, expectedVersion));
+          support.serialize(events, traced, () -> serializeRows(streamId, events, expectedVersion));
     } catch (JsonProcessingException e) {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
@@ -1274,10 +1276,10 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
   /**
    * {@inheritDoc}
    *
-   * <p>The snapshot's {@code state_type} column stores the state class's <b>simple name</b>, so the
-   * state class must be registered in the {@link EventTypeRegistry} under exactly that name, and
-   * simple names must be unique across all registered state classes. Both rules are validated here,
-   * before anything is written.
+   * <p>The snapshot's {@code state_type} column stores the name the {@link EventTypeRegistry} gives
+   * the state class ({@link EventTypeRegistry#stateTypeOf}), which must resolve back to that class.
+   * A state class the registry has no name for is refused with {@link
+   * org.streamrune.core.UnregisteredEventClassException}, before anything is written.
    *
    * <p>The write is one conditional upsert: it stores the snapshot only while the stream's {@code
    * snapshot_store} row still has {@code snapshotPurgeGeneration} (or has no row, which inserts one

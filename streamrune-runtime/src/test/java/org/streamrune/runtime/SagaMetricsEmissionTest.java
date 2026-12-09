@@ -44,6 +44,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Verifies that {@link SagaRunner} and {@link SagaTimeoutRunner} emit {@link StreamRuneMetrics}
@@ -896,6 +897,7 @@ class SagaMetricsEmissionTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .metrics(metrics)

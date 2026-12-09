@@ -22,9 +22,11 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.NoDeciderException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneContext;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
+import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
@@ -587,5 +589,62 @@ class InMemoryCommandBusTest {
     var ex = assertThrows(IllegalArgumentException.class, () -> bus.execute(new ProductCmd("x")));
 
     assertEquals("idExtractor returned null for command: ProductCmd", ex.getMessage());
+  }
+
+  @Test
+  void namesEventsThroughARegistryWhenGivenOne() {
+    var registry =
+        SimpleEventTypeRegistry.builder().registerEvent("cart.created", CreateCart.class).build();
+    var bus =
+        InMemoryCommandBus.builder()
+            .eventStore(new InMemoryEventStore(registry))
+            .eventTypeRegistry(registry)
+            .register(
+                new InMemoryCommandBus.DeciderRegistration<>(
+                    CART,
+                    CreateCartCmd.class,
+                    cmd -> AggregateId.of(cmd.cartId()),
+                    createCartDecider))
+            .build();
+    var result = bus.execute(new CreateCartCmd("cart-1"));
+    assertEquals(new EventType("cart.created"), result.envelopes().getFirst().eventType());
+  }
+
+  @Test
+  void namesEventsByTheirSimpleNameWithoutARegistry() {
+    var bus =
+        InMemoryCommandBus.builder()
+            .eventStore(new InMemoryEventStore(TYPES))
+            .register(
+                new InMemoryCommandBus.DeciderRegistration<>(
+                    CART,
+                    CreateCartCmd.class,
+                    cmd -> AggregateId.of(cmd.cartId()),
+                    createCartDecider))
+            .build();
+    var result = bus.execute(new CreateCartCmd("cart-1"));
+    assertEquals(new EventType("CreateCart"), result.envelopes().getFirst().eventType());
+  }
+
+  @Test
+  void refusesAnEventItsRegistryHasNoNameForBeforeTheStoreIsCalled() {
+    var registry = SimpleEventTypeRegistry.builder().registerEvent(ItemAdded.class).build();
+    var store = new InMemoryEventStore(TYPES);
+    var bus =
+        InMemoryCommandBus.builder()
+            .eventStore(store)
+            .eventTypeRegistry(registry)
+            .register(
+                new InMemoryCommandBus.DeciderRegistration<>(
+                    CART,
+                    CreateCartCmd.class,
+                    cmd -> AggregateId.of(cmd.cartId()),
+                    createCartDecider))
+            .build();
+
+    assertThrows(
+        UnregisteredEventClassException.class, () -> bus.execute(new CreateCartCmd("cart-1")));
+    assertEquals(
+        Version.initial(), store.load(StreamId.of(CART, AggregateId.of("cart-1"))).version());
   }
 }

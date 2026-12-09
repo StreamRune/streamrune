@@ -148,7 +148,8 @@ public final class OrderDecider implements Decider<OrderCommand, OrderState, Ord
 ## 5. Set Up the Event Store
 
 ```java
-// Map event-type names to your event classes so payloads can be (de)serialized.
+// Map event-type names to your event classes: the command bus stores each event under its name,
+// and the store reads the name back to the class.
 EventTypeRegistry typeRegistry = SimpleEventTypeRegistry.builder()
     .registerEvent("OrderPlaced", OrderPlaced.class)
     .registerEvent("OrderConfirmed", OrderConfirmed.class)
@@ -207,6 +208,12 @@ of the decider's own command type, so registering a permitted subtype (`PlaceOrd
 its body calls `AggregateId.of(...)`, which refuses a blank id, one longer than 255 characters, or
 one containing a control character with `IllegalArgumentException` (map it to a `400`).
 
+Give the facade the registry of section 5 as well, with `eventTypeRegistry(...)`: the command bus
+stores every event under the name the registry gives its class, so the store reads it back as that
+class. An event whose class the registry has no name for fails the command with
+`UnregisteredEventClassException` before anything is written. A store built by the facade from
+`eventStoreFactoryProvider(...)` receives the same registry in its settings (see section 9).
+
 ```java
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.types.AggregateId;
@@ -219,6 +226,8 @@ static final AggregateType ORDER = AggregateType.of("order");
 
 StreamRune streamRune = StreamRune.builder()
     .eventStore(eventStore)
+    // The registry the store reads with: the bus names every event through it.
+    .eventTypeRegistry(typeRegistry)
     // One registration for the whole sealed OrderCommand hierarchy.
     .register(ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
     .build();
@@ -280,6 +289,7 @@ var offsetStore = new PostgresOffsetStore(dataSource);   // the event store's su
 
 StreamRune streamRune = StreamRune.builder()
     .eventStore(eventStore)
+    .eventTypeRegistry(typeRegistry)
     .register(ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
     // The registration names where its checkpoint lives: an at-least-once projection that writes
     // to its own store keeps its position in the event store's subscription checkpoint.

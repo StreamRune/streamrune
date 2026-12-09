@@ -101,7 +101,7 @@ public class OutboxEventMapperBenchmark {
               GlobalOffset.of(1L),
               StreamId.of(TYPE, AggregateId.of("order-abc-123")),
               new Version(1L),
-              EventType.fromClass(OrderPlaced.class),
+              EventType.of(OrderPlaced.class.getSimpleName()),
               new OrderPlaced("order-abc-123", "cust-xyz-456", 4999L, "USD"),
               metadata);
     }

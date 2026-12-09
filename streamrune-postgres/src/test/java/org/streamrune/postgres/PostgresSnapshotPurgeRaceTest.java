@@ -27,6 +27,7 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.runtime.gdpr.ForgetResult;
 import org.streamrune.runtime.gdpr.ForgetSubjectService;
 import org.streamrune.test.InMemoryCryptoEngine;
+import org.streamrune.test.TestEventTypes;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -151,6 +152,7 @@ class PostgresSnapshotPurgeRaceTest {
     store = (PostgresEventStore) storeWith(cryptoEngine);
     bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .snapshotPolicy(SnapshotPolicy.everyNEvents(2))
             .register(CUSTOMER, CustomerCommand.class, c -> AggregateId.of(c.customerId()), decider)

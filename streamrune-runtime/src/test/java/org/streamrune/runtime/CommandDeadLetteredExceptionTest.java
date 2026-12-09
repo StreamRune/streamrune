@@ -34,6 +34,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InjectedFaultException;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A command whose dead-letter entry is stored has a pending outcome, and the caller of {@code
@@ -301,6 +302,7 @@ class CommandDeadLetteredExceptionTest {
   private VirtualThreadCommandBus bus(DeadLetterQueue deadLetterQueue) {
     var builder =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .interceptors(List.of(interceptor))

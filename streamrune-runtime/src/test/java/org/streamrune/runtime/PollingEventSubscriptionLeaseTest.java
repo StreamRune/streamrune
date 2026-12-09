@@ -48,7 +48,6 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
@@ -56,6 +55,7 @@ import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.SagaStepLockFixture.Opened;
 import org.streamrune.test.InMemoryOffsetStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A subscription built with a lease: the gate before the checkpoint read, the anchor's lifetime
@@ -714,7 +714,7 @@ class PollingEventSubscriptionLeaseTest {
               GlobalOffset.of(offset),
               streamId,
               Version.initial(),
-              EventType.fromClass(Tick.class),
+              TestEventTypes.simpleName(Tick.class),
               new Tick((int) offset),
               new EventMetadata(
                   EventId.of("evt-" + offset),

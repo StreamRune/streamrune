@@ -47,6 +47,7 @@ import org.streamrune.core.SnapshotMigration;
 import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.Encrypted;
@@ -100,6 +101,16 @@ class SqliteEventStoreCharacterizationTest {
   private static final Instant NOW = Instant.parse("2026-11-27T09:00:00.654321Z");
   private static final String COMMAND = "com.example.PlaceOrder";
   private static final EventTypeRegistry REGISTRY = EventStoreContract.Setup.defaults().registry();
+
+  /**
+   * A registry that reads {@link EventStoreContract#EVENT_TYPE} as any {@link DomainEvent}, so an
+   * {@link Unserializable} event is appended under the name the throwing upcaster is registered
+   * for.
+   */
+  private static final EventTypeRegistry ANY_EVENT =
+      SimpleEventTypeRegistry.builder()
+          .registerEvent(EventStoreContract.EVENT_TYPE, DomainEvent.class)
+          .build();
 
   // ── today's statements, as literals ─────────────────────────────────────────────────────────
 
@@ -723,7 +734,11 @@ class SqliteEventStoreCharacterizationTest {
   void payloadIsSerializedBeforeTheSchemaVersionIsAsked() {
     var marker = new IllegalStateException("schema version asked");
     SqliteEventStore store =
-        (SqliteEventStore) factory().upcasters(List.of(throwingUpcaster(marker))).create();
+        (SqliteEventStore)
+            new SqliteEventStoreFactory(database, ANY_EVENT)
+                .clock(Clock.fixed(NOW, ZoneOffset.UTC))
+                .upcasters(List.of(throwingUpcaster(marker)))
+                .create();
     recorder.clear();
     EventEnvelope unserializable = envelope(A, EventStoreContract.EVENT_TYPE, new Unserializable());
 
@@ -1544,26 +1559,21 @@ class SqliteEventStoreCharacterizationTest {
         NullPointerException.class,
         "streamId is required");
 
-    Throwable unresolved =
-        catchThrowable(() -> store.saveSnapshot(A, new Version(1), new Unregistered("x")));
-    assertThat(unresolved)
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage(
-            "Snapshot state type 'Unregistered' does not resolve in the EventTypeRegistry —"
-                + " register "
-                + Unregistered.class.getName()
-                + " under its simple name so the snapshot can be rehydrated on load");
-    assertThat(unresolved.getCause()).isExactlyInstanceOf(UnknownEventTypeException.class);
+    assertRefusal(
+        () -> store.saveSnapshot(A, new Version(1), new Unregistered("x")),
+        UnregisteredEventClassException.class,
+        "No state type name is registered for "
+            + Unregistered.class.getName()
+            + ": register the class in the EventTypeRegistry"
+            + " (SimpleEventTypeRegistry.Builder#registerState) before it is stored");
 
     assertRefusal(
         () -> store.saveSnapshot(A, new Version(1), new Elsewhere.ContractState("x")),
-        EventStoreException.class,
-        "Snapshot state type 'ContractState' resolves to"
-            + " org.streamrune.test.EventStoreContract$ContractState in the EventTypeRegistry, but"
-            + " the state being saved is "
+        UnregisteredEventClassException.class,
+        "No state type name is registered for "
             + Elsewhere.ContractState.class.getName()
-            + " — snapshots are stored by simple class name, so two state classes sharing a"
-            + " simple name would rehydrate as the wrong type");
+            + ": register the class in the EventTypeRegistry"
+            + " (SimpleEventTypeRegistry.Builder#registerState) before it is stored");
     assertThat(recorder.connectionsOpened()).isZero();
   }
 

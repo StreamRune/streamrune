@@ -117,22 +117,16 @@ final class SqliteReferenceApplication implements Application {
               : ContractBeans.create(beanClass));
     }
 
+    EventTypeRegistry eventTypes =
+        beansOf(EventTypeRegistry.class).stream().findFirst().orElse(TYPES);
     EventStore eventStore =
         stores
             .eventStoreFactory(
                 new EventStoreOptions(
-                    beansOf(EventTypeRegistry.class).stream().findFirst().orElse(TYPES),
-                    List.of(),
-                    List.of(),
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    null))
+                    eventTypes, List.of(), List.of(), null, null, null, null, null, null, null))
             .create();
-    var bus = VirtualThreadCommandBus.builder().eventStore(eventStore);
+    var bus =
+        VirtualThreadCommandBus.builder().eventTypeRegistry(eventTypes).eventStore(eventStore);
     for (DeciderRegistration<?, ?, ?> registration : beansOf(DeciderRegistration.class)) {
       register(bus, registration);
     }

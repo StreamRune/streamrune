@@ -50,6 +50,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.runtime.ThrowingTracing.Fault;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.SagaFixture;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A tracing that throws never fails, or changes the outcome of, the work it traces: every traced
@@ -110,6 +111,7 @@ class TracingFailureIsolationTest {
 
   private static VirtualThreadCommandBus bus(InMemoryEventStore store, StreamRuneTracing tracing) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .lockTimeout(Duration.ofMillis(500))
         .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())

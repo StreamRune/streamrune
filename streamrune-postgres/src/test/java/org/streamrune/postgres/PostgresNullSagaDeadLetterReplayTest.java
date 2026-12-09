@@ -45,6 +45,7 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -368,6 +369,7 @@ class PostgresNullSagaDeadLetterReplayTest {
     workStore = new InMemoryEventStore(TYPES).withCommandInbox(inbox);
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(workStore)
             .commandInbox(inbox)
             .register(
@@ -412,7 +414,7 @@ class PostgresNullSagaDeadLetterReplayTest {
                     GlobalOffset.initial(),
                     streamId,
                     Version.initial(),
-                    EventType.fromClass(Trigger.class),
+                    TestEventTypes.simpleName(Trigger.class),
                     event,
                     new EventMetadata(
                         EventId.of("evt-" + UUID.randomUUID()),

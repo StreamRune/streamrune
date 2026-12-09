@@ -24,6 +24,7 @@ import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.runtime.AnnotationAuthorizationInterceptor;
 import org.streamrune.runtime.AuthorizationCommandInterceptor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Unit rows of the startup rule that a booted Micronaut application cannot reach: the
@@ -51,6 +52,7 @@ class StreamRuneRequestIdentityValidatorTest {
             invocation ->
                 List.of(
                         VirtualThreadCommandBus.builder()
+                            .eventTypeRegistry(TestEventTypes.simpleNames())
                             .eventStore(mock(EventStore.class))
                             .interceptors(interceptors)
                             .build())

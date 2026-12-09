@@ -44,6 +44,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.SagaFixture;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The saga spans, recorded through {@link OpenTelemetryTracing}: {@code saga/{SagaType}/step} per
@@ -473,6 +474,7 @@ class SagaTracingTest {
     var sagaStore = new InMemorySagaStore();
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES).withCommandInbox(inbox))
             .commandInbox(inbox)
             .register(
@@ -543,6 +545,7 @@ class SagaTracingTest {
     var store = new InMemoryEventStore(TYPES).withCommandInbox(inbox);
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .register(ORDER, PlaceOrder.class, c -> AggregateId.of(c.orderId()), new OrderDecider())

@@ -367,6 +367,13 @@ class QuarkusApplicationInterceptorWiringTest {
   /** Replaces the Postgres-backed default so commands execute against an in-memory store. */
   @ApplicationScoped
   public static class InMemoryEventStoreConfig {
+    /** The registry the event store reads with: the bus names the events through it. */
+    @Produces
+    @Singleton
+    public EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     @Produces
     @Singleton
     public EventStore eventStore() {

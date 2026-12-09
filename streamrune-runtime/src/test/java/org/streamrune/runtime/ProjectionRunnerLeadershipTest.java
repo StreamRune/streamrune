@@ -43,7 +43,10 @@ import org.streamrune.test.InMemoryOffsetStore;
  */
 class ProjectionRunnerLeadershipTest {
 
-  private static final EventTypeRegistry TYPES = SimpleEventTypeRegistry.builder().build();
+  private static final EventTypeRegistry TYPES =
+      SimpleEventTypeRegistry.builder()
+          .registerEvent("Counted", WindowedProjectionTestSupport.Counted.class)
+          .build();
 
   private static final AggregateType TYPE = AggregateType.of("live");
 

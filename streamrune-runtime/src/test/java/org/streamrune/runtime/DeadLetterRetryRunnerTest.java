@@ -53,6 +53,7 @@ import org.streamrune.runtime.dlqfixture.NonPublicCommands;
 import org.streamrune.test.InMemoryCryptoEngine;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 import org.streamrune.test.UnregisteredSealedTypes;
 
 class DeadLetterRetryRunnerTest {
@@ -1872,6 +1873,7 @@ class DeadLetterRetryRunnerTest {
     var store = new InMemoryEventStore();
     var realBus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(TYPE, TestCmd.class, cmd -> AggregateId.of("a1"), new TestCmdDecider())
@@ -2114,6 +2116,7 @@ class DeadLetterRetryRunnerTest {
         };
     var realBus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .interceptors(actorProbe)

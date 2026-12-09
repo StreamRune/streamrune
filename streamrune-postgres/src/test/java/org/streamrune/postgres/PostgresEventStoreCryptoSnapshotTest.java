@@ -86,6 +86,11 @@ class PostgresEventStoreCryptoSnapshotTest {
           }
 
           @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return stateClass.getSimpleName();
+          }
+
+          @Override
           public java.util.Collection<Class<?>> registeredTypes() {
             // CustomerState (below) genuinely is the resolved state type here — it is what
             // PostgresEventStore deserializes snapshots into (see the @Test method). Report
@@ -215,6 +220,11 @@ class PostgresEventStoreCryptoSnapshotTest {
           }
 
           @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return stateClass.getSimpleName();
+          }
+
+          @Override
           public java.util.Collection<Class<?>> registeredTypes() {
             return java.util.List.of(NestedSecretState.class);
           }
@@ -292,6 +302,11 @@ class PostgresEventStoreCryptoSnapshotTest {
       @Override
       public Class<?> resolveStateType(String stateType) {
         return stateClass;
+      }
+
+      @Override
+      public String stateTypeOf(Class<?> stateClass) {
+        return stateClass.getSimpleName();
       }
 
       @Override

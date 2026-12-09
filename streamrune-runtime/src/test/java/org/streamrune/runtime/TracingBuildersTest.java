@@ -47,6 +47,7 @@ import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The {@code tracing(StreamRuneTracing)} option of the builders: with the area on, a command, a
@@ -107,6 +108,7 @@ class TracingBuildersTest {
 
   private static VirtualThreadCommandBus.Builder bus(StreamRuneTracing tracing) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(new InMemoryEventStore(TYPES))
         .register(TYPE, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
         .tracing(tracing);
@@ -500,6 +502,7 @@ class TracingBuildersTest {
     var projection = new CountingProjection();
     try (var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .register(TYPE, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())
             .registerProjection(ProjectionName.of("facade"), projection, AT_LEAST_ONCE_IDEMPOTENT)
@@ -525,6 +528,7 @@ class TracingBuildersTest {
     var projection = new CountingProjection();
     try (var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .registerProjection(ProjectionName.of("facade"), projection, AT_LEAST_ONCE_IDEMPOTENT)
             .projectionRunner(runner)

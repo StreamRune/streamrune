@@ -28,6 +28,7 @@ import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemoryOutboxStore;
 import org.streamrune.test.RecordingStreamRuneMetrics;
 import org.streamrune.test.SagaFixture;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Every builder that is given a tracing and metrics counts the failures of that tracing in those
@@ -192,6 +193,7 @@ class TracingMetricsBindingTest {
   void theStreamRuneFacade_forItsBusItsLockerAndItsProjections() {
     try (StreamRune streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TracingFailureIsolationTest.TYPES))
             .register(
                 LAMP,
@@ -234,6 +236,7 @@ class TracingMetricsBindingTest {
             .build();
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(
                 LAMP,

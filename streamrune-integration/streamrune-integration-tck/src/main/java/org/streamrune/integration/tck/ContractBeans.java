@@ -27,6 +27,7 @@ import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneContext;
@@ -292,6 +293,22 @@ public final class ContractBeans {
     @Override
     public ContractCommandState evolve(ContractCommandState state, ContractCommandExecuted event) {
       return state;
+    }
+  }
+
+  /**
+   * The application's event types: {@link ContractCommandExecuted}, the event of {@link
+   * ContractCommandRegistration}, and {@link ContractCommandState}. The command bus names the
+   * contract command's event through it, and the event store the integration builds reads it back
+   * with it. An application that registers {@link ContractCommandRegistration} declares it.
+   */
+  public static final class ContractEventTypes implements Supplier<EventTypeRegistry> {
+    @Override
+    public EventTypeRegistry get() {
+      return SimpleEventTypeRegistry.builder()
+          .registerEvent(ContractCommandExecuted.class)
+          .registerState("ContractCommandState", ContractCommandState.class)
+          .build();
     }
   }
 

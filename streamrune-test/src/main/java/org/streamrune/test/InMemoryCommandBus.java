@@ -16,6 +16,7 @@ import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.NoDeciderException;
 import org.streamrune.core.StreamRuneContext;
@@ -26,7 +27,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
@@ -51,6 +51,12 @@ import org.streamrune.core.types.Version;
  * not the bound saga origin's is refused with a {@link
  * org.streamrune.core.ReservedCorrelationIdException} before its decider is looked up, as the
  * production bus refuses it ({@link StreamRuneContext#requireNoForeignReservedCorrelationId()}).
+ *
+ * <p>Every event is named through the bus's {@link Builder#eventTypeRegistry EventTypeRegistry}: it
+ * is appended under {@link EventTypeRegistry#eventTypeOf} of its class. Without one the bus names
+ * an event by its simple name ({@link TestEventTypes#simpleNames()}). An event whose class the
+ * registry has no name for fails the command with {@link
+ * org.streamrune.core.UnregisteredEventClassException} before the event store is called.
  *
  * <p>This bus has no dead letter queue, so a failed command propagates to its caller and nothing
  * else happens — for a command dispatched while a {@link StreamRuneContext#CAUSE} is bound (a
@@ -97,14 +103,16 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
   }
 
   private final EventStore eventStore;
+  private final EventTypeRegistry eventTypeRegistry;
   private final Map<Class<?>, Decider<?, ?, ?>> deciders = new HashMap<>();
   private final Map<Class<?>, Function<?, AggregateId>> idExtractors = new HashMap<>();
   private final Map<Class<?>, AggregateType> aggregateTypes = new HashMap<>();
   private final List<DeciderRegistrations.Registration> accepted = new ArrayList<>();
   private boolean closed;
 
-  private InMemoryCommandBus(EventStore eventStore) {
+  private InMemoryCommandBus(EventStore eventStore, EventTypeRegistry eventTypeRegistry) {
     this.eventStore = eventStore;
+    this.eventTypeRegistry = eventTypeRegistry;
   }
 
   /** Creates a new builder for {@link InMemoryCommandBus}. */
@@ -198,7 +206,8 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
 
     // Wrap events as envelopes. Versions are expectedVersion+1..+n and the correlation id is
     // shared by all events of this command, mirroring VirtualThreadCommandBus and what the
-    // store persists.
+    // store persists. Every event is named before the first append, so an event the registry
+    // has no name for writes nothing.
     CommandId commandId = IdGenerator.generateCommandId();
     CorrelationId correlationId = correlationId();
     List<EventEnvelope> envelopes = new ArrayList<>();
@@ -210,7 +219,7 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
               GlobalOffset.initial(),
               streamId,
               new Version(version),
-              EventType.fromClass(event.getClass()),
+              eventTypeRegistry.eventTypeOf(event.getClass()),
               event,
               buildMetadata(commandId, correlationId)));
     }
@@ -314,6 +323,7 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
   public static final class Builder {
 
     private EventStore eventStore;
+    private EventTypeRegistry eventTypeRegistry;
     private final List<DeciderRegistration<?, ?, ?>> registrations = new ArrayList<>();
     private final List<DeciderRegistrations.Registration> accepted = new ArrayList<>();
 
@@ -322,6 +332,20 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
     /** Sets the event store. Required. */
     public Builder eventStore(EventStore eventStore) {
       this.eventStore = eventStore;
+      return this;
+    }
+
+    /**
+     * Sets the registry the bus names every event through: an event is appended under {@link
+     * EventTypeRegistry#eventTypeOf} of its class. Optional; without it the bus names every event
+     * by its simple name ({@link TestEventTypes#simpleNames()}). Give the bus the registry the
+     * event store reads with when that registry names a class otherwise than by its simple name.
+     *
+     * @param eventTypeRegistry the registry that names the events this bus appends
+     * @return this builder
+     */
+    public Builder eventTypeRegistry(EventTypeRegistry eventTypeRegistry) {
+      this.eventTypeRegistry = eventTypeRegistry;
       return this;
     }
 
@@ -352,7 +376,10 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
       if (eventStore == null) {
         throw new IllegalArgumentException("eventStore is required");
       }
-      InMemoryCommandBus bus = new InMemoryCommandBus(eventStore);
+      InMemoryCommandBus bus =
+          new InMemoryCommandBus(
+              eventStore,
+              eventTypeRegistry == null ? TestEventTypes.simpleNames() : eventTypeRegistry);
       for (DeciderRegistration<?, ?, ?> reg : registrations) {
         bus.register((DeciderRegistration) reg);
       }

@@ -41,6 +41,7 @@ import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Epoch-fenced-leases, Part B — spec B.5: the saga compensation-retry <em>sweeper</em> needs NO
@@ -190,7 +191,7 @@ class StaleEpochSweeperDedupIT extends E2ETestBase {
       new EventTypeRegistry() {
         @Override
         public Class<?> resolveEventType(EventType eventType) {
-          if (EventType.fromClass(OrderCancelled.class).equals(eventType)) {
+          if (TestEventTypes.simpleName(OrderCancelled.class).equals(eventType)) {
             return OrderCancelled.class;
           }
           throw new IllegalArgumentException("Unknown event type: " + eventType);
@@ -239,6 +240,7 @@ class StaleEpochSweeperDedupIT extends E2ETestBase {
    */
   private VirtualThreadCommandBus busFor(AtomicInteger executions) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .locker(new LocalStripedLocker(16))
         .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -377,7 +379,7 @@ class StaleEpochSweeperDedupIT extends E2ETestBase {
     assertThat(
             count(
                 "SELECT COUNT(*) FROM event_stream WHERE event_type = ?",
-                EventType.fromClass(OrderCancelled.class).value()))
+                TestEventTypes.simpleName(OrderCancelled.class).value()))
         .as("exactly one OrderCancelled appended by the leader")
         .isEqualTo(1L);
 
@@ -408,7 +410,7 @@ class StaleEpochSweeperDedupIT extends E2ETestBase {
     assertThat(
             count(
                 "SELECT COUNT(*) FROM event_stream WHERE event_type = ?",
-                EventType.fromClass(OrderCancelled.class).value()))
+                TestEventTypes.simpleName(OrderCancelled.class).value()))
         .as("no second OrderCancelled — the compensating event stays appended exactly once")
         .isEqualTo(1L);
     assertThat(

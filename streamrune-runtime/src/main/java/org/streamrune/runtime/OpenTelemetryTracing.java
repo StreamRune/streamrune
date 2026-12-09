@@ -34,7 +34,13 @@ import org.streamrune.core.types.LogSanitizer;
  *
  * <pre>{@code
  * StreamRuneTracing tracing = OpenTelemetryTracing.of(openTelemetry, TracingSettings.allEnabled());
- * VirtualThreadCommandBus bus = VirtualThreadCommandBus.builder().tracing(tracing)...build();
+ * VirtualThreadCommandBus bus =
+ *     VirtualThreadCommandBus.builder()
+ *         .eventStore(eventStore)
+ *         .eventTypeRegistry(eventTypes)
+ *         .tracing(tracing)
+ *         ...
+ *         .build();
  * }</pre>
  *
  * <p>The {@link TracingSettings} are read once, into one {@code boolean} per area, so {@link

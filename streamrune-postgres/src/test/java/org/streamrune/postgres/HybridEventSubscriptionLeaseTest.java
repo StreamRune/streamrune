@@ -32,7 +32,6 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
@@ -46,6 +45,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A {@link HybridEventSubscription} hands its lease to the polling subscription inside it, so a
@@ -129,6 +129,7 @@ class HybridEventSubscriptionLeaseTest {
             .sagaStore(rows)
             .commandBus(
                 VirtualThreadCommandBus.builder()
+                    .eventTypeRegistry(TestEventTypes.simpleNames())
                     .eventStore(eventStore)
                     .commandInbox(inbox)
                     .build())
@@ -225,7 +226,7 @@ class HybridEventSubscriptionLeaseTest {
                 GlobalOffset.initial(),
                 streamId,
                 Version.initial(),
-                EventType.fromClass(event.getClass()),
+                TestEventTypes.simpleName(event.getClass()),
                 event,
                 new EventMetadata(
                     EventId.of("evt-" + UUID.randomUUID()),

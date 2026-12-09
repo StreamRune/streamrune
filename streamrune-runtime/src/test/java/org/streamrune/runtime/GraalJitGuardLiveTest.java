@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * {@link GraalJitGuard} on the JVM the test runs on, and the command bus builder that runs it. The
@@ -32,6 +33,7 @@ class GraalJitGuardLiveTest {
       assertThatThrownBy(
               () ->
                   VirtualThreadCommandBus.builder()
+                      .eventTypeRegistry(TestEventTypes.simpleNames())
                       .eventStore(new InMemoryEventStore(TYPES))
                       .build())
           .as("the bus builder runs the guard")
@@ -40,6 +42,7 @@ class GraalJitGuardLiveTest {
       assertThatCode(
               () ->
                   VirtualThreadCommandBus.builder()
+                      .eventTypeRegistry(TestEventTypes.simpleNames())
                       .eventStore(new InMemoryEventStore(TYPES))
                       .allowGraalJit(true)
                       .build()
@@ -51,6 +54,7 @@ class GraalJitGuardLiveTest {
       assertThatCode(
               () ->
                   VirtualThreadCommandBus.builder()
+                      .eventTypeRegistry(TestEventTypes.simpleNames())
                       .eventStore(new InMemoryEventStore(TYPES))
                       .build()
                       .close())

@@ -91,7 +91,7 @@ class EventStreamFixturesTest {
         GlobalOffset.initial(),
         stream,
         new Version(version),
-        EventType.fromClass(event.getClass()),
+        TestEventTypes.simpleName(event.getClass()),
         event,
         metadata(n));
   }
@@ -124,7 +124,7 @@ class EventStreamFixturesTest {
     EventStreamFixtures.StoredEvent first = events.getFirst();
     assertEquals(ORDER_1, first.streamId());
     assertEquals(new Version(1), first.version());
-    assertEquals(EventType.fromClass(OrderPlaced.class), first.eventType());
+    assertEquals(TestEventTypes.simpleName(OrderPlaced.class), first.eventType());
     assertEquals(1, first.schemaVersion());
     assertEquals("1", first.payload().get("orderId").asText());
     assertEquals(2, first.payload().get("quantity").asInt());
@@ -209,7 +209,7 @@ class EventStreamFixturesTest {
       new EventUpcaster() {
         @Override
         public EventType eventType() {
-          return EventType.fromClass(OrderPlaced.class);
+          return TestEventTypes.simpleName(OrderPlaced.class);
         }
 
         @Override
@@ -246,7 +246,7 @@ class EventStreamFixturesTest {
           }
         } ]
         """
-            .formatted(EventType.fromClass(OrderPlaced.class).value()));
+            .formatted(TestEventTypes.simpleName(OrderPlaced.class).value()));
     var store = new InMemoryEventStore(orders()).withUpcasters(List.of(QUANTITY));
 
     EventStreamFixtures.appendTo(store, EventStreamFixtures.read(file));
@@ -470,7 +470,7 @@ class EventStreamFixturesTest {
         store.bindStoredForm(
             ORDER_1,
             new Version(1),
-            EventType.fromClass(OrderPlaced.class),
+            TestEventTypes.simpleName(OrderPlaced.class),
             1,
             "{\"orderId\":\"1\",\"quantity\":2}",
             metadata);
@@ -499,7 +499,7 @@ class EventStreamFixturesTest {
         store.bindStoredForm(
             ORDER_1,
             new Version(1),
-            EventType.fromClass(OrderPlaced.class),
+            TestEventTypes.simpleName(OrderPlaced.class),
             0,
             "{\"orderId\":\"1\",\"quantity\":2}",
             metadata);

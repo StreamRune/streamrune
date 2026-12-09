@@ -41,7 +41,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
@@ -52,6 +51,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A replay of a command dead-letter entry supplies no provenance: the events of the replayed
@@ -117,6 +117,7 @@ class DeadLetterReplayProvenanceTest {
     final InMemoryDeadLetterQueue dlq = new InMemoryDeadLetterQueue();
     final VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -188,7 +189,7 @@ class DeadLetterReplayProvenanceTest {
         GlobalOffset.of(3),
         StreamId.of(PAYMENT, AggregateId.of("pay-requested")),
         Version.initial(),
-        EventType.fromClass(Paid.class),
+        TestEventTypes.simpleName(Paid.class),
         new Paid("pay-requested"),
         new EventMetadata(
             EventId.of("evt-request-1"),

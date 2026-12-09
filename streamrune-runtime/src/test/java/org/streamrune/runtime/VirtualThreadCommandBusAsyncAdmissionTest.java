@@ -32,6 +32,7 @@ import org.streamrune.runtime.VirtualThreadCommandBusTest.CounterCommand;
 import org.streamrune.runtime.VirtualThreadCommandBusTest.CounterEvent;
 import org.streamrune.runtime.VirtualThreadCommandBusTest.CounterState;
 import org.streamrune.runtime.VirtualThreadCommandBusTest.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The {@code executeAsync} admission budget frees a command's slot <b>before</b> the command's
@@ -272,6 +273,7 @@ class VirtualThreadCommandBusAsyncAdmissionTest {
   private VirtualThreadCommandBus busWithBudgetOfOne(
       UnaryOperator<Runnable> wrapper, org.streamrune.core.tracing.StreamRuneTracing tracing) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .tracing(tracing)
         .locker(new LocalStripedLocker(16))

@@ -41,7 +41,6 @@ import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.ProjectionName;
@@ -55,6 +54,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The parts of the tests of a runner that steps the sagas of a page in parallel.
@@ -206,7 +206,7 @@ final class SagaParallelFixtures {
         GlobalOffset.of(offset),
         StreamId.of(SOURCE, AggregateId.of("source")),
         Version.initial(),
-        EventType.fromClass(event.getClass()),
+        TestEventTypes.simpleName(event.getClass()),
         event,
         metadata());
   }
@@ -434,6 +434,7 @@ final class SagaParallelFixtures {
     private VirtualThreadCommandBus newRealBus() {
       VirtualThreadCommandBus created =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(new LocalStripedLocker(64))
               .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -477,7 +478,7 @@ final class SagaParallelFixtures {
                 GlobalOffset.initial(),
                 stream,
                 Version.initial(),
-                EventType.fromClass(event.getClass()),
+                TestEventTypes.simpleName(event.getClass()),
                 event,
                 metadata());
         long offset =

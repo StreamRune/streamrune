@@ -49,6 +49,12 @@ class OpenTelemetryAbsentTest {
   @Factory
   @Requires(property = "spec.name", value = SPEC)
   static class ApplicationBeans {
+    /** The registry the event store reads with: the bus names the events through it. */
+    @Singleton
+    EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     @Singleton
     EventStore eventStore() {
       return new InMemoryEventStore(TYPES);

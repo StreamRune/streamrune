@@ -28,6 +28,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 class StreamRuneFacadeTest {
 
@@ -72,6 +73,7 @@ class StreamRuneFacadeTest {
 
   private StreamRune buildStreamRune(InMemoryEventStore store) {
     return StreamRune.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .locker(new LocalStripedLocker(16))
         .register(
@@ -160,6 +162,7 @@ class StreamRuneFacadeTest {
     var store = new InMemoryEventStore(TYPES);
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(
@@ -186,6 +189,7 @@ class StreamRuneFacadeTest {
     var store = new InMemoryEventStore(TYPES).withCommandInbox(inbox);
     try (var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .locker(new LocalStripedLocker(16))

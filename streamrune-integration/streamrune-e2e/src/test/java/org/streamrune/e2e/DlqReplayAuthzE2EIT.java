@@ -19,7 +19,9 @@ import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterRetryPolicy;
 import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.RequireRole;
+import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.StreamRuneContext.RequestContext;
 import org.streamrune.core.UserAuthority;
@@ -30,6 +32,7 @@ import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.postgres.PostgresDeadLetterQueue;
+import org.streamrune.postgres.PostgresEventStore;
 import org.streamrune.runtime.AnnotationAuthorizationInterceptor;
 import org.streamrune.runtime.CommandDeadLetteredException;
 import org.streamrune.runtime.DeadLetterRetryRunner;
@@ -107,6 +110,17 @@ class DlqReplayAuthzE2EIT extends E2ETestBase {
   /** Trivial state — the decider does not branch on it. */
   record ProtectedState() implements AggregateState {}
 
+  /** The registry the command bus names {@link ProtectedDone} with and the event store reads it. */
+  private static final EventTypeRegistry PROTECTED_TYPES =
+      SimpleEventTypeRegistry.builder().registerEvent(ProtectedDone.class).build();
+
+  private static PostgresEventStore protectedStore() {
+    return PostgresEventStore.builder()
+        .dataSource(dataSource)
+        .typeRegistry(PROTECTED_TYPES)
+        .build();
+  }
+
   /**
    * Decider that fails {@code failuresBeforeSuccess} times before producing its event. This models
    * a handler whose transient downstream is broken on the first execution (the command lands in the
@@ -162,7 +176,8 @@ class DlqReplayAuthzE2EIT extends E2ETestBase {
 
   private VirtualThreadCommandBus commandBus(FlakyDecider decider) {
     return VirtualThreadCommandBus.builder()
-        .eventStore(eventStore(dataSource))
+        .eventTypeRegistry(PROTECTED_TYPES)
+        .eventStore(protectedStore())
         .objectMapper(objectMapper)
         .deadLetterQueue(dlq)
         .interceptors(new AnnotationAuthorizationInterceptor(new AdminUserRoleResolver()))
@@ -295,7 +310,8 @@ class DlqReplayAuthzE2EIT extends E2ETestBase {
     var resolver = new RequestScopedUserRoleResolver();
     var bus =
         VirtualThreadCommandBus.builder()
-            .eventStore(eventStore(dataSource))
+            .eventTypeRegistry(PROTECTED_TYPES)
+            .eventStore(protectedStore())
             .objectMapper(objectMapper)
             .deadLetterQueue(dlq)
             .interceptors(new AnnotationAuthorizationInterceptor(resolver))

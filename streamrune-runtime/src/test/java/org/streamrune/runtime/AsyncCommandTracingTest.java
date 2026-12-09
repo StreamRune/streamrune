@@ -19,6 +19,7 @@ import org.streamrune.core.tracing.TraceAttributes;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * An {@code executeAsync} command continues the caller's trace: its span, and the span of its lock
@@ -65,6 +66,7 @@ class AsyncCommandTracingTest {
 
   private static VirtualThreadCommandBus.Builder lampBus() {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(new InMemoryEventStore(TYPES))
         .register(
             AggregateType.of("lamp"),

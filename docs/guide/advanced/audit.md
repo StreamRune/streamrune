@@ -64,6 +64,7 @@ AuditCommandInterceptor auditInterceptor = new AuditCommandInterceptor(auditStor
 
 VirtualThreadCommandBus commandBus = VirtualThreadCommandBus.builder()
     .eventStore(eventStore)
+    .eventTypeRegistry(typeRegistry)
     .locker(locker)
     .interceptors(auditInterceptor)
     .build();

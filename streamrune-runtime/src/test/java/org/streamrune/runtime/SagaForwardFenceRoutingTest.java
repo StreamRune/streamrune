@@ -32,7 +32,6 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -40,6 +39,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * What a step does when the event store refuses one of its forward commands at the commit: the saga
@@ -207,7 +207,7 @@ class SagaForwardFenceRoutingTest {
         GlobalOffset.of(OFFSET),
         streamId,
         Version.initial(),
-        EventType.fromClass(Advanced.class),
+        TestEventTypes.simpleName(Advanced.class),
         new Advanced(ORDER),
         new EventMetadata(
             EventId.of("evt-advanced"),

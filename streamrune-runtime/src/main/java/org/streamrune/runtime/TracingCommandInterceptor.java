@@ -25,6 +25,8 @@ import org.streamrune.core.types.LogSanitizer;
  * StreamRuneTracing tracing = OpenTelemetryTracing.of(openTelemetry, TracingSettings.allEnabled());
  * var interceptor = new TracingCommandInterceptor(tracing);
  * var bus = VirtualThreadCommandBus.builder()
+ *     .eventStore(eventStore)
+ *     .eventTypeRegistry(eventTypes)
  *     .interceptors(interceptor)
  *     .build();
  * }</pre>
