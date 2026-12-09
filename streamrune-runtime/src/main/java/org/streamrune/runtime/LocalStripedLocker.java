@@ -118,8 +118,8 @@ public final class LocalStripedLocker implements AggregateLocker {
    * substitute a 30-second default and block instead. {@link Duration#ZERO} keeps the documented
    * single-attempt meaning.
    *
-   * <p>A positive SUB-MILLISECOND timeout is now rejected on the same terms. {@code toMillis()}
-   * below turned it into the {@code tryLock(0, MILLISECONDS)} that the zero arm means, while {@code
+   * <p>A positive SUB-MILLISECOND timeout is rejected on the same terms. {@code toMillis()} below
+   * turned it into the {@code tryLock(0, MILLISECONDS)} that the zero arm means, while {@code
    * PgAdvisoryLocker} turned the identical value into an unbounded server-side wait — the same
    * knob, the same two behaviours, one band lower. Both arms go through {@link
    * AggregateLocker#requireValidTimeout}, so this locker cannot drift from the contract or from the

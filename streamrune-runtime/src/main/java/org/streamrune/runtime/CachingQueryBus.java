@@ -224,7 +224,7 @@ public final class CachingQueryBus implements QueryBus {
    * that missed and read the read model before a projection batch committed could therefore store
    * its pre-commit answer AFTER the eviction that batch triggered, and the cache served that answer
    * until the entry's TTL ran out: the same stale pin as evicting before the commit, only with a
-   * narrower window. A load now reads {@link #evictions} before it starts and calls {@link
+   * narrower window. A load reads {@link #evictions} before it starts and calls {@link
    * #dropIfEvictedDuringLoad} once it has stored its answer; an eviction in between removes that
    * answer again, and the next dispatch reloads.
    *

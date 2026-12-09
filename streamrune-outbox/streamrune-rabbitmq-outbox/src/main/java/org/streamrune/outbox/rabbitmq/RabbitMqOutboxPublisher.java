@@ -330,8 +330,8 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    *   <li>interrupted — restores the interrupt flag and throws {@link InterruptedException}.
    * </ul>
    *
-   * <p><b>The channel survives every failed confirm</b>. The previous implementation blocked on
-   * {@link Channel#waitForConfirmsOrDie(long)}, which — verified against amqp-client 5.25.0 —
+   * <p><b>The channel survives every failed confirm</b>. Waiting with {@link
+   * Channel#waitForConfirmsOrDie(long)} would not do: it — verified against amqp-client 5.25.0 —
    * <em>closes the channel before throwing</em> on a nack ({@code close(200, "NACKS RECEIVED")} +
    * {@code IOException("nacks received")}) or a confirm timeout ({@code close(406, "TIMEOUT WAITING
    * FOR ACK")}). A client-initiated close is never reopened by automatic connection recovery, so
@@ -827,11 +827,11 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    *       and may still be delivered.
    * </ol>
    *
-   * <p>Reporting only phase 2 (the earlier behaviour) understated the horizon by the whole of phase
-   * 1, so a lease sized just above {@code confirmTimeout} passed the poller's {@code build()} guard
-   * and was still short enough for a second relay to reclaim and re-publish an entry whose first
-   * publish was merely buffered — a duplicate <b>and</b> a same-aggregate reorder, the one thing
-   * the ordering contract forbids.
+   * <p>Reporting only phase 2 would understate the horizon by the whole of phase 1, so a lease
+   * sized just above {@code confirmTimeout} passed the poller's {@code build()} guard and was still
+   * short enough for a second relay to reclaim and re-publish an entry whose first publish was
+   * merely buffered — a duplicate <b>and</b> a same-aggregate reorder, the one thing the ordering
+   * contract forbids.
    *
    * <p><b>{@code publishBlockBudget} is an assumption, not an enforcement</b> — the AMQP client
    * offers no per-publish timeout to enforce it with. The one client-side mechanism that genuinely

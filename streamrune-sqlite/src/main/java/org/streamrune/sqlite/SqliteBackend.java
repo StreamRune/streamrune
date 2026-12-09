@@ -83,11 +83,11 @@ import org.streamrune.core.types.LogSanitizer;
  * a store handed out after the guard is released would write without it. {@code backendName()}
  * still answers, and {@code leadership} still returns {@link SubscriptionLeadership#NOOP}, already
  * as closed as it can be, as {@link BackendStores} documents. A store obtained <em>before</em>
- * {@code close()} cannot notice it: it keeps only the {@code DataSource} and the database file, not
- * the handle, so it goes on writing, without the guard, and a second process may then open the
- * file. Close the bundle only after every user of its stores has stopped. The refusal is a check,
- * then an act, so an accessor racing {@code close()} on another thread may still hand out a store
- * just after the release; the same rule covers it.
+ * {@code close()} cannot notice it: it keeps the handle's writer, which after {@code close()}
+ * borrows a connection per write, so it goes on writing, without the guard, and a second process
+ * may then open the file. Close the bundle only after every user of its stores has stopped. The
+ * refusal is a check, then an act, so an accessor racing {@code close()} on another thread may
+ * still hand out a store just after the release; the same rule covers it.
  *
  * <p>The backend is stateless and thread-safe; so is the bundle.
  */

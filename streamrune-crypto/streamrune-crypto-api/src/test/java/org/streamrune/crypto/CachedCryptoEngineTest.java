@@ -233,7 +233,7 @@ class CachedCryptoEngineTest {
 
   @Test
   void concurrentDeleteKeyDuringDecryptNeverServesForgottenPlaintextAfterward() throws Exception {
-    // Defect 8: under the per-subject striped lock, decrypt's cache-miss (delegate + populate) and
+    // Under the per-subject striped lock, decrypt's cache-miss (delegate + populate) and
     // deleteKey (invalidate + delegate) are mutually exclusive, so a forgotten subject's plaintext
     // can never be left in the cache. We force the worst-case interleave N times WITHOUT
     // deadlocking: the first decrypt's delegate blocks on a latch WHILE HOLDING the stripe lock; a
@@ -335,7 +335,7 @@ class CachedCryptoEngineTest {
 
   @Test
   void builderWithoutExplicitTtlStillEnforcesADefaultTtl() {
-    // Defect 8: a default-built engine (no expireAfterWrite/expireAfterAccess configured) must
+    // A default-built engine (no expireAfterWrite/expireAfterAccess configured) must
     // still bound how long decrypted PII plaintext stays cached in heap — defense-in-depth for
     // GDPR retention, even when the caller forgot to configure a TTL explicitly.
     //

@@ -157,7 +157,7 @@ public interface AtomicBatchProcessor {
    * leadership with a processor that ignores the epoch was accepted silently: the takeover stamp
    * was a no-op that reported success, a non-transactional processor dropped the epoch on the
    * floor, and a superseded leader's batch was applied to the read model before anything could
-   * reject it. The leadership-aware runners now refuse to build that pairing, so an unfenced
+   * reject it. The leadership-aware runners refuse to build that pairing, so an unfenced
    * multi-replica projection is a configuration error surfaced at startup rather than a silent
    * double-apply in production.
    *

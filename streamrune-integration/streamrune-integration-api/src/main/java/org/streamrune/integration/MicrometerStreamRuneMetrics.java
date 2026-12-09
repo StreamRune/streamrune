@@ -705,7 +705,7 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
     // an unqualified sum(); calling both here made every dispatch through this SPI entry point
     // count twice. Framework call sites (VirtualThreadCommandBus) use the no-arg method
     // exclusively, so production emission is unaffected — this SPI overload is reachable only
-    // through a custom bus/interceptor. The no-arg sibling now reports
+    // through a custom bus/interceptor. The no-arg sibling reports
     // command.type=UNKNOWN_TAG_VALUE rather than a bare series, so both shapes belong to one
     // Prometheus family and neither is dropped from the scrape.
     Counter.builder(meter(MetricNames.COMMANDS_DISPATCHED))
@@ -953,7 +953,7 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
       // registering an AtomicLong-backed push gauge under this same subscriptions.lag{name} id.
       // Micrometer dedups meters by id, so registering the supplier gauge below would just return
       // that stale push gauge and silently drop the supplier — and the push path then disables
-      // itself (the containsKey guard above is now true), freezing the gauge at the last pushed
+      // itself (the containsKey guard above is true), freezing the gauge at the last pushed
       // value. Remove any pre-existing meter with this id first so the supplier gauge becomes the
       // live source of truth (and drop the orphaned push holder).
       Gauge stalePushGauge =

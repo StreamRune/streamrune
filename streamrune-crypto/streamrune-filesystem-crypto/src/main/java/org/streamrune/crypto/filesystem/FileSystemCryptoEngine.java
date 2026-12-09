@@ -938,8 +938,8 @@ public final class FileSystemCryptoEngine implements CryptoEngine {
       boolean forgotten = exists(tombstonePath);
       if (encryptRaceHook != null) {
         // Test-only seam (see setEncryptRaceHook): lets a test force a concurrent deleteKey() to
-        // run — or attempt to run — at the exact TOCTOU point this fix closes, proving the two
-        // operations are now mutually exclusive rather than relying on probabilistic timing.
+        // run — or attempt to run — at the exact TOCTOU point the lock guards, proving the two
+        // operations are mutually exclusive rather than relying on probabilistic timing.
         encryptRaceHook.run();
       }
       if (forgotten) {

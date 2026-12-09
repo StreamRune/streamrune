@@ -32,9 +32,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Regression test for Defect 6: after a subject is crypto-shredded (GDPR forget), snapshotting an
- * aggregate whose {@code @Encrypted} field already carries the {@code [REDACTED]} tombstone must
- * SUCCEED instead of failing forever.
+ * Regression test: after a subject is crypto-shredded (GDPR forget), snapshotting an aggregate
+ * whose {@code @Encrypted} field already carries the {@code [REDACTED]} tombstone must SUCCEED
+ * instead of failing forever.
  *
  * <p>Before the fix, {@link PostgresEventStore#saveSnapshot} serialized the state via {@code
  * objectMapper.writeValueAsString(state)}, which routed the already-redacted field through {@code

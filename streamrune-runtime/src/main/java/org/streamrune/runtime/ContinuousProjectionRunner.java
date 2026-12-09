@@ -1134,15 +1134,15 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * (that would re-enter the error strategy and re-attempt the advance).
    *
    * <p>Any OTHER {@link OffsetStore#saveOffset} / commit failure here is a TRANSIENT infrastructure
-   * blip (a DB failover), NOT a reason to kill the projection — the old code let the throw
-   * propagate out of {@link #handleBatchError} → {@link #catchUp} → {@link #run} which set
-   * state=ERROR and marked the projection terminally DOWN. On such a failure the offset is NOT
-   * advanced; back off with the same capped exponential backoff and {@link
-   * ErrorAction#RETRY_FROM_CHECKPOINT} so the failed range is re-read and re-skipped /
-   * re-dead-lettered idempotently (the dead-letter store upserts on {@code (projection_name,
-   * from_offset)}, so a re-DLQ is a no-op) once the store recovers, instead of the projection dying
-   * on a seconds-long blip. Returns {@link ErrorAction#CONTINUE_NEXT_BATCH} once the advance
-   * commits, or {@link ErrorAction#STOP} if fenced out or interrupted during backoff.
+   * blip (a DB failover), NOT a reason to kill the projection: a throw out of {@link
+   * #handleBatchError} → {@link #catchUp} → {@link #run} would set state=ERROR and mark the
+   * projection terminally DOWN. On such a failure the offset is NOT advanced; back off with the
+   * same capped exponential backoff and {@link ErrorAction#RETRY_FROM_CHECKPOINT} so the failed
+   * range is re-read and re-skipped / re-dead-lettered idempotently (the dead-letter store upserts
+   * on {@code (projection_name, from_offset)}, so a re-DLQ is a no-op) once the store recovers,
+   * instead of the projection dying on a seconds-long blip. Returns {@link
+   * ErrorAction#CONTINUE_NEXT_BATCH} once the advance commits, or {@link ErrorAction#STOP} if
+   * fenced out or interrupted during backoff.
    */
   private ErrorAction advanceCheckpointPastError(
       ProjectionName projectionName,
@@ -1376,7 +1376,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     // processLiveBatch return normally by design (so the subscription advances past the failed
     // batch), so a dead-lettered or skipped batch was recorded as a success, resetting the error
     // count the arm had just earned. The projection stayed health-UP while its checkpoint moved
-    // past events that were never applied. processLiveBatch now records the error BEFORE the
+    // past events that were never applied. processLiveBatch records the error BEFORE the
     // strategy runs and a success only for a genuinely clean batch, exactly like
     // ScheduledProjectionRunner.
     var liveConsecutiveErrors = new AtomicInteger(0);
@@ -1497,7 +1497,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // or a leadership-loss return (drops back to STANDBY, which is healthy) — swap the health
         // entry back to the runner's own standby view instead of UNREGISTERING it. Unregistering
         // made a replica vanish from /health the moment it stopped leading, which is exactly the
-        // silent window this fix closes; leaving the just-CLOSED live subscription registered would
+        // silent window a swap closes; leaving the just-CLOSED live subscription registered would
         // be equally wrong (its state() reads STOPPED, i.e. a spurious DOWN over a healthy
         // standby). run()'s finally still unregisters on the clean stop. A permanent ERROR exit
         // (HALT exhaustion, dead subscription) keeps the live subscription registered so run()'s
@@ -1509,7 +1509,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // is lost left the LIVE entry DEGRADED (registerHealth already preserves the
         // symmetric catch-up->live direction); wiping it back to 0 here, with no clean batch ever
         // having run since, reported UP over exactly the same hole the departing leader just
-        // observed. The standby now reports DEGRADED until it next processes a clean batch —
+        // observed. The standby reports DEGRADED until it next processes a clean batch —
         // truthful, since the hole is real and this replica has no evidence it closed.
         restoreStandbyHealthViewPreservingHealth(projectionName);
       }

@@ -255,10 +255,10 @@ import org.streamrune.core.types.SubscriptionName;
  *       the SAME deterministic forward keys, so indices that already committed dedup in the command
  *       inbox and only the failed index re-runs. If the outage outlives the saga's configured
  *       {@code timeout()}, {@link SagaTimeoutRunner} compensates it on the operator's own deadline.
- *       Before this rule a momentary blip — most reliably an open circuit breaker — irreversibly
- *       compensated (refunded) healthy business flows and terminalized them, with no command-DLQ
- *       entry, no saga dead-letter entry, and a compensation metric indistinguishable from a
- *       legitimate business compensation.
+ *       A momentary blip — most reliably an open circuit breaker — does not compensate (refund) a
+ *       healthy business flow or terminalize it: compensating would leave no command-DLQ entry, no
+ *       saga dead-letter entry, and a compensation metric indistinguishable from a legitimate
+ *       business compensation.
  *   <li><b>Everything else</b> — a business rejection ({@code DomainException}/{@code
  *       IllegalArgumentException}, including an interceptor {@code VETO}), a crypto-shredded
  *       subject, and any failure the framework cannot <em>prove</em> retriable — takes the

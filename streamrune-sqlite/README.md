@@ -55,7 +55,7 @@ calls `flock(2)` through the Foreign Function and Memory API.
 | `SqliteDatabase` | The handle on one database file: its startup checks, its instance guard, `migrate` and `validate` of a schema series. A read-model store on a second file opens its own. |
 | `SqliteSchemaSeries` | The three schema series (event store, read models, crypto), each a Flyway baseline with its own history table. |
 | `SqliteEventStore`, `SqliteEventStoreFactory` | The event store and snapshots, with the outbox, the command inbox and the audit entries written inside each append. |
-| `SqliteOffsetStore`, `SqliteReadModelCheckpoints` | The subscription checkpoints and the read-model checkpoints, both fenced. |
+| `SqliteOffsetStore`, `SqliteReadModelCheckpoints` | The subscription checkpoints (monotonic, not fenced: SQLite has no leadership) and the read-model checkpoints (fenced). |
 | `SqliteProjectionRepository`, `SqliteReadModelStore` | Read models in `<name>_view` tables, with PostgreSQL's query results; the default read-model store named `sqlite`. |
 | `SqliteSagaStore`, `SqliteSagaDeadLetterStore`, `SqliteConnectionFailures` | Saga state and saga dead letters, and the failures that tell the saga runner the database file is unusable. |
 | `SqliteOutboxStore`, `SqliteCommandInbox` | The transactional outbox and the idempotency inbox. |
@@ -88,7 +88,9 @@ running command bus, a projection and a saga.
   closed, and a second process is refused. See
   [One instance per database file](../docs/guide/sqlite.md#one-instance-per-database-file).
 - **One write lock for the whole file.** Writes of every kind run one after another, and a writer
-  waits at most `busy_timeout`. The stores' writers of one process queue for the lock in arrival
+  waits at most `busy_timeout` for the file's queue and, while a writer outside the stores (an
+  application transaction, a migration) holds SQLite's lock, up to `busy_timeout` again inside the
+  driver. The stores' writers of one process queue for the lock in arrival
   order. See [One write lock for the whole file](../docs/guide/sqlite.md#one-write-lock-for-the-whole-file).
 - **The stores never join an application's transaction** on the same file. See
   [Application transactions are never joined](../docs/guide/sqlite.md#application-transactions-are-never-joined).

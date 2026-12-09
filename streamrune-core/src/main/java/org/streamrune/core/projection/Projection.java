@@ -92,7 +92,7 @@ public interface Projection {
   }
 
   /**
-   * Processes a batch that a runner dead-lettered and an operator is now replaying through {@code
+   * Processes a batch that a runner dead-lettered and an operator replays through {@code
    * ProjectionDeadLetterReplayer}, and reports whether this projection <b>applied anything</b> from
    * it. The replayer calls it inside {@link AtomicBatchProcessor#executeReplay}, under the lock a
    * live batch of this projection takes, and hands it what a live batch is handed: the replay

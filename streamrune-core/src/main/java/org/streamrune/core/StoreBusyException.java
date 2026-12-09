@@ -4,7 +4,8 @@ package org.streamrune.core;
  * A store refused an operation because a lock or a permit it needed was not granted in time.
  * Nothing was stored, and the same operation can succeed later, once the holder lets go: for
  * example a SQLite write whose write lock was not granted within {@code busy_timeout}, or a
- * PostgreSQL append that gave up its wait for an append permit or a stream lock at its deadline.
+ * PostgreSQL append that gave up its wait for an append permit, its batch, its idempotency key or
+ * its saga's fence lock at its deadline.
  *
  * <p>It keeps the {@link java.sql.SQLException} that reports the refusal as its cause, so every
  * classifier of a failure reads it as a condition of the storage that a retry may heal, as it reads

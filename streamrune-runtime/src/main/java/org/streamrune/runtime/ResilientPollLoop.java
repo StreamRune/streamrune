@@ -295,7 +295,7 @@ final class ResilientPollLoop {
         // the projection loop's catch.
         logger.error(
             "Poll loop '{}' terminated on an unrecoverable error — the owning thread is stopping;"
-                + " its health/liveness view now reports it",
+                + " its health/liveness view reports it",
             name,
             t);
         throw t;

@@ -37,9 +37,9 @@ import org.streamrune.core.CommandInterceptor;
  * Micronaut's {@code @Order} — whose {@code value()} is read into this same numeric space (lower =
  * more outer). So {@code @Priority(2500)} slots a user interceptor between {@link #ORDER_AUDIT}
  * (2000) and {@link #ORDER_AUTHORIZATION} (3000) identically on all three integrations: Spring
- * already honors it via {@code orderedStream()}, and {@link #sorted(List)} now honors it on Quarkus
- * and Micronaut too. A user interceptor with no such annotation sorts at {@link
- * #ORDER_USER_DEFAULT} (innermost), mirroring Spring's {@code Ordered.LOWEST_PRECEDENCE} default.
+ * already honors it via {@code orderedStream()}, and {@link #sorted(List)} honors it on Quarkus and
+ * Micronaut too. A user interceptor with no such annotation sorts at {@link #ORDER_USER_DEFAULT}
+ * (innermost), mirroring Spring's {@code Ordered.LOWEST_PRECEDENCE} default.
  */
 public final class CommandInterceptorOrdering {
 

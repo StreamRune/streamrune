@@ -31,10 +31,10 @@ import org.streamrune.core.crypto.SubjectForgottenException;
  * the first {@link IOException} frame never looks underneath it. A transient Vault/KMS outage
  * during nested-{@code @Encrypted} decryption surfaces WRAPPED by Jackson into a {@code
  * JsonMappingException} (an IOException), so a routine key-store blip would terminally halt
- * projections. The walk now mirrors {@link SagaStateConversion#isDeterministic}: deterministic
- * markers are flagged and the walk continues; engine/JDBC <em>transient</em> evidence anywhere in
- * the chain outranks every deterministic marker and short-circuits TRANSIENT. The rules, in the
- * order each frame is tested (bounded, to survive a pathological self-referential chain):
+ * projections. The walk mirrors {@link SagaStateConversion#isDeterministic}: deterministic markers
+ * are flagged and the walk continues; engine/JDBC <em>transient</em> evidence anywhere in the chain
+ * outranks every deterministic marker and short-circuits TRANSIENT. The rules, in the order each
+ * frame is tested (bounded, to survive a pathological self-referential chain):
  *
  * <ul>
  *   <li>{@link SubjectForgottenException} anywhere ⇒ <b>POISON</b> (short-circuit). The subject was
@@ -69,9 +69,9 @@ import org.streamrune.core.crypto.SubjectForgottenException;
  * that a factory-built live subscription MUST honour the {@code readPoisonBound} it is handed, and
  * {@link ReadPoisonAware} is how the runner learns that the bound was exhausted. An implementer
  * outside this package therefore needs the same classification rule the framework's own readers
- * use; keeping it package-private is what left {@code PostgresNotificationSubscription} — a public,
- * documented production subscription — unable to comply, retrying a deterministic poison forever
- * while the projection reported healthy.
+ * use; a package-private classifier would leave a public production subscription such as {@code
+ * PostgresNotificationSubscription} unable to comply, retrying a deterministic poison forever while
+ * the projection reported healthy.
  */
 public final class ReadPoisonClassifier {
 

@@ -374,7 +374,7 @@ public abstract class DeadLetterQueueContract {
     tick();
     queue.publish(keyed("c-3", "k3"));
     Instant c3Published = queue.find(CommandId.of("c-3")).orElseThrow().publishedAt();
-    // c-1 was retried after c-3 was published, so it is now the most recently active.
+    // c-1 was retried after c-3 was published, so it is the most recently active.
     queue.updateAttempts(CommandId.of("c-1"), 1, c3Published.plusSeconds(60));
 
     assertEquals(List.of("c-2", "c-3", "c-1"), ids(queue.readRetryable(3, 10, false, null)));

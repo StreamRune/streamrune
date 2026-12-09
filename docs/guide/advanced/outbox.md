@@ -85,7 +85,7 @@ sequenceDiagram
 
     App->>DB: append events + mapped OutboxEntry rows (PENDING) [one tx]
     loop every pollInterval: one poll cycle
-        loop while the last batch was full and resolved, for at most 10 poll intervals
+        loop while the last batch resolved and came back full or delivered an entry of a stream, for at most 10 poll intervals
         Poller->>DB: loadPending(batchSize) [claims rows FOR UPDATE SKIP LOCKED -> IN_PROGRESS]
         DB-->>Poller: List<OutboxEntry>
         Poller->>Pub: publishBatch(entries, deadline, spans)

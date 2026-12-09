@@ -78,7 +78,7 @@ fails the start with a message that names the setting, its value and the value r
 |---|---|---|
 | `journal_mode` | `WAL` | Readers run while the one writer writes. |
 | `synchronous` | `FULL` (`EXTRA` is accepted too) | A committed append survives a power loss. |
-| `foreign_keys` | `true` | The schema relies on its foreign keys. |
+| `foreign_keys` | `true` | Required on every connection of the file, so a foreign key of an application's own tables is enforced; the framework's schemas declare none. |
 | `busy_timeout` | above 0; 5000 ms is the documented value | How long a writer waits for the write lock before it fails. |
 | `transaction_mode` | `IMMEDIATE` | A transaction the application starts on the same `DataSource` takes the write lock up front instead of failing on a read-to-write upgrade. |
 | `secure_delete` | `ON` (`secure_delete=true` in the URL; `FAST` is refused) | SQLite overwrites with zeros what it deletes and the pages a delete frees, so an erased subject's key or a purged read-model row does not stay in its page (see [Backup and restore](#backup-and-restore) for what can remain). The key erasure reads it back on its own connection too. Its cost, measured: none for appends, +1.9 % written bytes for batched deletes, +36 % for updates of 10 KB rows (whose freed overflow pages are zeroed); wall time within noise. |
@@ -340,7 +340,9 @@ database. A store or the command bus called outside every transaction works as o
 SQLite allows one writer at a time per database file. Every StreamRune write transaction holds the
 write lock from its `BEGIN IMMEDIATE` to its `COMMIT`, so writes of every kind (appends, saga steps,
 outbox claims, projection batches, retention sweeps) run one after another. A writer waits for the
-lock at most the connection's `busy_timeout`, then fails with a `StoreBusyException` (an
+lock at most the connection's `busy_timeout` for the file's queue and, while a writer outside the
+stores (an application transaction, a migration) holds SQLite's lock, up to `busy_timeout` again
+inside the driver, then fails with a `StoreBusyException` (an
 `EventStoreException`, caused by SQLite's `SQLITE_BUSY`) saying the write lock was not granted.
 
 The stores' writers of one process queue for the lock in arrival order, and they wait in Java, not

@@ -33,11 +33,11 @@ import org.streamrune.core.types.UserId;
  * <p>The system-principal rule closed exactly that hole for {@link
  * AnnotationAuthorizationInterceptor} and left this twin — its policy-based sibling,
  * auto-registered by all three integrations whenever a {@code CommandAuthorizationPolicy} bean
- * exists — open. It now honors the same marker, through the same {@link
- * AuthorizationSystemPrincipal} mechanism: a command dispatched under {@link
- * StreamRuneContext#SAGA_OWNED} runs as the trusted saga-system principal and the policy is not
- * consulted. The skip is RECORDED (WARN once per command type per process, DEBUG thereafter), so
- * the absence of such a line means the policy did run.
+ * exists — open. It honors the same marker, through the same {@link AuthorizationSystemPrincipal}
+ * mechanism: a command dispatched under {@link StreamRuneContext#SAGA_OWNED} runs as the trusted
+ * saga-system principal and the policy is not consulted. The skip is RECORDED (WARN once per
+ * command type per process, DEBUG thereafter), so the absence of such a line means the policy did
+ * run.
  *
  * <p>The bypass is scoped strictly to a {@code SAGA_OWNED} dispatch: an ordinary {@code
  * bus.execute(...)} on an unauthenticated thread still reaches the policy and still fails closed.

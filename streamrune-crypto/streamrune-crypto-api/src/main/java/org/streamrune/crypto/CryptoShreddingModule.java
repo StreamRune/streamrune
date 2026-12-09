@@ -1388,7 +1388,7 @@ public final class CryptoShreddingModule extends SimpleModule {
             cryptoEngine.encrypt(
                 SubjectId.of(subjectId), plaintext.getBytes(StandardCharsets.UTF_8));
       } catch (SubjectForgottenException e) {
-        // Defect 6: re-serializing an already-forgotten aggregate's state (e.g. snapshotting
+        // Re-serializing an already-forgotten aggregate's state (e.g. snapshotting
         // after a subject was crypto-shredded) must succeed instead of failing forever. Only do
         // this when the field already holds the [REDACTED] tombstone: that value is produced
         // exclusively by this module's own decrypt path on KeyNotFoundException, so seeing it here
@@ -1616,7 +1616,7 @@ public final class CryptoShreddingModule extends SimpleModule {
         }
         String base64Value = storedValue.text();
         if (REDACTED.equals(base64Value)) {
-          // Defect 6: a snapshot re-serialized after the subject was forgotten stores the
+          // A snapshot re-serialized after the subject was forgotten stores the
           // [REDACTED] tombstone literally (see EncryptingPropertyWriter). Pass it through as-is
           // instead of attempting to Base64-decode/decrypt it.
           continue;

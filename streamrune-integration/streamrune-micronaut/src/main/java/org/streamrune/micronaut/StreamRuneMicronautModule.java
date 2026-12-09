@@ -597,7 +597,7 @@ public class StreamRuneMicronautModule {
    * event loop because its body arrived after the request head, or a controller annotated with
    * {@code @ExecuteOn} — runs under the context {@link StreamRuneContextFilter} stored on the
    * request, so the audit row and the handler see the caller, as they do on the filter's own
-   * thread. A query with no request current is dispatched without a context, as before.
+   * thread. A query with no request current is dispatched without a context.
    *
    * <p><b>It backs off entirely for any application-defined {@code QueryBus}.</b> Without
    * {@code @Requires(missingBeans = QueryBus.class)} this method won every injection point even
@@ -811,7 +811,7 @@ public class StreamRuneMicronautModule {
    * then binds the context the filter stored on the request. The command is authorized, audited and
    * recorded as the request's caller on every thread. A dispatch with {@code CURRENT} bound (the
    * filter's thread, a saga, a replay) keeps its binding, and a dispatch with no request current (a
-   * background thread) runs without a context, as before.
+   * background thread) runs without a context.
    *
    * <p><b>Snapshot policy:</b> the default is {@code
    * SnapshotPolicy.everyNEvents(streamrune.snapshot-every-n-events)} at snapshot schema version 1.

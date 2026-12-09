@@ -477,7 +477,7 @@ class CryptoShreddingModuleTest {
   @Test
   void reserializingAlreadyRedactedFieldSucceedsInsteadOfPropagatingSubjectForgotten()
       throws Exception {
-    // Defect 6: after a subject is forgotten, replaying/snapshotting an aggregate whose
+    // After a subject is forgotten, replaying/snapshotting an aggregate whose
     // @Encrypted field already holds the [REDACTED] tombstone (produced by a prior decrypt) must
     // succeed instead of failing forever. The real CryptoEngine on the deleted key throws
     // SubjectForgottenException from encrypt; a test double reproduces exactly that failure mode

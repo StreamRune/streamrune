@@ -323,8 +323,8 @@ public final class SubscriptionHealthContributor {
    * to preserve). A <b>terminally errored</b> existing entry is NOT a fresh-register case —
    * swapping in a fresh entry silently cleared {@code terminalError} back to {@code false}, i.e.
    * DOWN silently became UP, exactly the "silently resurrect" outcome this javadoc has always said
-   * must not happen. A terminal entry now takes the SAME swap-only path as any other existing
-   * entry: only the {@link SubscriptionLifecycle} reference changes, and {@code errorCount}/{@code
+   * must not happen. A terminal entry takes the SAME swap-only path as any other existing entry:
+   * only the {@link SubscriptionLifecycle} reference changes, and {@code errorCount}/{@code
    * terminalError}/{@code pushPathDeadWarned} — including a {@code true} {@code terminalError} —
    * carry over unchanged, because those are the SAME {@link
    * java.util.concurrent.atomic.AtomicBoolean}/{@link java.util.concurrent.atomic.AtomicInteger}
@@ -656,10 +656,10 @@ public final class SubscriptionHealthContributor {
     CheckpointSource source = checkpointSources.get(name);
     OffsetStore checkpoints = source == null ? offsetStore : source.checkpoints();
     GlobalOffset checkpoint = checkpoints.getLastOffset(ProjectionName.of(name.value()));
-    // EventStore.lastGlobalOffset() reports the head of the global stream. The previous
-    // implementation read readGlobalStream(Long.MAX_VALUE - 1, 1), which returns events with an
-    // offset STRICTLY GREATER than the argument — always empty against a real store, so the
-    // computed head was 0 and no lag was ever reported.
+    // EventStore.lastGlobalOffset() reports the head of the global stream. Reading it with
+    // readGlobalStream(Long.MAX_VALUE - 1, 1) would not do: that returns events with an offset
+    // STRICTLY GREATER than the argument, always empty against a real store, so the head would
+    // be 0 and no lag would ever be reported.
     GlobalOffset globalHead;
     try {
       globalHead = eventStore.lastGlobalOffset();
