@@ -491,6 +491,81 @@ class SubscriptionHealthContributorTest {
     }
   }
 
+  /** A subscription that also says how many of its reads failed in a row. */
+  private interface ReadFailureSubscription
+      extends SubscriptionLifecycle, LeaseRoleAware, ReadFailureAware {}
+
+  private ReadFailureSubscription readFailureSubscription(LeaseRole role, int failedReads) {
+    var sub = mock(ReadFailureSubscription.class);
+    when(sub.state()).thenReturn(SubscriptionLifecycleState.RUNNING);
+    when(sub.leaseRole()).thenReturn(role);
+    when(sub.consecutiveReadFailures()).thenReturn(failedReads);
+    return sub;
+  }
+
+  @Test
+  void failedReadsAreErrors_andTheEntryReadsDegraded_notDown() {
+    contributor.register(
+        SubscriptionName.of("saga"), readFailureSubscription(LeaseRole.LEADING, 4));
+    stubGlobalHead(8);
+    stubLastOffset("saga", 1);
+
+    var h = contributor.health().getFirst();
+    assertEquals(4, h.errorCount());
+    assertEquals(SubscriptionHealth.Status.DEGRADED, h.status());
+    assertEquals(SubscriptionHealth.Status.DEGRADED, contributor.overallStatus());
+  }
+
+  @Test
+  void failedReadsAddToTheRecordedDeliveryErrors() {
+    contributor.register(
+        SubscriptionName.of("saga"), readFailureSubscription(LeaseRole.UNGATED, 2));
+    stubGlobalHead(8);
+    stubLastOffset("saga", 1);
+    contributor.recordError(SubscriptionName.of("saga"));
+
+    assertEquals(3, contributor.health().getFirst().errorCount());
+  }
+
+  @Test
+  void noFailedReadReadsUp() {
+    contributor.register(
+        SubscriptionName.of("saga"), readFailureSubscription(LeaseRole.LEADING, 0));
+    stubGlobalHead(8);
+    stubLastOffset("saga", 8);
+
+    var h = contributor.health().getFirst();
+    assertEquals(0, h.errorCount());
+    assertEquals(SubscriptionHealth.Status.UP, h.status());
+  }
+
+  @Test
+  void aStandbyReportsNoFailedRead() {
+    contributor.register(
+        SubscriptionName.of("saga"), readFailureSubscription(LeaseRole.STANDBY, 3));
+    stubGlobalHead(8);
+    stubLastOffset("saga", 8);
+
+    var h = contributor.health().getFirst();
+    assertEquals(0, h.errorCount());
+    assertEquals(SubscriptionHealth.Status.UP, h.status());
+  }
+
+  @Test
+  void aThrowingReadFailureProbe_countsNoFailedRead_andTheScrapeSurvives() {
+    var broken = readFailureSubscription(LeaseRole.LEADING, 0);
+    when(broken.consecutiveReadFailures()).thenThrow(new IllegalStateException("probe is broken"));
+    contributor.register(SubscriptionName.of("broken"), broken);
+    stubGlobalHead(8);
+    stubLastOffset("broken", 8);
+
+    for (int scrape = 0; scrape < 2; scrape++) {
+      var h = contributor.health().getFirst();
+      assertEquals(0, h.errorCount());
+      assertEquals(SubscriptionHealth.Status.UP, h.status());
+    }
+  }
+
   @Test
   void aProjectionCatchingUpFromOffsetZero_neverTurnsTheOverallStatusDown() {
     // Lag is measured against the shared checkpoint, so every replica reports the same value. A new

@@ -18,8 +18,8 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
 
 /**
- * Tracks the health of registered subscriptions — lifecycle state, lag and consecutive delivery
- * errors — computed on demand when a health endpoint is read.
+ * Tracks the health of registered subscriptions — lifecycle state, lag, consecutive delivery errors
+ * and failed reads — computed on demand when a health endpoint is read.
  *
  * <p>Each subscription gets one of three statuses:
  *
@@ -29,22 +29,31 @@ import org.streamrune.core.types.SubscriptionName;
  *       #markTerminalError}). A {@code DOWN} subscription turns the framework health checks {@code
  *       DOWN}, and those are the checks a readiness probe consults.
  *   <li>{@code DEGRADED} — still running, but behind or failing: lag at or above {@link
- *       #lagThreshold()}, one or more consecutive delivery errors, {@code PAUSED}, a dead
- *       LISTEN/NOTIFY push path, or a checkpoint ahead of the event stream head (a database whose
- *       event table was restored to an earlier point than the checkpoint; logged once per episode
- *       at {@code WARN}, with lag reported as 0). It shows in the subscription's own health detail
- *       and never changes the overall check.
+ *       #lagThreshold()}, one or more consecutive delivery errors or failed reads of the event
+ *       stream ({@link ReadFailureAware}), {@code PAUSED}, a dead LISTEN/NOTIFY push path, or a
+ *       checkpoint ahead of the event stream head (a database whose event table was restored to an
+ *       earlier point than the checkpoint; logged once per episode at {@code WARN}, with lag
+ *       reported as 0). It shows in the subscription's own health detail and never changes the
+ *       overall check.
  *   <li>{@code UP} — otherwise.
  * </ul>
+ *
+ * <p>An entry's {@link SubscriptionHealth#errorCount() errorCount} is the delivery errors recorded
+ * for it ({@link #recordError}, cleared by {@link #recordSuccess}) plus, for a registration that
+ * implements {@link ReadFailureAware}, the reads of the event stream that failed in a row. A read
+ * that fails is not a delivery error: no page reached the listener. It is counted all the same,
+ * because a subscription that cannot read the next page has stopped advancing exactly as one whose
+ * listener throws, and it retries the read on its own: a deployment that makes the event readable
+ * lets it go on.
  *
  * <p>Each entry also carries the subscription's role under its single-active-consumer lease ({@link
  * LeaseRole}), read from a registration that implements {@link LeaseRoleAware} and {@code
  * NOT_REPORTED} for any other. The role does not change the status rules: a standby is {@code
- * RUNNING} and shares the leader's lag. A standby subscription has no delivery errors: its run of
- * them ends with its lease, so reading its health clears the count, and it counts afresh when the
- * subscription leads again. A projection runner's entry keeps its errors while it stands by: they
- * are batches it dead-lettered or skipped, holes in the read model that standing by does not close,
- * and they clear when it processes a clean batch.
+ * RUNNING} and shares the leader's lag. A standby subscription has no delivery errors and no failed
+ * reads: it reads nothing, and its run of errors ends with its lease, so reading its health clears
+ * the count, and it counts afresh when the subscription leads again. A projection runner's entry
+ * keeps its errors while it stands by: they are batches it dead-lettered or skipped, holes in the
+ * read model that standing by does not close, and they clear when it processes a clean batch.
  *
  * <p><b>Where lag is read.</b> A registration made with {@link #register(SubscriptionName,
  * SubscriptionLifecycle, OffsetStore, String)} measures its lag against the checkpoint in the
@@ -59,9 +68,11 @@ import org.streamrune.core.types.SubscriptionName;
  * projection reset for a rebuild, or a burst of appends would read {@code DOWN} on every replica at
  * once, and a readiness probe would take the whole fleet out of service until the one active
  * consumer caught up. Alert on the {@code streamrune.subscriptions.lag} gauge instead. Consecutive
- * errors are not {@code DOWN} either: the subscription is still retrying (a dead-lettering or
- * skipping projection is even still advancing), and taking the instance out of service does not
- * help it recover.
+ * errors and failed reads are not {@code DOWN} either: the subscription is still retrying (a
+ * dead-lettering or skipping projection is even still advancing), and taking the instance out of
+ * service does not help it recover. An event that no replica can read fails the read on every
+ * replica that leads the subscription in turn: a {@code DOWN} for it would take the whole fleet out
+ * of service.
  *
  * <p>When a {@link StreamRuneMetrics} is supplied, every {@link #health()} sample also reports each
  * subscription's lag via {@link StreamRuneMetrics#recordSubscriptionLag(SubscriptionName, long)} so
@@ -79,6 +90,10 @@ public final class SubscriptionHealthContributor {
 
   // Names whose lease-role probe threw and was logged; guards the WARN to once per episode.
   private final java.util.Set<SubscriptionName> roleProbeFailedWarned =
+      ConcurrentHashMap.newKeySet();
+
+  // Names whose read-failure probe threw and was logged; guards the WARN to once per episode.
+  private final java.util.Set<SubscriptionName> readProbeFailedWarned =
       ConcurrentHashMap.newKeySet();
 
   /** The default {@link #lagThreshold()}: 1000 events. */
@@ -391,6 +406,7 @@ public final class SubscriptionHealthContributor {
   public void unregister(SubscriptionName name) {
     subscriptions.remove(name);
     roleProbeFailedWarned.remove(name);
+    readProbeFailedWarned.remove(name);
     lastKnownLag.remove(name);
   }
 
@@ -486,7 +502,9 @@ public final class SubscriptionHealthContributor {
     if (role == LeaseRole.STANDBY && !(entry.subscription() instanceof StandbyKeepsErrors)) {
       entry.errorCount().set(0);
     }
-    int errors = entry.errorCount().get();
+    int errors =
+        entry.errorCount().get()
+            + (role == LeaseRole.STANDBY ? 0 : failedReadsOf(name, entry.subscription()));
     CheckpointSource source = checkpointSources.get(name);
     String store = source == null ? null : source.store();
     LagSample sample = computeLag(name);
@@ -534,6 +552,32 @@ public final class SubscriptionHealthContributor {
             e);
       }
       return LeaseRole.NOT_REPORTED;
+    }
+  }
+
+  /**
+   * The reads of the event stream that failed in a row for a registration that is {@link
+   * ReadFailureAware}; {@code 0} for any other, and for one whose probe throws — a custom
+   * implementation must not take the whole health scrape down. A throwing probe logs one WARN per
+   * episode (it re-arms when the probe answers again).
+   */
+  private int failedReadsOf(SubscriptionName name, SubscriptionLifecycle subscription) {
+    if (!(subscription instanceof ReadFailureAware aware)) {
+      return 0;
+    }
+    try {
+      int failures = Math.max(0, aware.consecutiveReadFailures());
+      readProbeFailedWarned.remove(name);
+      return failures;
+    } catch (RuntimeException e) {
+      if (readProbeFailedWarned.add(name)) {
+        log.warn(
+            "Read-failure probe failed for subscription '{}' — its failed reads are not counted"
+                + " until the probe answers again",
+            name,
+            e);
+      }
+      return 0;
     }
   }
 
@@ -648,8 +692,8 @@ public final class SubscriptionHealthContributor {
 
   /**
    * Status of a subscription that is not terminally halted. Only a stopped subscription is {@code
-   * DOWN}; lag and errors describe a subscription that is still running, so they are {@code
-   * DEGRADED} however large they grow — see the class documentation.
+   * DOWN}; lag, delivery errors and failed reads describe a subscription that is still running and
+   * retrying, so they are {@code DEGRADED} however large they grow — see the class documentation.
    */
   private SubscriptionHealth.Status determineStatus(
       SubscriptionLifecycleState state, LagSample sample, int errors) {

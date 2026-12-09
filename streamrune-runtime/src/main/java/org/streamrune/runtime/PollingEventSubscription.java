@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -39,7 +40,21 @@ import org.streamrune.core.types.SubscriptionName;
  * signal ends nothing but the idle wait: it does not shorten the backoff after a failed poll, and a
  * subscription that is paused, closed or standing by for its lease is not woken. Two polls are at
  * least {@value AppendWait#MIN_IDLE_MS} ms apart however many appends are signalled, so a steady
- * stream of appends is read, and its checkpoint saved, in batches.
+ * stream of appends is read, and its checkpoint saved, in batches. {@code HybridEventSubscription}
+ * hands its LISTEN/NOTIFY notifications to the polling subscription inside it the same way, so a
+ * notification never delivers a failed page again before its backoff is over.
+ *
+ * <p><b>A read that fails.</b> A read of the event stream that fails is retried by the poll loop
+ * with capped exponential backoff, like a page whose listener throws, and the subscription stays
+ * {@code RUNNING}: a transient store failure passes, and an event this replica cannot read (a type
+ * its registry does not register, a payload its class cannot bind) is read once a deployment makes
+ * it readable. The page fails as a whole, so the events before that event in its page wait with it.
+ * {@link #consecutiveReadFailures()} counts the reads that failed in a row, and the health entry of
+ * a subscription built with {@link Builder#healthContributor} counts them as errors and reads
+ * {@code DEGRADED} until a read succeeds ({@link ReadFailureAware}). The first failed read at a
+ * checkpoint is logged at {@code WARN} with that checkpoint; every failed poll is logged at {@code
+ * ERROR} by the poll loop. Only a {@link Builder#readPoisonBound} above {@code 0} stops the
+ * subscription on such a read.
  *
  * <p>Implements {@link SubscriptionLifecycle}: supports {@link #pause()} and {@link #resume()}.
  * Position is stored via {@link OffsetStore} on every batch, so resume continues from the last
@@ -61,7 +76,7 @@ import org.streamrune.core.types.SubscriptionName;
  * page's checkpoint is saved. A subscription without a lease takes none of these steps.
  */
 public final class PollingEventSubscription
-    implements SubscriptionLifecycle, ReadPoisonAware, LeaseRoleAware {
+    implements SubscriptionLifecycle, ReadPoisonAware, LeaseRoleAware, ReadFailureAware {
 
   private static final Logger logger = LoggerFactory.getLogger(PollingEventSubscription.class);
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
@@ -81,6 +96,11 @@ public final class PollingEventSubscription
   // projection runner sets it to its own maxReadPoisonRetries to mirror the catch-up bound. The
   // streak is mutated only under pollLock, so its plain fields suffice.
   private final ReadPoisonStreak readPoisonStreak;
+  // The reads of the event stream that failed in a row; written under pollLock, read by health.
+  private final AtomicInteger readFailures = new AtomicInteger();
+  // The checkpoint of the first read of the current run of failed reads; null when there is none.
+  // Written and read under pollLock.
+  private GlobalOffset failingReadCheckpoint;
   // The terminal read-poison error that stopped this subscription (null otherwise); read by the
   // owning runner to surface a distinct read-poison ERROR. Only the poll thread writes it.
   private final AtomicReference<ProjectionReadPoisonException> readPoison = new AtomicReference<>();
@@ -402,9 +422,13 @@ public final class PollingEventSubscription
   }
 
   /**
-   * Triggers an immediate poll. Used by HybridEventSubscription to poll immediately when a
-   * notification is received. The caller must verify that the subscription is RUNNING before
-   * calling this method.
+   * Drains to the head of the stream at once, on the calling thread: for a caller that decides
+   * itself when to read, such as a test or a node driven by hand. It does not wait for the failure
+   * backoff of the polling thread, so a push path does not call it: it wakes the polling thread
+   * through {@link Builder#appendSignal}, as {@code HybridEventSubscription} does with its
+   * notifications, and a failed page then waits for its backoff. A read or a page that fails here
+   * is thrown to the caller and counted as by the polling thread ({@link
+   * #consecutiveReadFailures()}, the health entry).
    *
    * <p>If a poll cycle is already in progress on another thread, this method returns {@code 0}
    * without polling instead of racing it on the same offset or waiting for it. The wake-up is not
@@ -501,7 +525,10 @@ public final class PollingEventSubscription
   private int drainToHead() {
     SubscriptionLease.Anchor anchor = currentAnchor();
     if (lease.isGated() && (anchor == null || !anchor.lead(config.pollingInterval()))) {
-      return 0; // a standby reads no checkpoint, no event, saves nothing: an ordinary empty cycle
+      // A standby reads no checkpoint, no event, saves nothing: an ordinary empty cycle. A run of
+      // failed reads ends with the lease, as the delivery errors of the health entry do.
+      endReadFailures();
+      return 0;
     }
     ProjectionName name = ProjectionName.of(subscriptionName.value());
     int drained = 0;
@@ -517,11 +544,13 @@ public final class PollingEventSubscription
         // processing failure handled by the caller's error strategy, never bounded here. A poison
         // read may throw itself (stopping the loop); a transient read is rethrown for the
         // resilient loop's unbounded backoff-retry.
+        countReadFailure(lastOffset, readError);
         onReadFailure(lastOffset, readError);
         throw readError;
       }
-      // A successful read clears any read-poison streak.
+      // A successful read clears any read-poison streak and ends a run of failed reads.
       resetReadPoison();
+      endReadFailures();
       if (events.isEmpty()) {
         servedSignal = signalled;
         return drained;
@@ -537,6 +566,48 @@ public final class PollingEventSubscription
         return drained; // the lease left during the page: that page is done, no further one
       }
     }
+  }
+
+  /**
+   * Counts a failed read of the event stream, and logs the first of a run with its checkpoint. A
+   * read that the stop or the pause of this subscription cut short (its interrupt) is no failure of
+   * the stream and is not counted.
+   */
+  private void countReadFailure(GlobalOffset checkpoint, RuntimeException readError) {
+    if (Thread.currentThread().isInterrupted() || !mayContinueDraining()) {
+      return;
+    }
+    readFailures.incrementAndGet();
+    if (checkpoint.equals(failingReadCheckpoint)) {
+      return;
+    }
+    failingReadCheckpoint = checkpoint;
+    logger.warn(
+        "Subscription '{}' cannot read the event stream after offset {} ({}). It stays at that"
+            + " checkpoint, retries the read with backoff and reports DEGRADED in subscription"
+            + " health until a read succeeds. An event this replica cannot read (a type its"
+            + " EventTypeRegistry does not register, a payload its class cannot bind, an upcaster"
+            + " that throws) is read once a deployment makes it readable",
+        subscriptionName.value(),
+        checkpoint.value(),
+        readError.toString());
+  }
+
+  /** Ends a run of failed reads: a read succeeded, or this replica stands by for the lease. */
+  private void endReadFailures() {
+    readFailures.set(0);
+    failingReadCheckpoint = null;
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Counted by the polling thread and by {@link #triggerImmediatePoll()}; a read that a {@link
+   * #pause()} or {@link #close()} cut short is not counted.
+   */
+  @Override
+  public int consecutiveReadFailures() {
+    return readFailures.get();
   }
 
   /** The anchor of the current poll thread; {@code null} before the first start or ungated. */
@@ -818,12 +889,16 @@ public final class PollingEventSubscription
 
     /**
      * Bounds deterministic read/deserialization poison on the live read path: after {@code bound}
-     * consecutive poison reads at the same checkpoint the subscription stops terminally so the
-     * owning projection runner HALTs (health DOWN) instead of retrying an unreadable event forever.
-     * Default {@code 0} disables the bound (unbounded transient-style retry, the
-     * standalone-subscription behavior). The projection runner opts in via its catch-up {@code
-     * maxReadPoisonRetries}; {@code HybridEventSubscription} threads the same bound here so the
-     * documented factory/Hybrid path is poison-bounded too.
+     * consecutive poison reads at the same checkpoint the subscription stops terminally ({@code
+     * STOPPED}, health {@code DOWN}), and the owning {@link
+     * org.streamrune.runtime.ContinuousProjectionRunner} HALTs. Default {@code 0} disables the
+     * bound: the subscription retries the read with backoff, reports {@code DEGRADED} with each
+     * failed read as an error, and goes on by itself once a deployment makes the event readable.
+     * The projection runner threads its {@code maxReadPoisonRetries} here (through the {@code
+     * SubscriptionFactory} for a factory-built subscription). Leave it at {@code 0} on a leased
+     * subscription, a saga's above all: an event no replica can read stops each replica that takes
+     * the lease in turn, the health of every replica then reads {@code DOWN}, and no replica holds
+     * the lease, so none claims the saga type's deadlines.
      */
     public Builder readPoisonBound(int bound) {
       this.readPoisonBound = bound;

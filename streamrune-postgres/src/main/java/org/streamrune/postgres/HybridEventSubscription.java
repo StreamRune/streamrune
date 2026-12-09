@@ -22,6 +22,7 @@ import org.streamrune.runtime.LeaseRoleAware;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.runtime.ProjectionReadPoisonException;
 import org.streamrune.runtime.PushHealthAware;
+import org.streamrune.runtime.ReadFailureAware;
 import org.streamrune.runtime.ReadPoisonAware;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SubscriptionHealthContributor;
@@ -36,10 +37,21 @@ import org.streamrune.runtime.TracingEventListener;
  * <p>Architecture:
  *
  * <ol>
- *   <li>PgNotificationListener receives NOTIFY → triggers immediate poll (only when RUNNING)
- *   <li>Periodic polling on virtual thread catches missed notifications
- *   <li>Both paths converge on the same poll-and-deliver logic
+ *   <li>PgNotificationListener receives NOTIFY → wakes the polling thread from its idle wait
+ *   <li>Periodic polling on that virtual thread catches missed notifications
+ *   <li>The polling thread alone reads, delivers and saves the checkpoint
  * </ol>
+ *
+ * <p>A notification ends the idle wait of the polling thread and nothing else, as the append signal
+ * of {@link PollingEventSubscription} does: the LISTEN thread never runs the listener, and a page
+ * that failed is tried again after the polling thread's backoff, however many notifications arrive
+ * meanwhile. A notification that arrives during the backoff is not lost: the retry that ends the
+ * backoff reads to the head of the stream, the notified events included. A subscription that is
+ * paused, closed or standing by for its lease is not woken.
+ *
+ * <p>A read of the event stream that fails is retried by the polling thread with the same backoff,
+ * and counted as errors of the subscription's health entry until a read succeeds ({@link
+ * ReadFailureAware}): see {@link PollingEventSubscription}.
  *
  * <p>Implements {@link SubscriptionLifecycle}: {@link #pause()} suspends both polling and
  * notification-triggered polls. {@link #resume()} restores delivery from the position at which
@@ -55,14 +67,18 @@ import org.streamrune.runtime.TracingEventListener;
  * <p>This is the recommended subscription for production use with PostgreSQL.
  */
 public final class HybridEventSubscription
-    implements SubscriptionLifecycle, ReadPoisonAware, PushHealthAware, LeaseRoleAware {
-
-  private static final org.slf4j.Logger logger =
-      org.slf4j.LoggerFactory.getLogger(HybridEventSubscription.class);
+    implements SubscriptionLifecycle,
+        ReadPoisonAware,
+        PushHealthAware,
+        LeaseRoleAware,
+        ReadFailureAware {
 
   private final SubscriptionName subscriptionName;
   private final PollingEventSubscription pollingSubscription;
   private final PgNotificationListener notificationListener;
+
+  /** The notifications, as the append signal the polling subscription's idle wait ends on. */
+  private final NotificationSignal notifications = new NotificationSignal();
 
   /** A handed {@link ListenDataSource} that no listener holds, closed with this subscription. */
   private final ListenDataSource unusedListenDataSource;
@@ -126,6 +142,9 @@ public final class HybridEventSubscription
             .readPoisonBound(builder.readPoisonBound)
             .lease(lease)
             .tracing(tracing)
+            // A notification only ends the idle wait of the polling thread, never its failure
+            // backoff: the one thread that reads paces a failing page for both paths.
+            .appendSignal(notifications)
             .build();
 
     // Honor SubscriptionConfig.listenNotifyEnabled(). When LISTEN/NOTIFY is disabled
@@ -159,34 +178,13 @@ public final class HybridEventSubscription
   }
 
   /**
-   * The LISTEN/NOTIFY push-path callback: triggers an immediate catch-up poll when a NOTIFY
-   * arrives, but only when RUNNING (not paused/stopped — the notification callback guard).
-   * Package-private so a unit test can drive the notify path directly.
+   * The LISTEN/NOTIFY push-path callback: wakes the polling thread, which reads and delivers. It
+   * runs on the LISTEN thread and returns at once: it reads nothing and throws nothing, so a page
+   * that fails never reaches the listen loop, which would take a callback failure for a lost LISTEN
+   * connection. Package-private so a unit test can drive the notify path directly.
    */
   void onNotificationReceived() {
-    if (state() != SubscriptionLifecycleState.RUNNING) {
-      return;
-    }
-    try {
-      pollingSubscription.triggerImmediatePoll();
-    } catch (RuntimeException e) {
-      // The polling path owns retry/backoff and benign-signal handling
-      // (ResilientPollLoop), so a routine exception on the notify path — a DLQ-TRANSIENT/HALT
-      // rethrow, a lost-leadership signal, a dead-letter-write blip — must be swallowed here. If it
-      // escaped, it would reach PgNotificationListener's listen loop, which treats a callback
-      // failure as a LISTEN-connection failure: it closes the perfectly healthy LISTEN connection,
-      // bumps the reconnect meter (the operator's push-flapping signal), and backs off — so a
-      // routine failover would masquerade as push-path loss. No data loss: the offset is not
-      // advanced and the polling loop still delivers and retries. A read-poison HALT still stops
-      // delivery via the polling path (onReadFailure flips the lifecycle to STOPPED, which the
-      // owning runner observes), not via this thread's exception. DEBUG — this is a benign re-poll
-      // blip on the low-latency push path.
-      logger.debug(
-          "Notification-triggered immediate poll for subscription '{}' failed ({}) — the polling"
-              + " path will retry with backoff; LISTEN connection left intact",
-          subscriptionName.value(),
-          e.toString());
-    }
+    notifications.signal();
   }
 
   @Override
@@ -266,6 +264,21 @@ public final class HybridEventSubscription
     // (not active). This is expected for a pollingOnly subscription, not a fault; delivery runs via
     // polling regardless, so isRunning() (not this) is the delivery-liveness signal.
     return pushPathStatus() == PushPathStatus.LIVE;
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The count of the polling subscription inside, which makes every read.
+   */
+  @Override
+  public int consecutiveReadFailures() {
+    return pollingSubscription.consecutiveReadFailures();
+  }
+
+  /** The polling subscription inside; for tests, which drive a poll on their own thread. */
+  PollingEventSubscription pollingSubscription() {
+    return pollingSubscription;
   }
 
   /** The push-path listener, or {@code null} when LISTEN/NOTIFY is disabled; for tests. */
@@ -431,11 +444,16 @@ public final class HybridEventSubscription
 
     /**
      * Bounds deterministic read/deserialization poison on the live read path: after {@code bound}
-     * consecutive poison reads at the same checkpoint the subscription stops terminally so the
-     * owning {@link org.streamrune.runtime.ContinuousProjectionRunner} HALTs (health DOWN) instead
-     * of retrying an unreadable event forever. Default {@code 0} disables the bound (unbounded
-     * retry). The projection runner threads its {@code maxReadPoisonRetries} here via the {@code
-     * SubscriptionFactory}; set it directly only when wiring a standalone Hybrid subscription.
+     * consecutive poison reads at the same checkpoint the subscription stops terminally ({@code
+     * STOPPED}, health {@code DOWN}), and the owning {@link
+     * org.streamrune.runtime.ContinuousProjectionRunner} HALTs. Default {@code 0} disables the
+     * bound: the subscription retries the read with backoff, reports {@code DEGRADED} with each
+     * failed read as an error, and goes on by itself once a deployment makes the event readable.
+     * The projection runner threads its {@code maxReadPoisonRetries} here (through the {@code
+     * SubscriptionFactory} for a factory-built subscription). Leave it at {@code 0} on a leased
+     * subscription, a saga's above all: an event no replica can read stops each replica that takes
+     * the lease in turn, the health of every replica then reads {@code DOWN}, and no replica holds
+     * the lease, so none claims the saga type's deadlines.
      */
     public Builder readPoisonBound(int bound) {
       this.readPoisonBound = bound;

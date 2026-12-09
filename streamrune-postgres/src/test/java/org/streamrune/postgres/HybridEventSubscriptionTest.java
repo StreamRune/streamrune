@@ -279,14 +279,14 @@ class HybridEventSubscriptionTest {
   }
 
   @Test
-  void onNotification_swallowsPollException_soListenLoopIsNeverTornDown() throws Exception {
-    // A wrapped-listener/read exception on the notify path must NOT propagate out of the
-    // notification callback — otherwise it reaches PgNotificationListener's listen loop, which
-    // treats it as a LISTEN-connection failure (closes the healthy LISTEN connection + bumps the
-    // reconnect meter + backs off). The polling path owns retry/backoff; the notify-triggered poll
-    // must swallow it. A large polling interval frees the internal poll lock for the whole test, so
-    // the direct onNotificationReceived() call deterministically reaches the throwing read.
-    var boom = new RuntimeException("notify-path transient blip (e.g. DLQ-TRANSIENT rethrow)");
+  void onNotification_readsNothingAndThrowsNothing_soTheListenLoopIsNeverTornDown()
+      throws Exception {
+    // The notification runs on PgNotificationListener's listen loop, which treats a callback
+    // failure as a LISTEN-connection failure (closes the healthy LISTEN connection, bumps the
+    // reconnect meter, backs off). It only wakes the polling thread: it makes no read of its own,
+    // so a failing read can never reach the listen loop, and it does not cut the polling thread's
+    // backoff after that read failed.
+    var boom = new RuntimeException("the store cannot be read");
     var reads = new java.util.concurrent.atomic.AtomicInteger(0);
     EventStore throwingStore =
         new MockEventStore() {
@@ -297,8 +297,8 @@ class HybridEventSubscriptionTest {
           }
         };
     // listenNotifyEnabled=false: no PgNotificationListener is built (no real LISTEN needed); we
-    // drive the notify handler directly. A 30s interval makes the background loop back off long
-    // enough that the internal poll lock stays free for the direct call.
+    // drive the notify handler directly. A 30s interval keeps the polling thread in its backoff
+    // for the whole test.
     var pollingOnly = new SubscriptionConfig(false, Duration.ofSeconds(30), Duration.ZERO);
     var subscription =
         HybridEventSubscription.builder()
@@ -312,20 +312,19 @@ class HybridEventSubscriptionTest {
             .build();
     subscription.start();
     try (subscription) {
-      // Let the background loop take its first (throwing) poll and enter its long backoff, freeing
-      // the poll lock — then the direct notify call reliably reaches the throwing read.
       long deadline = System.currentTimeMillis() + 5_000;
       while (reads.get() < 1 && System.currentTimeMillis() < deadline) {
         Thread.sleep(20);
       }
-      int before = reads.get();
-      assertDoesNotThrow(
-          subscription::onNotificationReceived,
-          "a poll-path exception on the notify path must be swallowed, not propagated to the "
-              + "LISTEN loop");
-      assertTrue(
-          reads.get() > before,
-          "the notify handler must actually have reached the throwing read (poll lock was free)");
+      assertEquals(1, reads.get(), "the polling thread made its first read, which failed");
+
+      for (int i = 0; i < 10; i++) {
+        assertDoesNotThrow(subscription::onNotificationReceived);
+      }
+      Thread.sleep(200);
+
+      assertEquals(1, reads.get(), "no notification read the store during the backoff");
+      assertTrue(subscription.isRunning());
     }
   }
 

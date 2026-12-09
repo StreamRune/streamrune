@@ -178,20 +178,20 @@ class HybridEventSubscriptionHealthRegistrationTest {
             .healthContributor(contributor)
             .build();
     subscription.start();
-    // The first poll of the polling thread fails; the notification path drives the others.
+    // The first poll of the polling thread fails; polls on this thread drive the others.
     await()
         .atMost(10, TimeUnit.SECONDS)
         .untilAsserted(() -> assertThat(entry(NAME).orElseThrow().errorCount()).isEqualTo(1));
 
-    subscription.onNotificationReceived();
-    subscription.onNotificationReceived();
+    pollNow();
+    pollNow();
 
     SubscriptionHealth failed = entry(NAME).orElseThrow();
     assertThat(failed.errorCount()).isEqualTo(3);
     assertThat(failed.status()).isEqualTo(SubscriptionHealth.Status.DEGRADED);
 
     failing.set(false);
-    subscription.onNotificationReceived();
+    pollNow();
 
     SubscriptionHealth delivered = entry(NAME).orElseThrow();
     assertThat(delivered.errorCount()).isZero();
@@ -253,9 +253,18 @@ class HybridEventSubscriptionHealthRegistrationTest {
         .atMost(10, TimeUnit.SECONDS)
         .untilAsserted(() -> assertThat(entry(NAME).orElseThrow().errorCount()).isEqualTo(1));
 
-    subscription.onNotificationReceived();
+    pollNow();
 
     assertThat(entry(NAME).orElseThrow().errorCount()).isEqualTo(2);
+  }
+
+  /** One drain of the polling subscription inside, on this thread; a failed page is expected. */
+  private void pollNow() {
+    try {
+      subscription.pollingSubscription().triggerImmediatePoll();
+    } catch (RuntimeException _) {
+      // the page failed; the checkpoint stays and the health contributor was told
+    }
   }
 
   private void appendOne() {

@@ -508,6 +508,41 @@ class StreamRuneHealthCheckTest {
   }
 
   @Test
+  @SuppressWarnings("unchecked")
+  void aSubscriptionWhoseReadsFailKeepsTheReadinessCheckUp_withTheFailedReadsInTheData()
+      throws Exception {
+    // A subscription that cannot read the next page is still running and retries the read: like
+    // lag it is a DEGRADED subscription in the data, never a DOWN check, and its failed reads are
+    // its errors.
+    EventStore eventStore = mock(EventStore.class);
+    when(eventStore.lastGlobalOffset()).thenReturn(GlobalOffset.of(10));
+    OffsetStore offsetStore = mock(OffsetStore.class);
+    when(offsetStore.getLastOffset(ProjectionName.of("orders"))).thenReturn(GlobalOffset.of(10));
+    SubscriptionLifecycle orders =
+        mock(
+            SubscriptionLifecycle.class,
+            org.mockito.Mockito.withSettings()
+                .extraInterfaces(org.streamrune.runtime.ReadFailureAware.class));
+    when(orders.state()).thenReturn(SubscriptionLifecycleState.RUNNING);
+    when(((org.streamrune.runtime.ReadFailureAware) orders).consecutiveReadFailures())
+        .thenReturn(3);
+    var contributor = new SubscriptionHealthContributor(eventStore, offsetStore);
+    contributor.register(SubscriptionName.of("orders"), orders);
+    Instance<SubscriptionHealthContributor> instance = mock(Instance.class);
+    when(instance.isUnsatisfied()).thenReturn(false);
+    when(instance.get()).thenReturn(contributor);
+
+    HealthCheckResponse response =
+        new StreamRuneHealthCheck(
+                dataSource(validDataSource()), instance, noEventStore(), noRelay())
+            .call();
+
+    assertEquals(HealthCheckResponse.Status.UP, response.getStatus());
+    assertEquals(3L, response.getData().get().get("subscription.orders.errorCount"));
+    assertEquals("DEGRADED", response.getData().get().get("subscription.orders.status"));
+  }
+
+  @Test
   void aTerminallyHaltedSubscriptionTurnsTheReadinessCheckDown() throws Exception {
     var holder = new SubscriptionHealthContributor[1];
     var instance = contributorWithOrdersAt(holder, 10, 10);

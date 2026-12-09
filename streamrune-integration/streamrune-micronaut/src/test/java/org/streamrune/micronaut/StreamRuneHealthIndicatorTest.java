@@ -332,6 +332,39 @@ class StreamRuneHealthIndicatorTest {
 
   @Test
   @SuppressWarnings("unchecked")
+  void aSubscriptionWhoseReadsFailKeepsTheCheckUp_withTheFailedReadsInItsDetails()
+      throws Exception {
+    // A subscription that cannot read the next page is still running and retries the read: like
+    // lag it is a DEGRADED detail, never a DOWN check, and its failed reads are its errors.
+    EventStore eventStore = mock(EventStore.class);
+    when(eventStore.lastGlobalOffset()).thenReturn(GlobalOffset.of(10));
+    OffsetStore offsetStore = mock(OffsetStore.class);
+    when(offsetStore.getLastOffset(ProjectionName.of("orders"))).thenReturn(GlobalOffset.of(10));
+    SubscriptionLifecycle orders =
+        mock(
+            SubscriptionLifecycle.class,
+            org.mockito.Mockito.withSettings()
+                .extraInterfaces(org.streamrune.runtime.ReadFailureAware.class));
+    when(orders.state()).thenReturn(SubscriptionLifecycleState.RUNNING);
+    when(((org.streamrune.runtime.ReadFailureAware) orders).consecutiveReadFailures())
+        .thenReturn(3);
+    var contributor = new SubscriptionHealthContributor(eventStore, offsetStore);
+    contributor.register(SubscriptionName.of("orders"), orders);
+
+    HealthResult result =
+        Mono.from(new StreamRuneHealthIndicator(validDataSource(), contributor).getResult())
+            .block();
+
+    assertNotNull(result);
+    assertEquals(HealthStatus.UP, result.getStatus());
+    var details = (Map<String, Object>) result.getDetails();
+    var subscription = (Map<String, Object>) details.get("subscription.orders");
+    assertEquals(3, subscription.get("errorCount"));
+    assertEquals("DEGRADED", subscription.get("status"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
   void aTerminallyHaltedSubscriptionTurnsTheCheckDown() throws Exception {
     var contributor = contributorWithOrdersAt(10, 10);
     contributor.markTerminalError(SubscriptionName.of("orders"));
