@@ -519,11 +519,11 @@ registered once, canonical or alias, and a class has one canonical name: either 
 classification treats it as deterministic: a command that fails with it is dead-lettered (a replay
 succeeds once the class is registered) and does not count toward the circuit breaker.
 
-Alternatively, use `StreamRune.builder().registerEventType(name, class)` and
-`registerStateType(name, class)` which maintain an internal registry automatically. The command
-bus names every event it appends through its registry (`VirtualThreadCommandBus.Builder` and
-`StreamRune.Builder` take it with `eventTypeRegistry(...)`): an event whose class has no canonical
-name fails the command before the store is called, so nothing of it is written.
+The command bus names every event it appends through its registry: `VirtualThreadCommandBus.Builder`
+and `StreamRune.Builder` take it with `eventTypeRegistry(...)`, and an event whose class has no
+canonical name fails the command before the store is called, so nothing of it is written. The
+`StreamRune` builder can instead accumulate a registry of its own with `registerEventType(name,
+class)` and `registerStateType(name, class)`, which it hands to the store it creates and to the bus.
 
 The stores check the names they are handed. `PostgresEventStore`, `SqliteEventStore` and the test
 kit's `InMemoryEventStore` refuse an append in which an envelope carries a name their registry
@@ -535,7 +535,11 @@ alias of the event's class is accepted. A bus and a store that share one registr
 refusal; it guards envelopes built by hand and a bus wired with another registry. A snapshot is
 stored under `stateTypeOf` of its state class.
 
-You encounter this when creating a `PostgresEventStoreFactory` or `PostgresEventStore` directly.
+You encounter the registry when you build an event store (`PostgresEventStoreFactory`,
+`PostgresEventStore`, `SqliteEventStore`) or a command bus directly, and as the `EventTypeRegistry`
+bean of an application with deciders on Spring Boot, Quarkus or Micronaut: the integrations build
+the store and the bus on that one bean, and an application that declares a `DeciderRegistration`
+bean and no `EventTypeRegistry` bean does not start.
 A custom implementation that names classes for the write path implements `eventTypeOf` and
 `stateTypeOf`; their defaults throw `UnsupportedOperationException`, so a registry that only
 resolves names fails loudly when asked to name a class. It must also implement

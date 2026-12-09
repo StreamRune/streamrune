@@ -767,24 +767,35 @@ Unreleased fixes to projection discovery (Fixed):
 
 Unreleased changes to event type names (Changed):
 
-- **The registry names classes.** `EventTypeRegistry` answers both directions:
-  `eventTypeOf(Class)` and `stateTypeOf(Class)` return the canonical name a class is stored
-  under, beside `resolveEventType` and `resolveStateType`. Their defaults throw
-  `UnsupportedOperationException`, so a registry that only resolves names fails loudly when asked
-  to name a class. A class without a canonical name is refused with
+- **The registry decides the stored names.** `EventTypeRegistry` names events and snapshot states
+  on write as well as on read: `eventTypeOf(Class)` and `stateTypeOf(Class)` return the canonical
+  name a class is stored under, beside `resolveEventType` and `resolveStateType`. Their defaults
+  throw `UnsupportedOperationException`, so a registry that only resolves names fails loudly when
+  asked to name a class. A class without a canonical name is refused with
   `UnregisteredEventClassException`, an `EventStoreException` that a command bus dead-letters and
-  does not count toward its circuit breaker.
+  does not count toward its circuit breaker. `registerEvent(Class)` and `registerState(Class)`
+  keep the simple name, so existing registrations keep their stored names.
+- **The command bus and the facade take a registry.** `VirtualThreadCommandBus.Builder` requires
+  `eventTypeRegistry(registry)` and names every event a decider returns through it; an event class
+  the registry has no name for fails the command before the append, so nothing is written and no
+  idempotency key is claimed. `StreamRune.Builder` hands one registry to the store it creates and to
+  the bus: the one given to `eventTypeRegistry(registry)` (required with a pre-built store or a
+  plain `EventStoreFactory`) or the one `registerEventType` / `registerStateType` accumulate. Its
+  `build()` refuses both together, and a decider when neither is configured.
+- **An application with deciders declares its registry.** The Spring Boot, Quarkus and Micronaut
+  integrations declare no `EventTypeRegistry` bean of their own: the event store and the command
+  bus take the application's. An application that declares a `DeciderRegistration` bean and no
+  `EventTypeRegistry` bean does not start, with the same message on all three; one without deciders
+  runs on an empty registry.
 - **One canonical name per class, aliases for former names.** `SimpleEventTypeRegistry.Builder`
   refuses a second canonical name for a class; `registerEventAlias(formerName, class)` registers a
   name that is read and never written, and `build()` refuses an alias whose class has no canonical
-  name. `registerEvent(Class)` and the new `registerState(Class)` use the simple name and refuse a
-  class without one. Every name is checked when it is registered: non-blank, at most 255 code
-  points, and no control character.
+  name. Every name is checked when it is registered: non-blank, at most 255 code points, and no
+  control character. A rename ships in two releases: the new name as an alias first, then swapped
+  with the canonical one (production guide, "Rolling out an event-schema change").
 - **Sealed hierarchies.** `registerSealed(root)` registers every leaf of a sealed event hierarchy,
   through every sealed level, under its simple name, and `registerSealed(root, naming)` under the
   name a function gives each leaf, so two nested records with one simple name can be registered.
-- **`TestEventTypes`.** The test kit's `TestEventTypes.simpleNames()` is a registry for a command
-  bus in tests that names any class by its simple name and resolves the names it has handed out.
 - **The stores refuse a name they would not read back.** `PostgresEventStore` (single flight and
   group commit), `SqliteEventStore` and the test kit's `InMemoryEventStore` refuse an append in
   which an envelope carries a name their registry does not resolve to a class the event is an
@@ -795,11 +806,13 @@ Unreleased changes to event type names (Changed):
   event's class is accepted. A snapshot is stored under `stateTypeOf` of its state class, and a
   state class the registry has no name for is refused with `UnregisteredEventClassException`.
   `EventStoreContract` checks both for every store.
-- **The test kit's bus names events through a registry.** `InMemoryCommandBus.Builder` takes an
-  optional `eventTypeRegistry(registry)` and names every event through it, by its simple name
-  (`TestEventTypes.simpleNames()`) without one; an event the registry has no name for fails the
-  command with `UnregisteredEventClassException` before the store is called. `SagaEnvelopes` and
-  `SagaFixture` name an event by its simple name (`TestEventTypes.simpleName(type)`).
+- **The test kit names events through a registry.** `TestEventTypes.simpleNames()` is a registry
+  for a command bus in tests that names any class by its simple name and resolves the names it has
+  handed out. `InMemoryCommandBus.Builder` takes an optional `eventTypeRegistry(registry)` and
+  names every event through it, by its simple name (`TestEventTypes.simpleNames()`) without one;
+  an event the registry has no name for fails the command with `UnregisteredEventClassException`
+  before the store is called. `SagaEnvelopes` and `SagaFixture` name an event by its simple name
+  (`TestEventTypes.simpleName(type)`).
 - **`EventType` has no factory from a class.** A stored event name comes from the
   `EventTypeRegistry` (`eventTypeOf`), or explicitly from `EventType.of(name)`.
 

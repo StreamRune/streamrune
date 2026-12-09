@@ -68,7 +68,10 @@ public final class SagaEnvelopes {
    * <p>The envelope sits at global offset 0. A {@code SagaRunner} skips an event at or below the
    * offset its saga applied last, as a redelivery, so hand this envelope to a runner only after
    * appending it to an event store (the store assigns the offset; read it back), or build an
-   * envelope of your own at a later offset around {@link #metadataCausedBy(Class, SagaId)}.
+   * envelope of your own at a later offset around {@link #metadataCausedBy(Class, SagaId)}. A store
+   * accepts the envelope only if its registry reads the simple name back as the event's class:
+   * register the event under its simple name there, or build the envelope with {@code new
+   * EventEnvelope(...)} and the store registry's {@code eventTypeOf(event.getClass())}.
    *
    * @param stateType the saga's state class
    * @param sagaId the dispatching saga instance
@@ -118,7 +121,8 @@ public final class SagaEnvelopes {
    * of a command a listener dispatched inside {@code StreamRuneContext.continuing(cause)}. The
    * event is named by its simple name ({@link TestEventTypes#simpleName(Class)}).
    *
-   * <p>The note on the offset of {@link #causedBy(Class, SagaId, StreamId, DomainEvent)} applies.
+   * <p>The notes on the offset and on the store's registry of {@link #causedBy(Class, SagaId,
+   * StreamId, DomainEvent)} apply.
    *
    * @param cause the event the command reacts to
    * @param streamId the stream the continuation's event belongs to

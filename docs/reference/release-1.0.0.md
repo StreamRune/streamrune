@@ -262,8 +262,13 @@ license.
   `streamrune-test` (`assertRoundTrips`, `assertUpcastBinds`) catches, at test time, an event class
   that does not read what it writes and an upcaster step that writes a key the event class does not
   declare.
-- `SimpleEventTypeRegistry` maps event-type and state-type names to classes; the `StreamRune`
-  builder's `registerEventType` / `registerStateType` maintain one for you.
+- `EventTypeRegistry` decides the stored name of every event and snapshot state, on write as on
+  read: `eventTypeOf` / `stateTypeOf` name a class, `resolveEventType` / `resolveStateType` resolve
+  a stored name. `SimpleEventTypeRegistry` keeps one canonical name per class, read-only aliases for
+  former names (`registerEventAlias`), and registers a sealed hierarchy's leaves at once
+  (`registerSealed`); the `StreamRune` builder's `registerEventType` / `registerStateType`
+  maintain one for you. A rename ships in two releases: the new name as an alias first, then
+  swapped with the canonical one.
 - `PostgresSnapshotStorePurger` — the `SnapshotPurger` for `snapshot_store`: purges the snapshots
   of the streams an application-supplied `subjectId -> streams` mapping names. Each stream's row
   keeps no state (`state_type` and `state_payload` `NULL`) and its `purge_generation` goes up by one.
@@ -289,6 +294,12 @@ license.
   `LockException` only (default 3 attempts, 50 ms, ×2, jitter). `lockTimeout` defaults to 5 s; zero
   means a single non-blocking attempt; the builder refuses `null`, the lockers reject a negative value,
   and the integrations reject a negative `streamrune.lock-timeout` at startup.
+- The bus names every event through its `EventTypeRegistry` (`eventTypeRegistry(...)` on
+  `VirtualThreadCommandBus.Builder` and `StreamRune.Builder`); an event class the registry has no
+  name for fails the command with `UnregisteredEventClassException` before the append, so nothing
+  is written, and the event stores refuse an envelope whose name their registry would not read back
+  as its class. An application with deciders on Spring Boot, Quarkus or Micronaut declares an
+  `EventTypeRegistry` bean, which the store and the bus share; without one it does not start.
 - `CommandResult` carries the events, `streamId`, `finalVersion`, `globalOffsets`, the envelopes and
   a never-null `ShortCircuitReason` (`NONE`, `VETOED`, `IDEMPOTENT_REPLAY`) with the predicates
   `shortCircuited()`, `vetoed()`, `idempotentReplay()`.

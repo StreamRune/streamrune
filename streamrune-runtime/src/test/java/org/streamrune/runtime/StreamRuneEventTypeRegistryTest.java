@@ -16,9 +16,11 @@ import org.streamrune.core.DeciderFactory;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.EventType;
+import org.streamrune.core.types.StreamId;
 import org.streamrune.test.InMemoryEventStore;
 
 /**
@@ -83,6 +85,29 @@ class StreamRuneEventTypeRegistryTest {
     var e = assertThrows(IllegalStateException.class, builder::build);
     assertTrue(e.getMessage().contains("decider is registered"), e.getMessage());
     assertTrue(e.getMessage().contains("no event type is"), e.getMessage());
+  }
+
+  /**
+   * A state type configures the facade's registry: the facade builds, and the first command whose
+   * decider returns an event the registry does not name is refused before anything is written.
+   */
+  @Test
+  void aDeciderWithStateTypesOnlyBuildsAndItsFirstCommandIsRefusedBeforeTheAppend() {
+    var store = new AtomicReference<InMemoryEventStore>();
+    try (var app =
+        withCounter(
+                StreamRune.builder()
+                    .eventStoreFactory(
+                        (StreamRune.ConfiguredEventStoreFactory)
+                            settings -> {
+                              store.set(new InMemoryEventStore(settings.typeRegistry()));
+                              return store.get();
+                            })
+                    .registerStateType("Count", Count.class))
+            .build()) {
+      assertThrows(UnregisteredEventClassException.class, () -> app.execute(new Increment("c-1")));
+      assertTrue(store.get().load(StreamId.of(COUNTER, AggregateId.of("c-1"))).events().isEmpty());
+    }
   }
 
   @Test
