@@ -118,6 +118,13 @@ import org.streamrune.runtime.jdbc.Connections;
  *       takes it while that write's thread holds the mutex, which is harmless for that reason.
  *   <li>Close: waits for the mutex holding nothing, at most {@code busy_timeout}; from inside the
  *       batch's own updater, or for a writer that never borrowed, it does not wait.
+ *   <li>The {@code -wal} truncation after an erasure ({@link SqliteTransactions#truncateWal}): it
+ *       takes the mutex like a store write, then, holding it, SQLite's write lock while it waits
+ *       for the connections that still read the {@code -wal} file, at most {@link
+ *       SqliteTransactions#WAL_TRUNCATION_WAIT_MILLIS} (its connection's {@code busy_timeout} is
+ *       lowered to that for the checkpoint). The writers behind it, and an application writer
+ *       outside the mutex, wait that long at most; when the readers do not finish in time it gives
+ *       up and holds nothing.
  * </ul>
  *
  * <p>It is memory only: it changes no statement and no crash point.

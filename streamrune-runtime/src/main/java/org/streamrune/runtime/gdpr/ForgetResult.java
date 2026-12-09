@@ -12,17 +12,17 @@ import org.streamrune.core.types.SubjectId;
  * data subject) can tell a COMPLETE erasure from a PARTIAL one instead of assuming success from a
  * void return.
  *
- * <p>The subject's key is crypto-shredded first and irreversibly; if that step throws, {@code
- * forget} propagates and no {@code ForgetResult} is produced. Once a result is returned {@link
- * #keyDeleted()} is therefore always {@code true}. Each registered read-model purger then runs and
- * contributes one {@link PurgeOutcome}. A purger failure does NOT abort the others and does NOT
- * propagate (the key is already gone) — it is reported here instead, so the caller can retry the
- * failed purgers and, crucially, must NOT report a completed erasure to the data subject while
- * {@link #fullyErased()} is {@code false} (unencrypted derived PII may still be queryable — an
- * Article-17 gap). The one exception is an {@link Error} thrown after the key was deleted: every
- * purger still runs, then the Error propagates and no result is returned; a suppressed note on it
- * carries the same outcomes (see {@link ForgetSubjectService#forget(SubjectId,
- * org.streamrune.core.types.UserId) forget}).
+ * <p>The subject's key is crypto-shredded first (on AWS KMS: its tombstone is recorded, which
+ * {@link ForgetSubjectService#reinstate} lifts); if that step throws, {@code forget} propagates and
+ * no {@code ForgetResult} is produced. Once a result is returned {@link #keyDeleted()} is therefore
+ * always {@code true}. Each registered read-model purger then runs and contributes one {@link
+ * PurgeOutcome}. A purger failure does NOT abort the others and does NOT propagate (the key is
+ * already gone) — it is reported here instead, so the caller can retry the failed purgers and,
+ * crucially, must NOT report a completed erasure to the data subject while {@link #fullyErased()}
+ * is {@code false} (unencrypted derived PII may still be queryable — an Article-17 gap). The one
+ * exception is an {@link Error} thrown after the key was deleted: every purger still runs, then the
+ * Error propagates and no result is returned; a suppressed note on it carries the same outcomes
+ * (see {@link ForgetSubjectService#forget(SubjectId, org.streamrune.core.types.UserId) forget}).
  *
  * <p>A controller may return the result: Spring Boot, Quarkus and Micronaut write its four
  * components as JSON, {@code purgeOutcomes} also when it is empty. {@link #toString()} shows the

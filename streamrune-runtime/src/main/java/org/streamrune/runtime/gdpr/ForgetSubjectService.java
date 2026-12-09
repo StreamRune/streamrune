@@ -37,6 +37,11 @@ import org.streamrune.runtime.gdpr.ForgetResult.PurgeOutcome;
  *       served afterwards.
  * </ol>
  *
+ * <p>Then it calls {@link CryptoEngine#afterErasure}, a best-effort clean-up of the engine's
+ * storage (the SQLite key store truncates its {@code -wal} file there). Whatever it throws is
+ * logged at WARN and does not change the result; an {@link Error} is held like every post-shred
+ * Error.
+ *
  * <p><b>Completing an interrupted erasure: call {@code forget} again.</b> There is no durable job
  * behind a forget. If the process dies, or a step fails, anywhere between the engine's tombstone,
  * the key deletion, the audit rows and the purges, the remedy is to call {@code forget} again for
@@ -74,17 +79,20 @@ import org.streamrune.runtime.gdpr.ForgetResult.PurgeOutcome;
  * application states {@link Builder#withoutSnapshotPurge()}: an explicit decision, not a default.
  *
  * <p><b>Audit failure semantics:</b> Unlike {@code AuditCommandInterceptor}, audit failures
- * encountered <em>after</em> a successful crypto-shred are <b>not</b> propagated — the operation is
- * irreversible and throwing would mislead callers into thinking it rolled back. The one exception
- * is an {@link Error}; see <i>After the shred</i> below. Audit failures during the FAILURE-path
- * write, of any kind, never mask the original crypto exception: they are attached to it as
- * suppressed exceptions.
+ * encountered <em>after</em> a successful crypto-shred are <b>not</b> propagated — the shred has
+ * committed and throwing would mislead callers into thinking it rolled back. The one exception is
+ * an {@link Error}; see <i>After the shred</i> below. Audit failures during the FAILURE-path write,
+ * of any kind, never mask the original crypto exception: they are attached to it as suppressed
+ * exceptions.
  *
  * <p><b>Purge failure semantics:</b> A purger that throws does <b>not</b> abort the forget: the key
- * is already shredded (irreversible), so each purger's outcome is audited independently — SUCCESS
- * or FAILURE with the purger's name — and the remaining purgers still run. A failed purge leaves
- * that read model's rows behind; besides the FAILURE audit entry it increments {@code
+ * is already shredded (committed), so each purger's outcome is audited independently — SUCCESS or
+ * FAILURE with the purger's name — and the remaining purgers still run. A failed purge leaves that
+ * read model's rows behind; besides the FAILURE audit entry it increments {@code
  * streamrune.gdpr.purge_failed} (alert on it) and is reported in the returned {@link ForgetResult}.
+ * The FAILURE row and the WARN line name the failure by its exception type and SQLState, never by
+ * its message, which can quote the subject's data (a JDBC driver quotes the key a foreign key still
+ * references); the returned outcome's {@code detail} carries the message for the caller.
  *
  * <p><b>After the shred, nothing stops the erasure.</b> Once {@code deleteKey} has returned, every
  * remaining step is attempted: the SUCCESS audit row, each purger's {@code purge}, its audit row,
@@ -177,19 +185,19 @@ public final class ForgetSubjectService {
    *     value means some read model may still hold the subject's PII.
    * @throws NullPointerException if {@code subjectId} is null
    * @throws RuntimeException re-thrown from {@link CryptoEngine#deleteKey(SubjectId)} on failure;
-   *     audit FAILURE is written before re-throwing, and no purger runs (the key was not deleted).
-   *     An {@link Error} from {@code deleteKey} is handled the same way: audited as FAILURE, then
-   *     re-thrown unchanged. If the FAILURE audit write itself throws (anything, an Error
-   *     included), the original failure is still the one re-thrown, carrying the audit failure as a
-   *     suppressed exception.
+   *     audit FAILURE is written before re-throwing, and no purger runs (no shipped engine throws
+   *     once its erasure has committed). An {@link Error} from {@code deleteKey} is handled the
+   *     same way: audited as FAILURE, then re-thrown unchanged. If the FAILURE audit write itself
+   *     throws (anything, an Error included), the original failure is still the one re-thrown,
+   *     carrying the audit failure as a suppressed exception.
    * @throws Error the first Error thrown after the key was deleted, by the SUCCESS audit write, a
    *     purger's {@code purge}, a per-purge audit write, the metrics (a {@link
    *     VirtualMachineError}; the guarded metrics let nothing else through) or the query-cache
-   *     eviction, re-thrown once every purger has been attempted and the cache evicted. The
-   *     crypto-shred is then complete and irreversible; the Error carries a suppressed note saying
-   *     so, naming the purgers that purged and those that failed, and saying whether the SUCCESS
-   *     audit row is missing. Re-run {@code forget} (idempotent) to finish. An exception from those
-   *     steps is not thrown (see the class javadoc).
+   *     eviction or {@link CryptoEngine#afterErasure}, re-thrown once every purger has been
+   *     attempted and the cache evicted. The crypto-shred is then complete; the Error carries a
+   *     suppressed note saying so, naming the purgers that purged and those that failed, and saying
+   *     whether the SUCCESS audit row is missing. Re-run {@code forget} (idempotent) to finish. An
+   *     exception from those steps is not thrown (see the class javadoc).
    */
   public ForgetResult forget(SubjectId subjectId, UserId requesterUserId) {
     Objects.requireNonNull(subjectId, "subjectId must not be null");
@@ -202,7 +210,8 @@ public final class ForgetSubjectService {
       auditEngineFailure(GdprAction.FORGET, subjectId, requesterUserId, e);
       throw e;
     }
-    // The key is gone for good. From here on no failure stops the erasure (see the class javadoc):
+    // The engine's erasure is recorded: the key is deleted, or on AWS KMS the tombstone written.
+    // From here on no failure stops the erasure (see the class javadoc):
     // a persistently broken audit store throws at this SUCCESS row first, and if its Error skipped
     // the purgers, no read model would be purged until the store was fixed. Every Error is held in
     // postShredErrors and the first one is thrown below, after the last purger.
@@ -225,6 +234,8 @@ public final class ForgetSubjectService {
     // cached the row that purge then deleted, and only an eviction after it removes that answer
     // (a load still in flight drops its own answer, see CachingQueryBus#evictAll).
     boolean queryCacheEvicted = evictQueryCache(subjectId, requesterUserId, postShredErrors);
+    // Last: the engine's storage clean-up then also reaches what the purgers deleted from it.
+    afterErasure(subjectId, postShredErrors);
     // After the last post-shred step, never before it (see PostShredErrors#record).
     postShredErrors.restoreInterrupt();
     if (postShredErrors.first != null) {
@@ -252,12 +263,11 @@ public final class ForgetSubjectService {
    * <p>The SUCCESS row is written after the engine has lifted the tombstone. If that write throws,
    * the failure propagates, carrying a suppressed note that says the tombstone is already lifted
    * and the SUCCESS row is missing; a WARN says the same. This differs from {@link #forget}, which
-   * swallows an audit failure after its irreversible crypto-shred: a reinstate can be undone, and
-   * its caller must not carry on as if it were on record. Re-run {@code reinstate} once the audit
-   * store works (the engine's reinstate is a no-op on a subject that is not forgotten, so the
-   * re-run only writes the missing row), or {@code forget} the subject again to restore the
-   * erasure. A process that dies between the two steps leaves the same state, and the same re-run
-   * records it.
+   * swallows an audit failure after its committed crypto-shred: a reinstate can be undone, and its
+   * caller must not carry on as if it were on record. Re-run {@code reinstate} once the audit store
+   * works (the engine's reinstate is a no-op on a subject that is not forgotten, so the re-run only
+   * writes the missing row), or {@code forget} the subject again to restore the erasure. A process
+   * that dies between the two steps leaves the same state, and the same re-run records it.
    *
    * @param subjectId the forgotten data subject; must not be null
    * @param requesterUserId who decided the reinstate (for audit); may be {@code null} for
@@ -376,18 +386,18 @@ public final class ForgetSubjectService {
                   + "(key already shredded; row data may remain): {}",
               loggedName,
               subjectId.redacted(),
-              purgeFailure.toString());
+              GdprFailures.describe(purgeFailure));
       // Alert-worthy: a data subject may have been told "erased" while plaintext PII remains.
       // This is NOT a cheap increment: MicrometerStreamRuneMetrics does live registry work here,
       // which can throw (a registry rejecting a colliding meter id, a user MeterFilter, a registry
       // mid-shutdown). The guarded metrics keep that from cutting the loop short after the key was
-      // irreversibly shredded: purgers 2..n still run.
+      // shredded: purgers 2..n still run.
       recordPurgeFailedMetric(purgerName, postShredErrors);
       auditAfterShred(
           AuditOutcome.FAILURE,
           subjectId,
           requesterUserId,
-          "purge of read model '" + loggedName + "' failed: " + purgeFailure.getMessage(),
+          "purge of read model '" + loggedName + "' failed: " + GdprFailures.describe(purgeFailure),
           "purge FAILURE",
           postShredErrors);
       return new PurgeOutcome(purgerName, false, purgeFailure.getMessage());
@@ -400,6 +410,25 @@ public final class ForgetSubjectService {
         "purge SUCCESS",
         postShredErrors);
     return new PurgeOutcome(purgerName, true, null);
+  }
+
+  /**
+   * Calls the engine's {@link CryptoEngine#afterErasure}. A failure is logged at WARN by its type
+   * ({@link GdprFailures#describe}) and changes nothing else: the erasure has happened, and the
+   * engine's next call does the work. An Error is also held in {@code postShredErrors}.
+   */
+  private void afterErasure(SubjectId subjectId, PostShredErrors postShredErrors) {
+    try {
+      cryptoEngine.afterErasure(subjectId);
+    } catch (Throwable failure) {
+      postShredErrors.record(failure);
+      GdprAuditWriter.logger()
+          .warn(
+              "GDPR forget for subject-hash={}: the crypto engine's clean-up after the erasure"
+                  + " failed (the erasure stands; its next call retries the clean-up): {}",
+              subjectId.redacted(),
+              GdprFailures.describe(failure));
+    }
   }
 
   /**
@@ -428,13 +457,13 @@ public final class ForgetSubjectService {
                   + " done; cached query answers may still hold the subject's data until their"
                   + " TTL expires, re-run forget to evict them): {}",
               subjectId.redacted(),
-              evictionFailure.toString());
+              GdprFailures.describe(evictionFailure));
       recordPurgeFailedMetric(QUERY_CACHE_METRIC_NAME, postShredErrors);
       auditAfterShred(
           AuditOutcome.FAILURE,
           subjectId,
           requesterUserId,
-          "query-cache eviction failed: " + evictionFailure.getMessage(),
+          "query-cache eviction failed: " + GdprFailures.describe(evictionFailure),
           "query-cache eviction FAILURE",
           postShredErrors);
       return false;
@@ -492,9 +521,9 @@ public final class ForgetSubjectService {
 
   /**
    * Writes one audit row after the crypto-shred and reports whether the write went through. A
-   * failed write never escapes: an exception is logged and swallowed (the shred is irreversible,
-   * and a throw would read as an erasure that rolled back), an Error is held in {@code
-   * postShredErrors} for {@code forget} to throw once every purger has run.
+   * failed write never escapes: an exception is logged and swallowed (the shred has committed, and
+   * a throw would read as an erasure that rolled back), an Error is held in {@code postShredErrors}
+   * for {@code forget} to throw once every purger has run.
    *
    * @param row names the row in the warning, e.g. {@code "SUCCESS"} or {@code "purge FAILURE"}
    */
@@ -587,8 +616,9 @@ public final class ForgetSubjectService {
           new StringBuilder("GDPR forget for subject-hash=")
               .append(subjectId.redacted())
               .append(
-                  ": the crypto-shred completed before this failure and is irreversible (the key"
-                      + " is deleted).");
+                  ": the crypto-shred completed before this failure: the engine's erasure is"
+                      + " recorded (the subject's key is deleted; on AWS KMS its tombstone is"
+                      + " written, which only reinstate lifts).");
       if (!successRowWritten) {
         message.append(" Its SUCCESS audit row was not written.");
       }

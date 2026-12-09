@@ -134,7 +134,7 @@ class CatchThrowableRatchetTest {
               1),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/gdpr/ForgetSubjectService.java",
-              7),
+              8),
           entry(
               "streamrune-runtime/src/main/java/org/streamrune/runtime/jdbc/AfterCommitActions.java",
               2),

@@ -243,8 +243,8 @@ class ExportSubjectDataServiceTest {
     verify(audit).save(captor.capture());
     assertEquals("GDPR_EXPORT", captor.getValue().commandType());
     assertEquals(AuditOutcome.FAILURE, captor.getValue().outcome());
-    assertTrue(captor.getValue().errorMessage().contains("crm"));
-    assertTrue(captor.getValue().errorMessage().contains("CRM down"));
+    assertEquals(
+        "collector crm failed: java.lang.RuntimeException", captor.getValue().errorMessage());
   }
 
   @Test
@@ -376,8 +376,7 @@ class ExportSubjectDataServiceTest {
     var captor = org.mockito.ArgumentCaptor.forClass(AuditEntry.class);
     verify(audit).save(captor.capture());
     assertEquals(AuditOutcome.FAILURE, captor.getValue().outcome());
-    assertTrue(captor.getValue().errorMessage().contains("crm"));
-    assertTrue(captor.getValue().errorMessage().contains("simulated OOM"));
+    assertEquals("collector crm failed: java.lang.Error", captor.getValue().errorMessage());
   }
 
   // ---- A collector's name() is read once, when the service is built. --------------------------
@@ -542,7 +541,9 @@ class ExportSubjectDataServiceTest {
     var rows = auditRows(audit);
     assertEquals(1, rows.size());
     assertEquals(AuditOutcome.FAILURE, rows.getFirst().outcome());
-    assertEquals("collector " + placeholder + " failed: CRM down", rows.getFirst().errorMessage());
+    assertEquals(
+        "collector " + placeholder + " failed: java.lang.RuntimeException",
+        rows.getFirst().errorMessage());
   }
 
   /**
@@ -730,7 +731,9 @@ class ExportSubjectDataServiceTest {
         ex.getMessage().chars().noneMatch(c -> c == '\n' || c == '\r'),
         "no collector name forges a line: " + ex.getMessage());
     var rows = auditRows(audit);
-    assertEquals("collector " + cleanFailing + " failed: boom", rows.getLast().errorMessage());
+    assertEquals(
+        "collector " + cleanFailing + " failed: java.lang.RuntimeException",
+        rows.getLast().errorMessage());
   }
 
   // ---- Two collectors under one section name are refused when the service is built. ----------

@@ -7,13 +7,14 @@ package org.streamrune.core.crypto;
  * mint a fresh key for the erased subject.
  *
  * <p><b>Why this exists.</b> Crypto-shredding implements GDPR Article 17 (right to erasure):
- * deleting a subject's key renders all their ciphertext permanently unreadable. An engine that
- * silently re-creates a key on the next {@code encrypt(subjectId, ...)} — for a retried command, a
+ * erasing a subject's key makes all their ciphertext unreadable through the engine (on AWS KMS the
+ * erasure is a tombstone the engine enforces, which a reinstate lifts). An engine that silently
+ * re-creates a key on the next {@code encrypt(subjectId, ...)} — for a retried command, a
  * re-imported event, or any code path that did not stop carrying the subject's PII — un-does that
  * terminal intent: new, recoverable PII is written under a fresh key for a subject who exercised
- * right-to-erasure. Every backend shipped with StreamRune (filesystem, PostgreSQL, Vault, AWS KMS)
- * records a tombstone, makes erasure terminal and surfaces this exception instead of resurrecting
- * the key.
+ * right-to-erasure. Every backend shipped with StreamRune (filesystem, PostgreSQL, SQLite, Vault,
+ * AWS KMS) records a tombstone, so that only a reinstate lets the subject be encrypted again, and
+ * surfaces this exception instead of minting a key for it.
  *
  * <p>This is deliberately <em>distinct</em> from {@link KeyNotFoundException}: a forgotten subject
  * is not the same as a subject who never had a key. {@code KeyNotFoundException} on a

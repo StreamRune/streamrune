@@ -1,6 +1,7 @@
 package org.streamrune.sqlite;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.function.Predicate;
@@ -143,6 +144,120 @@ public final class SqliteTransactions {
       SqliteDatabase database, Logger storeLog, String transaction, Work<T> work)
       throws SQLException {
     return database.sharedWriter().inTransaction(storeLog, transaction, work);
+  }
+
+  /**
+   * Runs {@code work}, an erasure, as {@link #inWriteTransaction} runs a write, on a connection
+   * whose {@code secure_delete=ON} is read back before the transaction begins: the entry point of
+   * the key erasure of {@code streamrune-sqlite-crypto}. {@link SqliteDatabase#open} checks the
+   * setting on one connection of the pool; this check covers the one that deletes. With it SQLite
+   * overwrites with zeros the rows the transaction deletes and the pages it frees.
+   *
+   * <p>The pages as they were before stay in the database file and in earlier frames of the {@code
+   * -wal} file until a checkpoint copies the new pages into the database file and the {@code -wal}
+   * file is truncated: {@link #truncateWal} does that, once the erasure's follow-up writes (the
+   * read-model purges) have run too.
+   *
+   * @param database the handle whose write connection runs the work
+   * @param storeLog the store's logger, for the WARN of a close that fails after the commit on a
+   *     closed handle
+   * @param transaction what the work is, for the log records of a failed rollback or close (a
+   *     constant, never an id)
+   * @param work the erasure's statements
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws IllegalStateException if the write connection is in manual-commit mode or runs without
+   *     {@code secure_delete=ON}, before anything is written
+   * @throws SQLException as {@link #inWriteTransaction} throws
+   */
+  public static <T> T inErasureTransaction(
+      SqliteDatabase database, Logger storeLog, String transaction, Work<T> work)
+      throws SQLException {
+    return database
+        .sharedWriter()
+        .onWriteConnection(
+            storeLog,
+            transaction,
+            conn -> {
+              SqliteSetup.requireSecureDelete(SqliteSetup.sqliteConnection(conn));
+              return inTransaction(conn, transaction, work);
+            });
+  }
+
+  /** The longest a {@link #truncateWal} waits for the connections that still use the file. */
+  public static final int WAL_TRUNCATION_WAIT_MILLIS = 200;
+
+  /**
+   * Checkpoints the database's {@code -wal} file into the database file and truncates it to zero
+   * bytes ({@code PRAGMA wal_checkpoint(TRUNCATE)}), waiting at most {@link
+   * #WAL_TRUNCATION_WAIT_MILLIS} (or the connection's {@code busy_timeout}, when that is shorter)
+   * for the connections that still use the file: so that the earlier page images of what an erasure
+   * deleted leave the files of the database.
+   *
+   * <p>It runs on the write connection while this thread holds the file's write mutex, like a store
+   * write, and waits for the mutex as a store write does. While it checkpoints, it holds the mutex
+   * and SQLite's write lock: every other writer of the file waits for it, at most the bound above.
+   * The connection's {@code busy_timeout} is lowered to the bound for the checkpoint and restored
+   * afterwards; a connection whose {@code busy_timeout} cannot be restored is closed, so that it is
+   * replaced. It writes no data, so it has no crash point: an interrupted truncation leaves the
+   * files as they were, and the next one, or SQLite when the last connection to the file closes,
+   * does the work.
+   *
+   * @param database the handle whose write connection runs it
+   * @param storeLog the store's logger, for the WARN of a close that fails on a closed handle
+   * @param transaction what it is, for the log record of a failed close (a constant)
+   * @return {@code true} when the file was truncated; {@code false} when another connection kept
+   *     using it longer than the bound (a long read, a WAL-shipping replicator), so that it was not
+   * @throws SQLException if the mutex is not granted within {@code busy_timeout}, the connection
+   *     cannot be borrowed, or the checkpoint fails
+   */
+  public static boolean truncateWal(SqliteDatabase database, Logger storeLog, String transaction)
+      throws SQLException {
+    return database
+        .sharedWriter()
+        .onWriteConnection(storeLog, transaction, SqliteTransactions::truncateWalOn);
+  }
+
+  private static boolean truncateWalOn(Connection conn) throws SQLException {
+    int busyTimeout = queryInt(conn, "PRAGMA busy_timeout");
+    execute(conn, "PRAGMA busy_timeout = " + Math.min(busyTimeout, WAL_TRUNCATION_WAIT_MILLIS));
+    boolean truncated;
+    try (Statement statement = conn.createStatement();
+        ResultSet result = statement.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")) {
+      result.next();
+      truncated = result.getInt(1) == 0;
+    } catch (SQLException | RuntimeException checkpointFailure) {
+      restoreBusyTimeout(conn, busyTimeout, checkpointFailure);
+      throw checkpointFailure;
+    }
+    restoreBusyTimeout(conn, busyTimeout, null);
+    return truncated;
+  }
+
+  /**
+   * Restores the write connection's {@code busy_timeout}. A connection that cannot be restored must
+   * not keep the short wait: it is closed, so that it is replaced. The restore's failure rides on
+   * {@code checkpointFailure} as suppressed when there is one, and is thrown otherwise.
+   */
+  private static void restoreBusyTimeout(
+      Connection conn, int busyTimeout, Exception checkpointFailure) throws SQLException {
+    try {
+      execute(conn, "PRAGMA busy_timeout = " + busyTimeout);
+    } catch (SQLException | RuntimeException restoreFailure) {
+      closePhysicalQuietly(conn);
+      if (checkpointFailure == null) {
+        throw restoreFailure;
+      }
+      checkpointFailure.addSuppressed(restoreFailure);
+    }
+  }
+
+  private static int queryInt(Connection conn, String sql) throws SQLException {
+    try (Statement statement = conn.createStatement();
+        ResultSet result = statement.executeQuery(sql)) {
+      result.next();
+      return result.getInt(1);
+    }
   }
 
   /**

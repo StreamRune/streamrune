@@ -59,7 +59,9 @@ class SqliteDatabaseTest {
         "foreign_keys=false | foreign_keys | foreign_keys=ON",
         "busy_timeout=0 | busy_timeout | busy_timeout greater than 0",
         "transaction_mode=DEFERRED | transaction_mode | transaction_mode=IMMEDIATE",
-        "transaction_mode=EXCLUSIVE | transaction_mode | transaction_mode=IMMEDIATE"
+        "transaction_mode=EXCLUSIVE | transaction_mode | transaction_mode=IMMEDIATE",
+        "secure_delete=false | secure_delete is OFF | secure_delete=ON",
+        "secure_delete=FAST | secure_delete is FAST | secure_delete=ON"
       })
   void wrongSetupIsRefusedNamingTheSetting(String override, String setting, String expected) {
     Path db = dir.resolve("db.sqlite");

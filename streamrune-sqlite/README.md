@@ -80,7 +80,8 @@ running command bus, a projection and a saga.
 ## What to know before choosing it
 
 - **Connection settings are checked at startup.** `journal_mode=WAL`, `synchronous=FULL`,
-  `foreign_keys=true`, a `busy_timeout` above 0 and `transaction_mode=IMMEDIATE`, on connections in
+  `foreign_keys=true`, a `busy_timeout` above 0, `transaction_mode=IMMEDIATE` and
+  `secure_delete=true`, on connections in
   autocommit mode; in-memory databases and attached databases are refused. See
   [Connection settings](../docs/guide/sqlite.md#connection-settings).
 - **One process per file.** The handle holds an operating-system lock on `<file>.lock` until it is

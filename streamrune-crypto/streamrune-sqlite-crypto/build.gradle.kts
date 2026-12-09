@@ -11,6 +11,8 @@ dependencies {
     api(project(":streamrune-sqlite"))
     implementation(libs.slf4j.api)
     testImplementation(project(":streamrune-test"))
+    // A forget through ForgetSubjectService on the SQLite key store, with a purger on the file.
+    testImplementation(project(":streamrune-runtime"))
     testImplementation(libs.assertj.core)
     // A real pool: the pool-of-one cases and the contracts on a pool.
     testImplementation(libs.hikaricp)

@@ -379,7 +379,7 @@ Added
 - **Startup checks on SQLite.** The handle refuses, at startup and before anything is written, a
   `DataSource` that is not SQLite (naming the backend and the database), wrong connection settings
   (`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys`, a `busy_timeout`,
-  `transaction_mode=IMMEDIATE`; the message names the setting), a pool that hands out
+  `transaction_mode=IMMEDIATE`, `secure_delete=ON`; the message names the setting), a pool that hands out
   `autoCommit=false` connections (a store write that borrows a connection in manual-commit mode is
   refused too, with a message that names both causes, such a pool and an application transaction;
   see the guide for a write on the connection the handle already holds), an
@@ -774,6 +774,34 @@ Unreleased fixes to failure reporting (Fixed):
   started span's scope to the caller, a failure to close that scope or end the span is suppressed
   on the original failure, and the span ends although the scope fails to close.
 
+Unreleased fixes to GDPR erasure (Fixed):
+
+- **An erased key is overwritten in the SQLite file.** The SQLite backend requires
+  `secure_delete=ON` on its connections (`secure_delete=true` in the JDBC URL), checked at startup
+  with the other connection settings, so SQLite overwrites with zeros what it deletes and the pages
+  a delete frees: an erased key, a purged read-model row. `SqliteCryptoEngine.deleteKey` reads the
+  setting back on the connection that deletes and names it in the failure when it is off. The new
+  `CryptoEngine.afterErasure`, which `ForgetSubjectService.forget` calls after the purgers and the
+  query-cache eviction, truncates the `-wal` file on the SQLite key store (`PRAGMA
+  wal_checkpoint(TRUNCATE)`), removing the earlier page images of the key and of the purged rows.
+  It is best effort: it waits about 200 ms for readers, holds the write lock for that wait plus the
+  checkpoint's copy, and never fails the forget: when a read keeps the file in use, it logs a WARN,
+  and the next forget truncates it. The cost of `secure_delete`, measured:
+  none for appends, +1.9 % written bytes for batched deletes, +36 % for updates of 10 KB rows.
+- **The GDPR guide states what an erasure leaves behind, per backend.** On PostgreSQL a deleted key
+  stays in the key table's pages until `VACUUM FULL encryption_keys` (or `pg_repack`) rewrites the
+  table, in the WAL, the WAL archive and on replicas until recycled, and in base backups taken
+  meanwhile; on the filesystem the freed blocks stay on the device; Vault deletes the transit key; on
+  AWS KMS the erasure is a tombstone the engine enforces, which `reinstate` lifts, while the shared
+  key can still decrypt for a holder of `kms:Decrypt`.
+- **A failed purge, cache eviction or export collector is recorded by type, not by message.** The
+  GDPR audit row and the WARN line name the exception's type and, when a `SQLException` caused it,
+  that exception's type and SQLState, for example `purge of read model 'customer-view' failed:
+  org.streamrune.core.EventStoreException caused by org.postgresql.util.PSQLException (SQLState
+  23503)`. A message can quote the subject's data — a JDBC driver quotes the key a foreign key still
+  references — and the audit log is outside every erasure. The caller gets the message through
+  `ForgetResult.PurgeOutcome.detail()` and the cause of `GdprExportException`.
+
 Unreleased fixes to the startup line (Fixed):
 
 - **`Projections: <n> active` counts the projections the integration runs.** On Spring, Quarkus and
@@ -1045,7 +1073,14 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
   that serves no encrypt or decrypt keeps them until it does); `[REDACTED]` is an in-band marker — confirm
   erasure with `isKeyAvailable`; property-level `@JsonSerialize`/`@JsonDeserialize` on a field of an
   `@Encrypted`-carrying record type is unguarded and leaks plaintext on write; a restore brings
-  erased keys back — re-apply the erasures; cross-replica cache eviction depends on the forget
+  erased keys back — re-apply the erasures; on postgres an erased key stays in the key table's
+  pages until `VACUUM FULL encryption_keys`, and in the WAL, the WAL archive, replicas and base
+  backups until they are recycled or expire, and on the filesystem in the freed blocks of the key
+  file (see the GDPR guide); on SQLite a page rebuild can, rarely, leave a stale copy of an erased
+  key in the database file and in an online backup until a `VACUUM` (back up with `VACUUM INTO`),
+  a WAL-shipping replicator keeps the shipped `-wal` frames for its own retention, and with an
+  engine other than the SQLite key store nothing truncates the `-wal` file after a forget;
+  cross-replica cache eviction depends on the forget
   signal's LISTEN connection, bounded by the cache TTL; with `PostgresCryptoEngine` on the
   application pool, a `TRANSACTIONAL_LOCAL` or `EXTERNAL_EFFECT` projection over `@Encrypted` read
   models holds two connections while its batch runs, so P such projections catching up at once

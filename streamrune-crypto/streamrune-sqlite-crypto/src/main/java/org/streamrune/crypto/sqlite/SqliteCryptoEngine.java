@@ -24,6 +24,7 @@ import org.streamrune.crypto.VerifiedCipher;
 import org.streamrune.crypto.VersionedKey;
 import org.streamrune.sqlite.SqliteDatabase;
 import org.streamrune.sqlite.SqliteSchemaSeries;
+import org.streamrune.sqlite.SqliteTransactions;
 
 /**
  * SQLite-backed {@link CryptoEngine} storing one AES-256 key per subject in the {@code
@@ -55,12 +56,15 @@ import org.streamrune.sqlite.SqliteSchemaSeries;
  *
  * <p><b>Terminal erasure.</b> {@link #deleteKey(SubjectId)} records the destroyed key's generation
  * in {@code erased_key_generations}, deletes the key row and records a tombstone in {@code
- * forgotten_subjects}, in one transaction. A later {@link #encrypt(SubjectId, byte[])} for a
- * tombstoned subject throws {@link SubjectForgottenException} instead of minting a fresh key. Only
- * {@link #reinstate(SubjectId)}, which deletes the tombstone, lifts it; the generation row is never
- * deleted, so the next mint uses a higher generation and the subject's pre-erasure ciphertext keeps
- * reading as {@code [REDACTED]}. A subject supports at most 126 erase and re-register cycles (the
- * generation byte caps at 127).
+ * forgotten_subjects}, in one transaction; SQLite overwrites the deleted key's row with zeros
+ * ({@code secure_delete=ON}, which {@link SqliteDatabase#open} requires), and {@link
+ * #afterErasure}, which {@code ForgetSubjectService} calls after the purgers, truncates the {@code
+ * -wal} file that still holds its earlier page images. A later {@link #encrypt(SubjectId, byte[])}
+ * for a tombstoned subject throws {@link SubjectForgottenException} instead of minting a fresh key.
+ * Only {@link #reinstate(SubjectId)}, which deletes the tombstone, lifts it; the generation row is
+ * never deleted, so the next mint uses a higher generation and the subject's pre-erasure ciphertext
+ * keeps reading as {@code [REDACTED]}. A subject supports at most 126 erase and re-register cycles
+ * (the generation byte caps at 127).
  *
  * <p><b>The write lock replaces the per-subject lock.</b> {@code PostgresCryptoEngine} serializes
  * the mint ("load the key, check the tombstone, insert a key") with an erasure and a reinstate of
@@ -261,14 +265,21 @@ public final class SqliteCryptoEngine implements CryptoEngine {
    * {@inheritDoc}
    *
    * <p>One write transaction: the destroyed key's generation is recorded, the key row deleted and
-   * the tombstone recorded, all or nothing. Crash points: before the {@code COMMIT} nothing of it
-   * remains (SQLite rolls back an uncommitted transaction when the connection or the process dies)
-   * and the rerun erases from the start; after it, the erasure is durable and a rerun only finds
-   * the tombstone again. Never inside a projection batch on the same file (see the class Javadoc):
-   * the erasure is committed when this returns.
+   * the tombstone recorded, all or nothing. The connection runs with {@code secure_delete=ON} (read
+   * back before the transaction begins), so SQLite overwrites the key's row with zeros in the page
+   * that held it. The page as it was before stays in the database file and the {@code -wal} file
+   * until {@link #afterErasure} truncates that file.
+   *
+   * <p>Crash points: before the {@code COMMIT} nothing of it remains (SQLite rolls back an
+   * uncommitted transaction when the connection or the process dies) and the rerun erases from the
+   * start; after it, the erasure is durable, and a rerun only finds the tombstone again and records
+   * nothing more. Never inside a projection batch on the same file (see the class Javadoc): the
+   * erasure is committed when this returns.
    *
    * @throws IllegalStateException inside a projection batch on this engine's database file, before
    *     anything runs: an erasure there would commit or roll back with the batch
+   * @throws CryptoOperationException if the erasure fails; when the connection is refused (no
+   *     {@code secure_delete=ON}, manual-commit mode) the message says why, and nothing is written
    */
   @Override
   public void deleteKey(SubjectId subjectId) {
@@ -277,11 +288,16 @@ public final class SqliteCryptoEngine implements CryptoEngine {
     }
     statements.refuseInsideABatch();
     try {
-      statements.writeAlone(
+      statements.eraseAlone(
           conn -> {
             keys.eraseKey(conn, subjectId);
             return null;
           });
+    } catch (IllegalStateException e) {
+      // A refused connection: the message is the framework's own and names no subject, and an
+      // audit row keeps only this message, not the cause.
+      throw new CryptoOperationException(
+          "Failed to delete key for subject: " + subjectId.redacted() + ": " + e.getMessage(), e);
     } catch (Exception e) {
       throw new CryptoOperationException(
           "Failed to delete key for subject: "
@@ -289,6 +305,51 @@ public final class SqliteCryptoEngine implements CryptoEngine {
               + SqliteCryptoStatements.lockAdvice(e),
           e);
     }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Truncates the database's {@code -wal} file ({@code PRAGMA wal_checkpoint(TRUNCATE)}), so
+   * that the earlier page images of the erased key, and of the rows the purgers deleted from read
+   * models in the same file, leave the {@code -wal} file and the database file, best effort. It
+   * waits about 200 ms for the connections that still use the file, and holds the file's write
+   * mutex and SQLite's write lock for that wait plus the checkpoint's copy into the database file;
+   * the other writers wait that long. When a connection keeps the file in use longer (a long read,
+   * a WAL-shipping replicator), or the truncation fails, it logs a WARN with the reason and
+   * returns: the erasure stands, and the next erasure's truncation, SQLite's checkpoint when the
+   * last connection to the file closes, or an operator's {@code PRAGMA wal_checkpoint(TRUNCATE)}
+   * completes it. Inside a projection batch on the same file it does nothing but that WARN.
+   *
+   * <p>A copy that an earlier page rebuild left in a page's unused space is not overwritten by the
+   * erasure and can, rarely, stay in the database file; a {@code VACUUM} removes it (see the GDPR
+   * guide).
+   */
+  @Override
+  public void afterErasure(SubjectId subjectId) {
+    if (subjectId == null) {
+      throw new IllegalArgumentException("subjectId must not be null");
+    }
+    String reason;
+    try {
+      if (statements.truncateWal()) {
+        return;
+      }
+      reason =
+          "another connection kept using it for longer than "
+              + SqliteTransactions.WAL_TRUNCATION_WAIT_MILLIS
+              + " ms (a long read, or a WAL-shipping replicator)";
+    } catch (Exception e) {
+      // The type only, as the GDPR service logs failures: a message is not this log's to keep.
+      reason = e.getClass().getName();
+    }
+    log.warn(
+        "The erasure of subject {} committed, but SQLite's -wal file was not truncated: {}. Until"
+            + " the next erasure truncates it, or SQLite checkpoints it when the last connection"
+            + " to the file closes, it can still hold the earlier page images of what the erasure"
+            + " deleted; PRAGMA wal_checkpoint(TRUNCATE) removes them",
+        subjectId.redacted(),
+        reason);
   }
 
   /**

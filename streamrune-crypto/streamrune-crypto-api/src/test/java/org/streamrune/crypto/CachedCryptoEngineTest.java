@@ -220,6 +220,12 @@ class CachedCryptoEngineTest {
   }
 
   @Test
+  void afterErasureDelegates() {
+    engine.afterErasure(SubjectId.of("gone"));
+    verify(delegate).afterErasure(SubjectId.of("gone"));
+  }
+
+  @Test
   void reinstateDelegates() {
     engine.reinstate(SubjectId.of("comeback"));
     verify(delegate).reinstate(SubjectId.of("comeback"));

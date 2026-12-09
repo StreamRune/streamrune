@@ -105,7 +105,10 @@ public final class ExportSubjectDataService {
         }
       } catch (Throwable t) {
         String msg =
-            "collector " + LogSanitizer.sanitizeForLog(name) + " failed: " + t.getMessage();
+            "collector "
+                + LogSanitizer.sanitizeForLog(name)
+                + " failed: "
+                + GdprFailures.describe(t);
         try {
           auditWriter.write(
               GdprAction.EXPORT, AuditOutcome.FAILURE, subjectId, requesterUserId, msg);

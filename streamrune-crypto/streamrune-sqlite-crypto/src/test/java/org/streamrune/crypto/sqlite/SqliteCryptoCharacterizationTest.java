@@ -517,6 +517,25 @@ class SqliteCryptoCharacterizationTest {
         dataSource.transcript());
   }
 
+  /**
+   * afterErasure: on the write connection, outside any transaction, the busy_timeout lowered to the
+   * truncation's bound for the checkpoint and restored afterwards.
+   */
+  @Test
+  void goldenSql_afterErasure() {
+    plainEngine.afterErasure(S);
+
+    assertEquals(
+        List.of(
+            "#1 getConnection",
+            "#1 execute PRAGMA busy_timeout",
+            "#1 execute PRAGMA busy_timeout = 200",
+            "#1 execute PRAGMA wal_checkpoint(TRUNCATE)",
+            "#1 execute PRAGMA busy_timeout = 5000",
+            "#1 close"),
+        dataSource.transcript());
+  }
+
   @Test
   void goldenSql_reinstate() {
     plainEngine.reinstate(S);
