@@ -54,6 +54,10 @@ class PostgresCryptoSchemaProvisioningIT {
     ds.setUrl(PG.getJdbcUrl());
     ds.setUser(PG.getUsername());
     ds.setPassword(PG.getPassword());
+    // A connection of its own per call, with no pool to reuse one: under heavy host load a connect
+    // to the container has outlasted the driver's 10 s default (SocketTimeoutException at a load
+    // average of about 58; about 0.3 s at most at a load of 20), so the bound is raised.
+    ds.setConnectTimeout(60);
     return ds;
   }
 

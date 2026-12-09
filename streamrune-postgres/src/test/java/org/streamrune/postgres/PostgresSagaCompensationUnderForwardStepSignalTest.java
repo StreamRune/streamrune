@@ -215,6 +215,10 @@ class PostgresSagaCompensationUnderForwardStepSignalTest {
     dataSource.setUrl(PG.getJdbcUrl());
     dataSource.setUser(PG.getUsername());
     dataSource.setPassword(PG.getPassword());
+    // A connection of its own per call, with no pool to reuse one: under heavy host load a connect
+    // to the container has outlasted the driver's 10 s default (SocketTimeoutException at a load
+    // average of about 58; about 0.3 s at most at a load of 20), so the bound is raised.
+    dataSource.setConnectTimeout(60);
     new PostgresEventStoreFactory(
             dataSource,
             new EventTypeRegistry() {
