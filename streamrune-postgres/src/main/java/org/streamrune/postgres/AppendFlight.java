@@ -23,8 +23,8 @@ import org.streamrune.runtime.jdbc.StreamKeys;
 /**
  * One append as one multi-statement text that ends with its own {@code COMMIT}. The driver sends it
  * as one batch with one {@code Sync}, so the server runs the whole transaction without waiting for
- * the client. In particular no client round trip happens while the transaction holds the row of
- * {@code global_offset_sequence}, which every append needs.
+ * the client. In particular no client round trip happens while the transaction holds the global
+ * write lane, the row lock on {@code global_offset_lock} that every append with events takes.
  *
  * <p>The statements, in order:
  *
@@ -36,18 +36,22 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  *   <li>for a fenced append: the saga's shared fence lock, refused when it is not free, then the
  *       read of the saga's row. The read is a statement of its own, so its snapshot is taken after
  *       the lock is granted and contains every fence-changing write the lock excludes;
- *   <li>for an append with events: one statement that checks the stream's head, takes the counter,
- *       and writes the events, the outbox entries and the audit entries;
+ *   <li>for an append with events: one statement that checks the stream's head, takes the lane and
+ *       its block of offsets ({@code streamrune_take_offsets}), and writes the events, the outbox
+ *       entries and the audit entries;
  *   <li>{@code COMMIT}.
  * </ol>
  *
- * <p><b>The data dependencies of the event statement.</b> The counter update runs only once the
- * head matched. The events and the outbox entries read from it, so both are written while the
- * counter row is locked: offsets and {@code outbox_events.seq} follow the commit order. The audit
- * entries read from the count of the written events, so a version conflict is found before an audit
- * row is, also when an interrupted append is repeated with the same event ids. The head is read
- * before the counter is taken, so a concurrent append can overtake the check; {@code
- * event_stream_stream_version_key} then refuses the events.
+ * <p><b>The data dependencies of the event statement.</b> The CTE {@code c} calls {@code
+ * streamrune_take_offsets} once, and only once the head matched: the function locks the row of
+ * {@code global_offset_lock}, reads the highest stored offset on a snapshot taken after the lock
+ * was granted, and returns the last offset of the append's block after it. A CTE with a volatile
+ * call is evaluated once. The events and the outbox entries read from {@code c}, so both are
+ * written while the append holds the lane: offsets and {@code outbox_events.seq} follow the commit
+ * order. The audit entries read from the count of the written events, so a version conflict is
+ * found before an audit row is, also when an interrupted append is repeated with the same event
+ * ids. The head is read before the lane is taken, so a concurrent append can overtake the check;
+ * {@code event_stream_stream_version_key} then refuses the events.
  *
  * <p><b>A refusal</b> is a server error raised by {@code streamrune_raise} with one of the
  * SQLSTATEs below. The server skips the rest of the text, {@code COMMIT} included, so the caller
@@ -83,8 +87,14 @@ final class AppendFlight {
   /** Another transaction holds the saga's fence lock exclusively, or waits for it. */
   static final String FENCE_BUSY = "SR413";
 
-  /** {@code global_offset_sequence} has no row. */
-  static final String COUNTER_MISSING = "SR414";
+  /** {@code global_offset_lock} has no row; raised by {@code streamrune_take_offsets}. */
+  static final String LANE_MISSING = "SR414";
+
+  /**
+   * {@code streamrune_take_offsets} was called against its preconditions: a count below one, or a
+   * transaction that is not READ COMMITTED. No flight does either.
+   */
+  static final String LANE_MISUSED = "SR415";
 
   private static final Logger log = LoggerFactory.getLogger(AppendFlight.class);
 
@@ -129,16 +139,17 @@ final class AppendFlight {
           + raise(SAGA_NOT_FORWARD, "saga not in its forward phase")
           + " END AS forward";
 
-  // ok raises before c can touch the counter: the UPDATE's filter reads ok. The outbox and audit
-  // fragments follow n and read c and n (class javadoc).
+  // ok raises before c can take the lane: c's filter reads ok. The outbox and audit fragments
+  // follow n and read c and n (class javadoc). c keeps the column name next_value (the last offset
+  // of the block), which the fragments read.
   private static final String WRITE_EVENTS =
       "WITH head AS (SELECT COALESCE(MAX(version), 0) AS v FROM event_stream"
           + " WHERE aggregate_type = ? AND aggregate_id = ?),"
           + " ok AS (SELECT CASE WHEN v = ?::bigint THEN true ELSE streamrune_raise('"
           + VERSION_CONFLICT
           + "', 'version conflict', v::text) END AS go FROM head),"
-          + " c AS (UPDATE global_offset_sequence SET next_value = next_value + ?::int"
-          + " WHERE id = 1 AND (SELECT go FROM ok) RETURNING next_value),"
+          + " c AS (SELECT streamrune_take_offsets(?::int) AS next_value"
+          + " WHERE (SELECT go FROM ok)),"
           + " ev AS (INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id,"
           + " version, event_type, payload, metadata, schema_version)"
           + " SELECT c.next_value - ?::int + u.ord, ?, ?, ?::bigint + u.ord, u.et, u.pl::jsonb,"
@@ -147,16 +158,14 @@ final class AppendFlight {
           + " WITH ORDINALITY AS u(et, pl, md, sv, ord) ORDER BY u.ord RETURNING 1),"
           + " n AS (SELECT count(*) AS written FROM ev)";
 
-  /** The message of {@link #COUNTER_MISSING}. */
-  static final String COUNTER_MISSING_MESSAGE = "global_offset_sequence row missing";
+  /** The message of {@link #LANE_MISSING}, as {@code streamrune_take_offsets} raises it. */
+  static final String LANE_MISSING_MESSAGE = "global_offset_lock row missing";
 
   // Scalar columns: the driver can bound the size of the answer, so it never has to read it before
-  // it sends the rest of the text.
+  // it sends the rest of the text. The second column only keeps the width of the other statements
+  // (class javadoc): c always has its row here, since ok raises otherwise.
   private static final String LAST_OFFSET =
-      " SELECT (SELECT next_value FROM c) AS last_offset,"
-          + " CASE WHEN EXISTS (SELECT 1 FROM c) THEN true ELSE "
-          + raise(COUNTER_MISSING, COUNTER_MISSING_MESSAGE)
-          + " END AS counted";
+      " SELECT (SELECT next_value FROM c) AS last_offset, true AS counted";
 
   /**
    * Which parts an append has; one text per shape.
@@ -232,6 +241,11 @@ final class AppendFlight {
 
   /** How many statements the text has: one result each, the last one the {@code COMMIT}'s. */
   private final int statements;
+
+  /** The text of the flight, its statements joined by {@code ";\n"}. */
+  String text() {
+    return text;
+  }
 
   private AppendFlight(Shape shape, List<String> statements) {
     this.shape = shape;

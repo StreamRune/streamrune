@@ -761,11 +761,12 @@ public final class EventAppendSupport {
 
   /**
    * The exception an unkeyed append that did not commit reports for {@code e}, or {@code null} when
-   * none of these applies and the store reports its own: a collision on {@code global_offset} is a
-   * desynced counter ({@link EventStoreException}), a retryable conflict a version conflict ({@link
-   * OptimisticLockException}), a lock failure the classifier's exception. The mapped exception has
-   * {@code e} as its cause, except a lock failure the classifier reports as a misuse ({@link
-   * AppendFailureClassifier#lockFailure}). Never call it for an append that committed.
+   * none of these applies and the store reports its own: a collision on {@code global_offset} is an
+   * {@link EventStoreException} with the backend's explanation, a retryable conflict a version
+   * conflict ({@link OptimisticLockException}), a lock failure the classifier's exception. The
+   * mapped exception has {@code e} as its cause, except a lock failure the classifier reports as a
+   * misuse ({@link AppendFailureClassifier#lockFailure}). Never call it for an append that
+   * committed.
    *
    * @param e the failure
    * @param classifier the backend's classifier
@@ -779,7 +780,7 @@ public final class EventAppendSupport {
       String shownStream,
       Version expectedVersion) {
     if (classifier.isGlobalOffsetCollision(e)) {
-      return new EventStoreException(classifier.globalOffsetDesyncMessage(shownStream), e);
+      return new EventStoreException(classifier.globalOffsetCollisionMessage(shownStream), e);
     }
     if (classifier.isRetryableConflict(e)) {
       return new OptimisticLockException(
@@ -794,11 +795,12 @@ public final class EventAppendSupport {
 
   /**
    * The exception a keyed append that did not commit reports for {@code e}: a collision on {@code
-   * global_offset} is a desynced counter, a retryable conflict a concurrent modification ({@link
-   * OptimisticLockException}), a lock failure the classifier's exception, anything else a plain
-   * {@link EventStoreException}. The mapped exception has {@code e} as its cause, except a lock
-   * failure the classifier reports as a misuse ({@link AppendFailureClassifier#lockFailure}). Never
-   * {@code null}; never call it for an append that committed.
+   * global_offset} is an {@link EventStoreException} with the backend's explanation, a retryable
+   * conflict a concurrent modification ({@link OptimisticLockException}), a lock failure the
+   * classifier's exception, anything else a plain {@link EventStoreException}. The mapped exception
+   * has {@code e} as its cause, except a lock failure the classifier reports as a misuse ({@link
+   * AppendFailureClassifier#lockFailure}). Never {@code null}; never call it for an append that
+   * committed.
    *
    * @param e the failure
    * @param classifier the backend's classifier
@@ -808,7 +810,7 @@ public final class EventAppendSupport {
   public static RuntimeException keyedAppendFailure(
       SQLException e, AppendFailureClassifier classifier, String shownStream) {
     if (classifier.isGlobalOffsetCollision(e)) {
-      return new EventStoreException(classifier.globalOffsetDesyncMessage(shownStream), e);
+      return new EventStoreException(classifier.globalOffsetCollisionMessage(shownStream), e);
     }
     if (classifier.isRetryableConflict(e)) {
       return new OptimisticLockException("Concurrent modification of stream: " + shownStream, e);

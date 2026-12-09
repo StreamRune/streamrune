@@ -21,7 +21,8 @@ import org.streamrune.test.EventStoreContract.CrashPoint;
  * Kills a write of a store over a PostgreSQL database at a {@link CrashPoint}, the way the death of
  * the process running it would: the database loses the write's session.
  *
- * <p>A point before the write is durable is a row trigger on the table the write reaches there,
+ * <p>A point before the write is durable is a row trigger on the table the write reaches there (for
+ * the point after the offsets were taken, a {@code BEFORE} trigger on {@code event_stream}),
  * installed by {@link #install()}, whose backend terminates itself with {@code
  * pg_terminate_backend(pg_backend_pid())} in the middle of the statement, so PostgreSQL rolls back
  * the transaction as it does for a dead client. Each trigger fires once per {@link #arm}: it is
@@ -53,7 +54,10 @@ final class PostgresCrashPoints {
 
   static {
     TRIGGERS.put(CrashPoint.AFTER_KEY_CLAIM, "AFTER INSERT ON command_inbox");
-    TRIGGERS.put(CrashPoint.AFTER_OFFSET_RESERVATION, "AFTER UPDATE ON global_offset_sequence");
+    // The lane is a row lock, which fires no trigger: the point is the moment the first event row
+    // reaches event_stream, after the append took the lane and its offsets and before the row is
+    // written.
+    TRIGGERS.put(CrashPoint.AFTER_OFFSET_RESERVATION, "BEFORE INSERT ON event_stream");
     TRIGGERS.put(CrashPoint.AFTER_FIRST_EVENT_WRITE, "AFTER INSERT ON event_stream");
     TRIGGERS.put(CrashPoint.AFTER_FIRST_OUTBOX_WRITE, "AFTER INSERT ON outbox_events");
     TRIGGERS.put(CrashPoint.DURING_SNAPSHOT_SAVE, "AFTER INSERT OR UPDATE ON snapshot_store");
@@ -86,6 +90,8 @@ final class PostgresCrashPoints {
               + "   IF nextval(TG_ARGV[0]::regclass) = 2 THEN"
               + "     PERFORM pg_terminate_backend(pg_backend_pid());"
               + "   END IF;"
+              // A BEFORE trigger that returns NULL would drop the row.
+              + "   IF TG_WHEN = 'BEFORE' THEN RETURN NEW; END IF;"
               + "   RETURN NULL;"
               + " END $$");
       for (var trigger : TRIGGERS.entrySet()) {

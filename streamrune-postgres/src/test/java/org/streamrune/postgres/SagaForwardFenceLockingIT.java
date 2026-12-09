@@ -69,7 +69,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * They wait for the shared lock, where the event store only tries it; the lock and what it excludes
  * are the same. The other methods run the same orders through {@link PostgresEventStore} and {@link
  * PostgresSagaStore}; an append is frozen after its fence read and before its commit by a helper
- * transaction that holds the offset counter's row. Every wait is observed on the server ({@code
+ * transaction that holds the global write lane. Every wait is observed on the server ({@code
  * pg_blocking_pids}, {@code pg_stat_activity}) rather than inferred from a sleep.
  *
  * <p>Each case runs with the event store in each {@link AppendMode}: in group-commit mode the
@@ -553,7 +553,7 @@ class SagaForwardFenceLockingIT {
 
   /**
    * A steady stream of fenced forward appends of one saga — each holding the shared fence lock
-   * while it queues on the offset counter — does not starve a fence-changing write: each write's
+   * while it queues on the global write lane — does not starve a fence-changing write: each write's
    * latency stays within max(20 × the mean append, 1 s), and the store's own claim lands too.
    */
   @Test
@@ -653,11 +653,10 @@ class SagaForwardFenceLockingIT {
         SagaOrigin.dispatchedBy(TYPE, ID));
   }
 
-  /** Holds the offset counter's row: every append waits after its fence read, before its commit. */
+  /** Holds the global write lane: every append waits after its fence read, before its commit. */
   private static void freezeAppends(Connection freezer) throws SQLException {
     try (PreparedStatement ps =
-            freezer.prepareStatement(
-                "SELECT next_value FROM global_offset_sequence WHERE id = 1 FOR UPDATE");
+            freezer.prepareStatement("SELECT id FROM global_offset_lock WHERE id = 1 FOR UPDATE");
         ResultSet rs = ps.executeQuery()) {
       assertTrue(rs.next());
     }

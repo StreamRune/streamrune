@@ -472,13 +472,13 @@ public final class PollingEventSubscription
    * <p><b>The drain ends on an EMPTY read, not on a short page.</b> A page shorter than {@code
    * fetchSize} does not prove the head was reached: {@code PostgresEventStore}'s contiguity guard
    * deliberately splits a page at a PERMANENT hole (an offset no committed event holds — the {@code
-   * EventStore} contract does not promise contiguity; a restore or import that left the offset
-   * counter ahead of the data, or a row deleted out of band, leaves one) and the next read re-seeds
-   * from its own first row and returns the events past it. Stopping at a short page would strand
-   * those for a full polling interval — the same defect, relocated. Reading on cannot skip a
-   * still-in-flight lower offset, because the store's serialized (gapless) offset counter
-   * guarantees none exists beneath a committed one; and the uncommitted tail append never appears,
-   * so the loop always terminates.
+   * EventStore} contract does not promise contiguity; a row written by hand above the highest
+   * offset, or a row deleted out of band, leaves one) and the next read re-seeds from its own first
+   * row and returns the events past it. Stopping at a short page would strand those for a full
+   * polling interval — the same defect, relocated. Reading on cannot skip a still-in-flight lower
+   * offset, because the store's serialized (gapless) offset assignment guarantees none exists
+   * beneath a committed one; and the uncommitted tail append never appears, so the loop always
+   * terminates.
    *
    * <p><b>Failure and cancellation.</b> Each page saves its own checkpoint before the next read, so
    * a read or listener failure part-way through a drain keeps every page already delivered (forward

@@ -6,8 +6,8 @@ import org.streamrune.core.Internal;
 /**
  * What an event store's backend knows about a failed append and the shared mapping does not: which
  * driver failures are a collision on {@code global_offset}, which are a conflict a retry resolves,
- * which are a write lock the database did not grant, and how the desynced offset counter is named
- * and re-seeded. {@link EventAppendSupport#appendConflict} and {@link
+ * which are a write lock the database did not grant, and how a collision on {@code global_offset}
+ * is explained to the operator. {@link EventAppendSupport#appendConflict} and {@link
  * EventAppendSupport#keyedAppendFailure} ask it, in that order, and never branch on the backend
  * themselves.
  *
@@ -21,7 +21,8 @@ public interface AppendFailureClassifier {
 
   /**
    * Whether {@code e} is a positively identified collision on the {@code global_offset} key: the
-   * offset counter has fallen at or below a stored offset. No retry resolves it.
+   * append took offsets that a stored row already has. What causes one, and whether a retry
+   * resolves it, is the backend's to say in {@link #globalOffsetCollisionMessage}.
    *
    * @param e the failure of an append that did not commit
    * @return {@code true} for a collision on {@code global_offset}
@@ -52,11 +53,11 @@ public interface AppendFailureClassifier {
   RuntimeException lockFailure(SQLException e, String what);
 
   /**
-   * The operator-facing message of a collision on {@code global_offset}: it names the desynced
-   * counter and the statement that re-seeds it.
+   * The operator-facing message of a collision on {@code global_offset}: it names what causes one
+   * on this backend and what to do about it.
    *
    * @param shownStream the stream being appended to, already sanitized for a message
    * @return the message
    */
-  String globalOffsetDesyncMessage(String shownStream);
+  String globalOffsetCollisionMessage(String shownStream);
 }

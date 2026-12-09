@@ -19,7 +19,7 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
  * What PostgreSQL knows about a failed append, for {@link EventAppendSupport#appendConflict} and
  * {@link EventAppendSupport#keyedAppendFailure}: the classification stays {@link
  * PostgresEventStore}'s own ({@link PostgresEventStore#isGlobalOffsetCollision}, {@link
- * PostgresEventStore#isRetryableConflict} and its desync message); this class hands it to the
+ * PostgresEventStore#isRetryableConflict} and its collision message); this class hands it to the
  * shared mapping, and reads what an error says: the constraint a unique violation names, and the
  * refusals {@link AppendFlight} raises. A lock PostgreSQL did not grant is not singled out: it
  * surfaces as the store's plain append failure, so {@link #lockFailure} is always {@code null}. So
@@ -104,13 +104,12 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
    * as it is.
    *
    * <p>The shared mapping discriminates BEFORE the retryable mapping: a 23505 naming the
-   * global_offset PRIMARY KEY is a desynced counter, not a version conflict, and no retry can
-   * resolve it — see {@link PostgresEventStore#isGlobalOffsetCollision}. A keyed append reaches the
-   * same verdicts as a plain one, so the classification does not depend on whether the caller
-   * passed a key. What is left includes the failures whose outcome is unknown (a lost connection, a
-   * session the server ended): they are never taken for a conflict. Repeating such an append is
-   * refused with a version conflict if it was committed; a keyed one is answered from its inbox
-   * row.
+   * global_offset PRIMARY KEY is a row written outside the store's append, not a version conflict —
+   * see {@link PostgresEventStore#isGlobalOffsetCollision}. A keyed append reaches the same
+   * verdicts as a plain one, so the classification does not depend on whether the caller passed a
+   * key. What is left includes the failures whose outcome is unknown (a lost connection, a session
+   * the server ended): they are never taken for a conflict. Repeating such an append is refused
+   * with a version conflict if it was committed; a keyed one is answered from its inbox row.
    */
   static RuntimeException ofAppend(SQLException e, AppendFlight.Input in, String shownStream) {
     if (in.forwardOf() != null && hasSqlState(e, AppendFlight.SAGA_NOT_FORWARD)) {
@@ -131,18 +130,29 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
    * whose head cannot be read (a proxy replaced the driver's exception), which is still a retryable
    * conflict.
    *
-   * <p>A missing counter row keeps the server's error as its cause. It is an operator's fault that
-   * no retry resolves until the row is seeded again, and the cause is what marks it as one of the
-   * database: a saga's forward command that meets it is retried later rather than compensated, so
-   * the saga goes on once the row is back.
+   * <p>A missing row of {@code global_offset_lock} ({@link AppendFlight#LANE_MISSING}) keeps the
+   * server's error as its cause. It is an operator's fault that no retry resolves until the row is
+   * inserted again, and the cause is what marks it as one of the database: a saga's forward command
+   * that meets it is retried later rather than compensated, so the saga goes on once the row is
+   * back. A call of {@code streamrune_take_offsets} against its preconditions ({@link
+   * AppendFlight#LANE_MISUSED}), which no flight makes, is reported the same way.
    *
    * @param e the failure
    * @param stream the stream appended to
    * @param expected the version the append expected
    */
   static RuntimeException refusal(SQLException e, StreamId stream, Version expected) {
-    if (hasSqlState(e, AppendFlight.COUNTER_MISSING)) {
-      return new EventStoreException("global_offset_sequence row missing", e);
+    if (hasSqlState(e, AppendFlight.LANE_MISSING)) {
+      return new EventStoreException(
+          AppendFlight.LANE_MISSING_MESSAGE
+              + " — insert it again: INSERT INTO global_offset_lock (id) VALUES (1)",
+          e);
+    }
+    if (hasSqlState(e, AppendFlight.LANE_MISUSED)) {
+      return new EventStoreException(
+          "streamrune_take_offsets was called against its preconditions (a count of at least 1,"
+              + " READ COMMITTED)",
+          e);
     }
     OptionalLong head = headOf(e);
     if (head.isEmpty()) {
@@ -235,7 +245,7 @@ final class PostgresAppendFailures implements AppendFailureClassifier {
   }
 
   @Override
-  public String globalOffsetDesyncMessage(String shownStream) {
-    return PostgresEventStore.globalOffsetDesyncMessage(shownStream);
+  public String globalOffsetCollisionMessage(String shownStream) {
+    return PostgresEventStore.globalOffsetCollisionMessage(shownStream);
   }
 }

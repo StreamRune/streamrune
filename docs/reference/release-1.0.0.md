@@ -55,13 +55,15 @@ license.
 - `PostgresEventStore` / `PostgresEventStoreFactory`: JSONB payload and metadata columns, the unique
   constraint `event_stream_stream_version_key` on `(aggregate_type, aggregate_id, version)` for
   optimistic locking (`OptimisticLockException` on conflict), and gap-free, commit-ordered global
-  offsets reserved from a single counter row whose lock is held until the append transaction commits
-  or rolls back. A committed offset N means every offset below N is committed; a rolled-back append
-  leaves no hole.
+  offsets taken under one global write lane: an append locks the single row of `global_offset_lock`
+  (`streamrune_take_offsets`), numbers its events after `max(global_offset)` read once the lock is
+  granted, and holds the lock until the append transaction commits or rolls back. A committed
+  offset N means every offset below N is committed; a rolled-back append leaves no hole. The lock
+  writes no row version, so a snapshot that another session holds open does not slow appends.
 - **An append is one flight.** The store sends the whole transaction, `COMMIT` included, as one
   multi-statement batch: the settings, the key's claim, the saga's fence, the head check, the
-  counter, the events, the outbox entries and the audit entries. No client round trip happens while
-  the counter is held.
+  lane, the events, the outbox entries and the audit entries. No client round trip happens while
+  the lane is held.
 - **Bounded concurrency.** At most `maxConcurrentAppends`
   (`streamrune.event-store.max-concurrent-appends`, default 4) appends of one store are in the
   database; the others wait without a connection. An append whose key or saga another transaction
@@ -97,7 +99,7 @@ license.
   transaction_timeout` one second above the statement bound, in the same batch: a client
   that goes silent inside an append — paused, or cut off from the database without its connection
   closing — has its session ended by the server at that bound (SQLState `25P04`), which releases the
-  command's key, a saga's shared fence lock and the global offset counter. Transaction-scoped, so it
+  command's key, a saga's shared fence lock and the global write lane. Transaction-scoped, so it
   works behind a transaction-pooling PgBouncer. A statement bound of zero sets neither bound. Keep
   the driver's `socketTimeout` above this bound; the event store logs a WARN at startup when a
   borrowed connection's network timeout is 0 or not above it.
@@ -107,13 +109,17 @@ license.
   audit, retention sweeps, crypto tombstones, the projection repository, `pg_notify` and `LISTEN`.
 - One Flyway baseline per series, each on its own history table so it never collides with the
   application's own migrations: `classpath:db/streamrune-migration/V001__streamrune_baseline.sql`
-  recorded in `flyway_schema_history_streamrune` creates `event_stream`, `global_offset_sequence`,
+  recorded in `flyway_schema_history_streamrune` creates `event_stream`, `global_offset_lock`,
   `snapshot_store`, `subscription_checkpoint`, `subscription_leases`, `projection_dead_letters`,
   `command_inbox`, `dead_letter_queue`, `audit_log`, `event_audit_log`, `outbox_events`, `saga_state`
   and `saga_dead_letters`, plus the function `streamrune_raise(text, text, text)`, through which an
-  append reports a failed check (`VOLATILE`; the runtime role needs `EXECUTE` on it). The counter
-  carries `CHECK (next_value >= 0)`, and a `command_inbox` row holds its command's `event_count`,
-  not its offsets. The crypto series `classpath:db/crypto-migration/V001__crypto_baseline.sql` (in
+  append reports a failed check (`VOLATILE`; the runtime role needs `EXECUTE` on it), and the
+  function `streamrune_take_offsets(integer)`, through which an append takes the global write lane
+  (`VOLATILE`, `SET enable_seqscan = off`; the runtime role needs `EXECUTE` on it and `SELECT` and
+  `UPDATE` on `global_offset_lock`). The factory freezes the lock row after the baseline created
+  it and checks that it is frozen; a start that could not freeze it logs a WARN, and the next
+  start tries again. A `command_inbox` row holds its command's `event_count`, not its offsets. The crypto
+  series `classpath:db/crypto-migration/V001__crypto_baseline.sql` (in
   `streamrune-postgres-crypto`, history table `flyway_schema_history_crypto`) creates
   `encryption_keys`, `forgotten_subjects` and `erased_key_generations`, each only when absent. Every
   object is created unqualified in the connection's current schema.
@@ -121,8 +127,9 @@ license.
   `streamrune.event-store.schema.auto-initialize`), applies the crypto series when the configured
   `CryptoEngine` reports crypto tables, then validates (`validateSchema`, default on): a missing
   required table or column, a `streamrune_raise` function that is missing, not a `VOLATILE` function
-  returning `boolean` or not executable by the role, a `global_offset_sequence` without its counter
-  row, without its `CHECK`, or with a counter behind `max(global_offset)`, or a schema-history
+  returning `boolean` or not executable by the role, a `streamrune_take_offsets` function that is
+  missing, not of the baseline's declaration or not executable, a `global_offset_lock` without its
+  row or that the role cannot lock, a checkpoint above `max(global_offset)`, or a schema-history
   version behind the one this build ships is a `SchemaValidationException` and the application does
   not start. A version ahead of this build or a missing history table only logs a warning.
   Missing-column messages carry the exact `ALTER TABLE`. Schema auto-initialization works in a
@@ -1037,7 +1044,7 @@ license.
     later replay arrives after them — for telemetry and order-tolerant, idempotent consumers.
 - Order is per stream `(aggregate_type, aggregate_id)`: two aggregate types sharing an id value have
   independent heads. `seq` is commit order because every append writes its entries after it took the
-  global-offset counter and holds that lock through commit (on SQLite, the write lock).
+  global write lane and holds that lock through commit (on SQLite, the write lock).
   `loadPending` claims at most one entry per stream at a time — always its lowest-`seq` eligible
   entry — with `FOR UPDATE SKIP LOCKED` under a claim lease (default 4 minutes); the partial unique
   index `ux_outbox_one_inflight_per_stream` makes "at most one `IN_PROGRESS` per stream" a database
@@ -1790,8 +1797,9 @@ Each statement below is a property of the shipped code and holds under the state
     mode is refused at startup; a role-annotated command on a bus without the annotation interceptor
     is refused when the bus is built.
 16. **The schema is validated before traffic.** With validation on, a missing table or column, a
-    missing or behind counter row, a counter without its `CHECK`, a `streamrune_raise` function that
-    is missing, not `VOLATILE` or not executable, or a schema-history version behind this build
+    missing lane row or one the role cannot lock, a `streamrune_raise` or `streamrune_take_offsets`
+    function that is missing, not of the baseline's declaration or not executable, a checkpoint
+    above the highest stored offset, or a schema-history version behind this build
     stops startup; an unsupported PostgreSQL version stops startup before any migration runs.
 17. **Dead-letter replays never re-execute redacted commands.** A command dead-letter entry whose
     `@Encrypted` fields read `[REDACTED]`, or that cannot be checked, records a failed attempt and is

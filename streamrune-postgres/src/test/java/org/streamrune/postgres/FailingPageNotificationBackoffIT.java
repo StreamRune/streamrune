@@ -82,7 +82,6 @@ class FailingPageNotificationBackoffIT {
     try (Connection c = direct.getConnection();
         Statement st = c.createStatement()) {
       st.execute("TRUNCATE event_stream, subscription_checkpoint, subscription_leases");
-      st.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     }
     store = PostgresEventStore.builder().dataSource(direct).typeRegistry(TYPES).build();
   }

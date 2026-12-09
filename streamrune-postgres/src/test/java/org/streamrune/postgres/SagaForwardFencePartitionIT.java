@@ -34,11 +34,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * <p>Node A's peer goes silent without closing its sockets: the database host vanishing, from A's
  * side. Node B, on a direct connection, claims the saga at its deadline: its exclusive fence lock
  * waits while A's append holds the saga's shared one, together with the command's inbox key. A's
- * append is cut off at two points. Its whole flight arrived, and it waits for the offset counter:
- * the statement bound (A's statement timeout, two seconds) ends the statement and releases what the
- * transaction holds. Or only a part arrived, and the server waits for the rest after the fence
- * read: the bound of the transaction, one second above, ends the session. When A's socket times out
- * or is closed its delivery fails, and its redelivery, over a new connection, resumes the
+ * append is cut off at two points. Its whole flight arrived, and it waits for the global write
+ * lane: the statement bound (A's statement timeout, two seconds) ends the statement and releases
+ * what the transaction holds. Or only a part arrived, and the server waits for the rest after the
+ * fence read: the bound of the transaction, one second above, ends the session. When A's socket
+ * times out or is closed its delivery fails, and its redelivery, over a new connection, resumes the
  * compensation episode B opened.
  */
 @Testcontainers
@@ -79,7 +79,7 @@ class SagaForwardFencePartitionIT {
     nodes.closeAll();
   }
 
-  /** The flight arrived; it waits for the counter when its client goes silent. */
+  /** The flight arrived; it waits for the lane when its client goes silent. */
   @Test
   void aNodeCutOffInsideItsAppend_delaysTheOtherNodesClaimByAtMostTheStatementTimeout()
       throws Exception {
@@ -99,7 +99,7 @@ class SagaForwardFencePartitionIT {
     assertThat(nodes.sharedFenceLocksOf(appendPid)).as("it holds the fence").isEqualTo(1);
     peer.silenceOpenConnections();
 
-    // The counter is free again for B's compensation, once A's append has given up on it.
+    // The lane is free again for B's compensation, once A's append has given up on it.
     long claimedAfter = claimByB(frozenSince, freezer::close);
 
     assertThat(claimedAfter)

@@ -146,7 +146,12 @@ class SpringPostgresWiringIntegrationTest {
 
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
-      stmt.execute("TRUNCATE event_stream RESTART IDENTITY");
+      // The checkpoints go with the events: one above the highest offset fails the schema
+      // validation of every context started afterwards.
+      stmt.execute("TRUNCATE event_stream, subscription_checkpoint RESTART IDENTITY");
+      stmt.execute(
+          "DO $$ BEGIN IF to_regclass('readmodel_checkpoint') IS NOT NULL THEN"
+              + " TRUNCATE readmodel_checkpoint; END IF; END $$");
     }
 
     var emptyHealth = indicator.health();

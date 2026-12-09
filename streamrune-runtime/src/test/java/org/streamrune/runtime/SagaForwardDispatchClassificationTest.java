@@ -249,17 +249,18 @@ class SagaForwardDispatchClassificationTest {
   }
 
   /**
-   * The store's counter row is missing: an operator's fault that fails every append until the row
-   * is seeded again. Both stores report it with the server's or their own {@code SQLException} as
-   * the cause, so the saga waits for the row instead of being undone.
+   * The row the store's appends take their offsets from is missing ({@code global_offset_lock} on
+   * PostgreSQL, the counter row on SQLite): an operator's fault that fails every append until the
+   * row is inserted again. Both stores report it with the server's or their own {@code
+   * SQLException} as the cause, so the saga waits for the row instead of being undone.
    */
   @Test
-  void aMissingCounterRow_propagates() {
+  void aMissingOffsetRow_propagates() {
     assertForwardFailurePropagates(
         () ->
             new EventStoreException(
-                "global_offset_sequence row missing",
-                new SQLException("ERROR: global_offset_sequence row missing", "SR414")));
+                "global_offset_lock row missing",
+                new SQLException("ERROR: global_offset_lock row missing", "SR414")));
   }
 
   /** Without SQL evidence a store failure is not provably retriable. */

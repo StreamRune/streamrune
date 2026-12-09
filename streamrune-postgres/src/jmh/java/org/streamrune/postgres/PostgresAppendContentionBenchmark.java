@@ -47,25 +47,25 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * second the store commits when 1, 4, 16 or 32 threads append at once, each to streams of its own,
  * next to two probes of the connection the numbers depend on.
  *
- * <p><b>What it measures.</b> Every append reserves its global offsets from the single row of
- * {@code global_offset_sequence} and holds that row's lock until its transaction commits (see the
+ * <p><b>What it measures.</b> Every append takes its global offsets under the lock of the single
+ * row of {@code global_offset_lock} and holds that lock until its transaction commits (see the
  * class javadoc of {@link PostgresEventStore}), so two appends to unrelated streams serialize, and
  * the store's append rate has a ceiling that more threads do not raise. An append is one
- * multi-statement batch that ends with its own {@code COMMIT}: the lock is held from the reserving
- * {@code UPDATE} to the end of that {@code COMMIT}, with no client round trip between them. It
- * spans the rest of one statement, which writes the events and the outbox and audit rows, and the
- * commit's WAL flush; a keyed append takes its key's lock and claims its inbox row before it,
- * without the counter's lock.
+ * multi-statement batch that ends with its own {@code COMMIT}: the lock is held from the call of
+ * {@code streamrune_take_offsets} that takes it to the end of that {@code COMMIT}, with no client
+ * round trip between them. It spans the read of the highest offset, the rest of one statement,
+ * which writes the events and the outbox and audit rows, and the commit's WAL flush; a keyed append
+ * takes its key's lock and claims its inbox row before it, without the lane's lock.
  *
  * <p>The ceiling is therefore about one append per (execution of that statement + the WAL flush,
  * which {@code synchronous_commit=off} takes out of the lock). It moves with the server's CPU and
  * disk, not with the number of appending threads. The appends in flight reach it only while they
- * keep the counter row busy: a permit is held for an append's whole round trip, so the four of the
- * default limit keep the row busy while that round trip is shorter than about three times the time
- * the lock is held. With a longer round trip (a distant client) or a shorter hold (a fast disk,
- * {@code synchronousCommit=off}) the limit sets the rate, at about four appends per (round trip +
- * hold): that rate moves with the network, and a higher limit raises it. One thread alone adds a
- * round trip to every append, so its rate always depends on the network. The store admits {@code
+ * keep the lane busy: a permit is held for an append's whole round trip, so the four of the default
+ * limit keep the row busy while that round trip is shorter than about three times the time the lock
+ * is held. With a longer round trip (a distant client) or a shorter hold (a fast disk, {@code
+ * synchronousCommit=off}) the limit sets the rate, at about four appends per (round trip + hold):
+ * that rate moves with the network, and a higher limit raises it. One thread alone adds a round
+ * trip to every append, so its rate always depends on the network. The store admits {@code
  * maxConcurrentAppends} appends at a time (4 by default); with more threads than that, the others
  * wait for a permit, without a connection. {@link PostgresEventStoreBenchmark} times one append on
  * one thread and cannot show it; this benchmark runs the same append on several threads in
@@ -77,7 +77,7 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * aggregate id names the thread ({@code writer-<thread>-<n>}), so no two threads ever append to the
  * same stream and no append fails its optimistic-concurrency check. The threads share nothing but
  * the store, the pool and the database; a loss of scaling between one thread and many is the
- * appends queueing on the counter row and for permits, not contention on a stream. The pool has one
+ * appends queueing on the lane and for permits, not contention on a stream. The pool has one
  * connection per thread, and never fewer than {@code maxConcurrentAppends} plus one ({@link
  * AppendState#poolSize(int, int)}), so a thread never waits for a connection.
  *
@@ -87,8 +87,8 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  *   <li>{@code synchronousCommit} {@code on} / {@code off}: the {@code synchronous_commit} every
  *       connection of the pool sets, not the server's. With {@code on} the lock is held through the
  *       WAL flush of the commit; with {@code off} the commit returns before the flush.
- *   <li>{@code batchSize} 1 / 10: the events of one append. One reservation covers the batch, so
- *       events per second are the operations per second times the batch.
+ *   <li>{@code batchSize} 1 / 10: the events of one append. One block of offsets covers the batch,
+ *       so events per second are the operations per second times the batch.
  *   <li>{@code appendWrites}: what the append writes in its transaction besides its events, the
  *       store built through the PostgreSQL backend as an integration builds it: {@code plain} (the
  *       events only), {@code withKey} ({@code appendWithKey}, which also claims the command's
@@ -98,18 +98,18 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  *       {@code all} (the three together, keyed).
  *   <li>{@code appendMode} {@code single-flight} / {@code group-commit}: how the store commits
  *       appends, handed to it through the event store options. {@code single-flight} is the default
- *       mode, where appends take turns on the counter row; {@code group-commit} hands the appends
- *       to one batcher that commits many of them in one transaction, so concurrent appends share a
- *       lock hold and a WAL flush. Only {@code single-flight} is listed; pass {@code -p
+ *       mode, where appends take turns on the lane; {@code group-commit} hands the appends to one
+ *       batcher that commits many of them in one transaction, so concurrent appends share a lock
+ *       hold and a WAL flush. Only {@code single-flight} is listed; pass {@code -p
  *       appendMode=single-flight,group-commit} to run both and read them side by side.
  *   <li>{@code maxConcurrentAppends} (4): the store's limit on appends in flight at once, in {@code
  *       single-flight} mode only (the group-commit store is given none, as it would log it as
  *       ignored; the value then only sizes the pool), handed to the store through the event store
  *       options. With the default limit, 16 and 32 threads commit at about the rate of four: the
- *       surplus threads queue for permits in the JVM instead of on the counter row, and that wait
- *       shows in the time per append, which throughput mode does not report. With a limit at or
- *       above the thread count no thread waits for a permit; all of them queue on the counter row,
- *       which is no faster once the row is busy.
+ *       surplus threads queue for permits in the JVM instead of on the lane, and that wait shows in
+ *       the time per append, which throughput mode does not report. With a limit at or above the
+ *       thread count no thread waits for a permit; all of them queue on the lane, which is no
+ *       faster once the row is busy.
  * </ul>
  *
  * <p><b>The probes.</b> {@code probeSelectOne} is one {@code SELECT 1} on a pooled connection: the
@@ -118,10 +118,10 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * probeCommit} with {@code synchronousCommit=on} minus {@code probeCommit} with {@code off} is the
  * flush (none for the {@code off} rows). That flush is the floor of the time an append holds the
  * lock, and what remains between it and the measured ceiling is statement execution, as long as the
- * counter row is the limit: when {@code probeSelectOne} times the four-thread rate (seconds times
- * appends per second) comes near 3, the permits are, and the remainder holds a share of the round
- * trip. {@code probeSelectOne} plus the flush is the floor of one append on one thread. Both run on
- * one thread and report microseconds per operation, in the same results file as the appends.
+ * lane is the limit: when {@code probeSelectOne} times the four-thread rate (seconds times appends
+ * per second) comes near 3, the permits are, and the remainder holds a share of the round trip.
+ * {@code probeSelectOne} plus the flush is the floor of one append on one thread. Both run on one
+ * thread and report microseconds per operation, in the same results file as the appends.
  *
  * <p><b>Where numbers mean something.</b> The database is described in {@link BenchmarkDatabase}:
  * the server {@code STREAMRUNE_BENCH_JDBC_URL} names, or a Testcontainers container when it is not
@@ -134,8 +134,8 @@ import org.streamrune.postgres.PostgresEventStoreBenchmark.OrderPlaced;
  * published with {@code -p} goes through Docker's userland proxy there too.
  *
  * <p>Each trial gets a fresh schema, and the iteration setup empties the tables the append writes
- * (events, outbox, inbox, audit) and rewinds the counter, so an iteration appends to tables that
- * hold at most what the iteration itself wrote.
+ * (events, outbox, inbox, audit), so an iteration appends to tables that hold at most what the
+ * iteration itself wrote.
  *
  * <p><b>Running it locally.</b> The thread count is part of the method, so one run gives the whole
  * curve and the probes:

@@ -112,7 +112,7 @@ class PostgresAppendFailuresTest {
     assertThat(CLASSIFIER.lockFailure(e, "append to stream 'account:a-1'")).isNull();
     assertThat(EventAppendSupport.keyedAppendFailure(e, CLASSIFIER, "account:a-1"))
         .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage(PostgresEventStore.globalOffsetDesyncMessage("account:a-1"))
+        .hasMessage(PostgresEventStore.globalOffsetCollisionMessage("account:a-1"))
         .hasCause(e);
   }
 
@@ -123,16 +123,14 @@ class PostgresAppendFailuresTest {
         Connection waiter = dataSource.getConnection()) {
       holder.setAutoCommit(false);
       try (var st = holder.createStatement()) {
-        st.execute("SELECT next_value FROM global_offset_sequence WHERE id = 1 FOR UPDATE");
+        st.execute("SELECT id FROM global_offset_lock WHERE id = 1 FOR UPDATE");
       }
       try (var st = waiter.createStatement()) {
         st.execute("SET lock_timeout = '50ms'");
         e =
             catchThrowableOfType(
                 SQLException.class,
-                () ->
-                    st.execute(
-                        "UPDATE global_offset_sequence SET next_value = next_value WHERE id = 1"));
+                () -> st.execute("SELECT id FROM global_offset_lock WHERE id = 1 FOR UPDATE"));
       } finally {
         holder.rollback();
       }
@@ -151,16 +149,17 @@ class PostgresAppendFailuresTest {
   }
 
   @Test
-  void theDesyncMessage_isTheStoresText() {
-    assertThat(CLASSIFIER.globalOffsetDesyncMessage("account:a-1"))
+  void theCollisionMessage_isTheStoresText() {
+    assertThat(CLASSIFIER.globalOffsetCollisionMessage("account:a-1"))
         .isEqualTo(
-            "global_offset collision while appending to stream 'account:a-1':"
-                + " global_offset_sequence.next_value has fallen at or below max(global_offset),"
-                + " so this append reserved offsets that are already committed. This is NOT a"
-                + " version conflict and retrying cannot resolve it — the reservation rolls back"
-                + " with the append, so every attempt reserves the same used offsets. Re-seed the"
-                + " counter with: UPDATE global_offset_sequence SET next_value = (SELECT"
-                + " COALESCE(max(global_offset), 0) FROM event_stream) WHERE id = 1");
+            "global_offset collision while appending to stream 'account:a-1': another"
+                + " transaction stored a row at an offset of this append's block. The append took"
+                + " its offsets after max(global_offset) under the global write lane, so the row"
+                + " came from outside the store's appends: a row inserted into event_stream"
+                + " without streamrune_take_offsets, or a hand-written call of it that broke its"
+                + " preconditions (call it once per statement, from a CTE, and insert exactly as"
+                + " many rows as its count). This is NOT a version conflict; nothing of the append"
+                + " was stored, and sending it again takes the offsets after the row");
   }
 
   @Test
@@ -332,12 +331,27 @@ class PostgresAppendFailuresTest {
   }
 
   @Test
-  void theRefusalOfAMissingCounter_namesTheTable_andKeepsTheServersError() throws SQLException {
+  void theRefusalOfAMissingLaneRow_namesTheTable_andKeepsTheServersError() throws SQLException {
     SQLException e = raised("SELECT streamrune_raise('SR414', 'x', NULL)");
 
     assertThat(PostgresAppendFailures.refusal(e, STREAM, new Version(1)))
         .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("global_offset_sequence row missing")
+        .hasMessage(
+            "global_offset_lock row missing — insert it again: INSERT INTO global_offset_lock (id)"
+                + " VALUES (1)")
+        .hasCause(e);
+  }
+
+  @Test
+  void theRefusalOfAMisusedLaneFunction_keepsTheServersError() throws SQLException {
+    SQLException e = raised("SELECT streamrune_take_offsets(0)");
+
+    assertThat(e.getSQLState()).isEqualTo("SR415");
+    assertThat(PostgresAppendFailures.refusal(e, STREAM, new Version(1)))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage(
+            "streamrune_take_offsets was called against its preconditions (a count of at least 1,"
+                + " READ COMMITTED)")
         .hasCause(e);
   }
 

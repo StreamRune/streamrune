@@ -124,12 +124,9 @@ abstract class E2ETestBase {
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM outbox_events");
       stmt.execute("DELETE FROM event_stream");
-      // Reset the gapless global-offset counter so each test's offsets restart at 1, the same
-      // dense-from-1 state a fresh production database has. A plain DELETE leaves the counter
-      // advanced from a previous test method, which would put the stream's first offset well above
-      // a fresh projection's checkpoint 0 — a state production never reaches (event_stream is
-      // never deleted) and which the reader's contiguity guard correctly treats as a hole.
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
+      // Each test's offsets restart at 1, the same dense-from-1 state a fresh production database
+      // has: an append numbers its events after the highest stored offset. The checkpoints go
+      // with the events, since a checkpoint above the highest offset is a rewound stream.
       stmt.execute("DELETE FROM subscription_checkpoint");
       stmt.execute("DELETE FROM readmodel_checkpoint");
       // Clear leases so no test inherits a live lease (and its epoch numbering) from a previous

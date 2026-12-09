@@ -37,8 +37,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * PostgresEventStore#readGlobalStream(GlobalOffset, int)} does not gate reads on {@code
  * pg_snapshot_xmin(pg_current_snapshot())} — it selects committed rows above the checkpoint in
  * offset order and stops at the first non-contiguous offset inside a page, relying on the gapless
- * commit-ordered counter to guarantee that a committed offset N implies every offset below N is
- * committed.
+ * commit-ordered offsets of the global write lane to guarantee that a committed offset N implies
+ * every offset below N is committed.
  *
  * <p>The star property is liveness: an unrelated long-running transaction anywhere else in the
  * database must never delay delivery of already-committed events — the old {@code transaction_id <
@@ -98,11 +98,9 @@ class PostgresGaplessReaderIT {
     store = PostgresEventStore.builder().dataSource(dataSource).typeRegistry(typeRegistry).build();
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
-      // RESTART IDENTITY + reset the application counter: every test in this class starts each
-      // checkpoint at GlobalOffset.initial() (0) and expects offsets 1, 2, 3, ... to be
-      // predictable. A plain TRUNCATE does not touch global_offset_sequence.
+      // Every test in this class starts each checkpoint at GlobalOffset.initial() (0) and expects
+      // offsets 1, 2, 3, ... to be predictable: an empty event_stream numbers from 1.
       stmt.execute("TRUNCATE TABLE event_stream RESTART IDENTITY");
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
       stmt.execute("TRUNCATE TABLE gapless_reader_unrelated");
     }
   }
@@ -124,9 +122,7 @@ class PostgresGaplessReaderIT {
             Instant.now()));
   }
 
-  private static final String RESERVE_OFFSET =
-      "UPDATE global_offset_sequence SET next_value = next_value + 1 WHERE id = 1"
-          + " RETURNING next_value";
+  private static final String RESERVE_OFFSET = "SELECT streamrune_take_offsets(1)";
 
   private static final String INSERT =
       "INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version, event_type,"
@@ -134,10 +130,10 @@ class PostgresGaplessReaderIT {
           + " VALUES (?, 'test', ?, 1, 'TestEvent', ?::jsonb, ?::jsonb, 1)";
 
   /**
-   * Reserves the next global_offset (the same counter the production append path uses) and inserts
-   * one event on the given (possibly uncommitted) connection; returns its assigned global_offset.
-   * Used to hold an append open across a commit boundary, which the public {@code append} API
-   * cannot do since it commits atomically.
+   * Takes the global write lane and the next global_offset (as the production append path does) and
+   * inserts one event on the given (possibly uncommitted) connection, which holds the lane until it
+   * ends; returns its assigned global_offset. Used to hold an append open across a commit boundary,
+   * which the public {@code append} API cannot do since it commits atomically.
    */
   private long insert(java.sql.Connection conn, String stream, String value) throws Exception {
     long offset;
@@ -146,6 +142,12 @@ class PostgresGaplessReaderIT {
       rs.next();
       offset = rs.getLong(1);
     }
+    return insert(conn, offset, stream, value);
+  }
+
+  /** Inserts one event at {@code offset} on the given connection; returns the offset. */
+  private long insert(java.sql.Connection conn, long offset, String stream, String value)
+      throws Exception {
     String payload = objectMapper.writeValueAsString(new TestEvent(value));
     String metadata =
         objectMapper.writeValueAsString(
@@ -170,19 +172,22 @@ class PostgresGaplessReaderIT {
   @Test
   void checkpointBelowStreamStart_deliversFromFirstAvailableOffset() throws Exception {
     // A projection at checkpoint 0 whose stream's lowest committed offset is > 1 (offsets begin
-    // above 1 — e.g. a restore or import left the counter ahead of the data, or the earliest rows
-    // were deleted out of band) must still be delivered. The reader seeds its contiguity
-    // expectation from the FIRST returned row, so the
+    // above 1 — e.g. the earliest rows were deleted out of band) must still be delivered. The
+    // reader seeds its contiguity expectation from the FIRST returned row, so the
     // legitimate gap between the checkpoint and where data resumes is paged over, not stalled.
     // Regression for the ProjectionCrashRecoveryIT stall.
-    try (var conn = dataSource.getConnection();
-        var st = conn.createStatement()) {
-      st.execute("UPDATE global_offset_sequence SET next_value = 40 WHERE id = 1");
+    try (var conn = dataSource.getConnection()) {
+      conn.setAutoCommit(true);
+      insert(conn, 40, "gapless-reader-early", "v0");
     }
     StreamId s1 = TestStreams.stream("gapless-reader-late-1");
     StreamId s2 = TestStreams.stream("gapless-reader-late-2");
     AppendResult r1 = store.append(s1, List.of(envelope(s1, "v1")), Version.initial()); // offset 41
     AppendResult r2 = store.append(s2, List.of(envelope(s2, "v1")), Version.initial()); // offset 42
+    try (var conn = dataSource.getConnection();
+        var st = conn.createStatement()) {
+      st.execute("DELETE FROM event_stream WHERE global_offset = 40");
+    }
 
     List<EventEnvelope> batch = store.readGlobalStream(GlobalOffset.of(0), 10);
 

@@ -103,9 +103,7 @@ class PostgresEventStorePlainAppendIT {
 
   @BeforeEach
   void freshTables() throws SQLException {
-    execute(
-        "TRUNCATE event_stream, command_inbox, outbox_events, event_audit_log",
-        "UPDATE global_offset_sequence SET next_value = 0");
+    execute("TRUNCATE event_stream, command_inbox, outbox_events, event_audit_log");
     recorder = new RecordingDataSource(real);
   }
 
@@ -140,12 +138,12 @@ class PostgresEventStorePlainAppendIT {
     int threads = 32;
     List<Future<AppendResult>> appends = new ArrayList<>();
     try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-      try (Connection holder = counterHeld()) {
+      try (Connection holder = laneHeld()) {
         for (int i = 0; i < threads; i++) {
           StreamId stream = TestStreams.stream("s" + i);
           appends.add(pool.submit(() -> append(store[0], stream, 0)));
         }
-        // Every append has started: the ones with a permit wait for the counter row.
+        // Every append has started: the ones with a permit wait for the lane.
         await().until(() -> store[0].appendPermits().waiting() == threads - permits);
         await().until(() -> recorder.openConnections() == permits);
         assertThat(borrowed).hasValue(permits);
@@ -319,7 +317,7 @@ class PostgresEventStorePlainAppendIT {
     PostgresEventStore store = wired(recorder);
 
     AppendingThread append;
-    try (Connection holder = counterHeld()) {
+    try (Connection holder = laneHeld()) {
       append = new AppendingThread(virtual, () -> append(store, X, 0));
       await().until(() -> !rows("SELECT 1 FROM pg_locks WHERE NOT granted").isEmpty());
       for (int i = 0; i < 3; i++) {
@@ -516,13 +514,13 @@ class PostgresEventStorePlainAppendIT {
     assertStored(3, store);
   }
 
-  /** The head is checked before the counter is taken: a refused append never waits for it. */
+  /** The head is checked before the lane is taken: a refused append never waits for it. */
   @Test
-  void aVersionConflict_isRefusedWhileTheCounterIsHeld() throws SQLException {
+  void aVersionConflict_isRefusedWhileTheLaneIsHeld() throws SQLException {
     PostgresEventStore store = wired(recorder, Duration.ofSeconds(3));
     append(store, X, 0);
     append(store, X, 1);
-    try (Connection holder = counterHeld()) {
+    try (Connection holder = laneHeld()) {
       assertThatThrownBy(() -> append(store, X, 1))
           .isExactlyInstanceOf(OptimisticLockException.class)
           .hasMessage(
@@ -531,19 +529,6 @@ class PostgresEventStorePlainAppendIT {
     }
 
     assertStored(2, store);
-  }
-
-  @Test
-  void aCounterBehindTheStoredOffsets() throws SQLException {
-    PostgresEventStore store = wired(recorder);
-    append(store, X, 0);
-    execute("UPDATE global_offset_sequence SET next_value = 0");
-
-    assertThatThrownBy(() -> append(store, X, 1))
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessageStartingWith("global_offset collision while appending to stream 'test:x'");
-
-    assertStored(1, store);
   }
 
   /** The audit key is no version conflict: no reload resolves it. */
@@ -566,7 +551,7 @@ class PostgresEventStorePlainAppendIT {
   @Test
   void aStatementThatRunsIntoItsBound() throws SQLException {
     PostgresEventStore store = wired(recorder, Duration.ofMillis(500));
-    try (Connection holder = counterHeld()) {
+    try (Connection holder = laneHeld()) {
       Throwable thrown = catchThrowable(() -> append(store, X, 0));
 
       assertThat(thrown)
@@ -795,7 +780,7 @@ class PostgresEventStorePlainAppendIT {
       PostgresEventStore store = wired(pool);
       EventEnvelope event = event(X, 1);
       Throwable thrown;
-      try (Connection holder = counterHeld();
+      try (Connection holder = laneHeld();
           var executor = Executors.newVirtualThreadPerTaskExecutor()) {
         Future<Throwable> failed =
             executor.submit(
@@ -961,11 +946,11 @@ class PostgresEventStorePlainAppendIT {
             occurredAt));
   }
 
-  /** A connection whose open transaction holds the counter row, until it is closed. */
-  private static Connection counterHeld() throws SQLException {
+  /** A connection whose open transaction holds the global write lane, until it is closed. */
+  private static Connection laneHeld() throws SQLException {
     Connection holder = real.getConnection();
     holder.setAutoCommit(false);
-    rows(holder, "SELECT 1 FROM global_offset_sequence FOR UPDATE");
+    rows(holder, "SELECT 1 FROM global_offset_lock FOR UPDATE");
     return holder;
   }
 

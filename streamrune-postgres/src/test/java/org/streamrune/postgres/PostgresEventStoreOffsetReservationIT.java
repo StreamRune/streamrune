@@ -36,11 +36,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * {@link PostgresEventStore#append} around the {@code global_offset_sequence} reservation:
+ * {@link PostgresEventStore#append} around the global write lane ({@code global_offset_lock}):
  *
  * <ul>
- *   <li>a missing counter row fails BEFORE the commit (rollback, nothing stored, no spurious
- *       success report), and the counter cannot go below zero,
+ *   <li>a missing lane row fails BEFORE the commit (rollback, nothing stored, no spurious success
+ *       report),
  *   <li>a failed append gives its connection back with autoCommit restored, and its permit,
  *   <li>a post-commit NOTIFY failure of any kind never fails the already-committed append, and
  *   <li>the isolation level and the bounds belong to the transaction, never to the session.
@@ -81,41 +81,29 @@ class PostgresEventStoreOffsetReservationIT {
   void freshTablesAndStore() throws SQLException {
     execute(
         "TRUNCATE event_stream, outbox_events, event_audit_log;"
-            + " DELETE FROM global_offset_sequence;"
-            + " INSERT INTO global_offset_sequence (id, next_value) VALUES (1, 6)");
+            + " INSERT INTO global_offset_lock (id) VALUES (1) ON CONFLICT DO NOTHING");
     recorder = new RecordingDataSource(real);
     store = store(recorder);
     recorder.clear();
   }
 
   @Test
-  void appendFailsBeforeCommitWhenCounterRowIsMissing() throws SQLException {
-    execute("DELETE FROM global_offset_sequence");
-    StreamId stream = TestStreams.stream("missing-counter-row");
+  void appendFailsBeforeCommitWhenTheLaneRowIsMissing() throws SQLException {
+    execute("DELETE FROM global_offset_lock");
+    StreamId stream = TestStreams.stream("missing-lane-row");
 
     assertThatThrownBy(() -> append(stream))
         .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessageContaining("global_offset_sequence row missing");
+        .hasMessageStartingWith("global_offset_lock row missing");
 
     assertNothingStored();
     assertThat(recorder.transcript()).containsOnlyOnce("#1 rollback");
     assertThat(store.appendPermits().available()).isEqualTo(4);
   }
 
-  /** The counter's own check: an append cannot commit an offset its caller refuses to read. */
-  @Test
-  void theCounterCannotGoBelowZero() throws SQLException {
-    assertThatThrownBy(() -> execute("UPDATE global_offset_sequence SET next_value = -1"))
-        .isInstanceOfSatisfying(
-            SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("23514"));
-
-    assertThat(rows("SELECT next_value FROM global_offset_sequence")).containsExactly("6");
-    assertNothingStored();
-  }
-
   @Test
   void appendRestoresAutoCommitOnErrorPathBeforeReturningConnection() throws SQLException {
-    execute("DELETE FROM global_offset_sequence");
+    execute("DELETE FROM global_offset_lock");
 
     assertThatThrownBy(() -> append(TestStreams.stream("restore-autocommit")))
         .isInstanceOf(EventStoreException.class);
@@ -153,9 +141,9 @@ class PostgresEventStoreOffsetReservationIT {
 
     var result = notifyFails.append(stream, List.of(envelope(stream)), Version.initial());
 
-    assertThat(result.globalOffsets()).containsExactly(GlobalOffset.of(7L));
+    assertThat(result.globalOffsets()).containsExactly(GlobalOffset.of(1L));
     assertThat(result.finalVersion()).isEqualTo(new Version(1));
-    assertThat(rows("SELECT global_offset FROM event_stream")).containsExactly("7");
+    assertThat(rows("SELECT global_offset FROM event_stream")).containsExactly("1");
     assertThat(recorder.transcript()).doesNotContain("#1 rollback");
     assertThat(recorder.sql()).noneMatch(sql -> sql.contains("pg_notify"));
     await()

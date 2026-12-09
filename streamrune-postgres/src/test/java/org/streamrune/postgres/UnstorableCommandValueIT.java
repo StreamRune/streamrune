@@ -132,7 +132,6 @@ class UnstorableCommandValueIT {
     try (Connection conn = direct.getConnection();
         Statement st = conn.createStatement()) {
       st.execute("TRUNCATE event_stream, dead_letter_queue, command_inbox");
-      st.execute("UPDATE global_offset_sequence SET next_value = 0");
     }
     HikariConfig config = new HikariConfig();
     config.setJdbcUrl(PG.getJdbcUrl());

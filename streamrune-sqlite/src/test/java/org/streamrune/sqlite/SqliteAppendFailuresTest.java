@@ -108,7 +108,7 @@ class SqliteAppendFailuresTest {
 
   @Test
   void theDesyncMessageNamesTheCounterAndHowToReseedIt() {
-    assertThat(classifier.globalOffsetDesyncMessage("order-A"))
+    assertThat(classifier.globalOffsetCollisionMessage("order-A"))
         .isEqualTo(
             "global_offset collision while appending to stream 'order-A':"
                 + " global_offset_counter.next_value has fallen at or below max(global_offset), so"

@@ -146,8 +146,8 @@ class PostgresEventStoreCharacterizationTest {
           + " WHERE aggregate_type = ? AND aggregate_id = ?),"
           + " ok AS (SELECT CASE WHEN v = ?::bigint THEN true ELSE"
           + " streamrune_raise('SR409', 'version conflict', v::text) END AS go FROM head),"
-          + " c AS (UPDATE global_offset_sequence SET next_value = next_value + ?::int"
-          + " WHERE id = 1 AND (SELECT go FROM ok) RETURNING next_value),"
+          + " c AS (SELECT streamrune_take_offsets(?::int) AS next_value"
+          + " WHERE (SELECT go FROM ok)),"
           + " ev AS (INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id,"
           + " version, event_type, payload, metadata, schema_version)"
           + " SELECT c.next_value - ?::int + u.ord, ?, ?, ?::bigint + u.ord, u.et, u.pl::jsonb,"
@@ -175,10 +175,7 @@ class PostgresEventStoreCharacterizationTest {
           + " WITH ORDINALITY AS u(id, et, agt, agi, v, cmd, cor, cau, usr, at, ord)"
           + " WHERE n.written > 0 ORDER BY u.ord)";
   private static final String FLIGHT_END =
-      " SELECT (SELECT next_value FROM c) AS last_offset,"
-          + " CASE WHEN EXISTS (SELECT 1 FROM c) THEN true ELSE"
-          + " streamrune_raise('SR414', 'global_offset_sequence row missing', NULL) END AS counted;"
-          + "\nCOMMIT";
+      " SELECT (SELECT next_value FROM c) AS last_offset, true AS counted;\nCOMMIT";
 
   /** A plain append of a store with no outbox, inbox or audit. */
   private static final String FLIGHT = FLIGHT_START + FLIGHT_EVENTS + FLIGHT_END;
@@ -231,13 +228,14 @@ class PostgresEventStoreCharacterizationTest {
   /** A session setting, made on the real connection, that makes every table lookup fail. */
   private static final String NO_SUCH_SCHEMA = "SET search_path TO no_such_schema";
 
-  private static final String DESYNC_ADVICE =
-      "': global_offset_sequence.next_value has fallen at or below max(global_offset), so this"
-          + " append reserved offsets that are already committed. This is NOT a version conflict"
-          + " and retrying cannot resolve it — the reservation rolls back with the append, so"
-          + " every attempt reserves the same used offsets. Re-seed the counter with: UPDATE"
-          + " global_offset_sequence SET next_value = (SELECT COALESCE(max(global_offset), 0) FROM"
-          + " event_stream) WHERE id = 1";
+  private static final String COLLISION_ADVICE =
+      "': another transaction stored a row at an offset of this append's block. The append took"
+          + " its offsets after max(global_offset) under the global write lane, so the row came"
+          + " from outside the store's appends: a row inserted into event_stream without"
+          + " streamrune_take_offsets, or a hand-written call of it that broke its preconditions"
+          + " (call it once per statement, from a CTE, and insert exactly as many rows as its"
+          + " count). This is NOT a version conflict; nothing of the append was stored, and"
+          + " sending it again takes the offsets after the row";
 
   /** An event whose JSON serialization always fails: its one property throws. */
   static final class Unserializable implements DomainEvent {
@@ -322,11 +320,10 @@ class PostgresEventStoreCharacterizationTest {
     new PostgresEventStoreFactory(dataSource, REGISTRY).create();
   }
 
-  /** Every test starts from empty tables, the offset counter rewound, and a fresh recorder. */
+  /** Every test starts from empty tables, so offsets start at 1, and a fresh recorder. */
   @BeforeEach
   void emptyTables() throws SQLException {
     execute("TRUNCATE event_stream, command_inbox, snapshot_store, outbox_events, event_audit_log");
-    execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     recorder = new RecordingDataSource(dataSource);
   }
 
@@ -684,7 +681,6 @@ class PostgresEventStoreCharacterizationTest {
   void unknownEventTypeRow_isUnknownEventType() throws SQLException {
     PostgresEventStore store = plain();
     store.append(A, events(A, 1), Version.initial());
-    execute("UPDATE global_offset_sequence SET next_value = 2 WHERE id = 1");
     execute(copyOfFirstRow(2, "U", "RetiredEvent", 1));
 
     Throwable thrown = catchThrowable(() -> store.load(StreamId.of(ORDER, AggregateId.of("U"))));
@@ -1487,34 +1483,43 @@ class PostgresEventStoreCharacterizationTest {
     assertThat(store.lastGlobalOffset()).as("the other append only").isEqualTo(GlobalOffset.of(3));
   }
 
-  /** A row already at the reserved offset is the desynced counter, never a version conflict. */
+  /**
+   * A row written outside the lane at an offset of the append's block, committed while the append
+   * waits for it: a collision on the offsets, never a version conflict.
+   */
   @Test
-  void failureMessages_globalOffsetCollision() {
+  void failureMessages_globalOffsetCollision() throws InterruptedException {
     PostgresEventStore store = wired();
-    recorder.beforePrepare(FLIGHT_START, conn -> insertOnSameConnection(conn, 1, "OTHER", 1));
+    Thread[] foreign = new Thread[1];
+    recorder.beforePrepare(FLIGHT_START, _ -> foreign[0] = aRowOutsideTheLaneAt(1));
 
     Throwable thrown = catchThrowable(() -> store.append(A, events(A, 1), Version.initial()));
+    foreign[0].join();
 
     assertThat(thrown)
         .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("global_offset collision while appending to stream 'order:A" + DESYNC_ADVICE);
+        .hasMessage(
+            "global_offset collision while appending to stream 'order:A" + COLLISION_ADVICE);
     assertThat(thrown.getCause()).isExactlyInstanceOf(PSQLException.class);
   }
 
   @Test
-  void failureMessages_keyedGlobalOffsetCollision() {
+  void failureMessages_keyedGlobalOffsetCollision() throws InterruptedException {
     PostgresEventStore store = wired();
-    recorder.beforePrepare(FLIGHT_START, conn -> insertOnSameConnection(conn, 1, "OTHER", 1));
+    Thread[] foreign = new Thread[1];
+    recorder.beforePrepare(FLIGHT_START, _ -> foreign[0] = aRowOutsideTheLaneAt(1));
 
     Throwable thrown =
         catchThrowable(
             () ->
                 store.appendWithKey(
                     A, events(A, 1), Version.initial(), IdempotencyKey.of("k"), COMMAND));
+    foreign[0].join();
 
     assertThat(thrown)
         .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("global_offset collision while appending to stream 'order:A" + DESYNC_ADVICE);
+        .hasMessage(
+            "global_offset collision while appending to stream 'order:A" + COLLISION_ADVICE);
     assertThat(thrown.getCause()).isExactlyInstanceOf(PSQLException.class);
   }
 
@@ -1546,22 +1551,22 @@ class PostgresEventStoreCharacterizationTest {
   }
 
   @Test
-  void failureMessages_counterRowMissing() throws SQLException {
+  void failureMessages_laneRowMissing() throws SQLException {
     PostgresEventStore store = plain();
-    execute("DELETE FROM global_offset_sequence");
+    execute("DELETE FROM global_offset_lock");
     try {
       Throwable thrown = catchThrowable(() -> store.append(A, events(A, 1), Version.initial()));
 
       assertThat(thrown)
           .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("global_offset_sequence row missing")
+          .hasMessageStartingWith("global_offset_lock row missing")
           .cause()
           .isInstanceOf(SQLException.class)
           .extracting(cause -> ((SQLException) cause).getSQLState())
           .isEqualTo("SR414");
       assertThat(recorder.transcript()).endsWith("#1 rollback", "#1 autoCommit=true", "#1 close");
     } finally {
-      execute("INSERT INTO global_offset_sequence (id, next_value) VALUES (1, 0)");
+      execute("INSERT INTO global_offset_lock (id) VALUES (1)");
     }
   }
 
@@ -1855,7 +1860,6 @@ class PostgresEventStoreCharacterizationTest {
   void failureMessages_rowsThatCannotBeRead() throws SQLException {
     PostgresEventStore store = plain();
     store.append(A, events(A, 1), Version.initial());
-    execute("UPDATE global_offset_sequence SET next_value = 3 WHERE id = 1");
     execute(copyOfFirstRow(2, "S", "ContractEvent", 5));
     execute(copyOfFirstRow(3, "J", "ContractEvent", 1));
     execute("UPDATE event_stream SET payload = '{\"unknown\":1}' WHERE aggregate_id = 'J'");
@@ -2260,7 +2264,7 @@ class PostgresEventStoreCharacterizationTest {
         + " FROM event_stream WHERE global_offset = 1";
   }
 
-  /** Inserts a row on the append's own connection, inside its open transaction. */
+  /** Inserts a row on {@code conn}, inside its open transaction. */
   private static void insertOnSameConnection(Connection conn, long offset, String id, long version)
       throws SQLException {
     execute(
@@ -2276,16 +2280,33 @@ class PostgresEventStoreCharacterizationTest {
   }
 
   /**
-   * Another append to stream A at version 1: it holds the counter row, and commits once an append
-   * waits for it, whose head check passed before.
+   * Another append to stream A at version 1: it holds the global write lane, and commits once an
+   * append waits for it, whose head check passed before.
    *
    * @return the thread that commits it
    */
   private static Thread overtakenByAnAppendToA() throws SQLException {
     Connection foreign = dataSource.getConnection();
     foreign.setAutoCommit(false);
-    execute(foreign, "UPDATE global_offset_sequence SET next_value = next_value + 1 WHERE id = 1");
+    execute(foreign, "SELECT streamrune_take_offsets(1)");
     insertOnSameConnection(foreign, 3, "A", 1);
+    return committedOnceALockIsWaitedFor(foreign);
+  }
+
+  /**
+   * A row of another stream at {@code offset}, written without the global write lane by a
+   * transaction that commits once an append waits for it.
+   *
+   * @return the thread that commits it
+   */
+  private static Thread aRowOutsideTheLaneAt(long offset) throws SQLException {
+    Connection foreign = dataSource.getConnection();
+    foreign.setAutoCommit(false);
+    insertOnSameConnection(foreign, offset, "OTHER", 1);
+    return committedOnceALockIsWaitedFor(foreign);
+  }
+
+  private static Thread committedOnceALockIsWaitedFor(Connection foreign) {
     return Thread.startVirtualThread(
         () -> {
           try (foreign) {

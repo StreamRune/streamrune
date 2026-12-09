@@ -96,7 +96,6 @@ class PostgresEventStoreLegacyMetadataIT {
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM event_stream");
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     }
   }
 
@@ -126,11 +125,6 @@ class PostgresEventStoreLegacyMetadataIT {
       stmt.setString(6, metadataJson);
       stmt.setInt(7, schemaVersion);
       stmt.executeUpdate();
-    }
-    try (var conn = dataSource.getConnection();
-        var stmt = conn.createStatement()) {
-      stmt.execute(
-          "UPDATE global_offset_sequence SET next_value = " + globalOffset + " WHERE id = 1");
     }
   }
 

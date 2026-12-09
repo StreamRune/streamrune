@@ -87,7 +87,6 @@ class PostgresEventStoreReadClassificationTest {
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM event_stream");
       stmt.execute("DELETE FROM snapshot_store");
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     }
   }
 
@@ -114,10 +113,7 @@ class PostgresEventStoreReadClassificationTest {
   private void insertV1Row(String streamId, String payloadJson) throws Exception {
     try (var conn = dataSource.getConnection()) {
       long offset;
-      try (var res =
-              conn.prepareStatement(
-                  "UPDATE global_offset_sequence SET next_value = next_value + 1 WHERE id = 1"
-                      + " RETURNING next_value");
+      try (var res = conn.prepareStatement("SELECT streamrune_take_offsets(1)");
           var rs = res.executeQuery()) {
         rs.next();
         offset = rs.getLong(1);

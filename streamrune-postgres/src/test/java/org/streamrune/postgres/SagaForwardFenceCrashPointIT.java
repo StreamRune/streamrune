@@ -366,8 +366,8 @@ class SagaForwardFenceCrashPointIT {
   // ---------------------------------------------------------------------------------------------
 
   /**
-   * {@code a}'s append of the start event's command waits for the offset counter, after its fence
-   * read and holding the fence; its backend dies.
+   * {@code a}'s append of the start event's command waits for the global write lane, after its
+   * fence read and holding the fence; its backend dies.
    */
   private void dieAfterTheFenceRead(Node a, EventEnvelope opened) throws Exception {
     CompletableFuture<Void> delivery;

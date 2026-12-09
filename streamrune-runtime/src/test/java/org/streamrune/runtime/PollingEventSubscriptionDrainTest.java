@@ -205,8 +205,8 @@ class PollingEventSubscriptionDrainTest {
    * committed event holds — the store does not promise contiguity), and the next read re-seeds from
    * its own first row and returns the events past the hole. Stopping on a short page would strand
    * them for a whole polling interval — the very defect being fixed, just relocated. Reading past
-   * the hole cannot skip an in-flight lower offset: the store's serialized (gapless) offset counter
-   * guarantees none exists beneath a committed one.
+   * the hole cannot skip an in-flight lower offset: the store's serialized (gapless) offset
+   * assignment guarantees none exists beneath a committed one.
    */
   @Test
   void pollOnce_continuesPastAShortPageCausedByAPermanentHole() {

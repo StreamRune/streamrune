@@ -135,7 +135,6 @@ class GroupCommitCrashPointIT {
     try (Connection conn = real.getConnection();
         var st = conn.createStatement()) {
       st.execute("TRUNCATE event_stream, command_inbox");
-      st.execute("UPDATE global_offset_sequence SET next_value = 0");
     }
     batcherPool = pool(BATCHER);
     callerPool = pool("group-commit-caller");
@@ -494,7 +493,7 @@ class GroupCommitCrashPointIT {
     return false;
   }
 
-  /** The offsets are 1..n, with no gap, and the counter is at n. */
+  /** The offsets are 1..n, with no gap. */
   private static void assertDense() throws SQLException {
     List<Long> offsets =
         column("SELECT global_offset FROM event_stream ORDER BY global_offset").stream()
@@ -503,8 +502,6 @@ class GroupCommitCrashPointIT {
     assertThat(offsets)
         .as("dense offsets")
         .isEqualTo(LongStream.rangeClosed(1, offsets.size()).boxed().toList());
-    assertThat(column("SELECT next_value FROM global_offset_sequence WHERE id = 1"))
-        .containsExactly("" + offsets.size());
   }
 
   private static void assertConsecutive(List<Long> offsets) {

@@ -66,17 +66,19 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * ({@code event_stream_stream_version_key}) and optional snapshot storage for fast aggregate
  * rehydration.
  *
- * <p><b>All appends serialize on the global-offset counter.</b> {@code global_offset} is assigned
- * by reserving a dense block from the single-row {@code global_offset_sequence} counter inside the
- * append transaction. That reservation {@code UPDATE ... WHERE id = 1} takes a row-exclusive lock
- * on the single counter row and PostgreSQL holds it until the append transaction commits or rolls
- * back — so a second append, <em>even to a completely unrelated stream</em>, cannot reserve its
- * offsets until the first append fully commits. Every append's commit path (reserve → events →
- * outbox → audit → commit/fsync) is therefore globally serialized: this is the deliberate price of
- * a gap-free global offset, not a lock-free fast path. {@link #append} and {@link #appendWithKey}
- * send their whole transaction, the {@code COMMIT} included, as one batch ({@link AppendFlight}),
- * so no client round trip happens while it holds the counter row (a client that stalls in the
- * middle of the batch is bounded, see below). Consequences operators must size for:
+ * <p><b>All appends serialize on one global write lane.</b> {@code global_offset} is assigned
+ * inside the append transaction by {@code streamrune_take_offsets} (V001): it locks the one row of
+ * {@code global_offset_lock} ({@code SELECT ... FOR UPDATE}), reads the highest stored offset on a
+ * snapshot taken after the lock was granted, and hands the append the dense block after it.
+ * PostgreSQL holds the row lock until the append transaction commits or rolls back — so a second
+ * append, <em>even to a completely unrelated stream</em>, cannot take its offsets until the first
+ * append fully commits. Every append's commit path (lane → events → outbox → audit → commit/fsync)
+ * is therefore globally serialized: this is the deliberate price of a gap-free global offset, not a
+ * lock-free fast path. The lock writes no row version, so a long-running snapshot elsewhere in the
+ * database does not slow the lane. {@link #append} and {@link #appendWithKey} send their whole
+ * transaction, the {@code COMMIT} included, as one batch ({@link AppendFlight}), so no client round
+ * trip happens while it holds the lane (a client that stalls in the middle of the batch is bounded,
+ * see below). Consequences operators must size for:
  *
  * <ul>
  *   <li><b>Single-writer throughput ceiling.</b> Sustained global write throughput is bounded by
@@ -85,22 +87,22 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  *       aggregate count. Adding app instances or threads does not raise the append ceiling; measure
  *       it on your own server.
  *   <li><b>Aggressive {@code lock_timeout}/{@code statement_timeout} surfaces as command
- *       failures.</b> Under high append concurrency, appends queued on the contended counter row
- *       can hit such a timeout, and appends waiting for a permit (below) the statement bound, and
- *       fail with an {@link EventStoreException} — expected on a serialization point, so set these
- *       timeouts with the serial append path in mind.
+ *       failures.</b> Under high append concurrency, appends queued on the contended lane can hit
+ *       such a timeout, and appends waiting for a permit (below) the statement bound, and fail with
+ *       an {@link EventStoreException} — expected on a serialization point, so set these timeouts
+ *       with the serial append path in mind.
  *   <li><b>Unaffected: same-aggregate ordering and reads.</b> Per-stream ordering is enforced
  *       independently by the {@code UNIQUE (aggregate_type, aggregate_id, version)}
  *       optimistic-concurrency check, and all read/projection paths ({@link #readGlobalStream},
- *       {@link #load}, {@link #readStream}) never touch the counter and run fully in parallel with
+ *       {@link #load}, {@link #readStream}) never touch the lane and run fully in parallel with
  *       each other and with appends.
  * </ul>
  *
- * <p><b>Isolation: the append transaction runs at READ COMMITTED.</b> The gapless counter and the
- * {@code 23505} conflict mapping depend on READ COMMITTED semantics — a blocked counter {@code
- * UPDATE} must re-read the just-committed counter row and proceed when the holder commits. Under
- * REPEATABLE READ or SERIALIZABLE that same unblock instead aborts with {@code
- * serialization_failure} (SQLState {@code 40001}). {@link #append} and {@link #appendWithKey}
+ * <p><b>Isolation: the append transaction runs at READ COMMITTED.</b> The gapless offsets and the
+ * {@code 23505} conflict mapping depend on READ COMMITTED semantics — an append that waited for the
+ * lane must read the highest offset on a snapshot that contains the previous holder's commit, which
+ * only a statement of its own under READ COMMITTED takes; {@code streamrune_take_offsets} refuses
+ * any other isolation level (SQLState {@code SR415}). {@link #append} and {@link #appendWithKey}
  * therefore pin READ COMMITTED with a transaction-scoped {@code SET TRANSACTION ISOLATION LEVEL}
  * issued as the first statement inside the transaction (see {@link AppendFlight}), so the design is
  * independent of the connection/server default (e.g. a server with {@code
@@ -118,21 +120,21 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  *
  * <p><b>Group commit.</b> With {@link Builder#appendMode(AppendMode) AppendMode.GROUP_COMMIT} one
  * thread of the store, its batcher, commits the appends that queued while its previous batch ran as
- * one transaction (at most 128 appends or 4,096 events): one counter update and one WAL flush serve
- * the whole batch, so the serial commit rate above bounds batches, not appends. Each append is
- * decided on its own and gets the outcome, offsets and exceptions it would get from a single-flight
- * append; two appends of one idempotency key go in different batches, and so do two appends of one
- * stream, except that an append without a key whose stream and expected version are those of an
- * append without a key in the batch follows that append: it is not sent, and gets the version
- * conflict that append's outcome makes of it, or the failure of the whole batch; when that append
- * is refused alone, or its outcome is unknown, the follower waits for a later batch. There are no
- * permits in this mode. When the outcome of a batch is unknown, as after a lost connection, it is
- * unknown for every append of the batch, and the batch is not sent again: a keyed append repeated
- * with its key is answered from the recorded result, while an append without a key carries the risk
- * of a single-flight append whose outcome is unknown, for up to 128 appends at once. An append
- * waits for its batch within its deadline (below) and leaves on an interrupt while it is queued;
- * once a batch took it, it waits for its outcome, unless it followed an append and waits for a
- * later batch again.
+ * one transaction (at most 128 appends or 4,096 events): one hold of the lane and one WAL flush
+ * serve the whole batch, so the serial commit rate above bounds batches, not appends. Each append
+ * is decided on its own and gets the outcome, offsets and exceptions it would get from a
+ * single-flight append; two appends of one idempotency key go in different batches, and so do two
+ * appends of one stream, except that an append without a key whose stream and expected version are
+ * those of an append without a key in the batch follows that append: it is not sent, and gets the
+ * version conflict that append's outcome makes of it, or the failure of the whole batch; when that
+ * append is refused alone, or its outcome is unknown, the follower waits for a later batch. There
+ * are no permits in this mode. When the outcome of a batch is unknown, as after a lost connection,
+ * it is unknown for every append of the batch, and the batch is not sent again: a keyed append
+ * repeated with its key is answered from the recorded result, while an append without a key carries
+ * the risk of a single-flight append whose outcome is unknown, for up to 128 appends at once. An
+ * append waits for its batch within its deadline (below) and leaves on an interrupt while it is
+ * queued; once a batch took it, it waits for its outcome, unless it followed an append and waits
+ * for a later batch again.
  *
  * <p>The batcher is a platform daemon thread named {@code streamrune-append-batcher-<n>}. It holds
  * one connection of the pool at a time, borrowed for each batch on its own thread: a {@link
@@ -169,32 +171,32 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * already sends its flight once and does not pause. A claimed key is answered from the recorded
  * result.
  *
- * <p>The reservation runs after every event has already been serialized by {@link #serializeRows} —
- * which runs BEFORE the JDBC connection is even acquired, so neither the counter's row lock nor the
- * pooled connection itself is ever held across a potentially slow {@code @Encrypted} field
- * KMS/Vault round trip. A version conflict or any other abort rolls back the offset reservation
- * along with everything else, so the offsets are reused by the next append instead of leaving a
- * permanent hole — unlike a sequence-backed default, which is consumed before the {@code UNIQUE
- * (aggregate_type, aggregate_id, version)} check can fail the append.
+ * <p>The lane is taken after every event has already been serialized by {@link #serializeRows} —
+ * which runs BEFORE the JDBC connection is even acquired, so neither the lane nor the pooled
+ * connection itself is ever held across a potentially slow {@code @Encrypted} field KMS/Vault round
+ * trip. A version conflict or any other abort rolls back the append's rows along with everything
+ * else, so the next holder of the lane reads the same highest offset and reuses the block instead
+ * of leaving a permanent hole — unlike a sequence-backed default, which is consumed before the
+ * {@code UNIQUE (aggregate_type, aggregate_id, version)} check can fail the append.
  *
  * <p>The mechanics an append shares with the other JDBC event store (its spans, the rules of a
  * stored value, the per-event and snapshot serialization, the argument rules, the strict head check
  * and the mapping of a failed append to its exception) live in {@link EventAppendSupport}; the
  * transaction, the statements and the classification of PostgreSQL's errors stay here.
  *
- * <p>Because the counter's row lock is held until commit and released (and the reservation undone)
- * on rollback, a committed offset N implies every offset below N is already committed — the global
- * stream has no holes, and the only offset that can ever be missing is the single tail append
- * currently holding the counter. {@link #readGlobalStream(GlobalOffset, int)} exploits this
- * directly: it needs no visibility gate over transaction ids or {@code pg_snapshot_*} — it simply
- * selects committed rows above the checkpoint in offset order and, as a defense-in-depth guard,
- * stops at the first discontinuity inside a page (a hole at the start of a page — an offset that
- * will never appear — is paged over; see {@link #readGlobalStream(GlobalOffset, int)}). Because
- * delivery depends only on the contiguity of {@code event_stream} rows and never on any other
- * transaction in the database, an unrelated long-running transaction elsewhere can never stall it,
- * as a transaction-id watermark would, which withholds every reader until the oldest in-flight
- * transaction database-wide settles. Same-aggregate ordering is enforced independently by the
- * {@code UNIQUE (aggregate_type, aggregate_id, version)} optimistic-concurrency check.
+ * <p>Because the lane is held until commit, and a rolled-back append's rows are never visible, a
+ * committed offset N implies every offset below N is already committed — the global stream has no
+ * holes, and the only offset that can ever be missing is the single tail append currently holding
+ * the lane. {@link #readGlobalStream(GlobalOffset, int)} exploits this directly: it needs no
+ * visibility gate over transaction ids or {@code pg_snapshot_*} — it simply selects committed rows
+ * above the checkpoint in offset order and, as a defense-in-depth guard, stops at the first
+ * discontinuity inside a page (a hole at the start of a page — an offset that will never appear —
+ * is paged over; see {@link #readGlobalStream(GlobalOffset, int)}). Because delivery depends only
+ * on the contiguity of {@code event_stream} rows and never on any other transaction in the
+ * database, an unrelated long-running transaction elsewhere can never stall it, as a transaction-id
+ * watermark would, which withholds every reader until the oldest in-flight transaction
+ * database-wide settles. Same-aggregate ordering is enforced independently by the {@code UNIQUE
+ * (aggregate_type, aggregate_id, version)} optimistic-concurrency check.
  *
  * <p>Read paths ({@link #load}, {@link #readStream}, {@link #readGlobalStream}) apply the same
  * connection-scope discipline as writes, just in reverse: each collects raw column values (see
@@ -217,17 +219,17 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * <p>An append transaction is also bounded as a whole: {@code SET LOCAL transaction_timeout}, one
  * second above the statement bound (SQLState {@code 25P04}). So a client that goes silent in the
  * middle of the batch — a process paused, or cut off from the database — has its session ended by
- * the server, which releases what the transaction holds: the global offset counter, the command's
- * key and a saga's shared fence lock. A saga-row write waiting behind a silent append waits for at
- * most one statement timeout and one second.
+ * the server, which releases what the transaction holds: the global write lane, the command's key
+ * and a saga's shared fence lock. A saga-row write waiting behind a silent append waits for at most
+ * one statement timeout and one second.
  *
  * <p><b>An unknown outcome.</b> A refused append, and one that failed with a server error that
  * leaves its session alive, stored nothing. A lost connection proves nothing: the server may commit
  * the append after its client stopped listening. The same holds for the driver's {@code
  * socketTimeout} when it is shorter than the statement bound plus the second the transaction gets
- * on top: it cuts the client off while the server still waits for the counter row and then commits.
- * Such an append fails with an {@link EventStoreException}, never as a version conflict, and is not
- * sent again by the store. Repeated with the same expected version it is refused if it was stored;
+ * on top: it cuts the client off while the server still waits for the lane and then commits. Such
+ * an append fails with an {@link EventStoreException}, never as a version conflict, and is not sent
+ * again by the store. Repeated with the same expected version it is refused if it was stored;
  * repeated with its key it is answered from the recorded result. An interrupt does not cut a sent
  * append off: it is held back while the append is in the database and set again afterwards.
  *
@@ -253,7 +255,7 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  *
  * <p><b>The saga forward fence.</b> {@link #appendWithKey(StreamId, List, Version, IdempotencyKey,
  * String, SagaOrigin)} with a saga origin takes the saga's shared fence lock in the append
- * transaction — right after the inbox claim, before the offset counter — then reads the saga's
+ * transaction — right after the inbox claim, before the global write lane — then reads the saga's
  * {@code saga_state} row, and refuses the append ({@link SagaForwardFencedException}, transaction
  * rolled back) when the row carries an episode stamp, is terminal, or is absent. Every write of
  * {@code PostgresSagaStore} that can bring a row to one of those states takes the exclusive form of
@@ -266,23 +268,23 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * #sagaFenceStorageIdentity()}).
  *
  * <p><b>Lock order.</b> An append takes its idempotency key's lock → its inbox row → its saga's
- * fence lock (shared) → the offset counter, and holds them to its commit. It waits for the counter,
+ * fence lock (shared) → the global write lane, and holds them to its commit. It waits for the lane,
  * and for an uncommitted write of its inbox row by a transaction that is no append (the retention's
  * delete): the two advisory locks are taken when they are free or not at all, and the key's lock
- * keeps every other append off its inbox row. Whatever it waits for before the counter it waits for
- * without the counter, so no append waits for a key or a saga while it holds the system-wide
- * counter. A fence-changing write takes the saga fence lock (exclusive) and then the row, and takes
- * neither a key nor the counter.
+ * keeps every other append off its inbox row. Whatever it waits for before the lane it waits for
+ * without the lane, so no append waits for a key or a saga while it holds the system-wide lane. A
+ * fence-changing write takes the saga fence lock (exclusive) and then the row, and takes neither a
+ * key nor the lane.
  */
 public final class PostgresEventStore implements EventStore, AutoCloseable {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresEventStore.class);
 
   /**
-   * PostgreSQL {@code serialization_failure} — a concurrent append aborted on the shared
-   * global-offset counter row under REPEATABLE READ/SERIALIZABLE. See {@link #append} for why the
-   * append transaction pins READ COMMITTED (so this normally cannot arise) and why it is still
-   * mapped to a retryable {@link OptimisticLockException} as defense-in-depth.
+   * PostgreSQL {@code serialization_failure} — a transaction aborted for a concurrent write under
+   * REPEATABLE READ/SERIALIZABLE. See {@link #append} for why the append transaction pins READ
+   * COMMITTED (so this normally cannot arise) and why it is still mapped to a retryable {@link
+   * OptimisticLockException} as defense-in-depth.
    */
   private static final String SQLSTATE_SERIALIZATION_FAILURE = "40001";
 
@@ -302,13 +304,13 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
           + " schema_version FROM event_stream"
           + " WHERE aggregate_type = ? AND aggregate_id = ? AND version > ? ORDER BY version";
 
-  // Gapless global reads: event_stream.global_offset is assigned from a commit-ordered counter
-  // (global_offset_sequence) whose row lock is held until the append commits, and rolled back on
-  // abort — so a committed offset N implies every offset < N is committed. The global stream
-  // therefore has no holes; a missing offset can only be the single tail append currently holding
-  // the counter. Reading needs no visibility gate: select the committed rows above the checkpoint
-  // in offset order and deliver the contiguous prefix. No dependence on transaction ids /
-  // pg_snapshot_*, so delivery never stalls behind any other transaction.
+  // Gapless global reads: event_stream.global_offset is assigned under the global write lane (the
+  // row lock on global_offset_lock), held until the append commits; a rolled-back append's block is
+  // reused by the next holder — so a committed offset N implies every offset < N is committed. The
+  // global stream therefore has no holes; a missing offset can only be the single tail append
+  // currently holding the lane. Reading needs no visibility gate: select the committed rows above
+  // the checkpoint in offset order and deliver the contiguous prefix. No dependence on transaction
+  // ids / pg_snapshot_*, so delivery never stalls behind any other transaction.
   private static final String READ_GLOBAL =
       "SELECT global_offset, aggregate_type, aggregate_id, version, event_type, payload, metadata,"
           + " schema_version FROM event_stream WHERE global_offset > ? "
@@ -976,8 +978,8 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    * {@inheritDoc}
    *
    * <p>Here the fence is the saga's shared fence lock and one primary-key read of its {@code
-   * saga_state} row, in the append's flight, right after the inbox claim and before the offset
-   * counter (see the class javadoc). A claim the inbox loses is answered from the winner's row
+   * saga_state} row, in the append's flight, right after the inbox claim and before the global
+   * write lane (see the class javadoc). A claim the inbox loses is answered from the winner's row
    * without reading the fence: the winner committed before. A refusal rolls back the inbox claim
    * with the rest of the transaction. While another transaction holds the key or the fence the
    * append is sent again, until its deadline (see the class javadoc).
@@ -1193,10 +1195,10 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    *       constraint cannot be read ({@link PostgresAppendFailures#constraintOf}) counts as this
    *       one for the same reason; one that names another constraint (the audit log's event id)
    *       does not: no retry resolves it.
-   *   <li>{@code 40001} serialization_failure — a concurrent append aborted on the global-offset
-   *       counter row under REPEATABLE READ/SERIALIZABLE (see {@link #append}). Retryable so the
-   *       bus retries rather than dead-letters it. The append transaction pins READ COMMITTED, so
-   *       this is defense-in-depth for any residual serialization failure.
+   *   <li>{@code 40001} serialization_failure — a transaction aborted for a concurrent write under
+   *       REPEATABLE READ/SERIALIZABLE (see {@link #append}). Retryable so the bus retries rather
+   *       than dead-letters it. The append transaction pins READ COMMITTED, so this is
+   *       defense-in-depth for any residual serialization failure.
    * </ul>
    */
   static boolean isRetryableConflict(SQLException e) {
@@ -1219,13 +1221,17 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    *
    * <p>{@code event_stream} carries two unique constraints and only one of them is an
    * optimistic-concurrency conflict. {@code UNIQUE (aggregate_type, aggregate_id, version)} is a
-   * version conflict: a retry reloads the aggregate and succeeds. A {@code global_offset} PK
-   * collision means {@code global_offset_sequence.next_value} has fallen at or below {@code
-   * max(global_offset)} — the block an append takes from the counter is rolled back together with
-   * the failed append, so every retry takes the identical already-committed offsets and fails
-   * identically. Retrying it burns the full retry budget with backoff on EVERY command in the
-   * system and reports an optimistic conflict on a stream that has none; the desynced counter
-   * appears in no message, metric or DLQ row.
+   * version conflict: a retry reloads the aggregate and succeeds. An append numbers its block after
+   * the highest offset it reads under the global write lane, so a {@code global_offset} PK
+   * collision has one of two causes outside the store's appends: a row inserted into {@code
+   * event_stream} without the lane, which the append's insert met (it waits for such a row's
+   * transaction and fails once that commits), or a hand-written call of {@code
+   * streamrune_take_offsets} that broke its preconditions (more than one call in a statement, or
+   * fewer rows inserted than the count it was given). It is no version conflict, and a retry reads
+   * the highest offset again and goes on after it: the append fails with an {@link
+   * EventStoreException} that names the causes ({@link #globalOffsetCollisionMessage}), a transient
+   * store failure the caller may send again, never an {@link OptimisticLockException} on a stream
+   * that has no conflict.
    *
    * <p>The test is deliberately one-sided — only a POSITIVELY identified {@code event_stream_pkey}
    * is reclassified. A {@code 23505} whose constraint cannot be read keeps its retryable
@@ -1248,18 +1254,19 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
   }
 
   /**
-   * Operator-facing diagnosis for a {@link #isGlobalOffsetCollision} failure: names the desynced
-   * counter and the exact remediation, instead of "version conflict on stream X".
+   * Operator-facing diagnosis for a {@link #isGlobalOffsetCollision} failure: names both causes
+   * instead of "version conflict on stream X".
    */
-  static String globalOffsetDesyncMessage(String shownStream) {
+  static String globalOffsetCollisionMessage(String shownStream) {
     return "global_offset collision while appending to stream '"
         + shownStream
-        + "': global_offset_sequence.next_value has fallen at or below max(global_offset), so this"
-        + " append reserved offsets that are already committed. This is NOT a version conflict and"
-        + " retrying cannot resolve it — the reservation rolls back with the append, so every"
-        + " attempt reserves the same used offsets. Re-seed the counter with: UPDATE"
-        + " global_offset_sequence SET next_value = (SELECT COALESCE(max(global_offset), 0) FROM"
-        + " event_stream) WHERE id = 1";
+        + "': another transaction stored a row at an offset of this append's block. The append took"
+        + " its offsets after max(global_offset) under the global write lane, so the row came from"
+        + " outside the store's appends: a row inserted into event_stream without"
+        + " streamrune_take_offsets, or a hand-written call of it that broke its preconditions"
+        + " (call it once per statement, from a CTE, and insert exactly as many rows as its count)."
+        + " This is NOT a version conflict; nothing of the append was stored, and sending it again"
+        + " takes the offsets after the row";
   }
 
   /** Wakes the listeners for {@code appended}, whose connection is back with the pool. */
@@ -1357,14 +1364,14 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
   /**
    * {@inheritDoc}
    *
-   * <p>Gap-freedom guarantee: {@code global_offset} is assigned from the gapless commit-ordered
-   * counter ({@code global_offset_sequence}) — a committed offset N implies every offset below N is
-   * already committed, so the only offset that can ever be missing is the single tail append still
-   * holding the counter. This method reads without any visibility gate and, as a defense-in-depth
-   * measure, returns only a contiguous run: the expected offset is seeded from the FIRST returned
-   * row (a leading gap after {@code afterOffset} is paged over), and the scan stops at the first
-   * INTERNAL discontinuity within the page, returning the prefix before it. Under normal operation
-   * this never truncates a batch; a hole splits a page but never wedges the stream.
+   * <p>Gap-freedom guarantee: {@code global_offset} is assigned under the global write lane, in
+   * commit order — a committed offset N implies every offset below N is already committed, so the
+   * only offset that can ever be missing is the single tail append still holding the lane. This
+   * method reads without any visibility gate and, as a defense-in-depth measure, returns only a
+   * contiguous run: the expected offset is seeded from the FIRST returned row (a leading gap after
+   * {@code afterOffset} is paged over), and the scan stops at the first INTERNAL discontinuity
+   * within the page, returning the prefix before it. Under normal operation this never truncates a
+   * batch; a hole splits a page but never wedges the stream.
    */
   @Override
   public List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount) {
@@ -1379,13 +1386,13 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
       rawRows = new ArrayList<>();
       // Contiguity guard — runs here, on the raw offsets, BEFORE any decrypt, so the guard's
       // ordering guarantee is unaffected by moving deserialization out of the connection scope.
-      // The gapless append serializes offset assignment on the counter row (the reservation
-      // UPDATE's row lock is held until the append commits), so a committed offset N proves every
+      // The gapless append serializes offset assignment on the global write lane (the row lock on
+      // global_offset_lock is held until the append commits), so a committed offset N proves every
       // offset < N has SETTLED — no lower offset is ever in-flight-and-about-to-commit beneath a
       // committed higher one, and appends never create holes. event_stream can still contain
-      // PERMANENT holes, though: offsets skipped by a restore or import that left the counter
-      // ahead of the data, or rows deleted out of band. Those offsets will never appear, so the
-      // reader must PAGE OVER them, not stall. The expectation is seeded from the FIRST returned
+      // PERMANENT holes, though: rows inserted by hand above the highest offset, or rows deleted
+      // out of band. Those offsets will never appear, so the reader must PAGE OVER them, not
+      // stall. The expectation is seeded from the FIRST returned
       // row (skipping any gap between the checkpoint and where committed data resumes) and stops
       // only at an INTERNAL discontinuity within the page; the next poll re-seeds from its own
       // first row, so a hole splits a page but never wedges the stream. This cannot strand a
@@ -1413,12 +1420,12 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
   /**
    * {@inheritDoc}
    *
-   * <p>The highest committed offset. An append reserves its offsets from the single-row {@code
-   * global_offset_sequence} counter inside its own transaction and holds that row's lock until it
-   * commits, and a rolled-back append returns its reservation, so offsets are committed in the
-   * order they are assigned: a committed offset implies every lower one is committed, and the next
-   * append reserves only after its predecessor is visible. No event at or below the returned offset
-   * becomes readable later.
+   * <p>The highest committed offset. An append takes its offsets under the global write lane, the
+   * row lock on {@code global_offset_lock}, inside its own transaction and holds it until it
+   * commits, and a rolled-back append's block is taken again by the next one, so offsets are
+   * committed in the order they are assigned: a committed offset implies every lower one is
+   * committed, and the next append takes its block only after its predecessor is visible. No event
+   * at or below the returned offset becomes readable later.
    */
   @Override
   public GlobalOffset lastGlobalOffset() {
@@ -1610,12 +1617,12 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
 
     /**
      * Sets how many appends of this store, plain and keyed, may be in the database at a time.
-     * Default is 4. Every append needs the global offset counter, so more of them would queue
-     * there, each with a connection of the pool; further calls wait for a permit instead, in the
-     * order they came and before they borrow a connection, at most one {@link
-     * #statementTimeout(Duration) statement timeout}. Two stores, also over one pool, each have
-     * their own permits. It does not apply in {@link AppendMode#GROUP_COMMIT group-commit mode},
-     * which has no permits: {@link #build()} logs a WARN when both are set.
+     * Default is 4. Every append needs the global write lane, so more of them would queue there,
+     * each with a connection of the pool; further calls wait for a permit instead, in the order
+     * they came and before they borrow a connection, at most one {@link #statementTimeout(Duration)
+     * statement timeout}. Two stores, also over one pool, each have their own permits. It does not
+     * apply in {@link AppendMode#GROUP_COMMIT group-commit mode}, which has no permits: {@link
+     * #build()} logs a WARN when both are set.
      *
      * @param permits the number of concurrent appends, at least 1
      * @return this builder

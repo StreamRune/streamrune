@@ -14,8 +14,9 @@
 -- ===========================================================================================
 CREATE TABLE event_stream (
     -- Gapless, commit-ordered position in the global stream. No DEFAULT on purpose: the append
-    -- reserves it from global_offset_sequence inside its own transaction, so a rolled-back append
-    -- never leaves a hole.
+    -- takes the global write lane (streamrune_take_offsets, below) and numbers its events after
+    -- the highest stored offset inside its own transaction, so a rolled-back append never leaves
+    -- a hole.
     global_offset  BIGINT       PRIMARY KEY,
     -- The stream key: the aggregate type the decider was registered under and the id the command's
     -- extractor returned, verbatim. No column stores the composed stream id; Java, JSON and logs
@@ -39,17 +40,21 @@ CREATE INDEX idx_event_type ON event_stream (event_type);
 
 
 -- ===========================================================================================
--- global_offset_sequence — the single-row counter every append reserves global offsets from.
+-- global_offset_lock — the global write lane: one row that every append locks, never updates.
 -- ===========================================================================================
-CREATE TABLE global_offset_sequence (
-    id          smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),   -- exactly one row
-    -- Highest offset handed out so far. The CHECK refuses an append from a counter that was set
-    -- below zero: its offsets would be negative, which no reader accepts.
-    next_value  bigint   NOT NULL CHECK (next_value >= 0)
+-- An append locks the row with SELECT ... FOR UPDATE (streamrune_take_offsets, at the end of this
+-- file) and holds the lock until it commits, so appends take their offsets one after the other in
+-- commit order. A row lock writes the locker into the row in place: the row gains no version, and
+-- a long-running snapshot elsewhere in the database does not slow the next append. The row is
+-- frozen once after this migration (PostgresEventStoreFactory.initializeSchema), because the
+-- appends queued on it keep its page pinned and an anti-wraparound vacuum could only freeze it
+-- when the lane is idle.
+CREATE TABLE global_offset_lock (
+    id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1)   -- exactly one row; locked, never updated
 );
 
--- The counter row must exist before the first append; an empty store starts at 0.
-INSERT INTO global_offset_sequence (id, next_value) VALUES (1, 0);
+-- The row must exist before the first append.
+INSERT INTO global_offset_lock (id) VALUES (1);
 
 
 -- ===========================================================================================
@@ -419,5 +424,49 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = p_state, MESSAGE = p_message;
     END IF;
     RAISE EXCEPTION USING ERRCODE = p_state, MESSAGE = p_message, DETAIL = p_detail;
+END;
+$$;
+
+
+-- ===========================================================================================
+-- streamrune_take_offsets — takes the global write lane and numbers a block of offsets.
+-- ===========================================================================================
+-- Locks the row of global_offset_lock, then reads the highest stored offset and returns the last
+-- offset of a block of p_count offsets after it (after 0 when no offset above 0 is stored); the
+-- lock is held until the transaction ends. The caller inserts the block's events in the same
+-- statement. Preconditions:
+--   * READ COMMITTED: each statement of a VOLATILE function then takes its own snapshot, so the
+--     max is read AFTER the lock is granted and sees the previous holder's commit. Any other
+--     isolation level is refused (SR415): its snapshot predates the grant.
+--   * Called ONCE per statement, from a CTE, and the statement inserts exactly p_count rows from
+--     its result: WITH c AS (SELECT streamrune_take_offsets(n) AS last) INSERT ... SELECT
+--     c.last - n + i ... FROM c, .... A call per row commits gaps.
+-- SET enable_seqscan = off: the max must read event_stream_pkey whatever the statistics say;
+-- plpgsql keeps the plan of its statement for the whole session, and a plan made while the table
+-- looked empty would otherwise scan the whole table on every call, inside the lane. A missing row
+-- is refused (SR414). Created unqualified and SECURITY INVOKER, like the tables: it resolves them
+-- through the caller's search_path and runs with the caller's privileges, which need SELECT and
+-- UPDATE on global_offset_lock (FOR UPDATE checks both) and SELECT on event_stream.
+CREATE FUNCTION streamrune_take_offsets(p_count integer)
+    RETURNS bigint
+    LANGUAGE plpgsql
+    VOLATILE
+    SET enable_seqscan = off
+AS $$
+DECLARE v_max bigint;
+BEGIN
+    IF p_count IS NULL OR p_count < 1 THEN
+        RAISE EXCEPTION USING ERRCODE = 'SR415', MESSAGE = 'streamrune_take_offsets needs a count of at least 1';
+    END IF;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION USING ERRCODE = 'SR415', MESSAGE = 'streamrune_take_offsets needs READ COMMITTED';
+    END IF;
+    PERFORM 1 FROM global_offset_lock WHERE id = 1 FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE = 'SR414', MESSAGE = 'global_offset_lock row missing';
+    END IF;
+    SELECT COALESCE(max(global_offset), 0) INTO v_max FROM event_stream;
+    -- Offsets start at 1 whatever rows below 1 a hand-written insert left: readers read above 0.
+    RETURN GREATEST(v_max, 0) + p_count;
 END;
 $$;

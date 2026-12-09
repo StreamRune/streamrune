@@ -374,7 +374,6 @@ final class SagaParallelPostgresNodes {
       stmt.execute(
           "TRUNCATE saga_dead_letters, saga_state, command_inbox, event_stream,"
               + " subscription_checkpoint");
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     }
     rejecting.clear();
     commands.clear();

@@ -110,9 +110,7 @@ class GroupCommitAppendIT {
 
   @BeforeEach
   void fresh() throws SQLException {
-    execute(
-        "TRUNCATE event_stream, command_inbox, saga_state",
-        "UPDATE global_offset_sequence SET next_value = 0");
+    execute("TRUNCATE event_stream, command_inbox, saga_state");
     pool = pool(10, Duration.ofSeconds(30));
     recorder = new RecordingDataSource(pool);
     metrics = new RecordingStreamRuneMetrics();
@@ -473,7 +471,7 @@ class GroupCommitAppendIT {
     Thread closing;
     try (Connection holder = real.getConnection()) {
       holder.setAutoCommit(false);
-      execute(holder, "SELECT 1 FROM global_offset_sequence FOR UPDATE");
+      execute(holder, "SELECT 1 FROM global_offset_lock FOR UPDATE");
       inFlight = threads.submit(() -> append(store, TestStreams.stream("flying"), 0));
       awaitALockWait();
       for (int i = 0; i < 3; i++) {
@@ -514,7 +512,7 @@ class GroupCommitAppendIT {
     List<Future<AppendResult>> queued = new ArrayList<>();
     try (Connection holder = real.getConnection()) {
       holder.setAutoCommit(false);
-      execute(holder, "SELECT 1 FROM global_offset_sequence FOR UPDATE");
+      execute(holder, "SELECT 1 FROM global_offset_lock FOR UPDATE");
       inFlight = threads.submit(() -> append(store, TestStreams.stream("flying"), 0));
       awaitALockWait();
       for (int i = 0; i < 3; i++) {
@@ -583,12 +581,12 @@ class GroupCommitAppendIT {
       }
       assertThat(sessionState(one)).isEqualTo(lent);
 
-      execute("DELETE FROM global_offset_sequence");
+      execute("DELETE FROM global_offset_lock");
       try {
         assertThatThrownBy(() -> append(small, TestStreams.stream("refused"), 0))
             .isInstanceOf(EventStoreException.class);
       } finally {
-        execute("INSERT INTO global_offset_sequence (id, next_value) VALUES (1, 8)");
+        execute("INSERT INTO global_offset_lock (id) VALUES (1)");
       }
       assertThat(sessionState(one)).isEqualTo(lent);
       assertThat(append(small, TestStreams.stream("after"), 0).globalOffsets())

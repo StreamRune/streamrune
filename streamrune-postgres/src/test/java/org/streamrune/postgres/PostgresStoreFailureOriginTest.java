@@ -463,8 +463,10 @@ class PostgresStoreFailureOriginTest {
             + " event_type, payload, metadata)"
             + " VALUES (-5, 'test', 'corrupt-offset-1', 1, 'TestEvent', '{}', '{}')");
     try {
+      // Without the validation, which refuses a checkpoint above the highest stored offset.
       var events =
           new PostgresEventStoreFactory(dataSource, EventStoreContract.Setup.defaults().registry())
+              .validateSchema(false)
               .create();
       var offsets = new PostgresOffsetStore(dataSource);
 
