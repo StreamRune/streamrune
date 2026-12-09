@@ -1428,5 +1428,9 @@ public enum org.streamrune.test.StorageFailure
   public static org.streamrune.test.StorageFailure valueOf(java.lang.String)
   public static org.streamrune.test.StorageFailure[] values()
 
+public final class org.streamrune.test.TestEventTypes
+  public static org.streamrune.core.EventTypeRegistry simpleNames()
+  public static org.streamrune.core.types.EventType simpleName(java.lang.Class<?>)
+
 public final class org.streamrune.test.UnregisteredSealedTypes
   public static java.lang.Class<?> sealedInterface(java.lang.invoke.MethodHandles$Lookup)

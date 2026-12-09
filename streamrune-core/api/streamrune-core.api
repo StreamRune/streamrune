@@ -322,7 +322,9 @@ public interface org.streamrune.core.EventStoreFactory
 public interface org.streamrune.core.EventTypeRegistry
   public abstract java.lang.Class<?> resolveEventType(org.streamrune.core.types.EventType)
   public abstract java.lang.Class<?> resolveStateType(java.lang.String)
+  public default java.lang.String stateTypeOf(java.lang.Class<?>)
   public default java.util.Collection<java.lang.Class<?>> registeredTypes()
+  public default org.streamrune.core.types.EventType eventTypeOf(java.lang.Class<?>)
 
 public final class org.streamrune.core.IdGenerator
   public static org.streamrune.core.types.CommandId generateCommandId()
@@ -433,7 +435,9 @@ public final record org.streamrune.core.RetryPolicy
 public final class org.streamrune.core.SimpleEventTypeRegistry implements org.streamrune.core.EventTypeRegistry
   public java.lang.Class<?> resolveEventType(org.streamrune.core.types.EventType)
   public java.lang.Class<?> resolveStateType(java.lang.String)
+  public java.lang.String stateTypeOf(java.lang.Class<?>)
   public java.util.Collection<java.lang.Class<?>> registeredTypes()
+  public org.streamrune.core.types.EventType eventTypeOf(java.lang.Class<?>)
   public static org.streamrune.core.SimpleEventTypeRegistry$Builder builder()
 
 public static final class org.streamrune.core.SimpleEventTypeRegistry$Builder
@@ -441,6 +445,10 @@ public static final class org.streamrune.core.SimpleEventTypeRegistry$Builder
   public org.streamrune.core.SimpleEventTypeRegistry$Builder registerEvent(java.lang.Class<?>)
   public org.streamrune.core.SimpleEventTypeRegistry$Builder registerEvent(java.lang.String, java.lang.Class<?>)
   public org.streamrune.core.SimpleEventTypeRegistry$Builder registerEvent(org.streamrune.core.types.EventType, java.lang.Class<?>)
+  public org.streamrune.core.SimpleEventTypeRegistry$Builder registerEventAlias(java.lang.String, java.lang.Class<?>)
+  public org.streamrune.core.SimpleEventTypeRegistry$Builder registerSealed(java.lang.Class<?>)
+  public org.streamrune.core.SimpleEventTypeRegistry$Builder registerSealed(java.lang.Class<?>, java.util.function.Function<java.lang.Class<?>, java.lang.String>)
+  public org.streamrune.core.SimpleEventTypeRegistry$Builder registerState(java.lang.Class<?>)
   public org.streamrune.core.SimpleEventTypeRegistry$Builder registerState(java.lang.String, java.lang.Class<?>)
 
 public interface org.streamrune.core.SnapshotMigration
@@ -641,6 +649,11 @@ public class org.streamrune.core.UnknownEventTypeException extends org.streamrun
   public <init>(java.lang.String, java.lang.String, java.util.Collection<java.lang.String>)
   public java.lang.String typeName()
   public java.util.List<java.lang.String> registeredTypes()
+
+public class org.streamrune.core.UnregisteredEventClassException extends org.streamrune.core.EventStoreException
+  public <init>(java.lang.Class<?>, java.lang.String)
+  public <init>(java.lang.String, java.lang.Class<?>)
+  public java.lang.Class<?> type()
 
 public final record org.streamrune.core.UserAuthority
   public <init>(java.util.Set<java.lang.String>, java.util.Set<java.lang.String>)

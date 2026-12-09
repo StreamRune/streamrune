@@ -5,19 +5,25 @@ import java.util.List;
 /**
  * Reads the permitted subclasses of a sealed type for the framework's startup walks over sealed
  * hierarchies (dead-letter command registration, the authorization check, the {@code @Encrypted}
- * check), and refuses a sealed type whose permitted subclasses cannot be read instead of treating
- * it as a leaf.
+ * check, event type registration), and refuses a sealed type whose permitted subclasses cannot be
+ * read instead of treating it as a leaf.
  *
  * <p><b>Why a sealed type can be unreadable.</b> A GraalVM native image answers {@link
  * Class#getPermittedSubclasses()} only for a sealed type registered for reflection. For any other
  * sealed type it reports {@link Class#isSealed()} {@code true} and an EMPTY array (measured on
  * GraalVM CE 25.0.1; registering only the subclasses does not help — the sealed type itself must be
  * registered, and every nested sealed level with it). A walk that read that empty array as "no
- * subtypes" would see only the root, silently: a dead-lettered command of a registered root would
- * not resolve, an annotated subtype would escape the authorization check, and an {@code Encrypted}
- * field of a subtype would escape the startup guard. The JVM never gives that answer for a class
- * javac compiled (a sealed class must permit at least one subclass), except when every permitted
- * subclass fails to load.
+ * subtypes" would see only the root, silently:
+ *
+ * <ul>
+ *   <li>a dead-lettered command of a registered root would not resolve;
+ *   <li>an annotated subtype would escape the authorization check;
+ *   <li>an {@code Encrypted} field of a subtype would escape the startup guard;
+ *   <li>the events of a registered hierarchy would have no name to be stored under.
+ * </ul>
+ *
+ * <p>The JVM never gives that answer for a class javac compiled (a sealed class must permit at
+ * least one subclass), except when every permitted subclass fails to load.
  *
  * <p><b>Registering a sealed type.</b> A plain type entry in the image's reachability metadata
  * ({@code {"type": "com.example.OrderCommand"}} in {@code reachability-metadata.json}) makes the

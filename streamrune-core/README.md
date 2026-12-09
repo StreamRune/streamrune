@@ -28,7 +28,7 @@ interface EventStore {
 
 **`CommandBus`** — executes commands by resolving the appropriate `Decider` for the target aggregate, loading history, applying the decider, and appending the resulting events. Plugins are exposed via `CommandInterceptor` for cross-cutting concerns such as logging, validation, or metrics.
 
-**`EventTypeRegistry`** — resolves the logical event and state type names stored with each event/snapshot to the Java classes they deserialize into. `SimpleEventTypeRegistry` is the builder-based implementation (`registerEvent(name, class)`, `registerState(name, class)`); it is immutable after `build()`.
+**`EventTypeRegistry`** — the names events and snapshot states are stored under, in both directions: `eventTypeOf(class)` and `stateTypeOf(class)` name a class for the write path, and `resolveEventType(name)` and `resolveStateType(name)` resolve a stored name to its class for the read path. Each class has one canonical name, the one it is written under; an alias is a former name that is read and never written, so renaming an event class is a registry change. A class the registry cannot name is refused with `UnregisteredEventClassException`. `SimpleEventTypeRegistry` is the builder-based implementation (`registerEvent(name, class)`, `registerEvent(class)` under the simple name, `registerEventAlias(formerName, class)`, `registerSealed(root)` and `registerSealed(root, naming)` for every leaf of a sealed event hierarchy, `registerState(name, class)`, `registerState(class)`); it checks every name when it is registered and is immutable after `build()`.
 
 ## Usage
 

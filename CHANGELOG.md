@@ -765,6 +765,27 @@ Unreleased fixes to projection discovery (Fixed):
   `ProjectionFactory.inlineProjectionInterceptor`, takes the `ApplicationContext` in place of the
   list of projection beans.
 
+Unreleased changes to event type names (Changed):
+
+- **The registry names classes.** `EventTypeRegistry` answers both directions:
+  `eventTypeOf(Class)` and `stateTypeOf(Class)` return the canonical name a class is stored
+  under, beside `resolveEventType` and `resolveStateType`. Their defaults throw
+  `UnsupportedOperationException`, so a registry that only resolves names fails loudly when asked
+  to name a class. A class without a canonical name is refused with
+  `UnregisteredEventClassException`, an `EventStoreException` that a command bus dead-letters and
+  does not count toward its circuit breaker.
+- **One canonical name per class, aliases for former names.** `SimpleEventTypeRegistry.Builder`
+  refuses a second canonical name for a class; `registerEventAlias(formerName, class)` registers a
+  name that is read and never written, and `build()` refuses an alias whose class has no canonical
+  name. `registerEvent(Class)` and the new `registerState(Class)` use the simple name and refuse a
+  class without one. Every name is checked when it is registered: non-blank, at most 255 code
+  points, and no control character.
+- **Sealed hierarchies.** `registerSealed(root)` registers every leaf of a sealed event hierarchy,
+  through every sealed level, under its simple name, and `registerSealed(root, naming)` under the
+  name a function gives each leaf, so two nested records with one simple name can be registered.
+- **`TestEventTypes`.** The test kit's `TestEventTypes.simpleNames()` is a registry for a command
+  bus in tests that names any class by its simple name and resolves the names it has handed out.
+
 ### Modules
 
 Eighteen published artifacts, one per Gradle project in `settings.gradle.kts` except the three

@@ -3,17 +3,16 @@ package org.streamrune.core;
 import org.streamrune.core.types.EventType;
 
 /**
- * Registry that maps string event-type names and state-type names to their Java {@code Class<?>}
- * counterparts. Required by {@code PostgresEventStore} for deserialization. Populate via {@link
- * SimpleEventTypeRegistry.Builder} and pass to {@code PostgresEventStoreFactory}.
+ * Registry of the names events and snapshot states are stored under, in both directions: it names a
+ * class for the write path ({@link #eventTypeOf}, {@link #stateTypeOf}) and resolves a stored name
+ * to its class for the read path ({@link #resolveEventType}, {@link #resolveStateType}). Populate
+ * via {@link SimpleEventTypeRegistry.Builder} and pass to {@code PostgresEventStoreFactory}.
  *
- * <p>The registry is read-side only: nothing validates at append time that the {@link EventType}
- * written into an envelope is registered here. A mismatch (e.g. events written with {@code
- * EventType.fromClass} but registered under a different name, or a new event type that was never
- * registered) surfaces as an {@link UnknownEventTypeException} from {@link #resolveEventType} when
- * the event is first read back. To keep write and read names aligned, register classes with {@code
- * SimpleEventTypeRegistry.Builder#registerEvent(Class)} whenever the write path derives names via
- * {@code EventType.fromClass}.
+ * <p>A class has one <b>canonical</b> name: the name it is written under, and a name the registry
+ * resolves back to that class. A registry may also resolve <b>aliases</b>, former names of a class
+ * that rows already stored under them still carry; an alias is read and never written, so {@link
+ * #eventTypeOf} never returns one. Renaming an event is therefore a registry change: the new name
+ * becomes canonical and the old one an alias.
  */
 public interface EventTypeRegistry {
 
@@ -32,10 +31,54 @@ public interface EventTypeRegistry {
   Class<?> resolveStateType(String stateType);
 
   /**
+   * Returns the canonical name of {@code eventClass}: the name an event of exactly that class is
+   * stored under. A subclass of a registered class is not named by its superclass's registration.
+   *
+   * <p>The default throws {@link UnsupportedOperationException}: a registry that only resolves
+   * names cannot be asked to name a class, and it fails loudly the first time it is. A registry
+   * used on the write path overrides it (see {@link SimpleEventTypeRegistry}).
+   *
+   * @param eventClass the class of the event to store
+   * @return the canonical event type name of {@code eventClass}
+   * @throws UnregisteredEventClassException if the registry has no canonical name for {@code
+   *     eventClass}
+   * @throws UnsupportedOperationException if not overridden
+   */
+  default EventType eventTypeOf(Class<?> eventClass) {
+    throw new UnsupportedOperationException(notOverridden("eventTypeOf(Class)"));
+  }
+
+  /**
+   * Returns the canonical name of {@code stateClass}: the name a snapshot state of exactly that
+   * class is stored under.
+   *
+   * <p>The default throws {@link UnsupportedOperationException}, as {@link #eventTypeOf} does.
+   *
+   * @param stateClass the class of the snapshot state to store
+   * @return the canonical state type name of {@code stateClass}
+   * @throws UnregisteredEventClassException if the registry has no canonical name for {@code
+   *     stateClass}
+   * @throws UnsupportedOperationException if not overridden
+   */
+  default String stateTypeOf(Class<?> stateClass) {
+    throw new UnsupportedOperationException(notOverridden("stateTypeOf(Class)"));
+  }
+
+  private String notOverridden(String method) {
+    return getClass().getName()
+        + " does not implement "
+        + method
+        + " of EventTypeRegistry, so it cannot name a class for storage. Override "
+        + method
+        + " to return the canonical name of each class this registry resolves (see"
+        + " SimpleEventTypeRegistry).";
+  }
+
+  /**
    * Returns every event and state class registered here, for startup-time validation (e.g. checking
    * that types with {@code @Encrypted} fields have a {@link
-   * org.streamrune.core.crypto.CryptoEngine} configured). The registry remains read-side only: this
-   * does not change resolution behavior.
+   * org.streamrune.core.crypto.CryptoEngine} configured). Each class appears once, however many
+   * names resolve to it.
    *
    * <p>Default implementation throws {@link UnsupportedOperationException} rather than returning an
    * empty collection: a silent empty default would let the {@code @Encrypted} plaintext-PII startup

@@ -102,17 +102,179 @@ class SimpleEventTypeRegistryTest {
         () -> builder.registerEvent(new EventType("X"), OrderShipped.class));
   }
 
+  static class Shipment {}
+
+  static final class ExpressShipment extends Shipment {}
+
   @Test
-  void oneClassMayBeAliasedUnderSeveralEventTypeNames() {
-    // Aliasing is intentional: it supports renaming an event type while old events still
-    // reference the previous name. Duplicate detection is keyed by name, not by class.
+  void namesAnEventClassByItsCanonicalName() {
     var registry =
         SimpleEventTypeRegistry.builder()
-            .registerEvent("OrderCreated", OrderCreated.class)
             .registerEvent("order.created", OrderCreated.class)
             .build();
+    assertEquals(new EventType("order.created"), registry.eventTypeOf(OrderCreated.class));
+  }
+
+  @Test
+  void anAliasIsResolvedAndNeverNamesItsClass() {
+    var registry =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent("order.created", OrderCreated.class)
+            .registerEventAlias("OrderCreated", OrderCreated.class)
+            .build();
     assertEquals(OrderCreated.class, registry.resolveEventType(new EventType("OrderCreated")));
-    assertEquals(OrderCreated.class, registry.resolveEventType(new EventType("order.created")));
+    assertEquals(new EventType("order.created"), registry.eventTypeOf(OrderCreated.class));
+    assertEquals(1, registry.registeredTypes().size());
+  }
+
+  @Test
+  void aClassHasOneCanonicalName() {
+    var builder =
+        SimpleEventTypeRegistry.builder().registerEvent("order.created", OrderCreated.class);
+    var e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> builder.registerEvent("order.opened", OrderCreated.class));
+    assertTrue(e.getMessage().contains("order.created"));
+    assertTrue(e.getMessage().contains("order.opened"));
+  }
+
+  @Test
+  void anAliasWithoutACanonicalNameFailsTheBuild() {
+    var builder =
+        SimpleEventTypeRegistry.builder().registerEventAlias("OrderCreated", OrderCreated.class);
+    assertThrows(IllegalStateException.class, builder::build);
+  }
+
+  @Test
+  void anAliasCannotTakeARegisteredName() {
+    var builder =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent("OrderCreated", OrderCreated.class)
+            .registerEvent("OrderShipped", OrderShipped.class);
+    assertThrows(
+        IllegalStateException.class,
+        () -> builder.registerEventAlias("OrderCreated", OrderShipped.class));
+  }
+
+  @Test
+  void refusesToNameAnUnregisteredClass() {
+    var registry = SimpleEventTypeRegistry.builder().registerEvent(OrderCreated.class).build();
+    var e =
+        assertThrows(
+            UnregisteredEventClassException.class, () -> registry.eventTypeOf(OrderShipped.class));
+    assertEquals(OrderShipped.class, e.type());
+    assertTrue(e.getMessage().contains(OrderShipped.class.getName()));
+  }
+
+  @Test
+  void namesTheExactClassAndNotASubclass() {
+    var registry = SimpleEventTypeRegistry.builder().registerEvent(Shipment.class).build();
+    assertThrows(
+        UnregisteredEventClassException.class, () -> registry.eventTypeOf(ExpressShipment.class));
+  }
+
+  @Test
+  void refusesAClassWithoutASimpleName() {
+    Object anonymous = new Object() {};
+    var e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> SimpleEventTypeRegistry.builder().registerEvent(anonymous.getClass()));
+    assertTrue(e.getMessage().contains(anonymous.getClass().getName()));
+  }
+
+  @Test
+  void refusesANameLongerThanTheColumn() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SimpleEventTypeRegistry.builder().registerEvent("x".repeat(256), OrderCreated.class));
+  }
+
+  @Test
+  void acceptsANameOfTheColumnsWidthInSupplementaryCharacters() {
+    String name = "😀".repeat(EventType.MAX_LENGTH);
+    var registry =
+        SimpleEventTypeRegistry.builder().registerEvent(name, OrderCreated.class).build();
+    assertEquals(new EventType(name), registry.eventTypeOf(OrderCreated.class));
+  }
+
+  @Test
+  void refusesANameWithAControlCharacter() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SimpleEventTypeRegistry.builder().registerEvent("order\ncreated", OrderCreated.class));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SimpleEventTypeRegistry.builder().registerState("order\u0000state", OrderState.class));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SimpleEventTypeRegistry.builder()
+                .registerEventAlias("order\u007Fcreated", OrderCreated.class));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SimpleEventTypeRegistry.builder()
+                .registerEvent(new EventType("order\u0085created"), OrderCreated.class));
+  }
+
+  @Test
+  void refusesABlankStateName() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SimpleEventTypeRegistry.builder().registerState(" ", OrderState.class));
+  }
+
+  @Test
+  void namesAStateClass() {
+    var registry =
+        SimpleEventTypeRegistry.builder().registerState("order-state", OrderState.class).build();
+    assertEquals("order-state", registry.stateTypeOf(OrderState.class));
+    assertEquals(OrderState.class, registry.resolveStateType("order-state"));
+  }
+
+  @Test
+  void registersAStateClassUnderItsSimpleName() {
+    var registry = SimpleEventTypeRegistry.builder().registerState(OrderState.class).build();
+    assertEquals("OrderState", registry.stateTypeOf(OrderState.class));
+  }
+
+  @Test
+  void refusesToNameAnUnregisteredStateClass() {
+    var registry = SimpleEventTypeRegistry.builder().build();
+    var e =
+        assertThrows(
+            UnregisteredEventClassException.class, () -> registry.stateTypeOf(OrderState.class));
+    assertEquals(OrderState.class, e.type());
+  }
+
+  @Test
+  void aRegistryThatOverridesNoNamingMethodRefusesToName() {
+    EventTypeRegistry readOnly =
+        new EventTypeRegistry() {
+          @Override
+          public Class<?> resolveEventType(EventType eventType) {
+            return OrderCreated.class;
+          }
+
+          @Override
+          public Class<?> resolveStateType(String stateType) {
+            return OrderState.class;
+          }
+        };
+    var event =
+        assertThrows(
+            UnsupportedOperationException.class, () -> readOnly.eventTypeOf(OrderCreated.class));
+    assertTrue(event.getMessage().contains(readOnly.getClass().getName()), event.getMessage());
+    assertTrue(event.getMessage().contains("Override eventTypeOf(Class)"), event.getMessage());
+    var state =
+        assertThrows(
+            UnsupportedOperationException.class, () -> readOnly.stateTypeOf(OrderState.class));
+    assertTrue(state.getMessage().contains(readOnly.getClass().getName()), state.getMessage());
+    assertTrue(state.getMessage().contains("Override stateTypeOf(Class)"), state.getMessage());
   }
 
   @Test

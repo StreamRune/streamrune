@@ -1513,7 +1513,7 @@ public abstract class EventStoreContract {
                 .withRegistry(
                     SimpleEventTypeRegistry.builder()
                         .registerEvent(ascii, ContractEvent.class)
-                        .registerEvent(supplementary, ContractEvent.class)
+                        .registerEventAlias(supplementary.value(), ContractEvent.class)
                         .registerState(ContractState.class.getSimpleName(), ContractState.class)
                         .build()));
     List<EventType> types = List.of(ascii, supplementary);
