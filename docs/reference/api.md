@@ -525,6 +525,16 @@ bus names every event it appends through its registry (`VirtualThreadCommandBus.
 `StreamRune.Builder` take it with `eventTypeRegistry(...)`): an event whose class has no canonical
 name fails the command before the store is called, so nothing of it is written.
 
+The stores check the names they are handed. `PostgresEventStore`, `SqliteEventStore` and the test
+kit's `InMemoryEventStore` refuse an append in which an envelope carries a name their registry
+would not read back as the class of its event: `UnknownEventTypeException` for a name the registry
+does not know, `UnregisteredEventClassException` for a name of another class. Every name is
+checked before the first event is serialized, so nothing is written: no event, no claimed
+idempotency key, no outbox or audit row, no subject key of an `@Encrypted` field. A name under an
+alias of the event's class is accepted. A bus and a store that share one registry never meet the
+refusal; it guards envelopes built by hand and a bus wired with another registry. A snapshot is
+stored under `stateTypeOf` of its state class.
+
 You encounter this when creating a `PostgresEventStoreFactory` or `PostgresEventStore` directly.
 A custom implementation that names classes for the write path implements `eventTypeOf` and
 `stateTypeOf`; their defaults throw `UnsupportedOperationException`, so a registry that only

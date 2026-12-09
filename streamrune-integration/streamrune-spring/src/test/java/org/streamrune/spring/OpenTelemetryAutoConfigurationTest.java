@@ -26,6 +26,7 @@ import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TraceAttributes;
 import org.streamrune.core.tracing.TracingArea;
@@ -36,7 +37,6 @@ import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.TracingSettings;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemoryEventStoreFactory;
-import org.streamrune.test.TestEventTypes;
 
 /**
  * The {@link StreamRuneTracing} bean of the Spring integration and what it reaches. The rules the
@@ -308,14 +308,22 @@ class OpenTelemetryAutoConfigurationTest {
     }
   }
 
-  /** An application's own command bus, with an explicit interceptor list and the tracing bean. */
+  /**
+   * An application's own command bus, with an explicit interceptor list and the tracing bean, and
+   * the registry the bus and the event store share.
+   */
   @Configuration
   static class ApplicationBusConfig {
     @Bean
+    EventTypeRegistry eventTypeRegistry() {
+      return SimpleEventTypeRegistry.builder().registerEvent(Probed.class).build();
+    }
+
+    @Bean
     VirtualThreadCommandBus applicationCommandBus(
-        EventStore eventStore, StreamRuneTracing tracing) {
+        EventStore eventStore, EventTypeRegistry typeRegistry, StreamRuneTracing tracing) {
       return VirtualThreadCommandBus.builder()
-          .eventTypeRegistry(TestEventTypes.simpleNames())
+          .eventTypeRegistry(typeRegistry)
           .eventStore(eventStore)
           .interceptors(new CommandInterceptor() {})
           .tracing(tracing)

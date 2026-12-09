@@ -194,6 +194,11 @@ class CartIntegrationTest {
           }
 
           @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return stateClass.getSimpleName();
+          }
+
+          @Override
           public java.util.Collection<Class<?>> registeredTypes() {
             return java.util.List.of(
                 CartEvent.ItemAdded.class,

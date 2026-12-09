@@ -1027,10 +1027,13 @@ class MyEventStoreContractTest extends EventStoreContract {
   stored before. It covers version assignment, strict conflict detection (an expected version behind or beyond the
   head), the empty append, atomicity (also of appends racing for one version), the absence of
   idempotence by default, the reads, the global head (also while appends run concurrently),
-  snapshots, `appendWithKey` and reopening over stored data. The suite appends
+  snapshots, `appendWithKey`, the event type names (an append under a name the registry would not
+  read back as the event's class is refused and writes nothing; a name under an alias is stored; a
+  renamed class reads its former name; a snapshot is stored under the state's registered name) and
+  reopening over stored data. The suite appends
   `EventStoreContract.ContractEvent` under the event type `ContractEvent` and saves
-  `EventStoreContract.ContractState` snapshots: a registry-backed store resolves both through the
-  registry of its `Setup`. The javadoc lets a store leave four capabilities out, answering them with
+  `EventStoreContract.ContractState` snapshots: a registry-backed store names and resolves both
+  through the registry of its `Setup`, on write as on read. The javadoc lets a store leave four capabilities out, answering them with
   `UnsupportedOperationException`; a store that does overrides `supportsIdempotentAppend()`,
   `supportsSnapshots()`, `supportsSnapshotSchemaVersions()` or `supportsLastGlobalOffset()` to return
   `false`, and the suite checks the refusal instead. A store whose snapshots a `SnapshotPurger`

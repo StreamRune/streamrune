@@ -223,6 +223,11 @@ class InMemoryEventStoreMigrationTest {
     }
 
     @Override
+    public String stateTypeOf(Class<?> type) {
+      return type.getSimpleName();
+    }
+
+    @Override
     public java.util.Collection<Class<?>> registeredTypes() {
       return List.of(stateClass);
     }

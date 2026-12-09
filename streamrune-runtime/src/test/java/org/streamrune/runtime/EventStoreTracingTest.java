@@ -10,9 +10,11 @@ import io.opentelemetry.sdk.testing.junit5.OpenTelemetryExtension;
 import io.opentelemetry.sdk.trace.data.EventData;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -23,6 +25,7 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.saga.SagaForwardFencedException;
@@ -91,6 +94,36 @@ class EventStoreTracingTest {
 
   private static InMemoryEventStore store(StreamRuneTracing tracing) {
     return new InMemoryEventStore(registry()).withTracing(tracing);
+  }
+
+  /**
+   * A store holding one {@link Renamed} under {@code Switched}, whose registry reads that name as
+   * {@link Renamed} while the event is appended and as {@link Switched} after: a deployment that
+   * wrote the event, followed by one whose {@code Switched} cannot bind it.
+   */
+  private static InMemoryEventStore storeHoldingARenamedEvent(StreamRuneTracing tracing) {
+    var written = new AtomicBoolean(false);
+    EventTypeRegistry renaming =
+        new EventTypeRegistry() {
+          @Override
+          public Class<?> resolveEventType(EventType eventType) {
+            return written.get() ? registry().resolveEventType(eventType) : Renamed.class;
+          }
+
+          @Override
+          public Class<?> resolveStateType(String stateType) {
+            return registry().resolveStateType(stateType);
+          }
+
+          @Override
+          public Collection<Class<?>> registeredTypes() {
+            return List.of(Switched.class, Renamed.class, LampState.class);
+          }
+        };
+    InMemoryEventStore store = new InMemoryEventStore(renaming).withTracing(tracing);
+    store.append(STREAM, List.of(event(STREAM, new Renamed("on"))), new Version(0));
+    written.set(true);
+    return store;
   }
 
   static EventEnvelope event(StreamId stream, DomainEvent payload) {
@@ -438,8 +471,7 @@ class EventStoreTracingTest {
 
   @Test
   void aFailedDeserialization_marksTheDeserializeAndTheLoadSpansFailed() {
-    InMemoryEventStore store = store(tracing());
-    store.append(STREAM, List.of(event(STREAM, new Renamed("on"))), new Version(0));
+    InMemoryEventStore store = storeHoldingARenamedEvent(tracing());
     otelTesting.clearSpans();
 
     assertThatThrownBy(() -> store.load(STREAM, EventStore.IGNORE_SNAPSHOT))
@@ -453,8 +485,7 @@ class EventStoreTracingTest {
 
   @Test
   void aFailedRead_marksTheReadSpanFailed() {
-    InMemoryEventStore store = store(tracing());
-    store.append(STREAM, List.of(event(STREAM, new Renamed("on"))), new Version(0));
+    InMemoryEventStore store = storeHoldingARenamedEvent(tracing());
     otelTesting.clearSpans();
 
     underARequest(

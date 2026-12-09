@@ -91,6 +91,11 @@ class PostgresEventStoreTracingTest {
         }
 
         @Override
+        public String stateTypeOf(Class<?> stateClass) {
+          return stateClass.getSimpleName();
+        }
+
+        @Override
         public Collection<Class<?>> registeredTypes() {
           return List.of(Switched.class, LampState.class);
         }
@@ -123,6 +128,31 @@ class PostgresEventStoreTracingTest {
         .commandInbox(new PostgresCommandInbox(dataSource))
         .tracing(tracing)
         .build();
+  }
+
+  /**
+   * A store over the same tables whose registry reads every event type as {@link Renamed}: the
+   * deployment that wrote what {@link #REGISTRY}'s {@link Switched} cannot bind.
+   */
+  private static PostgresEventStore writerOfRenamed() {
+    EventTypeRegistry renamed =
+        new EventTypeRegistry() {
+          @Override
+          public Class<?> resolveEventType(EventType eventType) {
+            return Renamed.class;
+          }
+
+          @Override
+          public Class<?> resolveStateType(String stateType) {
+            return LampState.class;
+          }
+
+          @Override
+          public Collection<Class<?>> registeredTypes() {
+            return List.of(Renamed.class, LampState.class);
+          }
+        };
+    return PostgresEventStore.builder().dataSource(dataSource).typeRegistry(renamed).build();
   }
 
   private static EventEnvelope event(DomainEvent payload) {
@@ -448,7 +478,7 @@ class PostgresEventStoreTracingTest {
   void aFailedDeserialization_marksTheDeserializeTheLoadAndTheReadSpansFailed() {
     var tracing = new RecordingTracing();
     PostgresEventStore store = store(tracing);
-    store.append(STREAM, List.of(event(new Renamed("x"))), Version.initial());
+    writerOfRenamed().append(STREAM, List.of(event(new Renamed("x"))), Version.initial());
     tracing.clear();
 
     assertThatThrownBy(() -> store.load(STREAM, 1))

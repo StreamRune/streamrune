@@ -48,6 +48,7 @@ import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.test.EventStoreFixture;
 import org.streamrune.test.RecordingStreamRuneMetrics;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
@@ -80,7 +81,10 @@ class PostgresEventStorePlainAppendIT {
   }
 
   private static final EventTypeRegistry TYPES =
-      SimpleEventTypeRegistry.builder().registerEvent(TYPE, TestEvent.class).build();
+      SimpleEventTypeRegistry.builder()
+          .registerEvent(TYPE, TestEvent.class)
+          .registerEvent(Unserializable.class)
+          .build();
 
   private static final StreamId X = TestStreams.stream("x");
 
@@ -582,7 +586,16 @@ class PostgresEventStorePlainAppendIT {
     recorder.clear();
 
     assertThatThrownBy(
-            () -> store.append(X, List.of(event(X, 1, new Unserializable())), Version.initial()))
+            () ->
+                store.append(
+                    X,
+                    List.of(
+                        EventStoreFixture.event(
+                            X,
+                            new Version(1),
+                            new EventType("Unserializable"),
+                            new Unserializable())),
+                    Version.initial()))
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed to serialize event for stream: test:x");
 

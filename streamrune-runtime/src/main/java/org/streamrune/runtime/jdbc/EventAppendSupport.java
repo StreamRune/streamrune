@@ -23,6 +23,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.Internal;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEntry;
@@ -43,10 +44,11 @@ import org.streamrune.crypto.EncryptedTypeGuard;
 
 /**
  * The append side of an event store, shared by the backends: the argument rules of an append, a
- * keyed append and a snapshot save; the serialization of event rows and snapshot states; the outbox
- * entries an append derives and their trace links; the audit entries it writes; the head check; the
- * replay of a lost inbox claim; the mapping of a failed append to the exception it reports; and the
- * spans of an append, its serialization and a snapshot save.
+ * keyed append and a snapshot save; the check of the names an append's events carry; the
+ * serialization of event rows and snapshot states and the name a snapshot is stored under; the
+ * outbox entries an append derives and their trace links; the audit entries it writes; the head
+ * check; the replay of a lost inbox claim; the mapping of a failed append to the exception it
+ * reports; and the spans of an append, its serialization and a snapshot save.
  *
  * <p><b>What stays in the store.</b> The transaction: borrowing the connection, the statements and
  * their order, the commit, the rollback and the close. The store also keeps its own "untraced
@@ -106,7 +108,8 @@ public final class EventAppendSupport {
   /**
    * A snapshot state, validated and serialized, ready for the upsert.
    *
-   * @param stateType the {@code state_type} column: the state class's simple name
+   * @param stateType the {@code state_type} column: the name the store's registry gives the state
+   *     class ({@link EventTypeRegistry#stateTypeOf})
    * @param stateJson the serialized state
    */
   public record SnapshotPayload(String stateType, String stateJson) {
@@ -151,7 +154,8 @@ public final class EventAppendSupport {
    * The append support of one store instance.
    *
    * @param objectMapper the mapper of events, metadata and snapshot states
-   * @param typeRegistry resolves a snapshot's state type
+   * @param typeRegistry checks the name of every appended event, and names and resolves a
+   *     snapshot's state type
    * @param guardedTracing the store's tracing, already guarded; never guarded here
    * @param log the store's logger, so every log line keeps the store's category
    */
@@ -226,20 +230,28 @@ public final class EventAppendSupport {
   }
 
   /**
-   * Runs the store's serialization of an append's rows, inside the span {@value
+   * Checks the names of an append's events ({@link #requireReadableNames}), then runs the store's
+   * serialization of its rows, both inside the span {@value
    * TraceAttributes#EVENT_STORE_APPEND_SERIALIZE}, carrying the event count, when {@code traced}:
    * the append then runs inside its own span. Serialization runs before the store borrows a
-   * connection, so a slow encryption of an {@code @Encrypted} field never holds one.
+   * connection, so a slow encryption of an {@code @Encrypted} field never holds one. Every name is
+   * checked before the first event is serialized, because serializing an {@code @Encrypted} field
+   * can create the subject's key, a write of its own.
    *
-   * @param eventCount the number of events, for the span
+   * @param events the events of the append, in order
    * @param traced whether the append runs inside its span
    * @param rows the store's serialization
    * @return the rows
+   * @throws org.streamrune.core.UnknownEventTypeException if the registry does not know the name of
+   *     an event
+   * @throws UnregisteredEventClassException if the registry resolves the name of an event to a
+   *     class the event is not an instance of
    * @throws JsonProcessingException if {@code rows} throws it
    */
-  public List<EventRow> serialize(int eventCount, boolean traced, RowsSerializer rows)
+  public List<EventRow> serialize(List<EventEnvelope> events, boolean traced, RowsSerializer rows)
       throws JsonProcessingException {
     if (!traced) {
+      requireReadableNames(typeRegistry, events);
       return rows.serialize();
     }
     TraceScope scope =
@@ -247,8 +259,9 @@ public final class EventAppendSupport {
             TracingArea.EVENT_STORE,
             TraceAttributes.EVENT_STORE_APPEND_SERIALIZE,
             SpanKind.INTERNAL,
-            SpanAttributes.builder().put(TraceAttributes.EVENT_COUNT, eventCount).build());
+            SpanAttributes.builder().put(TraceAttributes.EVENT_COUNT, events.size()).build());
     try {
+      requireReadableNames(typeRegistry, events);
       List<EventRow> serialized = rows.serialize();
       scope.recordSuccess();
       return serialized;
@@ -326,44 +339,108 @@ public final class EventAppendSupport {
   }
 
   /**
-   * Validates and serializes a snapshot state: its simple name must be a valid state type, resolve
-   * in the registry, and resolve to the state's own class, since snapshots are stored by simple
-   * name; then the state is serialized and {@code guard} checks it ({@code "snapshot state"}).
+   * Refuses an append whose events carry a name {@code registry} would not read back as the class
+   * of the event: for every envelope, in order, {@link EventTypeRegistry#resolveEventType} of its
+   * name must return a class the event is an instance of. A name under an alias of the event's
+   * class is accepted, and so is a name a registry resolves to a base type of the event. A store
+   * calls it before it serializes the first event of the append, so a refused append writes
+   * nothing.
+   *
+   * @param registry the store's registry, which reads the events back
+   * @param events the events of the append
+   * @throws org.streamrune.core.UnknownEventTypeException (or whatever else the registry throws) if
+   *     the registry does not know the name of an event
+   * @throws UnregisteredEventClassException if the registry resolves the name of an event to a
+   *     class the event is not an instance of, or to none; its {@link
+   *     UnregisteredEventClassException#type() type()} is the event's class, and its message names
+   *     the name, the class it resolves to and the event's class
+   * @throws NullPointerException if an argument is {@code null}
+   */
+  public static void requireReadableNames(EventTypeRegistry registry, List<EventEnvelope> events) {
+    Objects.requireNonNull(registry, "registry is required");
+    Objects.requireNonNull(events, "events is required");
+    for (EventEnvelope envelope : events) {
+      Class<?> resolved = registry.resolveEventType(envelope.eventType());
+      Class<?> eventClass = envelope.event().getClass();
+      if (resolved == null || !resolved.isInstance(envelope.event())) {
+        throw new UnregisteredEventClassException(
+            eventClass,
+            "Event type '"
+                + LogSanitizer.sanitizeForLog(envelope.eventType().value())
+                + "' resolves to "
+                + nameOf(resolved)
+                + " in the EventTypeRegistry, but the event appended under it is "
+                + eventClass.getName()
+                + ": it would be read back as the other class. Name each event with"
+                + " EventTypeRegistry#eventTypeOf of the store's registry");
+      }
+    }
+  }
+
+  /**
+   * The name a snapshot of {@code state} is stored under: {@link EventTypeRegistry#stateTypeOf} of
+   * its class, checked by {@link EventStore#requireStateType}, and resolved back through {@link
+   * EventTypeRegistry#resolveStateType} to the state's own class, so the stored snapshot can be
+   * read back as it.
+   *
+   * @param registry the store's registry
+   * @param state the state to save
+   * @return the state type name
+   * @throws UnregisteredEventClassException if the registry has no name for the state's class
+   * @throws UnsupportedOperationException if the registry does not name classes
+   * @throws IllegalArgumentException if the name is longer than {@value
+   *     EventStore#MAX_STATE_TYPE_LENGTH} characters
+   * @throws EventStoreException if the name does not resolve, or resolves to another class
+   * @throws NullPointerException if an argument is {@code null}
+   */
+  public static String snapshotStateType(EventTypeRegistry registry, AggregateState state) {
+    Objects.requireNonNull(registry, "registry is required");
+    Objects.requireNonNull(state, "state is required");
+    Class<?> stateClass = state.getClass();
+    String stateType = EventStore.requireStateType(registry.stateTypeOf(stateClass));
+    String shown =
+        "Snapshot state type '"
+            + LogSanitizer.sanitizeForLog(stateType)
+            + "', the name the EventTypeRegistry gives "
+            + stateClass.getName()
+            + ", ";
+    Class<?> resolved;
+    try {
+      resolved = registry.resolveStateType(stateType);
+    } catch (RuntimeException e) {
+      throw new EventStoreException(
+          shown + "does not resolve in it: the snapshot could not be read back on load", e);
+    }
+    if (resolved != stateClass) {
+      throw new EventStoreException(
+          shown
+              + "resolves to "
+              + nameOf(resolved)
+              + ": the snapshot would be read back as the other class");
+    }
+    return stateType;
+  }
+
+  private static String nameOf(Class<?> resolvedOrNull) {
+    return resolvedOrNull == null ? "no class" : resolvedOrNull.getName();
+  }
+
+  /**
+   * Validates and serializes a snapshot state: names it through the registry ({@link
+   * #snapshotStateType}), then serializes the state and {@code guard} checks it ({@code "snapshot
+   * state"}).
    *
    * @param state the state to save
    * @param shownStream the stream, already sanitized for a message
    * @param guard the backend's check of the serialized JSON
    * @return the state type and the serialized state
-   * @throws EventStoreException if the type does not resolve, resolves to another class, or the
+   * @throws UnregisteredEventClassException if the registry has no name for the state's class
+   * @throws EventStoreException if the name does not resolve, resolves to another class, or the
    *     state cannot be serialized
    */
   public SnapshotPayload serializeSnapshot(
       AggregateState state, String shownStream, JsonGuard guard) {
-    String stateType = state.getClass().getSimpleName();
-    EventStore.requireStateType(stateType);
-    Class<?> resolved;
-    try {
-      resolved = typeRegistry.resolveStateType(stateType);
-    } catch (RuntimeException e) {
-      throw new EventStoreException(
-          "Snapshot state type '"
-              + stateType
-              + "' does not resolve in the EventTypeRegistry — register "
-              + state.getClass().getName()
-              + " under its simple name so the snapshot can be rehydrated on load",
-          e);
-    }
-    if (resolved != state.getClass()) {
-      throw new EventStoreException(
-          "Snapshot state type '"
-              + stateType
-              + "' resolves to "
-              + resolved.getName()
-              + " in the EventTypeRegistry, but the state being saved is "
-              + state.getClass().getName()
-              + " — snapshots are stored by simple class name, so two state classes sharing a"
-              + " simple name would rehydrate as the wrong type");
-    }
+    String stateType = snapshotStateType(typeRegistry, state);
     String stateJson;
     try {
       stateJson = objectMapper.writeValueAsString(state);

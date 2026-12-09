@@ -785,6 +785,16 @@ Unreleased changes to event type names (Changed):
   name a function gives each leaf, so two nested records with one simple name can be registered.
 - **`TestEventTypes`.** The test kit's `TestEventTypes.simpleNames()` is a registry for a command
   bus in tests that names any class by its simple name and resolves the names it has handed out.
+- **The stores refuse a name they would not read back.** `PostgresEventStore` (single flight and
+  group commit), `SqliteEventStore` and the test kit's `InMemoryEventStore` refuse an append in
+  which an envelope carries a name their registry does not resolve to a class the event is an
+  instance of: `UnknownEventTypeException` for a name the registry does not know,
+  `UnregisteredEventClassException` for a name of another class. Every name is checked before the
+  first event is serialized, on the caller's thread, so a refused append writes nothing, claims no
+  idempotency key and fails no other append of a group-commit batch. A name under an alias of the
+  event's class is accepted. A snapshot is stored under `stateTypeOf` of its state class, and a
+  state class the registry has no name for is refused with `UnregisteredEventClassException`.
+  `EventStoreContract` checks both for every store.
 
 ### Modules
 

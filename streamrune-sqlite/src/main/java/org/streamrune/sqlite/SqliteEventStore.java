@@ -523,7 +523,7 @@ public final class SqliteEventStore implements EventStore {
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
     List<EventRow> rows;
     try {
-      rows = support.serialize(events.size(), traced, () -> serializeRows(events, expectedVersion));
+      rows = support.serialize(events, traced, () -> serializeRows(events, expectedVersion));
     } catch (JsonProcessingException e) {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
@@ -701,7 +701,7 @@ public final class SqliteEventStore implements EventStore {
             : EventAppendSupport.outboxEntriesOf(events, outboxStore != null, outboxEventMapper);
     List<EventRow> rows;
     try {
-      rows = support.serialize(events.size(), traced, () -> serializeRows(events, expectedVersion));
+      rows = support.serialize(events, traced, () -> serializeRows(events, expectedVersion));
     } catch (JsonProcessingException e) {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
@@ -990,12 +990,12 @@ public final class SqliteEventStore implements EventStore {
   /**
    * {@inheritDoc}
    *
-   * <p>The snapshot's {@code state_type} is the state class's simple name, which must resolve back
-   * to that class in the registry. The write is one conditional upsert, atomic on its own: it
-   * stores the snapshot only while the stream's row still has {@code snapshotPurgeGeneration} (or
-   * there is no row). {@link SqliteSnapshotStorePurger} raises the generation of the same row, and
-   * SQLite's write lock serializes the two, so a save from a state loaded before a purge writes
-   * nothing and returns {@code false}.
+   * <p>The snapshot's {@code state_type} is the name the registry gives the state class ({@link
+   * EventTypeRegistry#stateTypeOf}), which must resolve back to that class. The write is one
+   * conditional upsert, atomic on its own: it stores the snapshot only while the stream's row still
+   * has {@code snapshotPurgeGeneration} (or there is no row). {@link SqliteSnapshotStorePurger}
+   * raises the generation of the same row, and SQLite's write lock serializes the two, so a save
+   * from a state loaded before a purge writes nothing and returns {@code false}.
    */
   @Override
   public boolean saveSnapshot(

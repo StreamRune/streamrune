@@ -94,6 +94,11 @@ class PostgresEventStoreTest {
           }
 
           @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return stateClass.getSimpleName();
+          }
+
+          @Override
           public java.util.Collection<Class<?>> registeredTypes() {
             return java.util.List.of(TestEvent.class, TestState.class);
           }
@@ -546,6 +551,11 @@ class PostgresEventStoreTest {
           }
 
           @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return stateClass.getSimpleName();
+          }
+
+          @Override
           public java.util.Collection<Class<?>> registeredTypes() {
             return List.of(TestEventV2.class, TestState.class);
           }
@@ -585,6 +595,11 @@ class PostgresEventStoreTest {
           @Override
           public Class<?> resolveStateType(String stateType) {
             return TestState.class;
+          }
+
+          @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return stateClass.getSimpleName();
           }
 
           @Override
@@ -914,6 +929,11 @@ class PostgresEventStoreTest {
           }
 
           @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return stateClass.getSimpleName();
+          }
+
+          @Override
           public java.util.Collection<Class<?>> registeredTypes() {
             return List.of(TestEvent.class);
           }
@@ -932,8 +952,8 @@ class PostgresEventStoreTest {
 
   @Test
   void saveSnapshotRejectsSimpleNameResolvingToDifferentClass() {
-    // Simulates two state classes sharing a simple name: the registry resolves "TestState" to a
-    // different class than the one being saved — rehydration would produce the wrong type.
+    // The registry names the state "TestState" and resolves that name to a different class than
+    // the one being saved — rehydration would produce the wrong type.
     var collidingRegistry =
         new EventTypeRegistry() {
           @Override
@@ -944,6 +964,11 @@ class PostgresEventStoreTest {
           @Override
           public Class<?> resolveStateType(String stateType) {
             return OtherState.class;
+          }
+
+          @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return stateClass.getSimpleName();
           }
 
           @Override
@@ -960,7 +985,8 @@ class PostgresEventStoreTest {
             () ->
                 collidingStore.saveSnapshot(
                     TestStreams.stream("s1"), new Version(1), new TestState("x")));
-    assertTrue(ex.getMessage().contains("simple"), ex.getMessage());
+    assertTrue(
+        ex.getMessage().contains("resolves to " + OtherState.class.getName()), ex.getMessage());
   }
 
   @Test
