@@ -321,7 +321,8 @@ class SqliteEndToEndIT {
 
     SqliteApplication(Path file) {
       // The pool: SQLite's required connection settings as URL parameters (WAL, synchronous=FULL,
-      // foreign keys, busy_timeout, transaction_mode=IMMEDIATE), autocommit connections.
+      // foreign keys, busy_timeout, transaction_mode=IMMEDIATE, secure_delete), autocommit
+      // connections.
       HikariConfig config = new HikariConfig();
       config.setJdbcUrl(SqliteTestDatabases.url(file));
       config.setPoolName("e2e-sqlite");

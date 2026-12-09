@@ -32,9 +32,10 @@ import org.streamrune.core.types.LogSanitizer;
  *   <li>the SQLite library is older than {@code 3.45.0};
  *   <li>a connection setting differs from what StreamRune requires: {@code journal_mode=WAL},
  *       {@code synchronous=FULL} (or the stricter {@code EXTRA}), {@code foreign_keys=ON}, a {@code
- *       busy_timeout} above 0 (5000 ms is the documented value) and {@code
- *       transaction_mode=IMMEDIATE}. The application sets them in the pool's connection properties,
- *       for example as JDBC URL parameters;
+ *       busy_timeout} above 0 (5000 ms is the documented value), {@code transaction_mode=IMMEDIATE}
+ *       and {@code secure_delete=ON}, with which SQLite overwrites what it deletes, so that an
+ *       erased key or a purged row does not stay in the file. The application sets them in the
+ *       pool's connection properties, for example as JDBC URL parameters;
  *   <li>the database file has more than one hard link, another process holds the instance guard of
  *       the file, or the guard cannot be taken ({@link SqliteGuardException}).
  * </ul>

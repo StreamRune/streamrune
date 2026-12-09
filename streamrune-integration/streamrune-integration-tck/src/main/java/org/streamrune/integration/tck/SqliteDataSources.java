@@ -19,7 +19,10 @@ public final class SqliteDataSources {
 
   private SqliteDataSources() {}
 
-  /** A data source on {@code file}, with WAL, synchronous=FULL, foreign keys and IMMEDIATE. */
+  /**
+   * A data source on {@code file}, with WAL, synchronous=FULL, foreign keys, IMMEDIATE and
+   * secure_delete=ON.
+   */
   public static SQLiteDataSource file(Path file) {
     return file(file, 5000);
   }
@@ -32,6 +35,7 @@ public final class SqliteDataSources {
     config.enforceForeignKeys(true);
     config.setBusyTimeout(busyTimeoutMillis);
     config.setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE);
+    config.setPragma(SQLiteConfig.Pragma.SECURE_DELETE, "true");
     var dataSource = new SQLiteDataSource(config);
     dataSource.setUrl("jdbc:sqlite:" + file);
     return dataSource;

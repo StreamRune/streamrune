@@ -25,12 +25,12 @@ public final class SqliteTestDatabases implements AutoCloseable {
 
   /**
    * The connection settings the SQLite backend requires, as JDBC URL parameters: write-ahead
-   * logging, {@code synchronous=FULL}, foreign keys, a {@code busy_timeout} of 5000 ms and {@code
-   * transaction_mode=IMMEDIATE}.
+   * logging, {@code synchronous=FULL}, foreign keys, a {@code busy_timeout} of 5000 ms, {@code
+   * transaction_mode=IMMEDIATE} and {@code secure_delete=ON}.
    */
   public static final String REQUIRED_SETTINGS =
       "journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000"
-          + "&transaction_mode=IMMEDIATE";
+          + "&transaction_mode=IMMEDIATE&secure_delete=true";
 
   private final Path directory;
   private final List<HikariDataSource> pools = new ArrayList<>();

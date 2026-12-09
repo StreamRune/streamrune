@@ -22,7 +22,7 @@ final class SqliteFiles {
   /** The connection settings StreamRune requires, as JDBC URL parameters. */
   static final String REQUIRED_SETTINGS =
       "journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000"
-          + "&transaction_mode=IMMEDIATE";
+          + "&transaction_mode=IMMEDIATE&secure_delete=true";
 
   private SqliteFiles() {}
 

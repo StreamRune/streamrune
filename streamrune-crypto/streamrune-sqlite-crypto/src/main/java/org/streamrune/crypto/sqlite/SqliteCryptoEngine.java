@@ -24,6 +24,7 @@ import org.streamrune.crypto.VerifiedCipher;
 import org.streamrune.crypto.VersionedKey;
 import org.streamrune.sqlite.SqliteDatabase;
 import org.streamrune.sqlite.SqliteSchemaSeries;
+import org.streamrune.sqlite.SqliteTransactions;
 
 /**
  * SQLite-backed {@link CryptoEngine} storing one AES-256 key per subject in the {@code
@@ -55,12 +56,14 @@ import org.streamrune.sqlite.SqliteSchemaSeries;
  *
  * <p><b>Terminal erasure.</b> {@link #deleteKey(SubjectId)} records the destroyed key's generation
  * in {@code erased_key_generations}, deletes the key row and records a tombstone in {@code
- * forgotten_subjects}, in one transaction. A later {@link #encrypt(SubjectId, byte[])} for a
- * tombstoned subject throws {@link SubjectForgottenException} instead of minting a fresh key. Only
- * {@link #reinstate(SubjectId)}, which deletes the tombstone, lifts it; the generation row is never
- * deleted, so the next mint uses a higher generation and the subject's pre-erasure ciphertext keeps
- * reading as {@code [REDACTED]}. A subject supports at most 126 erase and re-register cycles (the
- * generation byte caps at 127).
+ * forgotten_subjects}, in one transaction; SQLite overwrites the deleted key with zeros ({@code
+ * secure_delete=ON}, which {@link SqliteDatabase#open} requires) and the engine truncates the
+ * {@code -wal} file before it returns, so the key is in no file of the database afterwards. A later
+ * {@link #encrypt(SubjectId, byte[])} for a tombstoned subject throws {@link
+ * SubjectForgottenException} instead of minting a fresh key. Only {@link #reinstate(SubjectId)},
+ * which deletes the tombstone, lifts it; the generation row is never deleted, so the next mint uses
+ * a higher generation and the subject's pre-erasure ciphertext keeps reading as {@code [REDACTED]}.
+ * A subject supports at most 126 erase and re-register cycles (the generation byte caps at 127).
  *
  * <p><b>The write lock replaces the per-subject lock.</b> {@code PostgresCryptoEngine} serializes
  * the mint ("load the key, check the tombstone, insert a key") with an erasure and a reinstate of
@@ -261,14 +264,27 @@ public final class SqliteCryptoEngine implements CryptoEngine {
    * {@inheritDoc}
    *
    * <p>One write transaction: the destroyed key's generation is recorded, the key row deleted and
-   * the tombstone recorded, all or nothing. Crash points: before the {@code COMMIT} nothing of it
-   * remains (SQLite rolls back an uncommitted transaction when the connection or the process dies)
-   * and the rerun erases from the start; after it, the erasure is durable and a rerun only finds
-   * the tombstone again. Never inside a projection batch on the same file (see the class Javadoc):
-   * the erasure is committed when this returns.
+   * the tombstone recorded, all or nothing. The connection runs with {@code secure_delete=ON}
+   * (checked before the transaction begins), so SQLite overwrites the key's bytes with zeros in the
+   * page that held them. After the {@code COMMIT} the database's {@code -wal} file is checkpointed
+   * and truncated ({@code PRAGMA wal_checkpoint(TRUNCATE)}), so that no earlier image of that page
+   * remains in the database file or the {@code -wal} file when this returns, and no backup taken
+   * afterwards holds the key.
+   *
+   * <p>Crash points: before the {@code COMMIT} nothing of it remains (SQLite rolls back an
+   * uncommitted transaction when the connection or the process dies) and the rerun erases from the
+   * start; after it, the erasure is durable, and until the truncation the files can still hold the
+   * key's earlier page images. A rerun only finds the tombstone again, records nothing more, and
+   * truncates the {@code -wal} file. When a read transaction keeps reading that file longer than
+   * {@code busy_timeout}, the truncation cannot run: the erasure has committed, and this throws a
+   * {@link CryptoOperationException} that says so; call it again. Never inside a projection batch
+   * on the same file (see the class Javadoc): the erasure is committed when this returns.
    *
    * @throws IllegalStateException inside a projection batch on this engine's database file, before
    *     anything runs: an erasure there would commit or roll back with the batch
+   * @throws CryptoOperationException if the erasure fails (the connection runs without {@code
+   *     secure_delete=ON}: nothing is written), or if it committed and the {@code -wal} file could
+   *     not be truncated (the message says so)
    */
   @Override
   public void deleteKey(SubjectId subjectId) {
@@ -277,11 +293,21 @@ public final class SqliteCryptoEngine implements CryptoEngine {
     }
     statements.refuseInsideABatch();
     try {
-      statements.writeAlone(
+      statements.eraseAlone(
           conn -> {
             keys.eraseKey(conn, subjectId);
             return null;
           });
+    } catch (SqliteTransactions.WalNotTruncated e) {
+      throw new CryptoOperationException(
+          "The erasure of subject "
+              + subjectId.redacted()
+              + " committed: its key is deleted and its values read as [REDACTED]. But SQLite"
+              + " could not truncate the database's -wal file within busy_timeout, because another"
+              + " connection kept using it (a long read, for example), so the file can still hold"
+              + " the erased key. Call the erasure again: it deletes nothing more and truncates"
+              + " the file.",
+          e);
     } catch (Exception e) {
       throw new CryptoOperationException(
           "Failed to delete key for subject: "

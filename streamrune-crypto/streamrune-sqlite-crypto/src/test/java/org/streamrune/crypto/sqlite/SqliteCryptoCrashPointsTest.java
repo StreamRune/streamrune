@@ -249,7 +249,7 @@ class SqliteCryptoCrashPointsTest {
       erasing.deleteKey(subject);
 
       assertThat(recording.transcript())
-          .isEqualTo(writeTransactionOn(1, "COMMIT", ERASE_STATEMENTS));
+          .isEqualTo(SqliteCryptoCharacterizationTest.erasureOn(1, ERASE_STATEMENTS));
       assertThat(erasing.isKeyAvailable(subject)).as("the rerun deletes the key").isFalse();
       assertThat(store.isForgotten(subject)).as("the rerun writes the tombstone").isTrue();
       assertThat(

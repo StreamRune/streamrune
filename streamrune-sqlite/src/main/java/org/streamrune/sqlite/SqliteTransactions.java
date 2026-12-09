@@ -1,6 +1,7 @@
 package org.streamrune.sqlite;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.function.Predicate;
@@ -143,6 +144,96 @@ public final class SqliteTransactions {
       SqliteDatabase database, Logger storeLog, String transaction, Work<T> work)
       throws SQLException {
     return database.sharedWriter().inTransaction(storeLog, transaction, work);
+  }
+
+  /**
+   * Runs {@code work}, an erasure, as {@link #inWriteTransaction} runs a write, and then truncates
+   * the database's {@code -wal} file, so that nothing the erasure deleted remains in the files of
+   * the database: the entry point of the key erasure of {@code streamrune-sqlite-crypto}.
+   *
+   * <p>With {@code secure_delete=ON} SQLite overwrites with zeros what the transaction deletes, on
+   * the page that held it and on every page it frees, and writes those pages to the {@code -wal}
+   * file. The pages as they were before, with the deleted bytes, stay in the database file and in
+   * earlier frames of the {@code -wal} file until a checkpoint copies the new pages into the
+   * database file and the {@code -wal} file is truncated; an online backup or {@code VACUUM INTO}
+   * copies the new pages only. So after the commit, still holding the file's write mutex, this runs
+   * {@code PRAGMA wal_checkpoint(TRUNCATE)} on the same connection: it waits at most {@code
+   * busy_timeout} for the other connections that still use the {@code -wal} file, copies every page
+   * into the database file and truncates the {@code -wal} file to zero bytes.
+   *
+   * <p>Before the transaction begins, the connection's {@code secure_delete} is read back: {@link
+   * SqliteDatabase#open} checks it on one connection of the pool, and this check covers the one
+   * that deletes.
+   *
+   * <p>Crash points: before the {@code COMMIT} nothing of the erasure remains, and the deleted
+   * bytes are still live data; after it, until the truncation, the earlier page images remain in
+   * the database file and the {@code -wal} file; a rerun of an erasure whose deletes find nothing
+   * left runs the truncation again. SQLite also checkpoints the {@code -wal} file and deletes it
+   * when the last connection to the file closes.
+   *
+   * @param database the handle whose write connection runs the work
+   * @param storeLog the store's logger, for the WARN of a close that fails after the commit on a
+   *     closed handle
+   * @param transaction what the work is, for the log records of a failed rollback or close (a
+   *     constant, never an id)
+   * @param work the erasure's statements
+   * @param <T> the work's result
+   * @return the work's result
+   * @throws IllegalStateException if the write connection is in manual-commit mode or runs without
+   *     {@code secure_delete=ON}, before anything is written
+   * @throws WalNotTruncated if the erasure committed but the {@code -wal} file could not be
+   *     truncated within {@code busy_timeout}
+   * @throws SQLException as {@link #inWriteTransaction} throws, or if the checkpoint fails
+   */
+  public static <T> T inErasureTransaction(
+      SqliteDatabase database, Logger storeLog, String transaction, Work<T> work)
+      throws SQLException {
+    return database
+        .sharedWriter()
+        .onWriteConnection(
+            storeLog,
+            transaction,
+            conn -> {
+              SqliteSetup.requireSecureDelete(SqliteSetup.sqliteConnection(conn));
+              T result = inTransaction(conn, transaction, work);
+              truncateWal(conn);
+              return result;
+            });
+  }
+
+  /**
+   * Checkpoints the {@code -wal} file into the database file and truncates it; the connection is in
+   * autocommit with no transaction open.
+   *
+   * @throws WalNotTruncated if SQLite reports the checkpoint as not complete ({@code busy})
+   */
+  private static void truncateWal(Connection conn) throws SQLException {
+    try (Statement statement = conn.createStatement();
+        ResultSet result = statement.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")) {
+      result.next();
+      if (result.getInt(1) != 0) {
+        throw new WalNotTruncated();
+      }
+    }
+  }
+
+  /**
+   * An erasure committed, but SQLite could not truncate the {@code -wal} file within {@code
+   * busy_timeout}, because another connection kept using it (a long read, for example): the file
+   * can still hold earlier images of the pages the erasure overwrote. A rerun of the erasure
+   * completes it.
+   */
+  public static final class WalNotTruncated extends SQLException {
+
+    private static final long serialVersionUID = 1L;
+
+    WalNotTruncated() {
+      super(
+          "The erasure committed, but SQLite could not truncate the database's -wal file within"
+              + " busy_timeout: another connection kept using it (a long read, for example). Until"
+              + " the file is truncated it can still hold earlier images of the pages the erasure"
+              + " overwrote. Run the erasure again.");
+    }
   }
 
   /**

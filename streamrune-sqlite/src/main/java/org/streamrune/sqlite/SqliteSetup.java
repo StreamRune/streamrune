@@ -25,6 +25,11 @@ final class SqliteSetup {
   /** {@code PRAGMA synchronous} reports FULL as 2 and EXTRA as 3. */
   private static final int SYNCHRONOUS_FULL = 2;
 
+  /** {@code PRAGMA secure_delete} reports ON as 1 and FAST as 2. */
+  private static final int SECURE_DELETE_ON = 1;
+
+  private static final int SECURE_DELETE_FAST = 2;
+
   private SqliteSetup() {}
 
   /**
@@ -95,8 +100,9 @@ final class SqliteSetup {
   /**
    * Refuses a connection whose settings differ from what StreamRune requires: {@code
    * journal_mode=WAL}, {@code synchronous=FULL} (or the stricter {@code EXTRA}), {@code
-   * foreign_keys=ON}, a {@code busy_timeout} above 0 and {@code transaction_mode=IMMEDIATE}; and a
-   * database file whose text {@code encoding} is not UTF-8.
+   * foreign_keys=ON}, a {@code busy_timeout} above 0, {@code transaction_mode=IMMEDIATE} and {@code
+   * secure_delete=ON} ({@link #requireSecureDelete}); and a database file whose text {@code
+   * encoding} is not UTF-8.
    *
    * @throws IllegalStateException naming the first wrong setting, its value and the expected value
    */
@@ -135,6 +141,29 @@ final class SqliteSetup {
           transactionMode.name(),
           "transaction_mode=IMMEDIATE",
           "transaction_mode=IMMEDIATE");
+    }
+    requireSecureDelete(connection);
+  }
+
+  /**
+   * Refuses a connection without {@code secure_delete=ON}. With it SQLite overwrites with zeros
+   * what a statement deletes, on the page that held it and on every page it frees; without it a
+   * deleted row (an erased subject's key, a purged read-model row) stays in the database file, and
+   * in every backup taken from it, until SQLite happens to reuse the space. {@code FAST} is refused
+   * too: it leaves the pages it frees as they were.
+   *
+   * @throws IllegalStateException naming the value and the required one
+   */
+  static void requireSecureDelete(SQLiteConnection connection) throws SQLException {
+    int secureDelete = queryInt(connection, "PRAGMA secure_delete");
+    if (secureDelete != SECURE_DELETE_ON) {
+      throw wrong(
+          "secure_delete",
+          // SQLite reports only 0 (OFF), 1 (ON) and 2 (FAST).
+          secureDelete == SECURE_DELETE_FAST ? "FAST" : "OFF",
+          "secure_delete=ON, so that SQLite overwrites what it deletes and an erasure leaves"
+              + " nothing of it in the database file",
+          "secure_delete=true");
     }
   }
 

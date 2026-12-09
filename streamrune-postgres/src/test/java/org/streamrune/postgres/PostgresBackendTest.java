@@ -424,6 +424,7 @@ class PostgresBackendTest {
     config.enforceForeignKeys(true);
     config.setBusyTimeout(5000);
     config.setTransactionMode(org.sqlite.SQLiteConfig.TransactionMode.IMMEDIATE);
+    config.setPragma(org.sqlite.SQLiteConfig.Pragma.SECURE_DELETE, "true");
     var sqlite = new org.sqlite.SQLiteDataSource(config);
     sqlite.setUrl("jdbc:sqlite:" + dir.resolve("other-backend.db"));
     try (SqliteDatabase database = SqliteDatabase.open(sqlite)) {

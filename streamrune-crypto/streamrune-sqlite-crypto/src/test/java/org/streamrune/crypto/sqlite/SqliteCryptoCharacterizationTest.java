@@ -497,13 +497,7 @@ class SqliteCryptoCharacterizationTest {
         List.of(SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
         dataSource.sqlSeen());
     assertEquals(
-        writeTransactionOn(
-            1,
-            "COMMIT",
-            SELECT_KEY_VERSION,
-            UPSERT_ERASED_GENERATION,
-            DELETE_KEY,
-            INSERT_TOMBSTONE),
+        erasureOn(1, SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
         dataSource.transcript());
   }
 
@@ -513,8 +507,7 @@ class SqliteCryptoCharacterizationTest {
 
     assertEquals(List.of(SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), dataSource.sqlSeen());
     assertEquals(
-        writeTransactionOn(1, "COMMIT", SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE),
-        dataSource.transcript());
+        erasureOn(1, SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), dataSource.transcript());
   }
 
   @Test
@@ -612,6 +605,16 @@ class SqliteCryptoCharacterizationTest {
     }
     calls.add("#" + c + " execute " + end);
     calls.add("#" + c + " close");
+    return calls;
+  }
+
+  /**
+   * A key erasure's calls on connection {@code c}: its committed write transaction, then the
+   * truncation of the {@code -wal} file before the connection is returned.
+   */
+  static List<String> erasureOn(int c, String... sql) {
+    List<String> calls = writeTransactionOn(c, "COMMIT", sql);
+    calls.add(calls.size() - 1, "#" + c + " execute PRAGMA wal_checkpoint(TRUNCATE)");
     return calls;
   }
 
