@@ -779,9 +779,21 @@ holds what the file system has not overwritten: put the database on an encrypted
 **JVM.** The instance guard calls `flock(2)` through the Foreign Function and Memory API, and the
 sqlite-jdbc driver loads a native library; both are restricted operations. Start the JVM with
 `--enable-native-access=ALL-UNNAMED` (or put `Enable-Native-Access: ALL-UNNAMED` in the manifest of
-an executable JAR). Without it, Java 25 prints a warning about restricted methods on first use, and
-under `--illegal-native-access=deny` the guard refuses to start with a `SqliteGuardException` that
-names the option; nothing falls back to a weaker lock.
+an executable JAR). Without it, Java 25 prints a warning about restricted methods on first use.
+Under `--illegal-native-access=deny` the start fails at the application's first SQLite connection,
+and nothing falls back to a weaker lock:
+
+- When StreamRune makes that connection (Spring Boot's pool, which connects on first use, or a
+  `DataSource` that connects on demand), the start fails with a `SqliteGuardException` that names
+  the option, whether the driver is denied its library first (the usual case, with both on the
+  class path) or the guard its `flock`. A later connection after the driver failed to load its
+  library in this JVM fails the same way.
+- A pool that connects when it is built (`new HikariDataSource(config)` as in the Quarkus and plain
+  Java examples above, Micronaut's pool) fails there first, with HikariCP's
+  `PoolInitializationException` "Failed to initialize pool: Error opening connection", caused by
+  `IllegalCallerException: Illegal native access from an unnamed module (…sqlite-jdbc…)`.
+
+Either way, start the JVM with `--enable-native-access=ALL-UNNAMED`.
 
 **Native image: registered, not yet verified end-to-end.** Each integration registers what a native
 image of a SQLite application needs:

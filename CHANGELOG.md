@@ -509,6 +509,29 @@ Changed
   to `400`. An outbox entry whose payload is not JSON PostgreSQL's `jsonb` stores fails the append
   the same way. A command dead-lettered for another reason whose payload no queue could store is
   recorded metadata-only, with a JSON `null` payload.
+- **One append's bad audit time fails only that append.** With an event audit store on PostgreSQL,
+  an event whose timestamp is too far from 1970 for a count of microseconds fails its append with
+  `EventStoreException` ("Failed to save event audit entries") before anything is written, also in
+  group-commit mode, where it is refused before it joins a batch: the other appends get their own
+  outcome, as in single-flight mode. The same holds for an audit time before 4714-11-24 BC, the
+  earliest a `TIMESTAMPTZ` holds. A batch that fails before it is handed to the database is not
+  counted in `streamrune.events.append.outcome.unknown`: a failure of the batcher's own there fails
+  its appends as not stored (`A batch of appends failed before it was sent`), and a connection lost
+  there fails them, followers included, with that connection's failure, which is not sent again.
+- **A failed data export keeps its failure.** When a collector of `ExportSubjectDataService` fails
+  and writing the FAILURE audit row throws as well, an `Error` included, the export still throws
+  the collector's failure (`GdprExportException`, or the collector's `Error`), with the audit
+  store's failure added to it as suppressed.
+- **SQLite under `--illegal-native-access=deny`.** When the JVM denies the sqlite-jdbc driver
+  native access and `SqliteDatabase.open` or `SqliteBackend.verify` makes the JVM's first SQLite
+  connection (Spring Boot's pool, which connects on first use, or a `DataSource` that connects on
+  demand), they fail with `SqliteGuardException` naming `--enable-native-access=ALL-UNNAMED`, as for
+  the instance guard, and so they do for a later connection after the driver failed to load its
+  library in this JVM. A pool that connects when it is built (`new HikariDataSource(config)`,
+  Micronaut's pool) fails there first, with HikariCP's `PoolInitializationException` "Failed to
+  initialize pool: Error opening connection", caused by `IllegalCallerException: Illegal native
+  access from an unnamed module (…sqlite-jdbc…)`. Either way, start the JVM with
+  `--enable-native-access=ALL-UNNAMED`.
 - **Contract suites.** `streamrune-test` adds contract suites for `DeadLetterQueue`,
   `ProjectionDeadLetterStore`, `AuditStore`, `EventAuditStore`, `CommandAuditQuery`,
   `EventAuditQuery`, `ComplianceReportQuery`, the crypto key store and `ForgottenSubjectStore`, and

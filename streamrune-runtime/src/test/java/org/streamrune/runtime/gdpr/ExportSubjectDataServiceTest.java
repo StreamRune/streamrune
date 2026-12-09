@@ -1,5 +1,6 @@
 package org.streamrune.runtime.gdpr;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -377,6 +378,93 @@ class ExportSubjectDataServiceTest {
     verify(audit).save(captor.capture());
     assertEquals(AuditOutcome.FAILURE, captor.getValue().outcome());
     assertEquals("collector crm failed: java.lang.Error", captor.getValue().errorMessage());
+  }
+
+  /**
+   * The FAILURE row of a failed collector cannot be written and its write throws an {@link Error}:
+   * the caller still gets the collector's failure, with its partial sections, and the audit store's
+   * error rides along on it as suppressed.
+   */
+  @Test
+  void export_collectorFails_andItsFailureAuditThrowsAnError_theCollectorsFailureIsKept() {
+    var audit = mock(AuditStore.class);
+    var broken = new AssertionError("audit store broken");
+    doThrow(broken).when(audit).save(any());
+    var boom = new RuntimeException("CRM down");
+    var service =
+        ExportSubjectDataService.builder()
+            .collectors(
+                List.of(collector("profile", Map.of("a", 1)), failingCollector("crm", boom)))
+            .auditStore(audit)
+            .build();
+
+    var ex =
+        assertThrows(
+            GdprExportException.class,
+            () -> service.export(SubjectId.of("user-1"), UserId.of("admin")));
+
+    assertSame(boom, ex.getCause());
+    assertEquals("crm", ex.failedCollectorName());
+    assertTrue(ex.partialSections().containsKey("profile"));
+    assertThat(ex.getSuppressed()).containsExactly(broken);
+  }
+
+  /** As above, with a {@link RuntimeException} from the audit store. */
+  @Test
+  void export_collectorFails_andItsFailureAuditThrows_theAuditFailureIsSuppressedOnIt() {
+    var audit = mock(AuditStore.class);
+    var down = new IllegalStateException("audit store down");
+    doThrow(down).when(audit).save(any());
+    var boom = new RuntimeException("CRM down");
+    var service =
+        ExportSubjectDataService.builder()
+            .collectors(List.of(failingCollector("crm", boom)))
+            .auditStore(audit)
+            .build();
+
+    var ex =
+        assertThrows(
+            GdprExportException.class,
+            () -> service.export(SubjectId.of("user-1"), UserId.of("admin")));
+
+    assertSame(boom, ex.getCause());
+    assertThat(ex.getSuppressed()).containsExactly(down);
+  }
+
+  /**
+   * A collector's {@link Error} stays what the caller gets when its FAILURE row throws another
+   * Error; an audit store that rethrows the very instance it was handed adds nothing to it.
+   */
+  @Test
+  void export_collectorThrowsAnError_andItsFailureAuditThrowsOne_theCollectorsErrorIsKept() {
+    var audit = mock(AuditStore.class);
+    var broken = new AssertionError("audit store broken");
+    doThrow(broken).when(audit).save(any());
+    var oom = new Error("simulated OOM");
+    var service =
+        ExportSubjectDataService.builder()
+            .collectors(List.of(throwingCollector("crm", oom)))
+            .auditStore(audit)
+            .build();
+
+    var thrown =
+        assertThrows(Error.class, () -> service.export(SubjectId.of("user-1"), UserId.of("admin")));
+
+    assertSame(oom, thrown);
+    assertThat(thrown.getSuppressed()).containsExactly(broken);
+
+    var same = new Error("rethrown by the store");
+    var echoing = mock(AuditStore.class);
+    doThrow(same).when(echoing).save(any());
+    var echoed =
+        ExportSubjectDataService.builder()
+            .collectors(List.of(throwingCollector("crm", same)))
+            .auditStore(echoing)
+            .build();
+    var again =
+        assertThrows(Error.class, () -> echoed.export(SubjectId.of("user-1"), UserId.of("admin")));
+    assertSame(same, again);
+    assertThat(again.getSuppressed()).isEmpty();
   }
 
   // ---- A collector's name() is read once, when the service is built. --------------------------

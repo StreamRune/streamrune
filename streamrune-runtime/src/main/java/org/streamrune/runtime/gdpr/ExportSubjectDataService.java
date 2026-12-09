@@ -83,7 +83,9 @@ public final class ExportSubjectDataService {
    * @throws IllegalStateException if no collectors were registered (Quarkus path)
    * @throws GdprExportException if any collector throws or returns a payload that is not a JSON
    *     value; carries partial sections plus failed collector name. An {@link Error} from a
-   *     collector is audited as FAILURE and rethrown unchanged instead of wrapped.
+   *     collector is audited as FAILURE and rethrown unchanged instead of wrapped. Should writing
+   *     that FAILURE row throw, even an {@code Error}, the collector's failure is still what is
+   *     thrown, with the audit store's failure added to it as suppressed.
    */
   public SubjectExport export(SubjectId subjectId, UserId requesterUserId) {
     Objects.requireNonNull(subjectId, "subjectId must not be null");
@@ -109,10 +111,22 @@ public final class ExportSubjectDataService {
                 + LogSanitizer.sanitizeForLog(name)
                 + " failed: "
                 + GdprFailures.describe(t);
+        // Rule S1181: the FAILURE row below is written for an Error too, but the Error itself
+        // propagates. Wrapped, an OutOfMemoryError read as a business failure with a partial
+        // export that application code may handle and carry on from.
+        Throwable failure =
+            t instanceof Error ? t : new GdprExportException(subjectId, name, sections, t);
         try {
           auditWriter.write(
               GdprAction.EXPORT, AuditOutcome.FAILURE, subjectId, requesterUserId, msg);
-        } catch (RuntimeException auditEx) {
+        } catch (Throwable auditEx) {
+          // Throwable here too: an Error from the audit store (an AssertionError, a LinkageError)
+          // must not REPLACE the collector's failure, as in ForgetSubjectService. It rides along
+          // on that failure instead; a store that rethrows the very instance it was handed adds
+          // nothing ("Self-suppression not permitted").
+          if (auditEx != failure) {
+            failure.addSuppressed(auditEx);
+          }
           // The subject id may be PII (email/username) — log its hash, not the raw
           // value (parity with ForgetSubjectService's subject-hash= convention).
           GdprAuditWriter.logger()
@@ -121,13 +135,10 @@ public final class ExportSubjectDataService {
                   subjectId.redacted(),
                   auditEx.getMessage());
         }
-        if (t instanceof Error error) {
-          // Rule S1181: the FAILURE row above is written for an Error too, but the
-          // Error itself propagates. Wrapped, an OutOfMemoryError read as a business failure with
-          // a partial export that application code may handle and carry on from.
+        if (failure instanceof Error error) {
           throw error;
         }
-        throw new GdprExportException(subjectId, name, sections, t);
+        throw (GdprExportException) failure;
       }
     }
 

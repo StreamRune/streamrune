@@ -57,8 +57,8 @@ import org.streamrune.runtime.jdbc.Connections;
  *   <li>its leader stored: a version conflict whose head is the leader's expected version plus the
  *       leader's events;
  *   <li>its leader in a version conflict: that conflict, with the same head;
- *   <li>a failure that ends its leader's batch (below), or of its borrow: that failure, as every
- *       append of the batch gets it;
+ *   <li>a failure that ends its leader's batch (below), of its borrow, or of its connection before
+ *       the batch was handed to the database: that failure, as every append of the batch gets it;
  *   <li>any other decision, a refusal of its leader alone, or an unknown outcome: the follower,
  *       never sent, goes back to the head of the queue, its leader's followers in arrival order,
  *       and the first of them whose caller stays leads the next batch. Once the store is closed, it
@@ -93,8 +93,10 @@ import org.streamrune.runtime.jdbc.Connections;
  *
  * <p>Each flight borrows a connection of its own. A failure after which the batch may be durable
  * ({@link PostgresConnectionFailures#outcomeUnknown}) is the outcome of every append of the batch,
- * which is not sent again, and so is a failure to borrow the connection. The transaction is rolled
- * back, or the connection aborted, as {@link SingleFlightPath} does it.
+ * which is not sent again, and so is a failure to borrow the connection. The batch is handed to the
+ * database when the sender is about to execute it ({@link Sender#send}); a lost connection before
+ * that is no unknown outcome, since nothing of the batch was sent, and is not counted as one. The
+ * transaction is rolled back, or the connection aborted, as {@link SingleFlightPath} does it.
  *
  * <p><b>The batcher's own failures.</b> A {@code RuntimeException} or an {@code Error} that taking
  * or sending a batch throws fails the appends of that batch, and the one being looked at when it
@@ -158,7 +160,13 @@ final class AppendBatcher {
   /** Sends one batch on a connection with autoCommit off; {@link GroupCommitFlight#send}. */
   @FunctionalInterface
   interface Sender {
-    Sent send(Connection conn, List<Input> items) throws SQLException;
+    /**
+     * Sends the batch.
+     *
+     * @param handOver to be run just before anything of the batch reaches the database: a failure
+     *     before it proves that nothing of the batch was sent
+     */
+    Sent send(Connection conn, List<Input> items, Runnable handOver) throws SQLException;
   }
 
   /**
@@ -175,14 +183,17 @@ final class AppendBatcher {
             + " event store again"),
 
     /**
-     * Taking the append's batch threw, or a part of the batch sent before the append's own; the
-     * append was never sent. The cause is what it threw.
+     * Taking the append's batch threw, or the sender threw before it handed the batch to the
+     * database (the argument checks, binding the values, the connection's {@code commit()} check),
+     * or a part of the batch sent before the append's own threw; the append was never sent. The
+     * cause is what it threw.
      */
     UNEXPECTED("A batch of appends failed before it was sent; the append is not stored"),
 
     /**
-     * Sending the append's batch, or reading or settling its outcome, threw: the batch may have
-     * committed, so the append may be stored. The cause, when there is one, is what it threw.
+     * Sending the append's batch once it was handed to the database, or reading or settling its
+     * outcome, threw: the batch may have committed, so the append may be stored. The cause, when
+     * there is one, is what it threw.
      */
     UNKNOWN(
         "A batch of appends failed after it was sent; its outcome is unknown, so the append may be"
@@ -293,8 +304,9 @@ final class AppendBatcher {
   private List<Ticket> current = List.of();
 
   /**
-   * The appends of the flight handed to the database, from just before the sender is called until
-   * its outcome is applied; empty otherwise. Batcher's thread only.
+   * The appends of the flight handed to the database, from just before the sender sends it ({@link
+   * Sender#send}'s {@code handOver}) until its outcome is applied; empty otherwise. Batcher's
+   * thread only.
    */
   private List<Ticket> sending = List.of();
 
@@ -340,11 +352,11 @@ final class AppendBatcher {
   /** The flight of each shape, made once; used by the batcher's thread only. */
   private static Sender flights(StatementTimeout bound) {
     Map<GroupCommitFlight.Shape, GroupCommitFlight> flights = new HashMap<>();
-    return (conn, items) ->
+    return (conn, items, handOver) ->
         flights
             .computeIfAbsent(
                 GroupCommitFlight.Shape.of(items), shape -> GroupCommitFlight.of(shape, bound))
-            .send(conn, items);
+            .send(conn, items, handOver);
   }
 
   /**
@@ -738,6 +750,12 @@ final class AppendBatcher {
       metrics.recordAppendBatch(batch.size());
       return;
     }
+    if (sending.isEmpty() && PostgresConnectionFailures.outcomeUnknown(failure)) {
+      // The connection failed before the flight was handed to the database: nothing of the batch
+      // was sent, so the outcome is known, and the batch shares the failure of its connection.
+      fail(batch, failure, true);
+      return;
+    }
     if (PostgresConnectionFailures.outcomeUnknown(failure)) {
       // The flight stays in sending until its appends have this outcome: should applying it
       // throw, they still end as unknown, never as not stored.
@@ -767,14 +785,13 @@ final class AppendBatcher {
    * The batch's transaction on {@code conn}: one flight, and the rollback when it did not commit,
    * with the rules of {@link SingleFlightPath}: the rollback before any autoCommit restore, and an
    * aborted connection, with autoCommit left alone, when the rollback failed. The appends are in
-   * {@link #sending} from just before the sender is called.
+   * {@link #sending} from just before the sender sends it.
    */
   private Sent send(Connection conn, List<Ticket> batch, List<Input> items) throws SQLException {
     conn.setAutoCommit(false);
     boolean committed = false;
     try {
-      sending = batch;
-      Sent sent = sender.send(conn, items);
+      Sent sent = sender.send(conn, items, () -> sending = batch);
       committed = true;
       return sent;
     } finally {
