@@ -1621,7 +1621,8 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   `flyway.locations`; apply them out of band with `baseline-on-migrate=true`, `baseline-version=0`
   when the runtime role has DML-only grants (`streamrune.event-store.schema.auto-initialize=false`).
 - Least privilege: `SELECT`, `INSERT`, `UPDATE`, `DELETE` on StreamRune tables, `USAGE` on their
-  sequences and `EXECUTE` on `streamrune_raise(text, text, text)` (PostgreSQL grants it to `PUBLIC`
+  sequences (and on the schema, unless it is `public`), the read-model `<name>_view` tables created
+  ahead of time by the migration role (`JdbcProjectionRepository.createTableSql`) and `EXECUTE` on `streamrune_raise(text, text, text)` (PostgreSQL grants it to `PUBLIC`
   by default); `DELETE` is required by the retention sweepers, the discard/purge paths and crypto
   key deletion. Revoke `DELETE` only on `event_stream` and `audit_log` if immutability must be
   enforced by the database.

@@ -73,11 +73,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  *
  * <p>Every repository borrows from a {@link RecordingDataSource}. Over a pool that hands out {@code
  * autoCommit=true} connections a read or a write is one statement on one connection, and a table is
- * created by its own {@code CREATE TABLE IF NOT EXISTS} on a connection of its own (no catalog
- * probe). Over a pool that hands out {@code autoCommit=false} connections each write commits, and a
- * refusal decided inside it (the optimistic lock) rolls it back and is thrown unwrapped. A batch or
- * a replay is one transaction that locks the checkpoint row first; tables it creates are remembered
- * only once its COMMIT returned.
+ * created by its own {@code CREATE TABLE IF NOT EXISTS} on a connection of its own (after a catalog
+ * probe for the table). Over a pool that hands out {@code autoCommit=false} connections each write
+ * commits, and a refusal decided inside it (the optimistic lock) rolls it back and is thrown
+ * unwrapped. A batch or a replay is one transaction that locks the checkpoint row first; tables it
+ * creates are remembered only once its COMMIT returned.
  */
 @Testcontainers
 @Timeout(value = 2, unit = TimeUnit.MINUTES)
@@ -99,6 +99,19 @@ class JdbcProjectionRepositoryCharacterizationTest {
         + table
         + " (id VARCHAR(255) COLLATE \"C\" PRIMARY KEY, data JSONB NOT NULL, version BIGINT NOT"
         + " NULL DEFAULT 0, updated_at TIMESTAMPTZ DEFAULT NOW())";
+  }
+
+  private static final String TABLE_PROBE =
+      "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = ?"
+          + " AND c.relkind IN ('r', 'p') AND n.nspname = current_schema()";
+
+  /** A table creation on a connection of its own: the catalog probe, then the statement. */
+  private static List<String> creation(int n, String table) {
+    return List.of(
+        "open #" + n,
+        "#" + n + " prepare " + TABLE_PROBE,
+        "#" + n + " execute " + createTable(table),
+        "#" + n + " close");
   }
 
   private static String upsert(String table) {
@@ -399,12 +412,10 @@ class JdbcProjectionRepositoryCharacterizationTest {
   void transcript_firstSaveThenRead() {
     repo.save(P, "a", new Item("x", 1));
 
-    // The table is created by its own statement on a connection of its own, without a probe.
+    // The table is created by its own statement on a connection of its own, after a catalog probe.
     assertThat(recorder.transcript())
         .containsExactlyElementsOf(
-            concat(
-                single(1, "execute " + createTable("p_view")),
-                single(2, "prepare " + upsert("p_view"))));
+            concat(creation(1, "p_view"), single(2, "prepare " + upsert("p_view"))));
 
     // The table is remembered: the next read creates nothing.
     recorder.clear();
@@ -414,18 +425,18 @@ class JdbcProjectionRepositoryCharacterizationTest {
   }
 
   @Test
-  void transcript_secondInstanceRunsTheCreationOnce() {
+  void transcript_secondInstanceProbesForTheTableOnce() {
     repo.save(P, "a", new Item("x", 1));
     JdbcProjectionRepository second = repository(mapper());
     recorder.clear();
 
-    // A second instance keeps its own table set: it runs the creation once, then remembers it.
+    // A second instance keeps its own table set: it probes for the table once and finds it,
+    // creates nothing, then remembers it.
     assertThat(second.findById(P, "a", Item.class)).isPresent();
     assertThat(recorder.transcript())
         .containsExactlyElementsOf(
             concat(
-                single(1, "execute " + createTable("p_view")),
-                single(2, "prepare " + selectById("p_view"))));
+                single(1, "prepare " + TABLE_PROBE), single(2, "prepare " + selectById("p_view"))));
 
     recorder.clear();
     assertThat(second.findById(P, "a", Item.class)).isPresent();
@@ -442,6 +453,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
       assertThat(recorder.transcript())
           .containsExactly(
               "open #1",
+              "#1 prepare " + TABLE_PROBE,
               "#1 execute " + createTable("p_view"),
               "#1 close",
               "open #2",
@@ -568,6 +580,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
     assertThat(recorder.transcript())
         .containsExactly(
             "open #1",
+            "#1 prepare " + TABLE_PROBE,
             "#1 execute " + createTable("p_view"),
             "#1 commit",
             "#1 close",
@@ -626,6 +639,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
             "#1 prepare " + LOCK,
             "#1 prepare " + upsert("p_view"),
             "#1 prepare SELECT data, version FROM p_view WHERE id = ? FOR UPDATE",
+            "#1 prepare " + TABLE_PROBE,
             "#1 execute " + createTable("q_view"),
             "#1 prepare " + upsert("q_view"),
             "#1 prepare " + upsert("q_view"),
@@ -727,6 +741,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
             "#1 autoCommit=false",
             "#1 prepare " + SEED,
             "#1 prepare " + LOCK,
+            "#1 prepare " + TABLE_PROBE,
             "#1 execute " + createTable("q_view"),
             "#1 prepare " + upsert("q_view"),
             "#1 rollback",
@@ -739,9 +754,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
     repo.save(Q, "a", new Item("x", 1));
     assertThat(recorder.transcript())
         .containsExactlyElementsOf(
-            concat(
-                single(1, "execute " + createTable("q_view")),
-                single(2, "prepare " + upsert("q_view"))));
+            concat(creation(1, "q_view"), single(2, "prepare " + upsert("q_view"))));
   }
 
   @Test
@@ -909,6 +922,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
             "#1 prepare " + SEED,
             "#1 prepare " + LOCK,
             "open #2",
+            "#2 prepare " + TABLE_PROBE,
             "#2 execute " + createTable("q_view"),
             "#2 close",
             "#1 prepare " + upsert("q_view"),
@@ -940,10 +954,13 @@ class JdbcProjectionRepositoryCharacterizationTest {
               "#1 autoCommit=false",
               "#1 prepare " + SEED,
               "#1 prepare " + LOCK,
+              "#1 prepare " + TABLE_PROBE,
               "#1 execute " + createTable("q_view"),
               "#1 rollback to savepoint",
+              "#1 prepare " + TABLE_PROBE,
               "#1 execute " + createTable("q_view"),
               "#1 rollback to savepoint",
+              "#1 prepare " + TABLE_PROBE,
               "#1 execute " + createTable("q_view"),
               "#1 rollback",
               "#1 autoCommit=true",
@@ -965,10 +982,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
       assertLostRaceChain(thrown.getCause());
       assertThat(recorder.transcript())
           .containsExactlyElementsOf(
-              concat(
-                  single(1, "execute " + createTable("q_view")),
-                  single(2, "execute " + createTable("q_view")),
-                  single(3, "execute " + createTable("q_view"))));
+              concat(creation(1, "q_view"), creation(2, "q_view"), creation(3, "q_view")));
       assertLostRaceDebugLines(log);
     }
   }
@@ -1491,8 +1505,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
         .hasMessage("Failed to save projection: p/ab");
     assertThat(thrown.getCause()).isExactlyInstanceOf(JsonMappingException.class);
     // The table is created first; nothing is written.
-    assertThat(recorder.transcript())
-        .containsExactlyElementsOf(single(1, "execute " + createTable("p_view")));
+    assertThat(recorder.transcript()).containsExactlyElementsOf(creation(1, "p_view"));
 
     recorder.clear();
     Throwable versioned = catchThrowable(() -> repo.save(P, "a", new Unserializable(), 0L));

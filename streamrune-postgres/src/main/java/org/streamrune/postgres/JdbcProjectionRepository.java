@@ -885,9 +885,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
             failure.addSuppressed(lost);
           }
           if (!lostCreationRace(failure) || attempt == TABLE_CREATION_ATTEMPTS) {
-            throw new EventStoreException(
-                "Failed to create projection table: " + ReadModelRules.tableName(projectionName),
-                failure);
+            throw tableCreationFailure(projectionName, failure);
           }
           logLostCreationRace(projectionName);
           lost = failure;
@@ -940,21 +938,82 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
     return "23505".equals(state) || "42P07".equals(state) || "42710".equals(state);
   }
 
+  /**
+   * The statement the repository runs to create {@code projectionName}'s table: {@code CREATE TABLE
+   * IF NOT EXISTS <projection>_view (…)}. The repository looks for the table first and runs this
+   * statement only when it is missing, and PostgreSQL requires {@code CREATE} on the schema for the
+   * statement even when the table exists. A runtime role without that privilege needs the tables
+   * ahead of time: run this statement, and {@link #createIndexSql} for each declared index, with
+   * the migration role.
+   *
+   * @param projectionName the projection
+   * @return the statement
+   * @throws IllegalArgumentException if {@code projectionName} is {@code null} or outside the rules
+   *     of a projection name
+   */
+  public static String createTableSql(ProjectionName projectionName) {
+    if (projectionName == null) {
+      throw new IllegalArgumentException("projectionName cannot be null");
+    }
+    return "CREATE TABLE IF NOT EXISTS "
+        + ReadModelRules.tableName(projectionName)
+        + " ("
+        + "id VARCHAR(255) COLLATE \"C\" PRIMARY KEY, "
+        + "data JSONB NOT NULL, "
+        + "version BIGINT NOT NULL DEFAULT 0, "
+        + "updated_at TIMESTAMPTZ DEFAULT NOW()"
+        + ")";
+  }
+
+  /** Creates the table unless it exists in the schema the projection tables go to. */
   private static void createTable(Connection conn, ProjectionName projectionName)
       throws SQLException {
     String table = ReadModelRules.tableName(projectionName);
-    String createSql =
-        "CREATE TABLE IF NOT EXISTS "
-            + table
-            + " ("
-            + "id VARCHAR(255) COLLATE \"C\" PRIMARY KEY, "
-            + "data JSONB NOT NULL, "
-            + "version BIGINT NOT NULL DEFAULT 0, "
-            + "updated_at TIMESTAMPTZ DEFAULT NOW()"
-            + ")";
-    try (var stmt = conn.createStatement()) {
-      stmt.execute(createSql);
+    if (tableExists(conn, table)) {
+      return;
     }
+    try (var stmt = conn.createStatement()) {
+      stmt.execute(createTableSql(projectionName));
+    }
+  }
+
+  /**
+   * Whether a table named {@code table} exists in the schema the projection tables go to. The
+   * catalog needs no privilege, so the role that may only read and write finds the table the
+   * migration role created.
+   */
+  private static boolean tableExists(Connection conn, String table) throws SQLException {
+    try (var ps =
+        conn.prepareStatement(
+            "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+                + " WHERE c.relname = ? AND c.relkind IN ('r', 'p')"
+                + " AND n.nspname = current_schema()")) {
+      ps.setString(1, table);
+      try (var rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
+  /**
+   * The failure of creating {@code projectionName}'s table. {@code 42501} (insufficient privilege)
+   * says what to do: create the table with the migration role, or grant {@code CREATE} on the
+   * schema.
+   */
+  private static EventStoreException tableCreationFailure(
+      ProjectionName projectionName, SQLException failure) {
+    String table = ReadModelRules.tableName(projectionName);
+    if ("42501".equals(failure.getSQLState())) {
+      return new EventStoreException(
+          "Projection table "
+              + table
+              + " does not exist and this database role may not create it: create it with the"
+              + " migration role (run JdbcProjectionRepository.createTableSql(ProjectionName.of(\""
+              + projectionName.value()
+              + "\"))), or grant CREATE on the schema to the role",
+          failure);
+    }
+    return new EventStoreException("Failed to create projection table: " + table, failure);
   }
 
   /**
@@ -1263,8 +1322,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
       try {
         createTableInTransaction(projectionName);
       } catch (SQLException e) {
-        throw new EventStoreException(
-            "Failed to create projection table: " + ReadModelRules.tableName(projectionName), e);
+        throw tableCreationFailure(projectionName, e);
       }
       tablesEnsuredInTransaction.add(projectionName);
     }

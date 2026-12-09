@@ -91,6 +91,10 @@ jars. In brief:
   in memory alike. A `ProjectionIndex` declares the index such a read needs
   (`ProjectionRepository.declareIndex`, or a `ProjectionIndex` bean in the integrations), and the
   PostgreSQL repository creates it with the table.
+- **Read models for a least-privilege role.** The PostgreSQL repository looks for a `<name>_view`
+  table before it runs `CREATE TABLE`, so a runtime role with only DML grants reads and writes tables
+  the migration role created; `JdbcProjectionRepository.createTableSql` returns the statement for
+  that role, and a missing table the role may not create fails with a message that says so.
 - **Stable audit pages.** `CommandAuditQuery` and `EventAuditQuery` (PostgreSQL and SQLite) read a
   page and its total in one statement, so they agree under concurrent writes, and a page beyond the
   last reads only the count. They order by `occurredAt` with the row id as tiebreak, so entries with an equal
