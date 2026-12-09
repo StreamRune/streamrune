@@ -379,7 +379,7 @@ Added
 - **Startup checks on SQLite.** The handle refuses, at startup and before anything is written, a
   `DataSource` that is not SQLite (naming the backend and the database), wrong connection settings
   (`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys`, a `busy_timeout`,
-  `transaction_mode=IMMEDIATE`; the message names the setting), a pool that hands out
+  `transaction_mode=IMMEDIATE`, `secure_delete=ON`; the message names the setting), a pool that hands out
   `autoCommit=false` connections (a store write that borrows a connection in manual-commit mode is
   refused too, with a message that names both causes, such a pool and an application transaction;
   see the guide for a write on the connection the handle already holds), an
@@ -760,6 +760,27 @@ Unreleased fixes to failure reporting (Fixed):
   the signal too, removes that subscriber and is thrown to the subscribing thread.
   `CachedCryptoEngine.deleteKey` catches anything a signal's publish throws, an `Error` included,
   except a `VirtualMachineError`.
+- **An erased key leaves the SQLite file.** The SQLite backend requires `secure_delete=ON` on its
+  connections (`secure_delete=true` in the JDBC URL), checked at startup with the other connection
+  settings, so SQLite overwrites with zeros what it deletes: an erased key, a purged read-model row.
+  `SqliteCryptoEngine.deleteKey` reads the setting back on the connection that deletes, and
+  truncates the `-wal` file before it returns (`PRAGMA wal_checkpoint(TRUNCATE)`), so neither the
+  database file, nor the `-wal` file, nor a backup taken afterwards holds the key. When a read keeps
+  the `-wal` file in use longer than `busy_timeout`, the erasure commits and `deleteKey` throws a
+  `CryptoOperationException` that says so; calling it again completes it.
+- **The GDPR guide states what an erasure leaves behind, per backend.** On PostgreSQL a deleted key
+  stays in the key table's pages until `VACUUM FULL encryption_keys` (or `pg_repack`) rewrites the
+  table, in the WAL, the WAL archive and on replicas until recycled, and in base backups taken
+  meanwhile; on the filesystem the freed blocks stay on the device; Vault deletes the transit key; on
+  AWS KMS the erasure is a tombstone the engine enforces, which `reinstate` lifts, while the shared
+  key can still decrypt for a holder of `kms:Decrypt`.
+- **A failed purge, cache eviction or export collector is recorded by type, not by message.** The
+  GDPR audit row and the WARN line name the exception's type and, when a `SQLException` caused it,
+  that exception's type and SQLState, for example `purge of read model 'customer-view' failed:
+  org.streamrune.core.EventStoreException caused by org.postgresql.util.PSQLException (SQLState
+  23503)`. A message can quote the subject's data — a JDBC driver quotes the key a foreign key still
+  references — and the audit log is outside every erasure. The caller gets the message through
+  `ForgetResult.PurgeOutcome.detail()` and the cause of `GdprExportException`.
 - **A cleanup failure does not hide the original failure.** When `PgAdvisoryLocker` fails to take
   a lock and the connection's `rollback()` or `close()` throws an `SQLException` or a
   `RuntimeException` (a proxying or instrumented pool), the acquisition's own failure propagates
@@ -1045,7 +1066,10 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
   that serves no encrypt or decrypt keeps them until it does); `[REDACTED]` is an in-band marker — confirm
   erasure with `isKeyAvailable`; property-level `@JsonSerialize`/`@JsonDeserialize` on a field of an
   `@Encrypted`-carrying record type is unguarded and leaks plaintext on write; a restore brings
-  erased keys back — re-apply the erasures; cross-replica cache eviction depends on the forget
+  erased keys back — re-apply the erasures; on postgres an erased key stays in the key table's
+  pages until `VACUUM FULL encryption_keys`, and in the WAL, the WAL archive, replicas and base
+  backups until they are recycled or expire, and on the filesystem in the freed blocks of the key
+  file (see the GDPR guide); cross-replica cache eviction depends on the forget
   signal's LISTEN connection, bounded by the cache TTL; with `PostgresCryptoEngine` on the
   application pool, a `TRANSACTIONAL_LOCAL` or `EXTERNAL_EFFECT` projection over `@Encrypted` read
   models holds two connections while its batch runs, so P such projections catching up at once

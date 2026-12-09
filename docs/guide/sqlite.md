@@ -70,7 +70,7 @@ The SQLite library must be 3.45.0 or newer; the driver StreamRune is built with 
 
 ## Connection settings
 
-The application owns the connection pool, as on PostgreSQL. Its connections must carry five
+The application owns the connection pool, as on PostgreSQL. Its connections must carry six
 settings, which `SqliteDatabase` reads back from a borrowed connection at startup; a wrong value
 fails the start with a message that names the setting, its value and the value required:
 
@@ -81,6 +81,7 @@ fails the start with a message that names the setting, its value and the value r
 | `foreign_keys` | `true` | The schema relies on its foreign keys. |
 | `busy_timeout` | above 0; 5000 ms is the documented value | How long a writer waits for the write lock before it fails. |
 | `transaction_mode` | `IMMEDIATE` | A transaction the application starts on the same `DataSource` takes the write lock up front instead of failing on a read-to-write upgrade. |
+| `secure_delete` | `ON` (`secure_delete=true` in the URL; `FAST` is refused) | SQLite overwrites with zeros what it deletes, so an erased subject's key or a purged read-model row does not stay in the file or in a backup taken later (see [Backup and restore](#backup-and-restore)). The key erasure reads it back on its own connection too. |
 
 The pool must hand out connections in **autocommit mode** (HikariCP's default, `autoCommit=true`).
 With `transaction_mode=IMMEDIATE` the driver begins a write transaction as soon as a connection
@@ -125,7 +126,7 @@ The settings go into the JDBC URL as parameters. Every example below uses this U
 database file at `/var/lib/app/app.db`:
 
 ```
-jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE
+jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE&secure_delete=true
 ```
 
 **macOS and power loss.** `synchronous=FULL` makes SQLite sync the WAL on each commit. On macOS that
@@ -151,7 +152,7 @@ there, and StreamRune its lock file.
 Spring Boot's HikariCP pool, from `spring-boot-starter-jdbc`:
 
 ```properties
-spring.datasource.url=jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE
+spring.datasource.url=jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE&secure_delete=true
 spring.datasource.driver-class-name=org.sqlite.JDBC
 # autoCommit=true is HikariCP's default; leave it so
 spring.datasource.hikari.auto-commit=true
@@ -179,7 +180,7 @@ public class SqliteDataSourceProducer {
     HikariConfig config = new HikariConfig();
     config.setJdbcUrl(
         "jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL"
-            + "&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE");
+            + "&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE&secure_delete=true");
     return new HikariDataSource(config);
   }
 
@@ -200,7 +201,7 @@ Micronaut's HikariCP pool, from `io.micronaut.sql:micronaut-jdbc-hikari`:
 ```yaml
 datasources:
   default:
-    url: "jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE"
+    url: "jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE&secure_delete=true"
     driver-class-name: org.sqlite.JDBC
 
 streamrune:
@@ -213,7 +214,7 @@ streamrune:
 HikariConfig config = new HikariConfig();
 config.setJdbcUrl(
     "jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL"
-        + "&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE");
+        + "&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE&secure_delete=true");
 HikariDataSource pool = new HikariDataSource(config);
 ```
 
@@ -754,6 +755,13 @@ StreamRune table at one point in time, which is what the tables need (see
 the SQLite key-store engine the backup holds the keys too: a subject forgotten after the backup was
 taken can be read again from the backup, so keep backups only as long as your erasure policy
 allows, and re-run the erasures recorded since the backup after a restore.
+
+A backup taken after an erasure does not hold the erased key: with `secure_delete=ON` SQLite
+overwrites the key's row with zeros, and the key store's `deleteKey` truncates the `-wal` file before
+it returns, so neither the database file nor the `-wal` file holds the key's earlier page images
+(see [What an erasure leaves behind](advanced/gdpr-erasure.md#what-an-erasure-leaves-behind) for a
+read that stops the truncation, and for read-model rows a purger deletes). A copy of the volume
+still holds what the file system has not overwritten: put the database on an encrypted volume.
 
 ## Native access and native image
 

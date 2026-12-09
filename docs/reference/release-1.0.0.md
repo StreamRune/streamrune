@@ -198,7 +198,8 @@ license.
 - `SqliteBackend` is selected by `streamrune.backend=sqlite` in the three integrations, or opened
   directly in plain Java (`new SqliteBackend().open(context)`). Every store is built on one
   `SqliteDatabase` handle, which verifies the connection settings at startup (`journal_mode=WAL`,
-  `synchronous=FULL`, `foreign_keys`, a `busy_timeout`, `transaction_mode=IMMEDIATE`, autocommit
+  `synchronous=FULL`, `foreign_keys`, a `busy_timeout`, `transaction_mode=IMMEDIATE`,
+  `secure_delete=ON`, autocommit
   connections, a UTF-8 file, SQLite 3.45 or newer) and refuses in-memory databases and attached
   ones.
 - An instance guard, an operating-system lock on `<database-file>.lock` held from opening the

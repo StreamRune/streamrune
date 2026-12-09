@@ -116,6 +116,7 @@ Keys are stored as **plaintext AES-256 bytes** on disk — there is no envelope 
 
 - An attacker (or backup/snapshot leak) with access to both the key directory and the event store obtains keys *and* ciphertext together. Keep the key directory on a separate volume with separate access controls from the database, or use `streamrune-vault-crypto` / `streamrune-aws-kms-crypto` so key material never touches application-accessible storage.
 - **Crypto-shredding is only as strong as backup hygiene** — any snapshot of the key directory taken *before* a subject was forgotten resurrects that subject's key on restore. Align snapshot retention with your GDPR erasure deadlines and never restore the key directory from a pre-forget snapshot. Restore `.forgotten` tombstones only together with the `.generation` records taken at the same point (see *Best Practices*).
+- **A deleted key file's blocks stay on the device** — the file system frees them without overwriting them, so they remain until reused, in later snapshots of the volume and in earlier versions on a copy-on-write file system. Keep the key directory on an encrypted volume. See [What an erasure leaves behind](../../docs/guide/advanced/gdpr-erasure.md#what-an-erasure-leaves-behind).
 
 Envelope encryption (per-subject keys wrapped by a KEK held in Vault/KMS/HSM) is the standard remedy; the AWS KMS engine (`streamrune-aws-kms-crypto`) uses it. With this engine the controls above are operational, not technical.
 

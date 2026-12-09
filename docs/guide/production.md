@@ -110,8 +110,8 @@ are the points that matter in production:
   second hard link, or bind-mount the file on its own while an instance runs: each lets a second
   instance in. Keep the file on a local disk, never on NFS or SMB.
 - **The connection settings are checked at startup.** `journal_mode=WAL`, `synchronous=FULL`,
-  `foreign_keys=true`, a `busy_timeout` above 0 (5000 ms is the documented value) and
-  `transaction_mode=IMMEDIATE`, as JDBC URL parameters, on a pool that hands out autocommit
+  `foreign_keys=true`, a `busy_timeout` above 0 (5000 ms is the documented value),
+  `transaction_mode=IMMEDIATE` and `secure_delete=true`, as JDBC URL parameters, on a pool that hands out autocommit
   connections; anything else fails the start naming the setting.
 - **One write lock for the whole file.** Every write transaction holds it from `BEGIN IMMEDIATE` to
   `COMMIT`, so writes run one after another and a writer waits at most `busy_timeout`. Size
@@ -2348,6 +2348,15 @@ evidence of an erasure must therefore survive the restore independently: keep an
 outside the restored database, and **before the restored system takes traffic** re-apply
 `CryptoEngine.deleteKey(subjectId)` for every subject erased after the restore point. Then confirm
 that an erased subject's `@Encrypted` fields read back `[REDACTED]`.
+
+**A backup taken after an erasure can hold the erased key too.** On the postgres backend
+`deleteKey` deletes the key's row, and PostgreSQL leaves its bytes in the table's page until the
+table is rewritten, in the WAL, the WAL archive and on streaming replicas until those are recycled,
+and in every base backup or volume snapshot taken meanwhile. Run `VACUUM FULL encryption_keys` (or
+`pg_repack`) after erasures, keep base-backup and WAL-archive retention within your erasure deadline,
+and encrypt both. The SQLite key store leaves nothing in the file. The guide lists, per backend,
+what an erasure leaves where:
+[What an erasure leaves behind](advanced/gdpr-erasure.md#what-an-erasure-leaves-behind).
 
 **Key custody follows your threat model.** The postgres backend stores each subject's AES-256 key as
 plaintext bytes in `encryption_keys` — there is no envelope encryption — so a backup holding that
