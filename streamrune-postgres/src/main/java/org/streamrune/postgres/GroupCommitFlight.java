@@ -23,9 +23,10 @@ import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
 
 /**
  * A batch of appends as one multi-statement text that ends with its own {@code COMMIT}: one
- * transaction, one {@code Sync}, one update of {@code global_offset_sequence} and one WAL flush for
- * the whole batch. Each append is decided on its own and comes back as one result row; an append
- * that loses writes nothing and does not hold the others back.
+ * transaction, one {@code Sync}, one hold of the global write lane ({@code
+ * streamrune_take_offsets}) and one WAL flush for the whole batch. Each append is decided on its
+ * own and comes back as one result row; an append that loses writes nothing and does not hold the
+ * others back.
  *
  * <p>The statements, in order:
  *
@@ -50,22 +51,25 @@ import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
  * in its forward phase ({@link AppendFlight#forward}); it has events and the head of its stream is
  * not the expected version; otherwise it is stored. An append without events, which only claims its
  * key, does not consult the head, as in {@link AppendFlight}: its claim records the expected
- * version as its final one. The head is read before the counter is taken, so another transaction
- * can overtake the check; {@code event_stream_stream_version_key} then refuses the batch as a
- * whole. The decisions are taken on one snapshot, so the appends of a batch name distinct streams
- * and distinct keys: two appends of one stream would be decided on the same head.
+ * version as its final one. The head is read before the lane is taken, so another transaction can
+ * overtake the check; {@code event_stream_stream_version_key} then refuses the batch as a whole.
+ * The decisions are taken on one snapshot, so the appends of a batch name distinct streams and
+ * distinct keys: two appends of one stream would be decided on the same head.
  *
- * <p><b>The writes.</b> The counter moves once, by the events of the stored appends, and only when
- * there are any: a batch in which every append lost takes no counter row. The events take the
- * offsets of the counter's block in queue order, so the stored appends hold dense blocks one after
- * the other ({@link Sent#offsetsOf}). The inbox rows of the stored keyed appends are written as
- * {@link AppendFlight} writes them; their absence was decided under the key's lock, so they are
- * inserted without {@code ON CONFLICT}. The outbox entries read the counter update and the audit
- * entries the count of the written events ({@link PostgresOutboxStore#batchFragment()}, {@link
- * PostgresEventAuditStore#batchFragment()}), as in {@link AppendFlight}.
+ * <p><b>The writes.</b> The CTE {@code c} calls {@code streamrune_take_offsets} once, for the
+ * events of the stored appends, and only when there are any: a batch in which every append lost
+ * does not take the lane. The function locks the row of {@code global_offset_lock}, reads the
+ * highest stored offset on a snapshot taken after the lock was granted, and returns the last offset
+ * of the batch's block after it. The events take the offsets of that block in queue order, so the
+ * stored appends hold dense blocks one after the other ({@link Sent#offsetsOf}). The inbox rows of
+ * the stored keyed appends are written as {@link AppendFlight} writes them; their absence was
+ * decided under the key's lock, so they are inserted without {@code ON CONFLICT}. The outbox
+ * entries read {@code c} and the audit entries the count of the written events ({@link
+ * PostgresOutboxStore#batchFragment()}, {@link PostgresEventAuditStore#batchFragment()}), as in
+ * {@link AppendFlight}.
  *
- * <p><b>A refusal of the server</b> — a missing counter row ({@link AppendFlight#COUNTER_MISSING}),
- * a unique key, data a column refuses — aborts the whole batch: the server skips the rest of the
+ * <p><b>A refusal of the server</b> — a missing lane row ({@link AppendFlight#LANE_MISSING}), a
+ * unique key, data a column refuses — aborts the whole batch: the server skips the rest of the
  * text, {@code COMMIT} included, and the caller owes exactly one {@code rollback()}. No message or
  * detail raised here contains a stream id, a key or a saga id. {@link
  * PostgresConnectionFailures#outcomeUnknown} tells a failure after which the batch may be durable.
@@ -107,8 +111,8 @@ final class GroupCommitFlight {
    * the batch; but a plan made while a table was empty or nearly so reads the whole table for every
    * append instead, and the server keeps that plan for the batches after the table grew until the
    * next {@code ANALYZE}. Every read of the text is of rows by their key (the head of a stream, a
-   * key's claim, a saga's row, the counter row), so the setting only rules out reading a whole
-   * table.
+   * key's claim, a saga's row, the lane row, the highest offset), so the setting only rules out
+   * reading a whole table.
    */
   private static final String READ_BY_INDEX = "SET LOCAL enable_seqscan = off";
 
@@ -127,10 +131,12 @@ final class GroupCommitFlight {
           + " WHERE e.aggregate_type = x.agt AND e.aggregate_id = x.agi"
           + " ORDER BY e.version DESC LIMIT 1) h ON true)";
 
-  // w holds the decisions by index for the filters of u, the claims and the fragments. c runs only
-  // when stored events exist; the events read c, so they are written while the batch holds the
-  // counter row. n counts the written events once: a fragment that reads it once per entry would,
-  // with the count inlined, count the events again for every entry.
+  // w holds the decisions by index for the filters of u, the claims and the fragments. c takes the
+  // lane only when stored events exist; the events read c, so they are written while the batch
+  // holds
+  // the lane. c keeps the column name next_value (the last offset of the block), which the
+  // fragments read. n counts the written events once: a fragment that reads it once per entry
+  // would, with the count inlined, count the events again for every entry.
   private static final String WRITE_EVENTS =
       ", w AS MATERIALIZED (SELECT array_agg(d.r ORDER BY d.i) AS rs FROM d),"
           + " u AS MATERIALIZED (SELECT it.agt, it.agi,"
@@ -142,8 +148,8 @@ final class GroupCommitFlight {
           + stored("v.item")
           + "),"
           + " tot AS MATERIALIZED (SELECT count(*) AS t FROM u),"
-          + " c AS (UPDATE global_offset_sequence SET next_value = next_value + (SELECT t FROM tot)"
-          + " WHERE id = 1 AND (SELECT t FROM tot) > 0 RETURNING next_value),"
+          + " c AS (SELECT streamrune_take_offsets((SELECT t FROM tot)::int) AS next_value"
+          + " WHERE (SELECT t FROM tot) > 0),"
           + " ev AS (INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id,"
           + " version, event_type, payload, metadata, schema_version)"
           + " SELECT c.next_value - (SELECT t FROM tot) + u.rn, u.agt, u.agi, u.ver, u.et,"
@@ -159,12 +165,9 @@ final class GroupCommitFlight {
           + stored("it.i")
           + " ORDER BY it.i)";
 
+  // c has no row when the batch stored no event: the last offset is then NULL.
   private static final String DECISIONS =
-      " SELECT d.i AS item, d.r AS decision, d.head,"
-          + " CASE WHEN EXISTS (SELECT 1 FROM c) OR (SELECT t FROM tot) = 0"
-          + " THEN (SELECT next_value FROM c) WHEN "
-          + AppendFlight.raise(AppendFlight.COUNTER_MISSING, AppendFlight.COUNTER_MISSING_MESSAGE)
-          + " THEN NULL END AS last_offset"
+      " SELECT d.i AS item, d.r AS decision, d.head, (SELECT next_value FROM c) AS last_offset"
           + " FROM d ORDER BY d.i";
 
   /**

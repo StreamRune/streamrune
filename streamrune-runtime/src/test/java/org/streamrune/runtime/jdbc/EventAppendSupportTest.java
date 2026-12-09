@@ -1343,7 +1343,7 @@ class EventAppendSupportTest {
     }
 
     @Override
-    public String globalOffsetDesyncMessage(String shownStream) {
+    public String globalOffsetCollisionMessage(String shownStream) {
       return "desync of " + shownStream;
     }
   }

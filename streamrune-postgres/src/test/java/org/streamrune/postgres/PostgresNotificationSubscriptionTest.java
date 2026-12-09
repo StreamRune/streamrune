@@ -121,11 +121,9 @@ class PostgresNotificationSubscriptionTest {
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM event_stream");
       stmt.execute("DELETE FROM subscription_checkpoint");
-      // Deterministic 1-based offsets per test: a plain DELETE on event_stream does not reset
-      // global_offset_sequence, and readGlobalStream's contiguous-prefix guard requires an
-      // accurate checkpoint — tests here read from GlobalOffset.initial() (0) expecting freshly
-      // appended events to start at offset 1.
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
+      // Deterministic 1-based offsets per test: an append numbers its events after the highest
+      // stored offset, so an emptied event_stream starts at 1 again — tests here read from
+      // GlobalOffset.initial() (0) expecting freshly appended events to start at offset 1.
     }
   }
 

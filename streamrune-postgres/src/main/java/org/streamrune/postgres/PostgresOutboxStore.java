@@ -130,9 +130,10 @@ public final class PostgresOutboxStore implements OutboxStore {
           + "VALUES (?, ?::jsonb, ?, ?, ?, ?, ?, 'PENDING', 0, NULL, NOW(), NULL) "
           + "ON CONFLICT (entry_id) DO NOTHING";
 
-  // INSERT over arrays, for AppendFlight and GroupCommitFlight. It reads from c, the counter update
-  // of the append or the batch, so seq is drawn while it holds the counter row. The columns and
-  // their values are INSERT's.
+  // INSERT over arrays, for AppendFlight and GroupCommitFlight. It reads from c, the call that
+  // takes the global write lane for the append or the batch, so seq is drawn while it holds the
+  // lane: lane holders commit one after the other, so seq increases in offset order. The columns
+  // and their values are INSERT's.
   private static final String FRAGMENT_INSERT =
       ", ob AS (INSERT INTO outbox_events (entry_id, payload, payload_type, aggregate_type,"
           + " aggregate_id, trace_id, span_id, status, attempts, last_error, created_at,"

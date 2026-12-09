@@ -55,17 +55,13 @@ class PostgresEventStoreContractTest extends EventStoreContract {
     return connections;
   }
 
-  /**
-   * Empties the tables and rewinds the offset counter, as a freshly created database has it, with
-   * no crash point armed.
-   */
+  /** Empties the tables, as a freshly created database has them, with no crash point armed. */
   @Override
   protected EventStore newStore(Setup setup) {
     crashPoints.disarm();
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
       stmt.execute("TRUNCATE event_stream, command_inbox, snapshot_store, outbox_events");
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     } catch (SQLException e) {
       throw new IllegalStateException(e);
     }
@@ -128,9 +124,9 @@ class PostgresEventStoreContractTest extends EventStoreContract {
   }
 
   /**
-   * The offset counter is gap-free (see the class javadoc of {@link PostgresEventStore}): the
-   * reservation of an append that died before its commit is rolled back with it, and the next
-   * append takes the offset right above the head.
+   * The global offsets are gap-free (see the class javadoc of {@link PostgresEventStore}): the rows
+   * of an append that died before its commit are rolled back with it, and the next append takes the
+   * offset right above the head.
    */
   @Test
   void theNextAppendTakesTheOffsetsOfAnAppendKilledBeforeItsCommit() {

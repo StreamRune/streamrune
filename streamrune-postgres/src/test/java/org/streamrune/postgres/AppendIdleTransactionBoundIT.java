@@ -58,7 +58,7 @@ import org.testcontainers.utility.DockerImageName;
  *
  * <p>An append sends its whole transaction at once, so the server waits for its client only when
  * part of that never arrives. Its {@code SET LOCAL transaction_timeout} ends the session then, and
- * with it the lock on the counter row every other append needs.
+ * with it the global write lane every other append needs.
  *
  * <p>The {@code rawSql_…} methods test PostgreSQL (and the pooler) with the statements the stores
  * run; every wait is observed as elapsed time against the bound, and the end of the idle session is
@@ -180,10 +180,10 @@ class AppendIdleTransactionBoundIT {
   /**
    * The server gets a saga's forward append up to its fence read, or up to its {@code COMMIT}, and
    * then nothing more: the session waits for its client, holding the command's inbox key and the
-   * saga's shared fence lock, and in the second case the counter row. The bound of the transaction,
-   * one second above the statement timeout, ends the session; the key, the lock and the counter are
-   * free again, so the same command through another node, which is sent again until then, commits,
-   * and so does a claim of the saga. The append that was cut off fails.
+   * saga's shared fence lock, and in the second case the global write lane. The bound of the
+   * transaction, one second above the statement timeout, ends the session; the key, the lock and
+   * the lane are free again, so the same command through another node, which is sent again until
+   * then, commits, and so does a claim of the saga. The append that was cut off fails.
    */
   @ParameterizedTest
   @ValueSource(strings = {"WITH head", "COMMIT"})
@@ -204,8 +204,7 @@ class AppendIdleTransactionBoundIT {
             () -> fencedAppend(silentNode, key), Thread::startVirtualThread);
     proxy.cutOff().get(10, TimeUnit.SECONDS);
     awaitSilentSession(
-        "holding the key and the fence"
-            + (notArriving.equals("COMMIT") ? ", and the counter row" : ""),
+        "holding the key and the fence" + (notArriving.equals("COMMIT") ? ", and the lane" : ""),
         " AND EXISTS ("
             + advisoryLock(SagaFenceLock.INBOX_CLASS_ID, SagaFenceLock.objectId(key))
             + " AND l.mode = 'ExclusiveLock') AND EXISTS ("
@@ -248,21 +247,20 @@ class AppendIdleTransactionBoundIT {
     assertThat(otherNode.readStream(TARGET, Version.initial(), 10)).hasSize(1);
   }
 
-  /** The server has run everything up to the counter update and the rows, and gets no more. */
+  /** The server has taken the lane and written the rows, and gets no more. */
   @Test
-  void aClientSilentAfterTheCounterUpdate_isEndedAtTheBound() throws Exception {
+  void aClientSilentAfterTakingTheLane_isEndedAtTheBound() throws Exception {
     aCutOffAppendIsEndedAtItsBound(CutOffProxy.beforeParseOf("COMMIT"), "v1", true);
   }
 
   @Test
-  void aClientSilentAfterTheCounterUpdate_isEndedAtTheBoundInTheMiddleOfAMessage()
-      throws Exception {
+  void aClientSilentAfterTakingTheLane_isEndedAtTheBoundInTheMiddleOfAMessage() throws Exception {
     aCutOffAppendIsEndedAtItsBound(CutOffProxy.insideParseOf("COMMIT"), "v1", true);
   }
 
   /** More than the driver's and the server's 8 kB buffers: the server has read a part already. */
   @Test
-  void aClientSilentAfterTheCounterUpdate_isEndedAtTheBoundWithAPayloadOver8kB() throws Exception {
+  void aClientSilentAfterTakingTheLane_isEndedAtTheBoundWithAPayloadOver8kB() throws Exception {
     String payload = "v".repeat(100_000);
     aCutOffAppendIsEndedAtItsBound(CutOffProxy.beforeParseOf("COMMIT"), payload, true);
     aCutOffAppendIsEndedAtItsBound(CutOffProxy.insideBindAfter(50_000), payload, false);
@@ -275,10 +273,10 @@ class AppendIdleTransactionBoundIT {
    * its client. The append that was cut off is not stored, and fails as an append whose outcome is
    * unknown.
    *
-   * @param holdsTheCounter whether the server had already updated the counter row
+   * @param holdsTheLane whether the server had already taken the lane
    */
   private void aCutOffAppendIsEndedAtItsBound(
-      CutOffProxy.Cut cut, String payload, boolean holdsTheCounter) throws Exception {
+      CutOffProxy.Cut cut, String payload, boolean holdsTheLane) throws Exception {
     CutOffProxy proxy = new CutOffProxy(PG.getHost(), PG.getMappedPort(5432), cut);
     closeables.add(proxy);
     PostgresEventStore silentNode = eventStore(through(proxy), Duration.ofSeconds(1));
@@ -289,8 +287,7 @@ class AppendIdleTransactionBoundIT {
     CompletableFuture<?> silent =
         CompletableFuture.supplyAsync(() -> plainAppend(silentNode, lost, payload));
     proxy.cutOff().get(10, TimeUnit.SECONDS);
-    awaitSilentSession(
-        holdsTheCounter ? "holding the counter row" : "in its transaction", "", holdsTheCounter);
+    awaitSilentSession(holdsTheLane ? "holding the lane" : "in its transaction", "", holdsTheLane);
     long cutAt = System.nanoTime();
 
     assertThat(plainAppend(otherNode, second, "v1").finalVersion()).isEqualTo(new Version(1));
@@ -328,9 +325,9 @@ class AppendIdleTransactionBoundIT {
    *
    * @param what what the session is then seen doing, for the failure's message
    * @param condition more conditions on the row {@code a} of {@code pg_stat_activity}; may be empty
-   * @param counter whether the counter row is locked as well
+   * @param lane whether the lane is held as well
    */
-  private static void awaitSilentSession(String what, String condition, boolean counter) {
+  private static void awaitSilentSession(String what, String condition, boolean lane) {
     // 'active': the server has begun the flight, and has not reached its Sync.
     String silent =
         "SELECT 1 FROM pg_stat_activity a WHERE a.application_name = '"
@@ -341,7 +338,7 @@ class AppendIdleTransactionBoundIT {
     Awaitility.await("the silent session, waiting for its client, " + what)
         .atMost(Duration.ofSeconds(10))
         .pollInterval(Duration.ofMillis(10))
-        .until(() -> isAnyRow(silent) && (!counter || counterIsLocked()));
+        .until(() -> isAnyRow(silent) && (!lane || laneIsHeld()));
   }
 
   /** The granted advisory lock of the backend {@code a}, as the start of a query. */
@@ -361,9 +358,9 @@ class AppendIdleTransactionBoundIT {
     }
   }
 
-  /** Whether another transaction holds the counter row. */
-  private static boolean counterIsLocked() throws SQLException {
-    return !isAnyRow("SELECT 1 FROM global_offset_sequence FOR UPDATE SKIP LOCKED");
+  /** Whether another transaction holds the global write lane. */
+  private static boolean laneIsHeld() throws SQLException {
+    return !isAnyRow("SELECT 1 FROM global_offset_lock FOR UPDATE SKIP LOCKED");
   }
 
   private static AppendResult plainAppend(PostgresEventStore store, StreamId stream, String value) {

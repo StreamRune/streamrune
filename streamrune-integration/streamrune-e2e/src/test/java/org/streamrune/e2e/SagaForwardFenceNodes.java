@@ -92,7 +92,7 @@ import org.streamrune.test.TestEventTypes;
  *
  * <p>A test places another node's work at a chosen point of a step with a hook on the stepping
  * node's bus, or freezes every append after its fence read with a helper transaction that holds the
- * global offset counter's row ({@link #freezeAppends()}).
+ * global write lane ({@link #freezeAppends()}).
  */
 abstract class SagaForwardFenceNodes extends E2ETestBase {
 
@@ -675,7 +675,7 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
   // ---- freezing appends after their fence read ----
 
   /**
-   * Opens a helper transaction holding the offset counter's row: every append from here on waits at
+   * Opens a helper transaction holding the global write lane: every append from here on waits at
    * its offset reservation, after its inbox claim and its fence read, until {@code commit()}.
    */
   Connection freezeAppends() throws SQLException {
@@ -683,8 +683,7 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
     helpers.add(freezer);
     freezer.setAutoCommit(false);
     try (PreparedStatement ps =
-            freezer.prepareStatement(
-                "SELECT next_value FROM global_offset_sequence WHERE id = 1 FOR UPDATE");
+            freezer.prepareStatement("SELECT id FROM global_offset_lock WHERE id = 1 FOR UPDATE");
         ResultSet rs = ps.executeQuery()) {
       assertThat(rs.next()).isTrue();
     }

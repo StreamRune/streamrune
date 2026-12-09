@@ -885,7 +885,7 @@ public final class PostgresSagaStore implements SagaStore {
    * writer that goes silent before its commit is ended by the server and its locks released.
    *
    * <p>The transaction holds the fence lock, then the row's lock; it takes no other lock, so it
-   * cannot close a cycle with a fenced append (inbox key, fence lock, offset counter). The row's
+   * cannot close a cycle with a fenced append (inbox key, fence lock, global write lane). The row's
    * lock may be held by a single-statement write of this store or by a dead-letter-store
    * transaction (its dead-letter rows, then this row, {@code FOR UPDATE} or updated); neither takes
    * a fence lock.

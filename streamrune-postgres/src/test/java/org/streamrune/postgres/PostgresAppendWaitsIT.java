@@ -169,7 +169,6 @@ class PostgresAppendWaitsIT {
   void fresh() throws SQLException {
     execute(
         "TRUNCATE event_stream, command_inbox, saga_state",
-        "UPDATE global_offset_sequence SET next_value = 0",
         "INSERT INTO saga_state (saga_id, saga_type, status, state_json) VALUES ('saga-1',"
             + " 'waits.Saga', 'RUNNING', '{\"status\":\"RUNNING\"}')");
     HikariConfig config = new HikariConfig();
@@ -409,7 +408,7 @@ class PostgresAppendWaitsIT {
     PostgresEventStore later = mode == AppendMode.SINGLE_FLIGHT ? store : store(BOUND);
     Future<IdempotentAppendResult> one;
     Future<IdempotentAppendResult> other;
-    try (Connection holder = counterHeld()) {
+    try (Connection holder = laneHeld()) {
       one = threads.submit(() -> append(store, first, colliding[0], null));
       awaitALockWait();
       other = threads.submit(() -> append(later, second, colliding[1], null));
@@ -439,7 +438,7 @@ class PostgresAppendWaitsIT {
     PostgresEventStore otherInstance = store(BOUND);
     Future<IdempotentAppendResult> winner;
     Future<IdempotentAppendResult> loser;
-    try (Connection holder = counterHeld()) {
+    try (Connection holder = laneHeld()) {
       winner = threads.submit(() -> append(store, X, K, null));
       awaitALockWait();
       loser = threads.submit(() -> append(otherInstance, X, K, null));
@@ -596,8 +595,8 @@ class PostgresAppendWaitsIT {
 
   /**
    * The wait for the batch after a pause ends at the deadline of the append's first wait: the
-   * batcher is busy with an append of the same stream, frozen on the offset counter, which is never
-   * batched with the keyed one.
+   * batcher is busy with an append of the same stream, frozen on the global write lane, which is
+   * never batched with the keyed one.
    */
   @Test
   void oneDeadlineForPausesAndTheQueue() throws Exception {
@@ -611,7 +610,7 @@ class PostgresAppendWaitsIT {
       appended = threads.submit(() -> catchThrowable(() -> append(bounded, X, K, null)));
       awaitRetries(Lock.KEY, 1);
       Thread.sleep(1_200);
-      try (Connection counter = counterHeld()) {
+      try (Connection lane = laneHeld()) {
         frozen = threads.submit(() -> plainAppend(bounded, X, 0));
         awaitALockWait();
         Throwable thrown = appended.get(10, TimeUnit.SECONDS);
@@ -730,12 +729,12 @@ class PostgresAppendWaitsIT {
     assertStored(1, 1);
   }
 
-  /** Interrupted while the flight waits for the counter: the flight's outcome is the append's. */
+  /** Interrupted while the flight waits for the lane: the flight's outcome is the append's. */
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void anInterruptDuringTheFlightIsHeldBack(boolean virtual) throws Exception {
     Interrupted append;
-    try (Connection holder = counterHeld()) {
+    try (Connection holder = laneHeld()) {
       append = new Interrupted(virtual, () -> append(store, X, K, FORWARD));
       awaitALockWait();
       for (int i = 0; i < 3; i++) {
@@ -921,18 +920,18 @@ class PostgresAppendWaitsIT {
         .until(() -> retries(lock) >= atLeast);
   }
 
-  /** Waits until a flight waits for the counter row. */
+  /** Waits until a flight waits for the lane. */
   private static void awaitALockWait() {
     await()
         .until(
             () -> !rows("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'").isEmpty());
   }
 
-  /** A connection whose open transaction holds the counter row, until it is closed. */
-  private static Connection counterHeld() throws SQLException {
+  /** A connection whose open transaction holds the global write lane, until it is closed. */
+  private static Connection laneHeld() throws SQLException {
     Connection holder = real.getConnection();
     holder.setAutoCommit(false);
-    execute(holder, "SELECT 1 FROM global_offset_sequence FOR UPDATE");
+    execute(holder, "SELECT 1 FROM global_offset_lock FOR UPDATE");
     return holder;
   }
 

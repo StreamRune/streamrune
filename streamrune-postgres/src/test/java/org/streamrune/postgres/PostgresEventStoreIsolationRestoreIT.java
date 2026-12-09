@@ -130,7 +130,6 @@ class PostgresEventStoreIsolationRestoreIT {
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM event_stream");
       stmt.execute("DELETE FROM command_inbox");
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     }
     // The application's own hardening choice: this pooled connection serves REPEATABLE READ.
     physical.setAutoCommit(true);

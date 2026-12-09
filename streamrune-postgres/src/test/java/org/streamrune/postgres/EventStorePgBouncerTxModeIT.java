@@ -207,10 +207,10 @@ class EventStorePgBouncerTxModeIT {
       StreamId stream = TestStreams.stream("bound-through-pooler");
       store.append(stream, List.of(envelope(stream, 1)), Version.initial());
 
-      // An append queued on the global-offset counter: the SET LOCAL of its transaction cancels it.
+      // An append queued on the global write lane: the SET LOCAL of its transaction cancels it.
       withDirectLock(
           db,
-          "SELECT next_value FROM global_offset_sequence WHERE id = 1 FOR UPDATE",
+          "SELECT id FROM global_offset_lock WHERE id = 1 FOR UPDATE",
           () ->
               assertCanceled(
                   () -> store.append(stream, List.of(envelope(stream, 2)), new Version(1))));

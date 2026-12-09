@@ -92,7 +92,7 @@ class GroupCommitFlightIT {
 
   private static final List<String> TABLES =
       List.of(
-          "global_offset_sequence",
+          "global_offset_lock",
           "event_stream",
           "outbox_events",
           "event_audit_log",
@@ -127,8 +127,8 @@ class GroupCommitFlightIT {
   void emptyTables() throws SQLException {
     execute(
         "TRUNCATE event_stream, outbox_events, event_audit_log, command_inbox, saga_state",
-        "DELETE FROM global_offset_sequence",
-        "INSERT INTO global_offset_sequence (id, next_value) VALUES (1, 0)");
+        "DELETE FROM global_offset_lock",
+        "INSERT INTO global_offset_lock (id) VALUES (1)");
   }
 
   // ---------------------------------------------------------------- outcomes
@@ -178,14 +178,15 @@ class GroupCommitFlightIT {
               List.of(),
               List.of());
       AppendFlight.of(claim.shape(), BOUND).send(conn, claim, new AppendInterrupts());
+      execute(conn, "SET track_functions = 'pl'");
       flushStats(conn);
-      long updates = counterUpdates();
+      long calls = laneCalls();
 
       sent = send(conn, items);
       assertIdle(conn);
 
       flushStats(conn);
-      assertEquals(updates + 1, counterUpdates(), "one UPDATE of the counter");
+      assertEquals(calls + 1, laneCalls(), "one call of streamrune_take_offsets");
     }
 
     assertThat(sent.items())
@@ -215,7 +216,8 @@ class GroupCommitFlightIT {
                     + " payload::text AS payload, metadata::text AS metadata, schema_version"
                     + " FROM event_stream WHERE global_offset > 3 ORDER BY global_offset"))
         .isEqualTo(expectedEvents);
-    assertThat(column("SELECT next_value FROM global_offset_sequence")).containsExactly(11L);
+    assertThat(column("SELECT COALESCE(max(global_offset), 0) FROM event_stream"))
+        .containsExactly(11L);
 
     assertThat(
             query(
@@ -493,8 +495,9 @@ class GroupCommitFlightIT {
       AppendFlight flight = AppendFlight.of(EVENTS_ONLY, BOUND);
       flight.send(conn, plain(first, 0, rows(0, 2)), new AppendInterrupts());
       flight.send(conn, plain(second, 0, rows(0, 1)), new AppendInterrupts());
+      execute(conn, "SET track_functions = 'pl'");
       flushStats(conn);
-      long updates = counterUpdates();
+      long calls = laneCalls();
 
       List<Input> items =
           List.of(
@@ -507,17 +510,18 @@ class GroupCommitFlightIT {
           .containsExactly(new Decided(VERSION_CONFLICT, 2), new Decided(VERSION_CONFLICT, 1));
       assertEquals(OptionalLong.empty(), sent.last());
       flushStats(conn);
-      assertEquals(updates, counterUpdates(), "no UPDATE of the counter");
+      assertEquals(calls, laneCalls(), "no call of streamrune_take_offsets");
     }
-    assertThat(column("SELECT next_value FROM global_offset_sequence")).containsExactly(3L);
+    assertThat(column("SELECT COALESCE(max(global_offset), 0) FROM event_stream"))
+        .containsExactly(3L);
     assertThat(column("SELECT count(*) FROM event_stream")).containsExactly(3L);
     assertThat(column("SELECT count(*) FROM outbox_events")).containsExactly(0L);
     assertThat(column("SELECT count(*) FROM event_audit_log")).containsExactly(0L);
   }
 
   @Test
-  void counterRowMissing_raisesSR414() throws SQLException {
-    execute("DELETE FROM global_offset_sequence");
+  void laneRowMissing_raisesSR414() throws SQLException {
+    execute("DELETE FROM global_offset_lock");
     String id = UUID.randomUUID().toString();
     List<Input> items =
         List.of(
@@ -525,10 +529,10 @@ class GroupCommitFlightIT {
             withParts(keyed(TestStreams.stream("missing-" + id), "missing-" + id, 2), true, true));
     try (Connection conn = connect()) {
       SQLException refusal = refused(conn, items);
-      assertEquals(AppendFlight.COUNTER_MISSING, refusal.getSQLState());
+      assertEquals(AppendFlight.LANE_MISSING, refusal.getSQLState());
       assertFalse(PostgresConnectionFailures.outcomeUnknown(refusal));
 
-      // Without stored events the counter is not needed.
+      // Without stored events the lane is not needed.
       List<Input> claimOnly = items.subList(0, 1);
       Sent sent = send(conn, claimOnly);
       assertThat(sent.items()).extracting(Decided::decision).containsExactly(STORED);
@@ -820,9 +824,9 @@ class GroupCommitFlightIT {
 
   // ---------------------------------------------------------------- other writers
 
-  /** The batch waits for the counter row like any append, and commits once it is free. */
+  /** The batch waits for the lane like any append, and commits once it is free. */
   @Test
-  void aForeignTransactionHoldingTheCounter_theBatchWaitsThenCommits() throws Exception {
+  void aForeignTransactionHoldingTheLane_theBatchWaitsThenCommits() throws Exception {
     String id = UUID.randomUUID().toString();
     List<Input> items =
         List.of(
@@ -831,7 +835,7 @@ class GroupCommitFlightIT {
     try (Connection holder = connect();
         Connection conn = connect();
         var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
-      execute(holder, "SELECT 1 FROM global_offset_sequence WHERE id = 1 FOR UPDATE");
+      execute(holder, "SELECT 1 FROM global_offset_lock WHERE id = 1 FOR UPDATE");
       var sent = executor.submit(() -> send(conn, items));
       awaitALockWait();
       assertFalse(sent.isDone());
@@ -883,18 +887,18 @@ class GroupCommitFlightIT {
     }
     assertThat(column("SELECT aggregate_id FROM event_stream"))
         .containsExactly(raced.aggregateId().value());
-    assertThat(column("SELECT next_value FROM global_offset_sequence")).containsExactly(1L);
+    assertThat(column("SELECT COALESCE(max(global_offset), 0) FROM event_stream"))
+        .containsExactly(1L);
   }
 
   /**
    * Writes one event of {@code stream} at version 1 in {@code conn}'s open transaction, holding the
-   * counter row, as an append does.
+   * global write lane, as an append does.
    */
   static void foreignAppend(Connection conn, StreamId stream) throws SQLException {
     try (var ps =
         conn.prepareStatement(
-            "WITH c AS (UPDATE global_offset_sequence SET next_value = next_value + 1"
-                + " WHERE id = 1 RETURNING next_value)"
+            "WITH c AS (SELECT streamrune_take_offsets(1) AS next_value)"
                 + " INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
                 + " event_type, payload, metadata, schema_version)"
                 + " SELECT c.next_value, ?, ?, 1, 'Foreign', '{}', '{}', 1 FROM c")) {
@@ -1064,8 +1068,7 @@ class GroupCommitFlightIT {
   private static void seedEvents(Connection conn, String prefix, int count) throws SQLException {
     try (var ps =
         conn.prepareStatement(
-            "WITH c AS (UPDATE global_offset_sequence SET next_value = next_value + ?"
-                + " WHERE id = 1 RETURNING next_value)"
+            "WITH c AS (SELECT streamrune_take_offsets(?) AS next_value)"
                 + " INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
                 + " event_type, payload, metadata, schema_version)"
                 + " SELECT c.next_value - ? + g, ?, ? || '-' || g, 1, 'Seed', '{}', '{}', 1"
@@ -1356,12 +1359,15 @@ class GroupCommitFlightIT {
     conn.commit();
   }
 
-  /** The UPDATEs of the counter row, as the server's statistics count them. */
-  private static long counterUpdates() throws SQLException {
+  /**
+   * The calls of {@code streamrune_take_offsets}, as the server's statistics count them for the
+   * sessions with {@code track_functions} on.
+   */
+  private static long laneCalls() throws SQLException {
     return (Long)
         column(
-                "SELECT n_tup_upd FROM pg_stat_user_tables"
-                    + " WHERE relid = 'global_offset_sequence'::regclass")
+                "SELECT COALESCE((SELECT calls FROM pg_stat_user_functions"
+                    + " WHERE funcname = 'streamrune_take_offsets'), 0)")
             .getFirst();
   }
 

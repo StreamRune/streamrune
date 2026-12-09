@@ -799,15 +799,14 @@ final class SagaFenceNodes {
   }
 
   /**
-   * Opens a helper transaction holding the offset counter's row: every append from here on waits at
+   * Opens a helper transaction holding the global write lane: every append from here on waits at
    * its offset reservation, after its inbox claim and its fence read, until it ends.
    */
   Connection freezeAppends() throws SQLException {
     Connection freezer = direct.getConnection();
     freezer.setAutoCommit(false);
     try (PreparedStatement ps =
-            freezer.prepareStatement(
-                "SELECT next_value FROM global_offset_sequence WHERE id = 1 FOR UPDATE");
+            freezer.prepareStatement("SELECT id FROM global_offset_lock WHERE id = 1 FOR UPDATE");
         ResultSet rs = ps.executeQuery()) {
       assertThat(rs.next()).isTrue();
     }

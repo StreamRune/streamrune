@@ -76,11 +76,12 @@ import org.streamrune.runtime.jdbc.StorableJson.CheckedEvent;
  *       integration tests. A documented zero-event append (see {@link EventStore#append}) is
  *       exempt: it carries no events to order against the stream.
  *   <li><b>Global ordering</b>: appends across all streams are serialized — Postgres serializes on
- *       the single-row {@code global_offset_sequence} counter's row lock, held from offset
- *       reservation until the append commits; this class uses a single in-process lock — and {@link
- *       #readGlobalStream(GlobalOffset, int)} returns events strictly ordered by global offset. The
- *       consequent single-writer append-throughput ceiling is a real production property (see
- *       {@code PostgresEventStore}'s class javadoc), not modeled by this in-memory double.
+ *       its global write lane, the row lock on {@code global_offset_lock}, held from the moment the
+ *       append takes its offsets until it commits; this class uses a single in-process lock — and
+ *       {@link #readGlobalStream(GlobalOffset, int)} returns events strictly ordered by global
+ *       offset. The consequent single-writer append-throughput ceiling is a real production
+ *       property (see {@code PostgresEventStore}'s class javadoc), not modeled by this in-memory
+ *       double.
  *   <li><b>Snapshot versioning</b>: snapshots are tagged with a schema version; {@link
  *       #load(StreamId, int)} ignores a snapshot whose stored schema version does not match and
  *       replays all events instead.
@@ -719,8 +720,8 @@ public final class InMemoryEventStore implements EventStore {
 
     AppendResult result;
     // Serialize appends across ALL streams so events become visible in strict global_offset
-    // order, mirroring PostgresEventStore, whose appends serialize on the row lock of the
-    // single-row global_offset_sequence counter, held until the append commits.
+    // order, mirroring PostgresEventStore, whose appends serialize on the row lock of
+    // global_offset_lock (its global write lane), held until the append commits.
     appendLock.lock();
     try {
       result = appendLocked(streamId, toAppend, expectedVersion);

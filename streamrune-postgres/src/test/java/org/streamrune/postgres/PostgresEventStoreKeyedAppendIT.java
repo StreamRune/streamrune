@@ -108,7 +108,6 @@ class PostgresEventStoreKeyedAppendIT {
   void freshTables() throws SQLException {
     execute(
         "TRUNCATE event_stream, command_inbox, outbox_events, event_audit_log, saga_state",
-        "UPDATE global_offset_sequence SET next_value = 0",
         "INSERT INTO saga_state (saga_id, saga_type, status, state_json)"
             + " VALUES ('saga-1', 'keyed.Saga', 'RUNNING', '{}')");
     recorder = new RecordingDataSource(real);
@@ -276,12 +275,12 @@ class PostgresEventStoreKeyedAppendIT {
     assertThat(append(store, 1, K).alreadyApplied()).isFalse();
   }
 
-  /** The head is checked before the counter is taken: a refused append never waits for it. */
+  /** The head is checked before the lane is taken: a refused append never waits for it. */
   @Test
-  void aVersionConflict_isRefusedWhileTheCounterIsHeld() throws SQLException {
+  void aVersionConflict_isRefusedWhileTheLaneIsHeld() throws SQLException {
     PostgresEventStore store = wired(recorder, Duration.ofSeconds(3));
     append(store, 0, IdempotencyKey.of("first"));
-    try (Connection holder = counterHeld()) {
+    try (Connection holder = laneHeld()) {
       assertThatThrownBy(() -> append(store, 3, K))
           .isExactlyInstanceOf(OptimisticLockException.class)
           .hasMessage(
@@ -298,19 +297,19 @@ class PostgresEventStoreKeyedAppendIT {
   }
 
   @Test
-  void theCounterRowIsMissing() throws SQLException {
+  void theLaneRowIsMissing() throws SQLException {
     PostgresEventStore store = wired(recorder);
-    execute("DELETE FROM global_offset_sequence");
+    execute("DELETE FROM global_offset_lock");
     try {
       assertThatThrownBy(() -> append(store, 0, K))
           .isExactlyInstanceOf(EventStoreException.class)
-          .hasMessage("global_offset_sequence row missing")
+          .hasMessageStartingWith("global_offset_lock row missing")
           .cause()
           .isInstanceOf(SQLException.class)
           .extracting(cause -> ((SQLException) cause).getSQLState())
           .isEqualTo("SR414");
     } finally {
-      execute("INSERT INTO global_offset_sequence (id, next_value) VALUES (1, 0)");
+      execute("INSERT INTO global_offset_lock (id) VALUES (1)");
     }
     assertStored(0, store);
     assertThat(append(store, 0, K).alreadyApplied()).isFalse();
@@ -320,7 +319,7 @@ class PostgresEventStoreKeyedAppendIT {
   void aStatementThatRunsIntoItsBound() throws SQLException {
     PostgresEventStore store = wired(recorder, Duration.ofMillis(500));
     int opened = recorder.connectionsOpened();
-    try (Connection holder = counterHeld()) {
+    try (Connection holder = laneHeld()) {
       Throwable thrown = catchThrowable(() -> append(store, 0, K));
 
       assertThat(thrown)
@@ -366,7 +365,7 @@ class PostgresEventStoreKeyedAppendIT {
     try (HikariDataSource pool = new HikariDataSource(config)) {
       PostgresEventStore store = wired(pool);
       Throwable thrown;
-      try (Connection holder = counterHeld();
+      try (Connection holder = laneHeld();
           var executor = Executors.newVirtualThreadPerTaskExecutor()) {
         Future<Throwable> failed = executor.submit(() -> catchThrowable(() -> append(store, 0, K)));
         await().until(() -> !rows("SELECT 1 FROM pg_locks WHERE NOT granted").isEmpty());
@@ -451,11 +450,11 @@ class PostgresEventStoreKeyedAppendIT {
             Instant.now()));
   }
 
-  /** A connection whose open transaction holds the counter row, until it is closed. */
-  private static Connection counterHeld() throws SQLException {
+  /** A connection whose open transaction holds the global write lane, until it is closed. */
+  private static Connection laneHeld() throws SQLException {
     Connection holder = real.getConnection();
     holder.setAutoCommit(false);
-    execute(holder, "SELECT 1 FROM global_offset_sequence FOR UPDATE");
+    execute(holder, "SELECT 1 FROM global_offset_lock FOR UPDATE");
     return holder;
   }
 

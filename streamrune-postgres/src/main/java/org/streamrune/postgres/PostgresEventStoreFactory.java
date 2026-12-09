@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
+import org.flywaydb.core.api.MigrationVersion;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreFactory;
@@ -72,6 +73,12 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
 public final class PostgresEventStoreFactory implements EventStoreFactory {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresEventStoreFactory.class);
+
+  /** The event-store series' baseline, {@code V001}, which creates {@code global_offset_lock}. */
+  private static final MigrationVersion BASELINE = MigrationVersion.fromVersion("1");
+
+  /** Freezes the one row of the global write lane ({@link #freezeTheLane()}). */
+  static final String FREEZE_THE_LANE = "VACUUM (FREEZE) global_offset_lock";
 
   /**
    * What a connection's network timeout must exceed the statement bound by: the append's {@code
@@ -209,9 +216,42 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       crypto =
           SeriesMigration.prepare(ShippedMigrationSeries.CRYPTO, dataSource, CRYPTO_HISTORY_TABLE);
     }
-    eventStore.migrate();
+    List<MigrationVersion> applied = eventStore.migrate();
     if (crypto != null) {
       crypto.migrate();
+    }
+    if (applied.contains(BASELINE)) {
+      freezeTheLane();
+    }
+  }
+
+  /**
+   * Freezes the row of {@code global_offset_lock} once, right after the baseline created it.
+   *
+   * <p>The row is locked by every append and never updated, so its {@code xmin} only ages; the
+   * first anti-wraparound vacuum of the table has to freeze it, which needs the page's cleanup
+   * lock, and the appends queued on the row keep that page pinned: under a lane that never idles
+   * that vacuum waits. Freezing the row while the table is new takes nothing from anyone. Later
+   * vacuums find it frozen and need no cleanup lock for it. {@code VACUUM} runs outside a
+   * transaction, so the connection is put in autocommit for it and restored afterwards. A failure
+   * is logged at WARN with the statement to run, and never fails the start: the lane works with an
+   * unfrozen row.
+   */
+  private void freezeTheLane() {
+    try (Connection conn = dataSource.getConnection()) {
+      boolean autoCommit = conn.getAutoCommit();
+      conn.setAutoCommit(true);
+      try (var st = conn.createStatement()) {
+        st.execute(FREEZE_THE_LANE);
+      } finally {
+        conn.setAutoCommit(autoCommit);
+      }
+    } catch (SQLException | RuntimeException e) {
+      log.warn(
+          "Could not freeze the row of global_offset_lock after creating it ({}); run '{}' once as"
+              + " the owner of the table",
+          LogSanitizer.sanitizeFreeText(e.toString()),
+          FREEZE_THE_LANE);
     }
   }
 

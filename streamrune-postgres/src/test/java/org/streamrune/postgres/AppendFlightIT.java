@@ -85,7 +85,7 @@ class AppendFlightIT {
 
   private static final List<String> TABLES =
       List.of(
-          "global_offset_sequence",
+          "global_offset_lock",
           "event_stream",
           "outbox_events",
           "event_audit_log",
@@ -120,8 +120,8 @@ class AppendFlightIT {
   void emptyTables() throws SQLException {
     execute(
         "TRUNCATE event_stream, outbox_events, event_audit_log, command_inbox, saga_state",
-        "DELETE FROM global_offset_sequence",
-        "INSERT INTO global_offset_sequence (id, next_value) VALUES (1, 0)");
+        "DELETE FROM global_offset_lock",
+        "INSERT INTO global_offset_lock (id) VALUES (1)");
   }
 
   // ---------------------------------------------------------------- what is stored
@@ -147,7 +147,8 @@ class AppendFlightIT {
             storedEvent(3, stream, rows.get(2)));
     assertThat(column("SELECT version FROM event_stream ORDER BY global_offset"))
         .containsExactly(1L, 2L, 3L, 4L, 5L);
-    assertThat(column("SELECT next_value FROM global_offset_sequence")).containsExactly(5L);
+    assertThat(column("SELECT COALESCE(max(global_offset), 0) FROM event_stream"))
+        .containsExactly(5L);
   }
 
   @Test
@@ -190,7 +191,8 @@ class AppendFlightIT {
     InboxResult claim = new PostgresCommandInbox(dataSource).find(in.claim().key()).orElseThrow();
     assertEquals(new Version(0), claim.finalVersion());
     assertThat(claim.globalOffsets()).isEmpty();
-    assertThat(column("SELECT next_value FROM global_offset_sequence")).containsExactly(0L);
+    assertThat(column("SELECT COALESCE(max(global_offset), 0) FROM event_stream"))
+        .containsExactly(0L);
   }
 
   @Test
@@ -826,8 +828,8 @@ class AppendFlightIT {
   }
 
   @Test
-  void counterRowMissing() throws SQLException {
-    execute("DELETE FROM global_offset_sequence");
+  void laneRowMissing() throws SQLException {
+    execute("DELETE FROM global_offset_lock");
     try (Connection conn = connect()) {
       for (Shape shape : shapes()) {
         if (!shape.events()) {
@@ -845,6 +847,66 @@ class AppendFlightIT {
     }
   }
 
+  /** A broken event after the insert of the first: the next flight takes the same offsets. */
+  @Test
+  void theBlockOfARefusedFlightIsTakenByTheNext() throws SQLException {
+    StreamId stream = TestStreams.stream("reused");
+    try (Connection conn = connect()) {
+      send(conn, plain(stream, 0, rows(0, 1)));
+      Input broken =
+          new Input(
+              TestStreams.stream("broken-block"),
+              new Version(0),
+              List.of(
+                  new EventRow(1, "Fine", "{}", "{}", 1), new EventRow(2, "Broken", "{", "{}", 1)),
+              null,
+              null,
+              List.of(),
+              List.of());
+      refused(conn, broken, "22P02");
+      try (Connection holder = connect();
+          var st = holder.createStatement()) {
+        st.execute(
+            "WITH c AS (SELECT streamrune_take_offsets(3) AS last)"
+                + " INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
+                + " event_type, payload, metadata)"
+                + " SELECT c.last - 3 + g, 'test', 'rolled-back', g, 'Gone', '{}', '{}'"
+                + " FROM c, generate_series(1, 3) g");
+        holder.rollback();
+      }
+
+      assertEquals(OptionalLong.of(3), send(conn, plain(stream, 1, rows(1, 2))));
+    }
+    assertThat(column("SELECT global_offset FROM event_stream ORDER BY 1"))
+        .containsExactly(1L, 2L, 3L);
+  }
+
+  /** The function refuses a count below one and any isolation level but READ COMMITTED. */
+  @ParameterizedTest
+  @CsvSource({
+    "'SELECT streamrune_take_offsets(0)', read committed",
+    "'SELECT streamrune_take_offsets(NULL)', read committed",
+    "'SELECT streamrune_take_offsets(-1)', read committed",
+    "'SELECT streamrune_take_offsets(1)', repeatable read",
+    "'SELECT streamrune_take_offsets(1)', serializable"
+  })
+  void theLaneRefusesACallAgainstItsPreconditions(String call, String isolation)
+      throws SQLException {
+    try (Connection conn = connect();
+        var st = conn.createStatement()) {
+      st.execute("SET TRANSACTION ISOLATION LEVEL " + isolation);
+      SQLException refusal = assertThrows(SQLException.class, () -> st.execute(call));
+      assertEquals(AppendFlight.LANE_MISUSED, refusal.getSQLState(), refusal.getMessage());
+      assertThat(
+              column(
+                  "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation"
+                      + " WHERE c.relname = 'global_offset_lock'"))
+          .as("refused before the lane was taken")
+          .containsExactly(0L);
+      conn.rollback();
+    }
+  }
+
   @Test
   void repeatedAppendWithSameEventIds_isAVersionConflict() throws SQLException {
     Input in = input(new Shape(false, false, true, true, true));
@@ -856,8 +918,8 @@ class AppendFlightIT {
 
   @Test
   void concurrentSameStream_oneWins() throws Exception {
-    // The foreign lock on the counter row holds both flights after their head check, so the loser
-    // is refused by the event insert.
+    // The foreign hold of the lane stops both flights after their head check, so the loser is
+    // refused by the event insert.
     StreamId stream = TestStreams.stream("raced");
     int raced = 0;
     for (int round = 0; round < 10; round++) {
@@ -867,7 +929,7 @@ class AppendFlightIT {
           Connection b = connect();
           var pool = Executors.newFixedThreadPool(2)) {
         try (var st = holder.createStatement()) {
-          st.execute("SELECT 1 FROM global_offset_sequence FOR UPDATE");
+          st.execute("SELECT 1 FROM global_offset_lock FOR UPDATE");
         }
         List<EventRow> rows = rows(round, 1);
         List<Callable<String>> flights = new ArrayList<>();
@@ -898,7 +960,7 @@ class AppendFlightIT {
         assertThat(got.getFirst()).isIn("SR409", "23505 event_stream_stream_version_key");
         raced += got.getFirst().startsWith("23505") ? 1 : 0;
         assertThat(column("SELECT count(*) FROM event_stream")).containsExactly((long) (round + 1));
-        assertThat(column("SELECT next_value FROM global_offset_sequence"))
+        assertThat(column("SELECT COALESCE(max(global_offset), 0) FROM event_stream"))
             .containsExactly((long) (round + 1));
         assertThat(column("SELECT count(*) FROM outbox_events"))
             .containsExactly((long) (round + 1));
@@ -940,7 +1002,8 @@ class AppendFlightIT {
       }
     }
     assertThat(column("SELECT count(*) FROM event_stream")).containsExactly(100L);
-    assertThat(column("SELECT next_value FROM global_offset_sequence")).containsExactly(100L);
+    assertThat(column("SELECT COALESCE(max(global_offset), 0) FROM event_stream"))
+        .containsExactly(100L);
   }
 
   // ---------------------------------------------------------------- the transaction
@@ -994,14 +1057,14 @@ class AppendFlightIT {
   }
 
   @Test
-  void theStatementBoundEndsAWaitForTheCounter() throws SQLException {
+  void theStatementBoundEndsAWaitForTheLane() throws SQLException {
     AppendFlight flight = AppendFlight.of(ALL, StatementTimeout.of(Duration.ofMillis(300)));
     Input in = input(ALL);
     runningSaga(in.forwardOf());
     try (Connection holder = connect();
         Connection conn = connect()) {
       try (var st = holder.createStatement()) {
-        st.execute("SELECT 1 FROM global_offset_sequence FOR UPDATE");
+        st.execute("SELECT 1 FROM global_offset_lock FOR UPDATE");
       }
       refused(conn, flight, in, "57014");
       holder.rollback();

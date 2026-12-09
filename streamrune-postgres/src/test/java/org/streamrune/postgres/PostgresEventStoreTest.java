@@ -118,11 +118,8 @@ class PostgresEventStoreTest {
       stmt.execute("DELETE FROM event_stream");
       stmt.execute("DELETE FROM snapshot_store");
       stmt.execute("DELETE FROM event_audit_log");
-      // Deterministic 1-based offsets per test: a plain DELETE on event_stream does not reset
-      // global_offset_sequence, and readGlobalStream's contiguous-prefix guard requires
-      // callers to pass an accurate checkpoint — tests that read from GlobalOffset.initial() (0)
-      // and expect freshly appended events starting at offset 1 need the counter reset too.
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
+      // Deterministic 1-based offsets per test: an append numbers its events after the highest
+      // stored offset, so an emptied event_stream starts at 1 again.
     }
   }
 
@@ -483,14 +480,10 @@ class PostgresEventStoreTest {
   @Test
   void upcastsV1EventToV2OnLoad() throws Exception {
     // Insert a V1 event directly into the DB (schema_version=1, no "extra" field).
-    // global_offset has no default — reserve one from the same counter the production append path
-    // uses.
+    // global_offset has no default — take the next one the way the production append path does.
     try (var conn = dataSource.getConnection()) {
       long offset;
-      try (var res =
-              conn.prepareStatement(
-                  "UPDATE global_offset_sequence SET next_value = next_value + 1 WHERE id = 1"
-                      + " RETURNING next_value");
+      try (var res = conn.prepareStatement("SELECT streamrune_take_offsets(1)");
           var rs = res.executeQuery()) {
         rs.next();
         offset = rs.getLong(1);
@@ -678,10 +671,7 @@ class PostgresEventStoreTest {
     // only reaches v2: the read must FAIL CLOSED with an EventStoreException naming the type.
     try (var conn = dataSource.getConnection()) {
       long offset;
-      try (var res =
-              conn.prepareStatement(
-                  "UPDATE global_offset_sequence SET next_value = next_value + 1 WHERE id = 1"
-                      + " RETURNING next_value");
+      try (var res = conn.prepareStatement("SELECT streamrune_take_offsets(1)");
           var rs = res.executeQuery()) {
         rs.next();
         offset = rs.getLong(1);
@@ -753,10 +743,7 @@ class PostgresEventStoreTest {
     // a chainless store); a stored v2 must fail closed, naming the type, as the chain-present path.
     try (var conn = dataSource.getConnection()) {
       long offset;
-      try (var res =
-              conn.prepareStatement(
-                  "UPDATE global_offset_sequence SET next_value = next_value + 1 WHERE id = 1"
-                      + " RETURNING next_value");
+      try (var res = conn.prepareStatement("SELECT streamrune_take_offsets(1)");
           var rs = res.executeQuery()) {
         rs.next();
         offset = rs.getLong(1);

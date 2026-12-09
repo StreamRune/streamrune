@@ -40,7 +40,7 @@ final class SqliteAppendFailures implements AppendFailureClassifier {
 
   /** {@link SqliteEventStore#globalOffsetDesyncMessage}: names {@code global_offset_counter}. */
   @Override
-  public String globalOffsetDesyncMessage(String shownStream) {
+  public String globalOffsetCollisionMessage(String shownStream) {
     return SqliteEventStore.globalOffsetDesyncMessage(shownStream);
   }
 }

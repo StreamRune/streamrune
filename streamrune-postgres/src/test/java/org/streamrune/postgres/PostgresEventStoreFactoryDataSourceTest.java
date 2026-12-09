@@ -93,7 +93,6 @@ class PostgresEventStoreFactoryDataSourceTest {
     try (Connection conn = plainDataSource().getConnection();
         var st = conn.createStatement()) {
       st.execute("TRUNCATE event_stream, snapshot_store, command_inbox");
-      st.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     }
   }
 
@@ -236,7 +235,7 @@ class PostgresEventStoreFactoryDataSourceTest {
       StreamId stream = TestStreams.stream("append-bound");
 
       withLock(
-          "SELECT next_value FROM global_offset_sequence WHERE id = 1 FOR UPDATE",
+          "SELECT id FROM global_offset_lock WHERE id = 1 FOR UPDATE",
           () ->
               assertCanceled(
                   () -> store.append(stream, List.of(envelope(stream, 1)), Version.initial())));
@@ -254,7 +253,7 @@ class PostgresEventStoreFactoryDataSourceTest {
       StreamId stream = TestStreams.stream("keyed-append-bound");
 
       withLock(
-          "SELECT next_value FROM global_offset_sequence WHERE id = 1 FOR UPDATE",
+          "SELECT id FROM global_offset_lock WHERE id = 1 FOR UPDATE",
           () ->
               assertCanceled(
                   () ->
@@ -349,7 +348,7 @@ class PostgresEventStoreFactoryDataSourceTest {
       try (Connection holder = plainDataSource().getConnection()) {
         holder.setAutoCommit(false);
         try (var st = holder.createStatement()) {
-          st.execute("SELECT next_value FROM global_offset_sequence WHERE id = 1 FOR UPDATE");
+          st.execute("SELECT id FROM global_offset_lock WHERE id = 1 FOR UPDATE");
         }
         append =
             CompletableFuture.supplyAsync(

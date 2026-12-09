@@ -480,9 +480,12 @@ class AppendBatcherTest {
     assertThatThrownBy(() -> flown(queued.get(5).get(), plain("i5", 0, 1))).isSameAs(refused);
   }
 
-  /** A bound, a session's lock_timeout, a missing or desynchronized counter: one flight. */
+  /**
+   * A bound, a session's lock_timeout, a missing lane row, a misused lane function, a collision on
+   * the offsets: one flight, every append fails with it, none is sent again by the batcher.
+   */
   @ParameterizedTest
-  @ValueSource(strings = {"57014", "55P03", "SR414", "event_stream_pkey"})
+  @ValueSource(strings = {"57014", "55P03", "SR414", "SR415", "event_stream_pkey"})
   void timeout57014_failsTheWholeBatch(String state) throws Exception {
     SQLException refusal =
         state.startsWith("event_stream")
@@ -499,12 +502,24 @@ class AppendBatcherTest {
   }
 
   @Test
-  void theCounterRowMissing_isTheStoresOwnFailure() {
-    sender.answer = refusing(in -> true, new SQLException("missing", AppendFlight.COUNTER_MISSING));
+  void theLaneRowMissing_isTheStoresOwnFailure() {
+    sender.answer = refusing(in -> true, new SQLException("missing", AppendFlight.LANE_MISSING));
 
     assertThatThrownBy(() -> path.fly(plain("a", 0, 1), NO_DEADLINE, "test:a"))
         .isExactlyInstanceOf(EventStoreException.class)
-        .hasMessage("global_offset_sequence row missing");
+        .hasMessageStartingWith("global_offset_lock row missing");
+  }
+
+  @Test
+  void aCollisionOnTheOffsets_isTheStoresCollisionFailure() {
+    SQLException collision = new SQLException(RACE_MESSAGE.formatted("event_stream_pkey"), "23505");
+    sender.answer = refusing(in -> true, collision);
+
+    assertThatThrownBy(() -> path.fly(plain("a", 0, 1), NO_DEADLINE, "test:a"))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage(PostgresEventStore.globalOffsetCollisionMessage("test:a"))
+        .hasCause(collision);
+    assertThat(sender.sizes()).containsExactly(1);
   }
 
   @ParameterizedTest

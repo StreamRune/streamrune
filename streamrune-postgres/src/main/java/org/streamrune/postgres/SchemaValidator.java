@@ -8,11 +8,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.sql.DataSource;
+import org.streamrune.core.types.LogSanitizer;
 
 /**
  * Validates that the database schema matches the expected StreamRune schema. Checks required
- * tables, critical columns, the {@code CHECK} of the offset counter, the {@code streamrune_raise}
- * function and its EXECUTE privilege, and Flyway migration version.
+ * tables, critical columns, the row of the global write lane and the privileges an append needs on
+ * it, the {@code streamrune_take_offsets} and {@code streamrune_raise} functions and their EXECUTE
+ * privilege, that no checkpoint is above the highest stored offset, and Flyway migration version.
  */
 public final class SchemaValidator {
 
@@ -49,12 +51,12 @@ public final class SchemaValidator {
           Map.entry("subscription_checkpoint", Set.of("projection_name", "last_offset", "epoch")),
           Map.entry(
               "subscription_leases", Set.of("consumer_name", "holder_id", "epoch", "lease_until")),
-          // Every append takes its global offsets from this single-row counter, so a self-managed
-          // schema that lacks it (or a restore that missed the row) must fail validation here and
-          // not let 100% of appends fail at runtime. Table presence is checked here; the id=1 row
-          // is checked separately, because a table that is present but empty also breaks every
+          // Every append locks this single row (the global write lane), so a self-managed schema
+          // that lacks it (or a restore that missed the row) must fail validation here and not let
+          // 100% of appends fail at runtime. Table presence is checked here; the id=1 row is
+          // checked separately, because a table that is present but empty also breaks every
           // append.
-          Map.entry("global_offset_sequence", Set.of("id", "next_value")),
+          Map.entry("global_offset_lock", Set.of("id")),
           Map.entry(
               "saga_state",
               Set.of(
@@ -245,6 +247,19 @@ public final class SchemaValidator {
   /** The function the append raises its failed checks through. */
   private static final String RAISE_FUNCTION = "streamrune_raise";
 
+  /** The table whose one row is the global write lane. */
+  private static final String LANE_TABLE = "global_offset_lock";
+
+  /** The function that takes the lane and numbers an append's block of offsets. */
+  private static final String LANE_FUNCTION = "streamrune_take_offsets";
+
+  /** The checkpoint tables the rewind check compares with the highest stored offset. */
+  private static final List<String> CHECKPOINT_TABLES =
+      List.of("subscription_checkpoint", "readmodel_checkpoint");
+
+  /** How many checkpoints a rewind message names at most. */
+  private static final int NAMED_CHECKPOINTS = 10;
+
   private SchemaValidator() {}
 
   /**
@@ -293,13 +308,25 @@ public final class SchemaValidator {
         }
       }
 
-      // global_offset_sequence must contain its id=1 row — a present-but-empty table
-      // still fails every append with EventStoreException("global_offset_sequence row missing").
-      // And its next_value must not have fallen BEHIND max(event_stream
-      // .global_offset), which fails every append just as totally and far less legibly.
-      if (tableExists(meta, schema, "global_offset_sequence")) {
-        checkGlobalOffsetSequenceRow(conn, tableExists(meta, schema, "event_stream"), issues);
-        checkGlobalOffsetSequenceCheck(conn, schema, issues);
+      // global_offset_lock must contain its id=1 row — a present-but-empty table still fails
+      // every append with EventStoreException("global_offset_lock row missing"). The role needs
+      // SELECT and UPDATE on it (FOR UPDATE checks both), which PostgreSQL checks only when the
+      // lock is reached, after the head check: only here can it fail before the first append.
+      if (tableExists(meta, schema, LANE_TABLE)) {
+        checkLane(conn, schema, issues);
+      }
+
+      // The append takes the lane and its offsets through streamrune_take_offsets, looked up by
+      // its exact signature in the current schema like streamrune_raise below.
+      String laneProblem = laneFunctionProblem(conn, schema);
+      if (laneProblem != null) {
+        issues.add(new SchemaIssue(SchemaIssue.Severity.ERROR, LANE_FUNCTION, laneProblem));
+      }
+
+      // A checkpoint above the highest stored offset means event_stream was rewound: the next
+      // appends would take offsets the checkpoint has already passed.
+      if (tableExists(meta, schema, "event_stream")) {
+        checkRewind(conn, meta, schema, issues);
       }
 
       // The append raises its failed checks through streamrune_raise. It is looked up by its exact
@@ -606,37 +633,6 @@ public final class SchemaValidator {
   }
 
   /**
-   * Checks that the counter carries its {@code CHECK (next_value >= 0)}: without it an append from
-   * a counter below zero commits offsets that cannot be read back.
-   */
-  private static void checkGlobalOffsetSequenceCheck(
-      java.sql.Connection conn, String schema, List<SchemaIssue> issues) throws SQLException {
-    try (var stmt =
-        conn.prepareStatement(
-            "SELECT quote_ident(?) || '.global_offset_sequence' WHERE NOT EXISTS ("
-                + "SELECT 1 FROM pg_constraint k"
-                + " WHERE k.conrelid = to_regclass(quote_ident(?) || '.global_offset_sequence')"
-                + " AND k.contype = 'c'"
-                + " AND pg_get_constraintdef(k.oid) LIKE 'CHECK ((next_value >= 0))%'"
-                + " AND pg_get_constraintdef(k.oid) NOT LIKE '%NOT ENFORCED%')")) {
-      stmt.setString(1, schema);
-      stmt.setString(2, schema);
-      try (ResultSet rs = stmt.executeQuery()) {
-        if (rs.next()) {
-          issues.add(
-              new SchemaIssue(
-                  SchemaIssue.Severity.ERROR,
-                  "global_offset_sequence",
-                  "Missing CHECK (next_value >= 0) — a counter below zero would commit events at"
-                      + " offsets that cannot be read back; add it: ALTER TABLE "
-                      + rs.getString(1)
-                      + " ADD CHECK (next_value >= 0)"));
-        }
-      }
-    }
-  }
-
-  /**
    * The problem with {@code streamrune_raise(text, text, text)} in the given schema, or {@code
    * null} when it is a volatile boolean function this role may execute. Volatile is what the
    * baseline declares and what a function that raises is: an {@code IMMUTABLE} one is evaluated
@@ -704,73 +700,190 @@ public final class SchemaValidator {
   }
 
   /**
-   * Checks the single-row global-offset counter: the {@code id=1} row must exist and its {@code
-   * next_value} must not have fallen behind {@code max(event_stream.global_offset)}.
-   *
-   * <p>A behind counter makes {@code PostgresEventStore.append} reserve offsets that are already
-   * committed, so its insert — which writes {@code global_offset} explicitly — violates {@code
-   * event_stream_pkey} on EVERY command. The reservation rolls back with the failed append, so it
-   * never catches up on its own and no retry can resolve it. Reachable by restoring {@code
-   * event_stream} from a newer dump than the counter, promoting a logical replica whose two tables
-   * replicated with different lag, or importing event rows directly (which never advances this
-   * counter). Failing boot here is strictly better than failing every append.
-   *
-   * <p><b>Both values are read in ONE statement.</b> An append commits the counter {@code UPDATE}
-   * and the event {@code INSERT} in a single transaction, so the pair only ever advances together
-   * and the invariant {@code next_value >= max(global_offset)} holds at every commit boundary — but
-   * only if both are observed under the SAME snapshot. Reading them in two statements gives each
-   * its own READ COMMITTED snapshot, and any append that commits in between makes the second read
-   * see rows the first could not: {@code next_value} from before the append, {@code
-   * max(global_offset)} from after it. That is a perfectly healthy database, and it would be
-   * reported as a desynced counter — refusing the boot of an HA replica that validates while its
-   * sibling serves writes, and prescribing a re-seed of a counter that is exactly right. A single
-   * statement (subquery included) evaluates under one snapshot, so the two values are always
-   * mutually consistent and only a genuine, committed divergence can trip the check.
+   * Checks the row of {@code global_offset_lock}: the role may lock it ({@code SELECT} and {@code
+   * UPDATE}, both of which {@code SELECT ... FOR UPDATE} needs) and the {@code id=1} row exists.
+   * Without the privileges the row is not read: the read would fail.
    */
-  private static void checkGlobalOffsetSequenceRow(
-      java.sql.Connection conn, boolean eventStreamExists, List<SchemaIssue> issues)
+  private static void checkLane(java.sql.Connection conn, String schema, List<SchemaIssue> issues)
       throws SQLException {
-    // Without event_stream there is nothing to compare against (and the subquery would not even
-    // parse) — the missing-table ERROR already covers that database, so only check the row exists.
-    String sql =
-        eventStreamExists
-            ? "SELECT next_value, (SELECT COALESCE(max(global_offset), 0) FROM event_stream)"
-                + " FROM global_offset_sequence WHERE id = 1"
-            : "SELECT next_value FROM global_offset_sequence WHERE id = 1";
-    long nextValue;
-    long maxOffset;
+    String table;
+    try (var stmt =
+        conn.prepareStatement(
+            "SELECT has_table_privilege(c.oid, 'SELECT') AND has_table_privilege(c.oid, 'UPDATE'),"
+                + " quote_ident(n.nspname) || '.' || quote_ident(c.relname), quote_ident(current_user)"
+                + " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+                + " WHERE c.oid = to_regclass(quote_ident(?) || '.' || ?)")) {
+      stmt.setString(1, schema);
+      stmt.setString(2, LANE_TABLE);
+      try (ResultSet rs = stmt.executeQuery()) {
+        if (!rs.next()) {
+          return;
+        }
+        table = rs.getString(2);
+        if (!rs.getBoolean(1)) {
+          issues.add(
+              new SchemaIssue(
+                  SchemaIssue.Severity.ERROR,
+                  LANE_TABLE,
+                  "The connected role cannot lock the row of the global write lane, so every"
+                      + " append would fail — GRANT SELECT, UPDATE ON "
+                      + table
+                      + " TO "
+                      + rs.getString(3)));
+          return;
+        }
+      }
+    }
     try (var stmt = conn.createStatement();
-        var rs = stmt.executeQuery(sql)) {
+        var rs = stmt.executeQuery("SELECT 1 FROM " + table + " WHERE id = 1")) {
       if (!rs.next()) {
         issues.add(
             new SchemaIssue(
                 SchemaIssue.Severity.ERROR,
-                "global_offset_sequence",
-                "Missing the id=1 counter row — PostgresEventStore reserves every global offset from"
-                    + " it, so every append will fail at runtime. Re-seed it with: INSERT INTO"
-                    + " global_offset_sequence (id, next_value) VALUES (1,"
-                    + " COALESCE((SELECT max(global_offset) FROM event_stream), 0))"));
-        return;
+                LANE_TABLE,
+                "Missing the id=1 row — every append locks it to take its global offsets, so"
+                    + " every append would fail at runtime. Insert it with: INSERT INTO "
+                    + table
+                    + " (id) VALUES (1)"));
       }
-      nextValue = rs.getLong(1);
-      if (!eventStreamExists) {
-        return;
-      }
-      maxOffset = rs.getLong(2);
     }
-    if (nextValue < maxOffset) {
+  }
+
+  /**
+   * The problem with {@code streamrune_take_offsets(integer)} in the given schema, or {@code null}
+   * when it is the baseline's: a volatile function returning {@code bigint}, declared with {@code
+   * SET enable_seqscan = off}, that this role may execute. A {@code STABLE} or {@code IMMUTABLE}
+   * one would read the highest offset on the calling statement's snapshot, taken before the lock
+   * was granted, and hand out offsets that another append has just committed; one without the
+   * setting can keep a plan that reads the whole of {@code event_stream} for every append.
+   */
+  private static String laneFunctionProblem(java.sql.Connection conn, String schema)
+      throws SQLException {
+    String signature = LANE_FUNCTION + "(integer)";
+    try (var stmt =
+        conn.prepareStatement(
+            "SELECT p.prokind = 'f' AND p.prorettype = 'bigint'::regtype AND p.provolatile = 'v'"
+                + " AND COALESCE('enable_seqscan=off' = ANY (p.proconfig), false),"
+                + " has_function_privilege(p.oid, 'EXECUTE'),"
+                + " p.pronamespace::regnamespace::text,"
+                + " quote_ident(current_user)"
+                + " FROM pg_proc p"
+                + " WHERE p.oid = to_regprocedure(quote_ident(?) || '.' || ?)")) {
+      stmt.setString(1, schema);
+      stmt.setString(2, signature);
+      try (ResultSet rs = stmt.executeQuery()) {
+        if (!rs.next()) {
+          return "Required function missing: "
+              + signature
+              + " — re-create it from the CREATE FUNCTION statement of"
+              + " db/streamrune-migration/V001__streamrune_baseline.sql in this schema";
+        }
+        if (!rs.getBoolean(1)) {
+          return "Function "
+              + signature
+              + " must be a volatile function returning bigint, declared with SET enable_seqscan ="
+              + " off — re-create it from the CREATE FUNCTION statement of"
+              + " db/streamrune-migration/V001__streamrune_baseline.sql";
+        }
+        if (!rs.getBoolean(2)) {
+          return "Function "
+              + signature
+              + " cannot be executed by the connected role — GRANT EXECUTE ON FUNCTION "
+              + rs.getString(3)
+              + "."
+              + signature
+              + " TO "
+              + rs.getString(4);
+        }
+        return null;
+      }
+    }
+  }
+
+  /**
+   * Refuses a checkpoint above the highest stored offset: {@code subscription_checkpoint}, and
+   * {@code readmodel_checkpoint} when it is in the same schema as {@code event_stream}.
+   *
+   * <p>An append numbers its events after the highest stored offset. When the newest rows of {@code
+   * event_stream} are gone (deleted, or the table restored from a backup older than the
+   * checkpoints), the next appends take offsets again that a checkpoint has already passed, and the
+   * projection behind it would never read them. Every value is read in ONE statement, so the
+   * highest offset and the checkpoints are of the same snapshot: a checkpoint committed by a
+   * running replica is never compared with an older highest offset. The check sees a rewind only
+   * while it is still visible at the start: not rows deleted while the application runs, nor a
+   * rewind that new appends have passed by the next start.
+   */
+  private static void checkRewind(
+      java.sql.Connection conn, DatabaseMetaData meta, String schema, List<SchemaIssue> issues)
+      throws SQLException {
+    List<String> tables = new ArrayList<>();
+    for (String table : CHECKPOINT_TABLES) {
+      if (tableExists(meta, schema, table)) {
+        tables.add(table);
+      }
+    }
+    if (tables.isEmpty()) {
+      return;
+    }
+    String qualifier = quoteIdent(conn, schema) + ".";
+    StringBuilder sql =
+        new StringBuilder("WITH m AS (SELECT COALESCE(max(global_offset), 0) AS top FROM ")
+            .append(qualifier)
+            .append("event_stream)");
+    for (int i = 0; i < tables.size(); i++) {
+      sql.append(i == 0 ? " " : " UNION ALL ")
+          .append("SELECT '")
+          .append(tables.get(i))
+          .append("' AS tab, k.projection_name, k.last_offset, m.top FROM ")
+          .append(qualifier)
+          .append(tables.get(i))
+          .append(" k, m WHERE k.last_offset > m.top");
+    }
+    sql.append(" ORDER BY 1, 2");
+    java.util.Map<String, List<String>> above = new java.util.LinkedHashMap<>();
+    long top = 0;
+    try (var stmt = conn.createStatement();
+        var rs = stmt.executeQuery(sql.toString())) {
+      while (rs.next()) {
+        top = rs.getLong(4);
+        above
+            .computeIfAbsent(rs.getString(1), table -> new ArrayList<>())
+            .add(LogSanitizer.sanitizeForLog(rs.getString(2)) + " at " + rs.getLong(3));
+      }
+    }
+    for (var entry : above.entrySet()) {
+      List<String> named = entry.getValue();
+      String shown =
+          String.join(", ", named.subList(0, Math.min(named.size(), NAMED_CHECKPOINTS)))
+              + (named.size() > NAMED_CHECKPOINTS
+                  ? " and " + (named.size() - NAMED_CHECKPOINTS) + " more"
+                  : "");
       issues.add(
           new SchemaIssue(
               SchemaIssue.Severity.ERROR,
-              "global_offset_sequence",
-              "next_value ("
-                  + nextValue
-                  + ") is BEHIND max(event_stream.global_offset) ("
-                  + maxOffset
-                  + ") — the offset counter is desynced and every append would collide on"
-                  + " event_stream_pkey with no retry able to resolve it. Re-seed it with: UPDATE"
-                  + " global_offset_sequence SET next_value = (SELECT COALESCE(max(global_offset),"
-                  + " 0) FROM event_stream) WHERE id = 1"));
+              entry.getKey(),
+              "Checkpoints above the highest stored offset ("
+                  + top
+                  + "): "
+                  + shown
+                  + ". event_stream lost its newest rows (deleted, or restored from a backup older"
+                  + " than the checkpoints); the next appends would take those offsets again and"
+                  + " these projections would never read them. Restore the missing events, or reset"
+                  + " the named checkpoints to at most "
+                  + top
+                  + " (or rebuild those projections)"));
+    }
+  }
+
+  /** {@code identifier} quoted for SQL by the server. */
+  private static String quoteIdent(java.sql.Connection conn, String identifier)
+      throws SQLException {
+    try (var stmt = conn.prepareStatement("SELECT quote_ident(?)")) {
+      stmt.setString(1, identifier);
+      try (ResultSet rs = stmt.executeQuery()) {
+        rs.next();
+        return rs.getString(1);
+      }
     }
   }
 

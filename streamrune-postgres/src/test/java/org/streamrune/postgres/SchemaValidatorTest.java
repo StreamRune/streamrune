@@ -247,7 +247,7 @@ class SchemaValidatorTest {
     // column is present (built by the shipped migration under a throwaway history table), while
     // flyway_schema_history_streamrune records only Flyway's baseline marker at version 0 — the
     // history of a schema adopted by baselineOnMigrate whose shipped migration was never recorded
-    // as applied. REQUIRED_COLUMNS and the offset-counter row check are satisfied, so the
+    // as applied. REQUIRED_COLUMNS and the lane row check are satisfied, so the
     // behind-version branch of checkFlywayVersion is the ONLY thing that can make this database
     // invalid, and the assertions pin that it is the sole ERROR — deleting that branch turns this
     // red, it cannot pass on an unrelated error.
@@ -378,26 +378,176 @@ class SchemaValidatorTest {
         () -> "Should report streamrune_raise (" + messagePart + "): " + result.issues());
   }
 
+  private static void assertIssue(PGSimpleDataSource ds, String table, String messagePart) {
+    var result = SchemaValidator.validate(ds);
+    assertFalse(result.isValid(), () -> table + " problem must fail: " + result.issues());
+    assertTrue(
+        result.issues().stream()
+            .anyMatch(
+                i ->
+                    i.severity() == SchemaIssue.Severity.ERROR
+                        && table.equals(i.table())
+                        && i.message().contains(messagePart)),
+        () -> "Should report " + table + " (" + messagePart + "): " + result.issues());
+  }
+
   @Test
-  void aCounterWithoutItsCheck_isReported() throws Exception {
-    var ds = migratedSchema("\"Counter-Check\"", "Counter-Check");
-    assertTrue(SchemaValidator.validate(ds).isValid());
-    String drop =
-        "ALTER TABLE global_offset_sequence DROP CONSTRAINT global_offset_sequence_next_value_check";
-    executeSql(ds, drop);
+  void missingLaneRow_isReported() throws Exception {
+    var ds = migratedSchema("\"Lane-Row\"", "Lane-Row");
+    executeSql(ds, "DELETE FROM global_offset_lock");
 
     var issue = onlyIssue(ds);
     assertEquals(SchemaIssue.Severity.ERROR, issue.severity());
-    assertEquals("global_offset_sequence", issue.table());
-    String add = "ALTER TABLE \"Counter-Check\".global_offset_sequence ADD CHECK (next_value >= 0)";
-    assertTrue(issue.message().endsWith(add), issue::message);
-
-    executeSql(ds, "ALTER TABLE global_offset_sequence ADD CHECK (next_value >= -5)");
-    onlyIssue(ds);
-    executeSql(ds, drop, add);
+    assertEquals("global_offset_lock", issue.table());
+    assertTrue(
+        issue.message().endsWith("INSERT INTO \"Lane-Row\".global_offset_lock (id) VALUES (1)"),
+        issue::message);
+    executeSql(ds, "INSERT INTO global_offset_lock (id) VALUES (1)");
     assertTrue(SchemaValidator.validate(ds).isValid());
-    // Not valid: rows written before it are unchecked, every new value is checked.
-    executeSql(ds, drop, add + " NOT VALID");
+  }
+
+  @Test
+  void missingLaneFunction_isReported() throws Exception {
+    // Looked up in the connection's current schema only, as streamrune_raise is.
+    var ds = migratedSchema("missing_lane_schema,lane_decoy_schema", "missing_lane_schema");
+    executeSql(
+        ds,
+        "CREATE SCHEMA IF NOT EXISTS lane_decoy_schema",
+        "DROP FUNCTION missing_lane_schema.streamrune_take_offsets(integer)",
+        "CREATE FUNCTION lane_decoy_schema.streamrune_take_offsets(p_count integer)"
+            + " RETURNS bigint LANGUAGE sql VOLATILE SET enable_seqscan = off AS 'SELECT 1::bigint'");
+
+    assertIssue(ds, "streamrune_take_offsets", "Required function missing");
+  }
+
+  /**
+   * A STABLE re-creation would read the highest offset on the calling statement's snapshot; one
+   * without the planner setting may keep a plan that reads the whole table for every append.
+   */
+  @Test
+  void laneFunctionOfAnotherDeclaration_isReported() throws Exception {
+    var ds = migratedSchema("lane_shape_schema", "lane_shape_schema");
+    String shape = "must be a volatile function returning bigint, declared with SET enable_seqscan";
+    executeSql(ds, "ALTER FUNCTION streamrune_take_offsets(integer) STABLE");
+    assertIssue(ds, "streamrune_take_offsets", shape);
+    executeSql(ds, "ALTER FUNCTION streamrune_take_offsets(integer) VOLATILE");
+    assertTrue(SchemaValidator.validate(ds).isValid());
+
+    executeSql(ds, "ALTER FUNCTION streamrune_take_offsets(integer) RESET enable_seqscan");
+    assertIssue(ds, "streamrune_take_offsets", shape);
+    executeSql(ds, "ALTER FUNCTION streamrune_take_offsets(integer) SET enable_seqscan = on");
+    assertIssue(ds, "streamrune_take_offsets", shape);
+    executeSql(ds, "ALTER FUNCTION streamrune_take_offsets(integer) SET enable_seqscan = off");
+    assertTrue(SchemaValidator.validate(ds).isValid());
+
+    executeSql(
+        ds,
+        "DROP FUNCTION streamrune_take_offsets(integer)",
+        "CREATE FUNCTION streamrune_take_offsets(p_count integer) RETURNS integer LANGUAGE sql"
+            + " VOLATILE SET enable_seqscan = off AS 'SELECT 1'");
+    assertIssue(ds, "streamrune_take_offsets", shape);
+  }
+
+  /**
+   * The role needs EXECUTE on the function, and SELECT and UPDATE on the lock table: {@code FOR
+   * UPDATE} checks both, and only when the lock is reached, which is after the head check.
+   */
+  @Test
+  void laneTheRoleCannotTake_isReported() throws Exception {
+    var ds = migratedSchema("\"Lane-Grants\"", "Lane-Grants");
+    executeSql(
+        ds,
+        "DROP ROLE IF EXISTS lane_grants_role",
+        "CREATE ROLE lane_grants_role LOGIN PASSWORD 'pw'",
+        "GRANT USAGE ON SCHEMA \"Lane-Grants\" TO lane_grants_role",
+        "GRANT SELECT ON ALL TABLES IN SCHEMA \"Lane-Grants\" TO lane_grants_role",
+        "REVOKE EXECUTE ON FUNCTION streamrune_take_offsets(integer) FROM PUBLIC");
+    var restricted = new PGSimpleDataSource();
+    restricted.setUrl(PG.getJdbcUrl() + "&currentSchema=%22Lane-Grants%22");
+    restricted.setUser("lane_grants_role");
+    restricted.setPassword("pw");
+
+    String execute =
+        "GRANT EXECUTE ON FUNCTION \"Lane-Grants\".streamrune_take_offsets(integer)"
+            + " TO lane_grants_role";
+    assertIssue(restricted, "streamrune_take_offsets", execute);
+    String lock = "GRANT SELECT, UPDATE ON \"Lane-Grants\".global_offset_lock TO lane_grants_role";
+    assertIssue(restricted, "global_offset_lock", lock);
+
+    executeSql(ds, execute, "GRANT UPDATE ON global_offset_lock TO lane_grants_role");
+    var granted = SchemaValidator.validate(restricted);
+    assertTrue(
+        granted.issues().stream()
+            .noneMatch(
+                i ->
+                    "streamrune_take_offsets".equals(i.table())
+                        || "global_offset_lock".equals(i.table())),
+        () -> "A granted role must pass the lane checks: " + granted.issues());
+
+    // UPDATE alone is not enough either.
+    executeSql(ds, "REVOKE SELECT ON global_offset_lock FROM lane_grants_role");
+    assertIssue(restricted, "global_offset_lock", lock);
+  }
+
+  /**
+   * A checkpoint above the highest stored offset — the newest events deleted, or event_stream
+   * restored from an older backup — fails validation, for subscription_checkpoint and for a
+   * readmodel_checkpoint in the same schema; a checkpoint at the highest offset passes.
+   */
+  @Test
+  void aCheckpointAboveTheHighestOffset_isReported() throws Exception {
+    var ds = migratedSchema("\"Rewound\"", "Rewound");
+    Flyway.configure()
+        .dataSource(ds)
+        .schemas("Rewound")
+        .locations("classpath:db/readmodel-migration")
+        .table("flyway_schema_history_readmodel")
+        .baselineOnMigrate(true)
+        .baselineVersion("0")
+        .load()
+        .migrate();
+    executeSql(
+        ds,
+        "WITH c AS (SELECT streamrune_take_offsets(3) AS last)"
+            + " INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
+            + " event_type, payload, metadata)"
+            + " SELECT c.last - 3 + g, 'test', 'rewound', g, 'E', '{}', '{}'"
+            + " FROM c, generate_series(1, 3) g",
+        "INSERT INTO subscription_checkpoint (projection_name, last_offset)"
+            + " VALUES ('orders', 3), ('invoices', 2)",
+        "INSERT INTO readmodel_checkpoint (projection_name, last_offset) VALUES ('stock', 3)");
+    assertTrue(SchemaValidator.validate(ds).isValid());
+
+    executeSql(ds, "DELETE FROM event_stream WHERE global_offset > 1");
+
+    var issues = SchemaValidator.validate(ds).issues();
+    assertEquals(2, issues.size(), issues::toString);
+    SchemaIssue readModels = issues.get(0);
+    SchemaIssue subscriptions = issues.get(1);
+    assertEquals("readmodel_checkpoint", readModels.table());
+    assertTrue(
+        readModels
+            .message()
+            .startsWith("Checkpoints above the highest stored offset (1): stock at 3."),
+        readModels::message);
+    assertEquals("subscription_checkpoint", subscriptions.table());
+    assertTrue(
+        subscriptions
+            .message()
+            .startsWith(
+                "Checkpoints above the highest stored offset (1): invoices at 2, orders at 3."),
+        subscriptions::message);
+    assertTrue(
+        subscriptions
+            .message()
+            .endsWith("reset the named checkpoints to at most 1 (or rebuild those projections)"),
+        subscriptions::message);
+
+    executeSql(ds, "DELETE FROM event_stream");
+    executeSql(
+        ds,
+        "UPDATE subscription_checkpoint SET last_offset = 0",
+        "UPDATE readmodel_checkpoint SET last_offset = 0");
     assertTrue(SchemaValidator.validate(ds).isValid());
   }
 
@@ -479,50 +629,6 @@ class SchemaValidatorTest {
     var result = SchemaValidator.validate(ds);
 
     assertTrue(result.isValid(), () -> "A quoted schema name must validate: " + result.issues());
-  }
-
-  @Test
-  void missingGlobalOffsetSequenceRowReportsError() throws Exception {
-    // A present-but-empty global_offset_sequence (e.g. the single row lost in a
-    // restore/copy) validated green before this change, then failed 100% of appends at runtime with
-    // EventStoreException("global_offset_sequence row missing"). Fully migrate, delete the id=1
-    // row,
-    // and assert validation now flags it as an ERROR.
-    try (var conn = dataSource.getConnection();
-        var stmt = conn.createStatement()) {
-      stmt.execute("CREATE SCHEMA IF NOT EXISTS missing_gos_row_schema");
-    }
-    var ds = new PGSimpleDataSource();
-    ds.setUrl(PG.getJdbcUrl() + "&currentSchema=missing_gos_row_schema");
-    ds.setUser(PG.getUsername());
-    ds.setPassword(PG.getPassword());
-
-    Flyway.configure()
-        .dataSource(ds)
-        .schemas("missing_gos_row_schema")
-        .locations("classpath:db/streamrune-migration")
-        .table("flyway_schema_history_streamrune")
-        .baselineOnMigrate(false)
-        .load()
-        .migrate();
-
-    try (var conn = ds.getConnection();
-        var stmt = conn.createStatement()) {
-      stmt.execute("DELETE FROM global_offset_sequence WHERE id = 1");
-    }
-
-    var result = SchemaValidator.validate(ds);
-    assertFalse(
-        result.isValid(),
-        () -> "A present-but-empty global_offset_sequence must fail: " + result.issues());
-    assertTrue(
-        result.issues().stream()
-            .anyMatch(
-                i ->
-                    i.severity() == SchemaIssue.Severity.ERROR
-                        && "global_offset_sequence".equals(i.table())
-                        && i.message().contains("id=1")),
-        () -> "Should report the missing id=1 counter row: " + result.issues());
   }
 
   @Test

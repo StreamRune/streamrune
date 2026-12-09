@@ -51,11 +51,11 @@ final class SqliteSchemaValidator {
   /**
    * The tables of each series and the columns the runtime reads and writes: the Postgres lists,
    * without the lease table (leadership is a no-op on SQLite) and with {@code
-   * global_offset_counter} for {@code global_offset_sequence}. The crypto series requires {@code
-   * forgotten_subjects} alone, which every crypto setup on the database uses; its other two tables
-   * (see {@link #CRYPTO_COLUMNS}) belong to the key-store engine, which reports them through {@code
-   * requiredCryptoTables()} (see {@link #validateCryptoTables}), so a tombstone-only Vault or AWS
-   * KMS setup validates. When they are present, their columns are checked too.
+   * global_offset_counter} in place of {@code global_offset_lock}. The crypto series requires
+   * {@code forgotten_subjects} alone, which every crypto setup on the database uses; its other two
+   * tables (see {@link #CRYPTO_COLUMNS}) belong to the key-store engine, which reports them through
+   * {@code requiredCryptoTables()} (see {@link #validateCryptoTables}), so a tombstone-only Vault
+   * or AWS KMS setup validates. When they are present, their columns are checked too.
    */
   private static final Map<SqliteSchemaSeries, SortedMap<String, SortedSet<String>>> REQUIRED =
       Map.of(

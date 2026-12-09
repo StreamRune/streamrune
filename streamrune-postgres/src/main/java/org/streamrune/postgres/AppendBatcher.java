@@ -78,9 +78,15 @@ import org.streamrune.runtime.jdbc.Connections;
  *       event_stream_stream_version_key} or {@code command_inbox_pkey}) sends the same batch once
  *       more, decided again on a new snapshot; when that fails too, the batch is split in halves;
  *   <li>a statement that ran into its bound ({@code 57014}), a lock wait that ran into the
- *       session's {@code lock_timeout} ({@code 55P03}), a missing counter row ({@code SR414}) or a
- *       desynchronized counter ({@code 23505} on {@code event_stream_pkey}) is the outcome of every
- *       append of the batch: sending it again, whole or in halves, would only meet it again;
+ *       session's {@code lock_timeout} ({@code 55P03}), a missing row of {@code global_offset_lock}
+ *       ({@code SR414}) or a call of {@code streamrune_take_offsets} against its preconditions
+ *       ({@code SR415}) is the outcome of every append of the batch: sending it again, whole or in
+ *       halves, would only meet it again;
+ *   <li>so is a collision on the offsets ({@code 23505} on {@code event_stream_pkey}): a row
+ *       written into {@code event_stream} outside the store's appends took an offset of the batch's
+ *       block ({@link PostgresEventStore#isGlobalOffsetCollision}). Every append of the batch fails
+ *       with it, as a transient failure its caller may send again, which then takes the offsets
+ *       after that row; the batcher does not send the batch again itself;
  *   <li>any other refusal splits the batch in halves, so an append the server refuses costs at most
  *       {@code log2(n) + 1} flights; a single append ends with its refusal.
  * </ul>
@@ -812,12 +818,13 @@ final class AppendBatcher {
 
   /**
    * Whether {@code failure} is the outcome of every append: its bound, a lock wait the session
-   * bounds, or the counter row, missing or behind the stored offsets.
+   * bounds, the lane's row missing or its function misused, or a collision on the offsets.
    */
   private static boolean endsTheBatch(SQLException failure) {
     if (PostgresAppendFailures.hasSqlState(failure, "57014")
         || PostgresAppendFailures.hasSqlState(failure, "55P03")
-        || PostgresAppendFailures.hasSqlState(failure, AppendFlight.COUNTER_MISSING)) {
+        || PostgresAppendFailures.hasSqlState(failure, AppendFlight.LANE_MISSING)
+        || PostgresAppendFailures.hasSqlState(failure, AppendFlight.LANE_MISUSED)) {
       return true;
     }
     String constraint = PostgresAppendFailures.constraintOf(failure);

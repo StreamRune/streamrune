@@ -8,9 +8,9 @@ import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.runtime.GuardedMetrics;
 
 /**
- * Bounds the appends one store has in the database at a time. All of them need the row of {@code
- * global_offset_sequence}, so more of them would only queue there, each with a connection of the
- * application's pool.
+ * Bounds the appends one store has in the database at a time. All of them need the global write
+ * lane, the row lock on {@code global_offset_lock}, so more of them would only queue there, each
+ * with a connection of the application's pool.
  *
  * <p>The permit is taken before a connection is borrowed and given back when the append's outcome
  * is known and its connection is returned: it covers no serialization and no NOTIFY. Waiting

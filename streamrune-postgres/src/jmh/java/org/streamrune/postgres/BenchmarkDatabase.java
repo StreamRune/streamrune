@@ -176,15 +176,14 @@ final class BenchmarkDatabase implements AutoCloseable {
 
   /**
    * Empties the tables an append writes (the event stream, and the outbox, command inbox and event
-   * audit rows an append can write in its transaction) and rewinds the global-offset counter, as an
-   * empty store starts, so an iteration of an append benchmark starts on empty tables instead of on
-   * every row the iterations before it wrote.
+   * audit rows an append can write in its transaction), so offsets start at 1 as in an empty store
+   * and an iteration of an append benchmark starts on empty tables instead of on every row the
+   * iterations before it wrote.
    */
   void clearEvents() {
     try (var connection = dataSource.getConnection();
         var statement = connection.createStatement()) {
       statement.execute("TRUNCATE " + APPEND_TABLES);
-      statement.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     } catch (SQLException e) {
       throw new IllegalStateException("Cannot clear the tables an append writes", e);
     }

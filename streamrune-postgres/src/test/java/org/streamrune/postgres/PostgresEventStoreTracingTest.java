@@ -117,7 +117,6 @@ class PostgresEventStoreTracingTest {
       stmt.execute("DELETE FROM event_stream");
       stmt.execute("DELETE FROM snapshot_store");
       stmt.execute("DELETE FROM command_inbox");
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     }
   }
 

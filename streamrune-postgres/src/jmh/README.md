@@ -25,16 +25,16 @@ upcaster-chain mechanism without a database, the low-noise signal to read first.
 ## Concurrent appends
 
 `PostgresAppendContentionBenchmark` measures appends per second (throughput mode) while 1, 4, 16 or
-32 threads append at once. Every append reserves its global offsets from the single row of
-`global_offset_sequence` and holds that row's lock until it commits (see the class javadoc of
+32 threads append at once. Every append takes its global offsets under the lock of the single row of
+`global_offset_lock` and holds that lock until it commits (see the class javadoc of
 `PostgresEventStore`), so appends to unrelated streams serialize and the append rate has a ceiling
 that more threads do not raise.
 
 An append is one multi-statement batch that ends with its own `COMMIT`. The lock is held from the
-reserving `UPDATE` to the end of that `COMMIT`, with no client round trip between them: it spans the
-rest of one statement, which writes the events and the outbox and audit rows, and the commit's WAL
-flush. The key's lock and the inbox claim of a keyed append come before it, without the counter's
-lock.
+call of `streamrune_take_offsets` that takes it to the end of that `COMMIT`, with no client round
+trip between them: it spans the read of the highest offset, the rest of one statement, which writes
+the events and the outbox and audit rows, and the commit's WAL flush. The key's lock and the inbox
+claim of a keyed append come before it, without the lane's lock.
 
 | `appendWrites` | What runs under the lock |
 | --- | --- |
@@ -46,7 +46,7 @@ lock.
 
 The ceiling is about one append per (execution of that statement + the WAL flush, which
 `synchronous_commit=off` takes out of the lock). It moves with the server's CPU and disk, not with
-the number of appending threads. The appends in flight reach it only while they keep the counter row
+the number of appending threads. The appends in flight reach it only while they keep the lane
 busy. A permit is held for an append's whole round trip, so the four of the default limit keep the
 row busy while that round trip is shorter than about three times the time the lock is held. With a
 longer round trip (a distant client) or a shorter hold (a fast disk, `synchronousCommit=off`) the
@@ -57,13 +57,13 @@ rate always depends on the network.
 The store admits `maxConcurrentAppends` appends at a time (4 by default); with more threads than
 that, the others wait for a permit, without a connection. At the default limit, 16 and 32 threads
 therefore commit at about the rate of four: the surplus threads queue for permits in the JVM instead
-of on the counter row. That wait shows in the time per append, which throughput mode does not
+of on the lane. That wait shows in the time per append, which throughput mode does not
 report. With a limit at or above the thread count no thread waits for a permit; all of them queue on
-the counter row, which is no faster once the row is busy.
+the lane, which is no faster once the row is busy.
 
 Each operation appends to a new stream of its own thread (`writer-<thread>-<n>`), so no two threads
 touch the same stream and no append fails its optimistic-concurrency check: a loss of scaling is the
-appends queueing on the counter row and for permits, not stream contention. The pool has one
+appends queueing on the lane and for permits, not stream contention. The pool has one
 connection per thread, and never fewer than `maxConcurrentAppends` plus one: an admitted append
 holds one, and the `NOTIFY` of committed appends borrows one more (at most every 20 ms), so neither
 waits for the other. The rest of the pool stays idle. The trial setup fails when the pool cannot
@@ -82,7 +82,7 @@ The probes run in the same results file as the appends, so every run records wha
 numbers depend on: `probeSelectOne` is the round-trip time, and `probeCommit` with
 `synchronousCommit=on` minus `probeCommit` with `off` is the commit's WAL flush (none for the `off`
 rows). That flush is the floor of the time an append holds the lock; what remains between it and the
-measured ceiling is statement execution, as long as the counter row is the limit: when
+measured ceiling is statement execution, as long as the lane is the limit: when
 `probeSelectOne` times the four-thread rate (seconds times appends per second) comes near 3, the
 permits are, and the remainder holds a share of the round trip. `probeSelectOne` plus the flush is the floor of one append
 on one thread.
@@ -93,7 +93,7 @@ on one thread.
 | `batchSize` | 1, 10 | events per append; events per second are operations per second times the batch |
 | `appendWrites` | `plain`, `withKey`, `outbox`, `audit`, `all` | what the append writes in its transaction: the events only; `appendWithKey`, which also claims the idempotency key in `command_inbox`; a store with the transactional outbox (one `outbox_events` row per event); a store with the event audit (one `event_audit_log` row per event); the three together, keyed |
 | `maxConcurrentAppends` | `4` | the store's limit on appends in flight at once, passed to the store in the event store options; the pool is the thread count, or the limit plus one when that is larger. Ignored when `appendMode` is `group-commit`: that store is given no limit, so the store does not warn that the limit is ignored, and the parameter only sizes the pool |
-| `appendMode` | `single-flight` (the other value, `group-commit`, with `-p`) | how the store commits appends, passed in the event store options: `single-flight` takes turns on the counter row; `group-commit` hands appends to one batcher that commits many in one transaction |
+| `appendMode` | `single-flight` (the other value, `group-commit`, with `-p`) | how the store commits appends, passed in the event store options: `single-flight` takes turns on the lane; `group-commit` hands appends to one batcher that commits many in one transaction |
 
 The store is built through the PostgreSQL backend as an integration builds it: `PostgresBackend`
 opens the store bundle on the pool, its own inbox, outbox (default claim lease, per-aggregate
@@ -115,7 +115,7 @@ measure that mode; `-p appendMode=group-commit` measures group commit alone. The
 environment are described below.
 
 In `single-flight` mode the rate has a ceiling that more threads do not raise: appends take turns,
-each holding the counter row for its statement and its WAL flush. In `group-commit` mode the
+each holding the lane for its statement and its WAL flush. In `group-commit` mode the
 appends that arrive while a batch commits wait for it and then commit together, so one lock hold and
 one flush serve many appends. With one thread there is nothing to share. Look for where the two
 curves separate as the thread count grows past the limit of four, at 16 and 32 threads. How far
@@ -155,7 +155,7 @@ alike, and prints one line with the server version, `fsync`, `wal_sync_method`, 
 Every trial drops and recreates the schema `streamrune_bench` and migrates it, and writes nowhere
 else, so a trial never sees the rows of another; point the URL at a database where that schema may
 be dropped. The append states also empty the tables an append writes (the event stream, the outbox,
-the command inbox and the event audit) and rewind the global-offset counter before every iteration.
+the command inbox and the event audit) before every iteration, so the offsets start at 1 again.
 Without that, each iteration would append to tables and indexes grown by all the iterations before
 it, and the last iterations of a trial would measure bigger tables than the first; with it, an
 iteration appends to tables that hold at most what that iteration wrote. The load states write their

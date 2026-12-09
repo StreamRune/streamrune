@@ -39,11 +39,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Gate test for gapless, commit-ordered {@code global_offset} assignment: offsets are reserved from
- * {@code global_offset_sequence} inside the append transaction, so an aborted or version-conflicted
- * append releases its reservation on rollback and the next append reuses it — unlike a
- * sequence-backed default, which would burn an offset (a permanent hole) on every {@code UNIQUE
- * (aggregate_type, aggregate_id, version)} conflict.
+ * Gate test for gapless, commit-ordered {@code global_offset} assignment: an append takes the
+ * global write lane and the offsets after the highest stored one inside its own transaction, so an
+ * aborted or version-conflicted append leaves no row and the next append takes the same offsets —
+ * unlike a sequence-backed default, which would burn an offset (a permanent hole) on every {@code
+ * UNIQUE (aggregate_type, aggregate_id, version)} conflict.
  */
 @Testcontainers
 class PostgresGaplessOffsetIT {
@@ -92,9 +92,6 @@ class PostgresGaplessOffsetIT {
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
       stmt.execute("DELETE FROM event_stream");
-      // Deterministic 1-based offsets per test: reset the application counter too, since a plain
-      // DELETE on event_stream does not touch global_offset_sequence.
-      stmt.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     }
   }
 
@@ -249,18 +246,21 @@ class PostgresGaplessOffsetIT {
 
   @Test
   void rolledBackReservation_isReusedByNextAppend() throws Exception {
-    // Emulates a version-conflict rollback deterministically: manually reserve as an append does,
-    // on a raw connection, then ROLLBACK — the reservation must be
-    // undone so the next real append reuses the same offset instead of leaving a hole.
+    // Emulates a version-conflict rollback deterministically: take the lane and write a row as an
+    // append does, on a raw connection, then ROLLBACK — the next real append must take the same
+    // offset instead of leaving a hole.
     try (var conn = dataSource.getConnection()) {
       conn.setAutoCommit(false);
       try (var ps =
           conn.prepareStatement(
-              "UPDATE global_offset_sequence SET next_value = next_value + 1 WHERE id = 1"
-                  + " RETURNING next_value")) {
+              "WITH c AS (SELECT streamrune_take_offsets(1) AS last)"
+                  + " INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id,"
+                  + " version, event_type, payload, metadata)"
+                  + " SELECT c.last, 'test', 'rolled-back', 1, 'TestEvent', '{}', '{}' FROM c"
+                  + " RETURNING global_offset")) {
         try (var rs = ps.executeQuery()) {
           assertTrue(rs.next());
-          assertEquals(1L, rs.getLong(1), "the manual reservation takes offset 1");
+          assertEquals(1L, rs.getLong(1), "the rolled-back append takes offset 1");
         }
       }
       conn.rollback();
@@ -280,7 +280,7 @@ class PostgresGaplessOffsetIT {
     // Real aggregates emit 2+ events. A version conflict of several events must map to
     // OptimisticLockException (retryable — the bus retries it) NOT EventStoreException (which the
     // bus dead-letters, and an unkeyed DLQ replay then re-appends DUPLICATE domain events), and it
-    // takes no offset at all: the head check refuses the batch before the counter is updated.
+    // takes no offset at all: the head check refuses the batch before the lane is taken.
     StreamId s = TestStreams.stream("multi-conflict-append");
     // Seed the stream to version 1 (offset 1).
     store.append(s, List.of(envelope(s, "v1")), Version.initial());
@@ -295,8 +295,8 @@ class PostgresGaplessOffsetIT {
                 Version.initial()),
         "a multi-event batch conflict must map to OptimisticLockException, not EventStoreException");
 
-    // The head check refused the batch before the counter was updated, so nothing was reserved —
-    // no hole is burned.
+    // The head check refused the batch before the lane was taken, so nothing was written — no
+    // hole is burned.
     // A fresh append to another stream must get offset 2, and the global stream is dense 1,2.
     StreamId other = TestStreams.stream("multi-conflict-other");
     AppendResult next = store.append(other, List.of(envelope(other, "v1")), Version.initial());
@@ -314,9 +314,9 @@ class PostgresGaplessOffsetIT {
   void concurrentAppends_underRepeatableReadDefault_stillSucceed() throws Exception {
     // append() pins its transaction to READ COMMITTED. Without that pin, a DataSource whose
     // connections default to REPEATABLE READ (a legitimate server/pool hardening choice) aborts a
-    // blocked-then-unblocked append on the shared global_offset_sequence counter row with SQLState
-    // 40001 (serialization_failure) — neither 23505 nor retryable — so it becomes an
-    // EventStoreException and the command is dead-lettered under ANY append concurrency. With the
+    // blocked-then-unblocked append on the global write lane: its highest offset would be read on
+    // the transaction's snapshot from before the wait (streamrune_take_offsets refuses that with
+    // SR415), so the command would be dead-lettered under ANY append concurrency. With the
     // pin, concurrent cross-aggregate appends against a REPEATABLE READ DataSource still succeed
     // with dense 1..N offsets.
     PostgresEventStore rrStore =
