@@ -1,10 +1,12 @@
 package org.streamrune.test;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Stream;
+import java.util.concurrent.CopyOnWriteArraySet;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.types.EventType;
@@ -28,7 +30,9 @@ public final class TestEventTypes {
   /**
    * Returns a new registry, independent of every other, that names any event or state class by its
    * simple name and remembers the pair. It resolves a name it has handed out to that class, and
-   * refuses any other with {@link UnknownEventTypeException}. Safe for concurrent use.
+   * refuses any other with {@link UnknownEventTypeException}. {@link
+   * EventTypeRegistry#registeredTypes()} lists the classes named so far, in the order they were
+   * first named. Safe for concurrent use.
    *
    * <p>{@link EventTypeRegistry#eventTypeOf} and {@link EventTypeRegistry#stateTypeOf} throw {@link
    * IllegalStateException} naming both classes when a simple name it has handed out belongs to
@@ -65,6 +69,8 @@ public final class TestEventTypes {
 
     private final Map<String, Class<?>> events = new ConcurrentHashMap<>();
     private final Map<String, Class<?>> states = new ConcurrentHashMap<>();
+    // Every class named so far, in the order it was first named.
+    private final Set<Class<?>> named = new CopyOnWriteArraySet<>();
 
     @Override
     public EventType eventTypeOf(Class<?> eventClass) {
@@ -88,13 +94,15 @@ public final class TestEventTypes {
 
     @Override
     public Collection<Class<?>> registeredTypes() {
-      return Stream.concat(events.values().stream(), states.values().stream()).distinct().toList();
+      return List.copyOf(named);
     }
 
-    private static String remember(Map<String, Class<?>> named, Class<?> type) {
+    private String remember(Map<String, Class<?>> names, Class<?> type) {
       String name = requireSimpleName(type);
-      Class<?> held = named.putIfAbsent(name, type);
-      if (held != null && held != type) {
+      Class<?> held = names.putIfAbsent(name, type);
+      if (held == null) {
+        named.add(type);
+      } else if (held != type) {
         throw new IllegalStateException(
             "The simple name '%s' of %s is already the name of %s: register both in a"
                     .formatted(name, type.getName(), held.getName())

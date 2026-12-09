@@ -209,6 +209,23 @@ class SimpleEventTypeRegistryTest {
         IllegalArgumentException.class,
         () ->
             SimpleEventTypeRegistry.builder().registerState("order\u0000state", OrderState.class));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SimpleEventTypeRegistry.builder()
+                .registerEventAlias("order\u007Fcreated", OrderCreated.class));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SimpleEventTypeRegistry.builder()
+                .registerEvent(new EventType("order\u0085created"), OrderCreated.class));
+  }
+
+  @Test
+  void refusesABlankStateName() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SimpleEventTypeRegistry.builder().registerState(" ", OrderState.class));
   }
 
   @Test
@@ -248,9 +265,16 @@ class SimpleEventTypeRegistryTest {
             return OrderState.class;
           }
         };
-    assertThrows(
-        UnsupportedOperationException.class, () -> readOnly.eventTypeOf(OrderCreated.class));
-    assertThrows(UnsupportedOperationException.class, () -> readOnly.stateTypeOf(OrderState.class));
+    var event =
+        assertThrows(
+            UnsupportedOperationException.class, () -> readOnly.eventTypeOf(OrderCreated.class));
+    assertTrue(event.getMessage().contains(readOnly.getClass().getName()), event.getMessage());
+    assertTrue(event.getMessage().contains("Override eventTypeOf(Class)"), event.getMessage());
+    var state =
+        assertThrows(
+            UnsupportedOperationException.class, () -> readOnly.stateTypeOf(OrderState.class));
+    assertTrue(state.getMessage().contains(readOnly.getClass().getName()), state.getMessage());
+    assertTrue(state.getMessage().contains("Override stateTypeOf(Class)"), state.getMessage());
   }
 
   @Test

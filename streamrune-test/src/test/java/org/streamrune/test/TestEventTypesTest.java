@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.UnknownEventTypeException;
@@ -86,5 +87,15 @@ class TestEventTypesTest {
             () -> TestEventTypes.simpleNames().eventTypeOf(anonymous));
     assertTrue(e.getMessage().contains(anonymous.getName()));
     assertThrows(IllegalArgumentException.class, () -> TestEventTypes.simpleName(anonymous));
+  }
+
+  @Test
+  void listsTheClassesInTheOrderTheyWereFirstNamed() {
+    EventTypeRegistry registry = TestEventTypes.simpleNames();
+    registry.stateTypeOf(Cart.class);
+    registry.eventTypeOf(Placed.class);
+    registry.eventTypeOf(Outer.class);
+    registry.stateTypeOf(Cart.class);
+    assertEquals(List.of(Cart.class, Placed.class, Outer.class), registry.registeredTypes());
   }
 }

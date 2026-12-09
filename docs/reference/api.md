@@ -496,7 +496,8 @@ EventTypeRegistry registry = SimpleEventTypeRegistry.builder()
 A leaf of a sealed hierarchy is a permitted subclass that is not sealed itself; a sealed type is not
 registered. `registerSealed` refuses a root that is not sealed, a leaf that is an interface or an
 abstract class (its implementations cannot be listed), and a naming function that returns `null`
-or a blank name, each with an `IllegalArgumentException` naming the class. Two hierarchies whose
+or a name that breaks the rules below, each with an `IllegalArgumentException` naming the class.
+Every leaf is named and checked before the first is registered, so a refused call registers none. Two hierarchies whose
 leaves share simple names, such as two nested `Created` records, are kept apart by a naming
 function:
 

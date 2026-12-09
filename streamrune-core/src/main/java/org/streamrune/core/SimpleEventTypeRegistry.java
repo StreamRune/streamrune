@@ -3,6 +3,7 @@ package org.streamrune.core;
 import java.lang.reflect.Modifier;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -164,16 +165,9 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
     public Builder registerEvent(EventType eventType, Class<?> type) {
       Objects.requireNonNull(eventType, "eventType is required");
       Objects.requireNonNull(type, "type is required");
-      IdConstraints.requireNoControlCharacters(eventType.value(), "event type name");
+      eventName(eventType);
       requireEventNameFree(eventType, type);
-      var canonical = eventNames.get(type);
-      if (canonical != null) {
-        throw new IllegalStateException(
-            ("Event class %s already has the canonical name '%s' and cannot also be registered"
-                    + " as '%s': a class has one canonical name; register a former name with"
-                    + " registerEventAlias")
-                .formatted(type.getName(), canonical.value(), eventType.value()));
-      }
+      requireNoCanonicalName(type, eventType);
       eventClassesByName.put(eventType, type);
       eventNames.put(type, eventType);
       return this;
@@ -190,7 +184,7 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
      * @throws IllegalStateException if {@code formerName} is already registered
      */
     public Builder registerEventAlias(String formerName, Class<?> type) {
-      var alias = new EventType(formerName);
+      var alias = eventName(new EventType(formerName));
       Objects.requireNonNull(type, "type is required");
       requireEventNameFree(alias, type);
       eventClassesByName.put(alias, type);
@@ -220,16 +214,17 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
 
     /**
      * Registers every leaf of the sealed hierarchy under {@code sealedRoot} under the canonical
-     * name {@code naming} gives it, as {@link #registerSealed(Class)} does. Every name is computed
-     * and checked for a value before the first leaf is registered.
+     * name {@code naming} gives it, as {@link #registerSealed(Class)} does. Every leaf is named and
+     * every name checked, against the rules, the names already registered and the other leaves,
+     * before the first leaf is registered: a refused call leaves the builder as it was.
      *
      * @param sealedRoot a sealed class or interface
      * @param naming the canonical name of each leaf, for example {@code leaf -> "order." +
      *     leaf.getSimpleName()}
      * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, a leaf is an interface
-     *     or an abstract class, or {@code naming} returns {@code null} or a blank name for a leaf
-     *     (the message names the leaf); or a name breaks the rules of {@link #registerEvent(String,
-     *     Class)}
+     *     or an abstract class, or {@code naming} returns for a leaf {@code null} or a name that
+     *     breaks the rules of {@link #registerEvent(String, Class)}: blank, too long or with a
+     *     control character (the message names the leaf)
      * @throws IllegalStateException as {@link #registerSealed(Class)} describes, also when {@code
      *     naming} gives two leaves the same name
      */
@@ -242,14 +237,24 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
                 + " is not sealed: register its event classes with registerEvent, or pass the"
                 + " sealed type they implement");
       }
-      var leaves = new LinkedHashMap<Class<?>, String>();
+      var leaves = new LinkedHashMap<Class<?>, EventType>();
       collectLeaves(sealedRoot, naming, leaves);
+      var named = new HashMap<EventType, Class<?>>();
+      leaves.forEach(
+          (leaf, name) -> {
+            requireEventNameFree(name, leaf);
+            requireNoCanonicalName(leaf, name);
+            var other = named.putIfAbsent(name, leaf);
+            if (other != null) {
+              throw duplicateEventName(name, other, leaf);
+            }
+          });
       leaves.forEach((leaf, name) -> registerEvent(name, leaf));
       return this;
     }
 
     private static void collectLeaves(
-        Class<?> type, Function<Class<?>, String> naming, Map<Class<?>, String> leaves) {
+        Class<?> type, Function<Class<?>, String> naming, Map<Class<?>, EventType> leaves) {
       for (Class<?> permitted :
           SealedHierarchy.permittedSubclasses(type, "event type registration")) {
         if (permitted.isSealed()) {
@@ -260,7 +265,7 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
       }
     }
 
-    private static String leafName(Class<?> leaf, Function<Class<?>, String> naming) {
+    private static EventType leafName(Class<?> leaf, Function<Class<?>, String> naming) {
       if (leaf.isInterface() || Modifier.isAbstract(leaf.getModifiers())) {
         throw new IllegalArgumentException(
             leaf.getName()
@@ -268,12 +273,16 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
                 + " implementations cannot be listed. Seal it, or register its event classes with"
                 + " registerEvent");
       }
-      var name = naming.apply(leaf);
-      if (name == null || name.isBlank()) {
+      try {
+        return eventName(new EventType(naming.apply(leaf)));
+      } catch (IllegalArgumentException e) {
         throw new IllegalArgumentException(
-            "The naming function gave no name for " + leaf.getName() + ": it returned " + name);
+            "The naming function gave no name "
+                + leaf.getName()
+                + " can be stored under: "
+                + e.getMessage(),
+            e);
       }
-      return name;
     }
 
     /**
@@ -346,11 +355,33 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
     private void requireEventNameFree(EventType name, Class<?> type) {
       var registered = eventClassesByName.get(name);
       if (registered != null) {
-        throw new IllegalStateException(
-            ("Duplicate event type: '%s' is already registered for %s and cannot be registered"
-                    + " for %s")
-                .formatted(name.value(), registered.getName(), type.getName()));
+        throw duplicateEventName(name, registered, type);
       }
+    }
+
+    private void requireNoCanonicalName(Class<?> type, EventType name) {
+      var canonical = eventNames.get(type);
+      if (canonical != null) {
+        throw new IllegalStateException(
+            ("Event class %s already has the canonical name '%s' and cannot also be registered"
+                    + " as '%s': a class has one canonical name; register a former name with"
+                    + " registerEventAlias")
+                .formatted(type.getName(), canonical.value(), name.value()));
+      }
+    }
+
+    private static IllegalStateException duplicateEventName(
+        EventType name, Class<?> registered, Class<?> type) {
+      return new IllegalStateException(
+          ("Duplicate event type: '%s' is already registered for %s and cannot be registered"
+                  + " for %s")
+              .formatted(name.value(), registered.getName(), type.getName()));
+    }
+
+    /** The rule every event name, canonical or alias, follows beyond {@link EventType}'s own. */
+    private static EventType eventName(EventType name) {
+      IdConstraints.requireNoControlCharacters(name.value(), "event type name");
+      return name;
     }
 
     private static String simpleName(Class<?> type, String kind) {

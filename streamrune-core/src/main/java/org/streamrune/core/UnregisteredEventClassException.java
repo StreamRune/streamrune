@@ -24,6 +24,7 @@ public class UnregisteredEventClassException extends EventStoreException {
    *
    * @param kind {@code "event"} or {@code "state"}: which kind of name is missing
    * @param type the class that has no canonical name
+   * @throws IllegalArgumentException if {@code kind} is neither {@code "event"} nor {@code "state"}
    */
   public UnregisteredEventClassException(String kind, Class<?> type) {
     this(type, message(kind, type));
@@ -43,7 +44,14 @@ public class UnregisteredEventClassException extends EventStoreException {
 
   private static String message(String kind, Class<?> type) {
     Objects.requireNonNull(type, "type is required");
-    String register = "state".equals(kind) ? "registerState" : "registerEvent";
+    String register =
+        switch (kind) {
+          case "event" -> "registerEvent";
+          case "state" -> "registerState";
+          case null, default ->
+              throw new IllegalArgumentException(
+                  "kind must be \"event\" or \"state\", got " + kind);
+        };
     return "No %s type name is registered for %s: register the class in the EventTypeRegistry"
             .formatted(kind, type.getName())
         + " (SimpleEventTypeRegistry.Builder#"

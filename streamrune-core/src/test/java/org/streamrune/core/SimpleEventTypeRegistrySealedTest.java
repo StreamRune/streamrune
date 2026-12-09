@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.invoke.MethodHandles;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.types.EventType;
 import org.streamrune.test.UnregisteredSealedTypes;
@@ -104,9 +105,56 @@ class SimpleEventTypeRegistrySealedTest {
 
   @Test
   void refusesANamingFunctionThatNamesTwoLeavesAlike() {
+    var e =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                SimpleEventTypeRegistry.builder().registerSealed(OrderEvent.class, leaf -> "same"));
+    assertTrue(e.getMessage().contains(OrderEvent.Created.class.getName()), e.getMessage());
+    assertTrue(e.getMessage().contains(OrderEvent.Shipped.class.getName()), e.getMessage());
+  }
+
+  @Test
+  void aRefusedNameOfTheLastLeafLeavesTheBuilderAsItWas() {
+    var builder = SimpleEventTypeRegistry.builder();
+    var e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                builder.registerSealed(
+                    OrderEvent.class,
+                    leaf -> leaf == OrderEvent.Delivered.class ? "delivered\n" : leaf.getName()));
+    assertTrue(e.getMessage().contains(OrderEvent.Delivered.class.getName()), e.getMessage());
     assertThrows(
-        IllegalStateException.class,
-        () -> SimpleEventTypeRegistry.builder().registerSealed(OrderEvent.class, leaf -> "same"));
+        IllegalArgumentException.class,
+        () ->
+            builder.registerSealed(
+                OrderEvent.class,
+                leaf -> leaf == OrderEvent.Delivered.class ? "x".repeat(256) : leaf.getName()));
+    assertTrue(builder.build().registeredTypes().isEmpty());
+  }
+
+  @Test
+  void aCollisionWithARegisteredNameLeavesTheBuilderAsItWas() {
+    var builder =
+        SimpleEventTypeRegistry.builder().registerEvent("Delivered", PaymentEvent.Created.class);
+    var e =
+        assertThrows(IllegalStateException.class, () -> builder.registerSealed(OrderEvent.class));
+    assertTrue(e.getMessage().contains(OrderEvent.Delivered.class.getName()), e.getMessage());
+    assertEquals(
+        List.of(PaymentEvent.Created.class), List.copyOf(builder.build().registeredTypes()));
+  }
+
+  @Test
+  void aLeafWithACanonicalNameIsRefusedAndNothingIsRegistered() {
+    var builder =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent("order.delivered", OrderEvent.Delivered.class);
+    var e =
+        assertThrows(IllegalStateException.class, () -> builder.registerSealed(OrderEvent.class));
+    assertTrue(e.getMessage().contains("order.delivered"), e.getMessage());
+    assertEquals(
+        List.of(OrderEvent.Delivered.class), List.copyOf(builder.build().registeredTypes()));
   }
 
   @Test
