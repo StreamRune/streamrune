@@ -76,6 +76,9 @@ public class org.streamrune.spring.SpringSecurityUserRoleResolver implements org
   public boolean requiresRequestContext()
   public org.streamrune.core.UserAuthority resolve(org.streamrune.core.types.UserId)
 
+public class org.streamrune.spring.SqliteCryptoEngineConfiguration
+  public <init>()
+
 public class org.streamrune.spring.SseController implements org.springframework.context.SmartLifecycle, java.lang.AutoCloseable
   public <init>(org.streamrune.runtime.SseEventPublisher, org.streamrune.integration.SseAuthorizer, org.streamrune.integration.RequestIdentityPolicy)
   public <init>(org.streamrune.runtime.SseEventPublisher, org.streamrune.integration.SseAuthorizer, org.streamrune.integration.RequestIdentityPolicy, java.time.Duration, java.time.Duration)

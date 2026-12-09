@@ -105,13 +105,14 @@ import javax.tools.ToolProvider;
  * it runs but not when it compiles, so a call that has to pass such a type does not compile.
  *
  * <p><b>The decorator rule</b> (both tasks fail on a violation): a class of the module that
- * implements a StreamRune interface and holds an instance of it in a field of its own (the type of
- * the field, or a type argument of it, names the interface) is a decorator, and it declares every
- * instance method of the interface, the {@code default} ones included, itself or in a superclass of
- * the module. A {@code default} method added to the interface later would otherwise compile in the
- * decorator and answer with the default, not with what the decorated instance answers. A decorator
- * that keeps a default on purpose names it with {@code --decorator-inherits <binary class
- * name>#<method name>}.
+ * implements a StreamRune interface (directly, through a superclass or as a superinterface of one
+ * it implements) and holds an instance of it in a field of its own (the type of the field, or a
+ * type argument of it, is a StreamRune type assignable to the interface: the interface, a
+ * subinterface or a class implementing it) is a decorator, and it declares every instance method of
+ * the interface, the {@code default} ones included, itself or in a superclass of the module. A
+ * {@code default} method added to the interface later would otherwise compile in the decorator and
+ * answer with the default, not with what the decorated instance answers. A decorator that keeps a
+ * default on purpose names it with {@code --decorator-inherits <binary class name>#<method name>}.
  *
  * <p>Arguments: {@code --mode check|dump}, {@code --module <gradle path>}, {@code --baseline
  * <file>}, {@code --report <file>}, and one or more {@code --classes <dir>}, {@code --classpath
@@ -910,11 +911,14 @@ public final class ApiSurfaceCheck {
         if (current == null) {
           break;
         }
-        current.model().interfaces().forEach(i -> implemented.add(i.asInternalName()));
+        current.model().interfaces().forEach(i -> superinterfaces(i.asInternalName(), implemented));
         type = current.model().superclass().map(ClassEntry::asInternalName).orElse(null);
       }
-      for (String iface : implemented) {
-        if (!iface.startsWith(OWN_PREFIX) || !holds(info, iface)) {
+      List<String> held =
+          implemented.stream().filter(i -> i.startsWith(OWN_PREFIX) && holds(info, i)).toList();
+      for (String iface : held) {
+        // A held subinterface of this one is checked with this one's methods included.
+        if (held.stream().anyMatch(other -> !other.equals(iface) && isSubtype(other, iface))) {
           continue;
         }
         Map<String, String> required = new TreeMap<>();
@@ -959,21 +963,53 @@ public final class ApiSurfaceCheck {
     return violations;
   }
 
-  /** Whether a field of the class's own holds the interface: its type names it. */
-  private static boolean holds(Info info, String iface) {
-    String plain = "L" + iface + ";";
-    String generic = "L" + iface + "<";
+  /** Adds the interface and, transitively, its superinterfaces that are on the class path. */
+  private void superinterfaces(String iface, Set<String> into) {
+    if (!into.add(iface)) {
+      return;
+    }
+    find(iface)
+        .ifPresent(
+            i -> i.model().interfaces().forEach(p -> superinterfaces(p.asInternalName(), into)));
+  }
+
+  /** Whether {@code type} is {@code target} or a subtype of it, as far as the class path shows. */
+  private boolean isSubtype(String type, String target) {
+    if (type.equals(target)) {
+      return true;
+    }
+    Optional<Info> info = find(type);
+    if (info.isEmpty()) {
+      return false;
+    }
+    ClassModel model = info.get().model();
+    return model.superclass().map(c -> isSubtype(c.asInternalName(), target)).orElse(false)
+        || model.interfaces().stream().anyMatch(i -> isSubtype(i.asInternalName(), target));
+  }
+
+  /**
+   * Whether a field of the class's own holds the interface: its type, or a type argument of it, is
+   * a StreamRune type assignable to the interface (the interface itself, a subinterface or a class
+   * implementing it). The reference a compiler adds to an enclosing instance is no field of the
+   * class's own.
+   */
+  private boolean holds(Info info, String iface) {
     for (FieldModel field : info.model().fields()) {
-      if (field.flags().has(AccessFlag.STATIC)) {
+      if (field.flags().has(AccessFlag.STATIC) || field.flags().has(AccessFlag.SYNTHETIC)) {
         continue;
       }
-      String type =
-          field
-              .findAttribute(Attributes.signature())
-              .map(a -> a.signature().stringValue())
-              .orElse(field.fieldType().stringValue());
-      if (type.contains(plain) || type.contains(generic)) {
-        return true;
+      Signature type =
+          Signature.parseFrom(
+              field
+                  .findAttribute(Attributes.signature())
+                  .map(a -> a.signature().stringValue())
+                  .orElse(field.fieldType().stringValue()));
+      Set<String> named = new LinkedHashSet<>();
+      collect(type, named);
+      for (String name : named) {
+        if (name.startsWith(OWN_PREFIX) && isSubtype(name, iface)) {
+          return true;
+        }
       }
     }
     return false;

@@ -43,6 +43,7 @@ public final class ApiSurfaceCheckTest {
     unresolvedReference(scratch.resolve("unresolved"));
     dependencyRule(scratch.resolve("scope"));
     decoratorRule(scratch.resolve("decorator"));
+    decoratorShapes(scratch.resolve("decorator-shapes"));
     differenceAndRecording(scratch.resolve("difference"));
     System.out.println("ApiSurfaceCheckTest: " + checks + " expectations hold");
   }
@@ -441,6 +442,109 @@ public final class ApiSurfaceCheckTest {
                 + " leaves to its default"),
         "the stale name is named",
         stale);
+  }
+
+  /**
+   * A class implementing a subinterface while it holds the base interface, and a class holding a
+   * concrete implementation of the interface it implements, are decorators too; declaring every
+   * method passes.
+   */
+  private static void decoratorShapes(Path dir) throws IOException {
+    Path classes =
+        compile(
+            dir,
+            Map.of(
+                "org/streamrune/ds/Spi.java",
+                """
+                package org.streamrune.ds;
+                public interface Spi { void run(); default int answer() { return 1; } }
+                """,
+                "org/streamrune/ds/SubSpi.java",
+                """
+                package org.streamrune.ds;
+                public interface SubSpi extends Spi { default int extra() { return 2; } }
+                """,
+                "org/streamrune/ds/Impl.java",
+                """
+                package org.streamrune.ds;
+                public class Impl implements Spi { @Override public void run() {} }
+                """,
+                "org/streamrune/ds/ViaSub.java",
+                """
+                package org.streamrune.ds;
+                final class ViaSub implements SubSpi {
+                  private final Spi delegate;
+                  ViaSub(Spi delegate) { this.delegate = delegate; }
+                  @Override public void run() { delegate.run(); }
+                }
+                """,
+                "org/streamrune/ds/ViaSubFull.java",
+                """
+                package org.streamrune.ds;
+                final class ViaSubFull implements SubSpi {
+                  private final Spi delegate;
+                  ViaSubFull(Spi delegate) { this.delegate = delegate; }
+                  @Override public void run() { delegate.run(); }
+                  @Override public int answer() { return delegate.answer(); }
+                }
+                """,
+                "org/streamrune/ds/ViaConcrete.java",
+                """
+                package org.streamrune.ds;
+                final class ViaConcrete implements Spi {
+                  private final Impl delegate;
+                  ViaConcrete(Impl delegate) { this.delegate = delegate; }
+                  @Override public void run() { delegate.run(); }
+                }
+                """,
+                "org/streamrune/ds/ViaConcreteFull.java",
+                """
+                package org.streamrune.ds;
+                final class ViaConcreteFull implements Spi {
+                  private final Impl delegate;
+                  ViaConcreteFull(Impl delegate) { this.delegate = delegate; }
+                  @Override public void run() { delegate.run(); }
+                  @Override public int answer() { return delegate.answer(); }
+                }
+                """,
+                "org/streamrune/ds/HoldsSub.java",
+                """
+                package org.streamrune.ds;
+                final class HoldsSub implements SubSpi {
+                  private final SubSpi delegate;
+                  HoldsSub(SubSpi delegate) { this.delegate = delegate; }
+                  @Override public void run() { delegate.run(); }
+                  @Override public int answer() { return delegate.answer(); }
+                }
+                """));
+    Result result = run(dir, "dump", classes, List.of());
+    expect(result.status == 1, "the two shapes fail the run", result);
+    expect(
+        result.err.contains(
+            "org.streamrune.ds.ViaSub decorates org.streamrune.ds.Spi and leaves to the default:"
+                + " answer (default) of org.streamrune.ds.Spi"),
+        "a subinterface implemented over a held base interface",
+        result);
+    expect(
+        result.err.contains(
+            "org.streamrune.ds.ViaConcrete decorates org.streamrune.ds.Spi and leaves to the"
+                + " default: answer (default) of org.streamrune.ds.Spi"),
+        "a held class implementing the interface",
+        result);
+    expect(
+        result.err.contains(
+            "org.streamrune.ds.HoldsSub decorates org.streamrune.ds.SubSpi and leaves to the"
+                + " default: extra (default) of org.streamrune.ds.SubSpi"),
+        "a held subinterface is checked with its own methods",
+        result);
+    expect(
+        !result.err.contains("ds.ViaSubFull ")
+            && !result.err.contains("ds.ViaConcreteFull ")
+            && !result.err.contains("ds.HoldsSub decorates org.streamrune.ds.Spi ")
+            && !result.err.contains("ds.Impl "),
+        "a full decorator of either shape passes, a held subinterface is reported once, and a"
+            + " class without such a field is no decorator",
+        result);
   }
 
   /** The baseline records annotation and enum details, and the difference is per type. */

@@ -911,9 +911,10 @@ calls, not API. The wiring helpers and startup checks that only the integrations
 `@Internal`: the backend selection (`BackendSelection`) and the saga connection budget
 (`SagaConnectionBudget`) of `streamrune-integration-api`, the pool-size reader `ConnectionPools` of
 `streamrune-postgres`, and the integrations' saga parallelism check
-(`SagaParallelismStartupCheck`), projection key check (`ProjectionKeysValidator`, Quarkus),
-projection index declaration (`ProjectionIndexDeclarer`, Quarkus and Micronaut) and SQLite key-store
-engine configuration (`SqliteCryptoEngineConfiguration`, Spring). Interfaces that applications
+(`SagaParallelismStartupCheck`), projection key check (`ProjectionKeysValidator`, Quarkus) and
+projection index declaration (`ProjectionIndexDeclarer`, Quarkus and Micronaut). The Spring
+auto-configuration classes listed in `META-INF/spring/…AutoConfiguration.imports`, whose names
+`spring.autoconfigure.exclude` takes, are public API. Interfaces that applications
 implement (`EventStore`, `CommandBus`, `CommandInterceptor`, `SagaStore` and the other ports) may
 gain `default` methods in a minor release. A `CommandBus` or `EventStore` decorator forwards every
 method, the defaults included, on the calling thread (the class javadoc of each says why);
@@ -971,15 +972,18 @@ interface it decorates to the interface's default. See [API stability](README.md
   the Gradle build), so an application compiles every documented call with the StreamRune module
   alone. The one exception is an optional dependency that the application adds to use the feature
   that names it, which the POM leaves out: Spring MVC, Spring Boot Actuator, the Servlet API, Spring
-  Security, OpenTelemetry and Bean Validation in `streamrune-spring`; Quarkus REST, SmallRye Health,
-  Quarkus Security and Agroal in `streamrune-quarkus`; Micronaut Management, Micronaut Security and
-  OpenTelemetry in `streamrune-micronaut`. `check` holds every module to this
-  (`verifyApiSurface`). So `streamrune-integration-api` brings Micrometer (`micrometer-core`) at
-  `compile` scope; `streamrune-spring` brings `spring-boot-autoconfigure`, `streamrune-quarkus`
-  brings `quarkus-core`, `quarkus-arc`, `quarkus-vertx` and the OpenTelemetry API, and
-  `streamrune-micronaut` brings `micronaut-runtime`, `micronaut-inject`, `micronaut-serde-jackson`
-  and Reactor, each at `compile` scope; and each of the three integrations brings `streamrune-postgres`
-  at `compile` scope.
+  Security and OpenTelemetry in `streamrune-spring`; Quarkus REST, SmallRye Health, the Quarkus
+  Security extension (`io.quarkus:quarkus-security`) and Agroal in `streamrune-quarkus`; Micronaut
+  Management, Micronaut Security and OpenTelemetry in `streamrune-micronaut`. Two APIs of such
+  features reach the compile scope through other dependencies all the same: the Bean Validation API
+  through `streamrune-runtime` (the validation provider stays the application's), and the
+  `io.quarkus.security:quarkus-security` jar with `SecurityIdentity` through `quarkus-vertx`.
+  `check` holds every module to this (`verifyApiSurface`). So `streamrune-integration-api` brings
+  Micrometer (`micrometer-core`) at `compile` scope; `streamrune-spring` brings
+  `spring-boot-autoconfigure`, `streamrune-quarkus` brings `quarkus-core`, `quarkus-arc`,
+  `quarkus-vertx` and the OpenTelemetry API, and `streamrune-micronaut` brings `micronaut-runtime`,
+  `micronaut-inject`, `micronaut-serde-jackson` and Reactor, each at `compile` scope; and each of
+  the three integrations brings `streamrune-postgres` at `compile` scope.
 - Frameworks: Spring Boot 4.2.x (built and tested against 4.2.0, Spring Security 7.2.x), Quarkus
   3.40.x, Micronaut 5.2.x (Micronaut Security 5.4, Validation 5.2, Serde 3.2). Micrometer 1.16 or
   newer: the framework declares 1.16.3, the floor it is built against, and an application runs the
