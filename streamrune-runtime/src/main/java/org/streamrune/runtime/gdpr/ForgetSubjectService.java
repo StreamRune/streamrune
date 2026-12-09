@@ -85,6 +85,9 @@ import org.streamrune.runtime.gdpr.ForgetResult.PurgeOutcome;
  * or FAILURE with the purger's name — and the remaining purgers still run. A failed purge leaves
  * that read model's rows behind; besides the FAILURE audit entry it increments {@code
  * streamrune.gdpr.purge_failed} (alert on it) and is reported in the returned {@link ForgetResult}.
+ * The FAILURE row and the WARN line name the failure by its exception type and SQLState, never by
+ * its message, which can quote the subject's data (a JDBC driver quotes the key a foreign key still
+ * references); the returned outcome's {@code detail} carries the message for the caller.
  *
  * <p><b>After the shred, nothing stops the erasure.</b> Once {@code deleteKey} has returned, every
  * remaining step is attempted: the SUCCESS audit row, each purger's {@code purge}, its audit row,
@@ -202,7 +205,9 @@ public final class ForgetSubjectService {
       auditEngineFailure(GdprAction.FORGET, subjectId, requesterUserId, e);
       throw e;
     }
-    // The key is gone for good. From here on no failure stops the erasure (see the class javadoc):
+    // The engine's erasure is recorded: the key is deleted, or on AWS KMS the tombstone written.
+    // From
+    // here on no failure stops the erasure (see the class javadoc):
     // a persistently broken audit store throws at this SUCCESS row first, and if its Error skipped
     // the purgers, no read model would be purged until the store was fixed. Every Error is held in
     // postShredErrors and the first one is thrown below, after the last purger.
@@ -376,7 +381,7 @@ public final class ForgetSubjectService {
                   + "(key already shredded; row data may remain): {}",
               loggedName,
               subjectId.redacted(),
-              purgeFailure.toString());
+              GdprFailures.describe(purgeFailure));
       // Alert-worthy: a data subject may have been told "erased" while plaintext PII remains.
       // This is NOT a cheap increment: MicrometerStreamRuneMetrics does live registry work here,
       // which can throw (a registry rejecting a colliding meter id, a user MeterFilter, a registry
@@ -387,7 +392,7 @@ public final class ForgetSubjectService {
           AuditOutcome.FAILURE,
           subjectId,
           requesterUserId,
-          "purge of read model '" + loggedName + "' failed: " + purgeFailure.getMessage(),
+          "purge of read model '" + loggedName + "' failed: " + GdprFailures.describe(purgeFailure),
           "purge FAILURE",
           postShredErrors);
       return new PurgeOutcome(purgerName, false, purgeFailure.getMessage());
@@ -428,13 +433,13 @@ public final class ForgetSubjectService {
                   + " done; cached query answers may still hold the subject's data until their"
                   + " TTL expires, re-run forget to evict them): {}",
               subjectId.redacted(),
-              evictionFailure.toString());
+              GdprFailures.describe(evictionFailure));
       recordPurgeFailedMetric(QUERY_CACHE_METRIC_NAME, postShredErrors);
       auditAfterShred(
           AuditOutcome.FAILURE,
           subjectId,
           requesterUserId,
-          "query-cache eviction failed: " + evictionFailure.getMessage(),
+          "query-cache eviction failed: " + GdprFailures.describe(evictionFailure),
           "query-cache eviction FAILURE",
           postShredErrors);
       return false;
@@ -587,8 +592,9 @@ public final class ForgetSubjectService {
           new StringBuilder("GDPR forget for subject-hash=")
               .append(subjectId.redacted())
               .append(
-                  ": the crypto-shred completed before this failure and is irreversible (the key"
-                      + " is deleted).");
+                  ": the crypto-shred completed before this failure: the engine's erasure is"
+                      + " recorded (the subject's key is deleted; on AWS KMS its tombstone is"
+                      + " written, which only reinstate lifts).");
       if (!successRowWritten) {
         message.append(" Its SUCCESS audit row was not written.");
       }

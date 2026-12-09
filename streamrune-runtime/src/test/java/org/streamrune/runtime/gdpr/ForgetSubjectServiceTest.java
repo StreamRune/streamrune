@@ -1185,7 +1185,10 @@ class ForgetSubjectServiceTest {
     assertEquals(placeholder, metrics.lastPurger, "the alert metric is never tagged with null");
     assertTrue(
         auditSummaries(audit).stream()
-            .anyMatch(m -> m.contains("'" + placeholder + "'") && m.contains("failed: DB down")),
+            .anyMatch(
+                m ->
+                    m.contains("'" + placeholder + "'")
+                        && m.endsWith("failed: java.lang.RuntimeException")),
         auditSummaries(audit).toString());
   }
 
