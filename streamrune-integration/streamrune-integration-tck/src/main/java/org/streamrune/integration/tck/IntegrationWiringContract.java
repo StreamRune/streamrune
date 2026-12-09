@@ -141,11 +141,14 @@ public abstract class IntegrationWiringContract {
    * these beans starts.
    *
    * <p>Without a {@code dataSource} the application has no database: its event store and offset
-   * store are the test kit's in-memory ones, declared as an application declares its own. With one,
-   * it is the application's {@code DataSource}: the integration builds the selected backend's event
-   * store and stores on it, and the container closes it when the application closes, at the point
-   * where it closes an application's connection pool. A subclass on another backend than {@code
-   * postgres} selects it ({@code streamrune.backend}) for each start on a database.
+   * store are the test kit's in-memory ones, declared as an application declares its own, and the
+   * {@code EventTypeRegistry} the event store reads with is declared beside them, unless {@code
+   * extraBeans} lists {@link ContractBeans.NoEventTypeRegistry}, which declares nothing itself.
+   * With one, it is the application's {@code DataSource}: the integration builds the selected
+   * backend's event store and stores on it, and the container closes it when the application
+   * closes, at the point where it closes an application's connection pool. A subclass on another
+   * backend than {@code postgres} selects it ({@code streamrune.backend}) for each start on a
+   * database.
    *
    * @param dataSource the application's {@code DataSource}, or {@code null} for an application
    *     without a database

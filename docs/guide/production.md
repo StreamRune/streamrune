@@ -1522,7 +1522,14 @@ Choose the procedure by the kind of change:
    `registerEventAlias("OrderSubmitted", OrderPlaced.class)`); roll A out completely. Release B
    swaps them: the new name becomes canonical and the old one an alias, so every replica of A
    reads what B writes and B still reads the rows stored under the old name. Keep the old name as
-   an alias for as long as rows stored under it exist.
+   an alias for as long as rows stored under it exist. An `EventUpcaster` is keyed by a stored name
+   (its `eventType()`), not by the class: a store stamps an appended event with the
+   `currentVersion()` of the upcaster for the name it writes, and reads a row through the upcaster
+   for the name the row carries. An event type with an upcaster therefore needs one under every name
+   its rows carry, the alias included, with the same steps and the same `currentVersion()`, in
+   release A as in release B and in every later schema bump: rows under a name without an upcaster
+   are written and read at version 1, and a row stored above that is refused with
+   `EventSchemaAheadException`.
 3. **The aggregate's state class changes shape: bump `snapshotVersion`.** A snapshot is bound
    strictly too, but a field the state class gained binds as `null` from a snapshot the previous
    release wrote, and that snapshot then stands in for the events it covers. Raise the

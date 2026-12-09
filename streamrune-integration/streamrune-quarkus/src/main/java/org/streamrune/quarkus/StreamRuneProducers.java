@@ -349,7 +349,7 @@ public class StreamRuneProducers {
     var options =
         new EventStoreOptions(
             // The application's registry, the one the command bus names events through; an empty
-            // one for an application without deciders, which declares none.
+            // one when the application declares none (the bus refuses the start with a decider).
             typeRegistryInstance.isUnsatisfied()
                 ? SimpleEventTypeRegistry.builder().build()
                 : typeRegistryInstance.get(),

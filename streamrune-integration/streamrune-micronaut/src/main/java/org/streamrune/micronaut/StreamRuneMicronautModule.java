@@ -249,8 +249,8 @@ public class StreamRuneMicronautModule {
    *
    * @param stores the backend's stores
    * @param typeRegistry the application's event type registry, the one the command bus names events
-   *     through; {@code null} for an application without deciders that declares none, which gets an
-   *     empty one
+   *     through; {@code null} when the application declares none: the store then reads with an
+   *     empty registry, and the command bus refuses the start if a decider is registered
    * @param properties the StreamRune configuration properties
    * @param upcasters all registered event upcasters (empty list when none)
    * @param snapshotMigrations all registered snapshot migrations (empty list when none)

@@ -408,7 +408,7 @@ public class StreamRuneAutoConfiguration {
     var options =
         new org.streamrune.core.backend.EventStoreOptions(
             // The application's registry, the one the command bus names events through; an empty
-            // one for an application without deciders, which declares none.
+            // one when the application declares none (the bus refuses the start with a decider).
             typeRegistryProvider.getIfAvailable(() -> SimpleEventTypeRegistry.builder().build()),
             upcasterProvider.orderedStream().toList(),
             // Mirrors the EventUpcaster collection so a user's standard @Bean SnapshotMigration is
