@@ -17,6 +17,7 @@ import java.util.TreeSet;
 import java.util.function.Supplier;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigValue;
+import org.streamrune.core.Internal;
 import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.projection.Projection;
 import org.streamrune.core.types.LogSanitizer;
@@ -41,8 +42,11 @@ import org.streamrune.core.types.LogSanitizer;
  * STREAMRUNE_PROJECTIONS_ORDER_TOTALS_ERROR_STRATEGY} is the map key {@code
  * order.totals.error.strategy}, which cannot be told apart from a misspelling. It runs before the
  * runners start.
+ *
+ * @hidden
  */
 @ApplicationScoped
+@Internal
 public class ProjectionKeysValidator {
 
   private static final String PREFIX = "streamrune.projections.";

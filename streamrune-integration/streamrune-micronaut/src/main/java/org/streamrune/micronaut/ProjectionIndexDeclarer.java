@@ -6,6 +6,7 @@ import io.micronaut.context.event.StartupEvent;
 import io.micronaut.core.order.Ordered;
 import jakarta.inject.Singleton;
 import java.util.List;
+import org.streamrune.core.Internal;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.LogSanitizer;
@@ -23,8 +24,11 @@ import org.streamrune.integration.ProjectionRoutes;
  * defines. A refused key, an index that cannot be created, or such an index without a repository
  * bean fail the start. The Spring and Quarkus integrations declare at the same point of their
  * startup.
+ *
+ * @hidden
  */
 @Singleton
+@Internal
 public class ProjectionIndexDeclarer implements ApplicationEventListener<StartupEvent>, Ordered {
 
   private final BeanProvider<ProjectionRepository> repositories;

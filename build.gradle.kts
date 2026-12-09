@@ -663,6 +663,20 @@ subprojects {
         options.compilerArgs.add("-parameters")
     }
 
+    // A module with a module-info.java requires transitively every module its exported signatures
+    // name, so that an application module that requires it alone compiles against those
+    // signatures. javac's `exports` lint reports an exported signature whose type the requiring
+    // module would not read; -Werror makes the report fail the compilation of the module's main
+    // sources. The lint `requires-transitive-automatic` is off: a module of this build or a
+    // library without a module-info.java (streamrune-runtime, the AWS SDK) is an automatic module,
+    // and requiring it transitively is the intended reading, not a mistake.
+    if (file("src/main/java/module-info.java").exists()) {
+        tasks.named<JavaCompile>("compileJava") {
+            options.compilerArgs.addAll(
+                listOf("-Xlint:exports", "-Xlint:-requires-transitive-automatic", "-Werror"))
+        }
+    }
+
     // NOTE: no --enable-preview. The codebase uses only finalized Java 25 features
     // (ScopedValue, virtual threads). Compiling a published library with preview
     // enabled would flag every class file as preview, making the artifacts loadable
@@ -1176,16 +1190,12 @@ subprojects {
     if (project.path !in umbrellaPaths) {
         // ── Every published jar carries a stable JPMS module name ────────────────
         //
-        // Four modules ship a real module-info.java; the other twelve shipped a 25-byte manifest
-        // with no `Automatic-Module-Name` at all, so their module name was DERIVED FROM THE JAR
-        // FILE NAME (streamrune.runtime, streamrune.postgres, …). That is a published API the
-        // moment 1.0 ships, and it silently changes whenever an artifactId is renamed or a build
-        // repackages the jar — breaking every consumer's `requires`. It also made the half-modular
-        // surface incoherent: a consumer that saw module-info in core/crypto-api and wrote a
-        // `module com.acme { … }` got "Module streamrune.runtime is an automatic module and cannot
-        // be used with jlink", and the modules carrying the entry-point API a user actually needs
-        // (StreamRune, PostgresEventStoreFactory, the three integrations) were exactly the ones
-        // without a declared name.
+        // Four modules ship a real module-info.java; the other fourteen carry the
+        // `Automatic-Module-Name` of the map below. Without it, a jar's module name is derived
+        // from its file name (streamrune.runtime, streamrune.postgres, …): it changes whenever an
+        // artifactId is renamed or a build repackages the jar, and every consumer's `requires`
+        // breaks with it. The modules carrying the entry-point API an application needs
+        // (StreamRune, PostgresEventStoreFactory, the three integrations) are among the fourteen.
         //
         // A mechanical `project.name` transform ("streamrune-" prefix stripped, '-' -> '.') is
         // deliberately not used. It disagrees with both the explicit module names and the real
@@ -1358,7 +1368,19 @@ subprojects {
         // change is visible in review. (2) The rules of the marker: no listed signature names a
         // StreamRune type that is @Internal, nested in one, not exported by its module or not
         // public, and every @Internal declaration carries @hidden, so the API documentation
-        // leaves it out. Both tasks enforce them.
+        // leaves it out. Both tasks enforce them. (3) The dependency rule: every type a listed
+        // signature names is the JDK's, the module's own, or on the compile class path of an
+        // application that depends on the module. That is what the module's `api` dependencies
+        // bring, transitively (Maven `compile` scope in the published POM: the `apiScopePath`
+        // configuration below resolves exactly that), or an optional dependency: one declared
+        // `compileOnly`, absent from the POM, which the application adds to use the feature that
+        // names it. A type from an `implementation` dependency (Maven `runtime` scope) fails it:
+        // the application has the jar when it runs, not when it compiles, so the documented call
+        // that passes such a type does not compile. (4) The decorator rule: a class that
+        // implements a StreamRune interface and holds an instance of it declares every method of
+        // the interface, the defaults included, so that a default added in a minor release cannot
+        // answer in place of the decorated instance; a default kept on purpose is listed in
+        // `decoratorInherits` below with its reason.
         //
         // The checker is gradle/api-check/ApiSurfaceCheck.java, a JDK-only program that reads the
         // class files with java.lang.classfile; it runs with the source launcher of the module's
@@ -1371,6 +1393,59 @@ subprojects {
             val apiClasses: FileCollection = mainSourceSet.output.classesDirs
             val apiSources: FileCollection = files(mainSourceSet.java.srcDirs)
             val apiClasspath: FileCollection = files(configurations.named("compileClasspath"))
+            val apiScopePath =
+                configurations.create("apiScopePath") {
+                    isCanBeResolved = true
+                    isCanBeConsumed = false
+                    description =
+                        "Resolves what an application that depends on this module compiles " +
+                            "against, for the dependency rule of verifyApiSurface."
+                    extendsFrom(configurations.getByName("api"))
+                    attributes {
+                        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, Usage.JAVA_API))
+                        attribute(
+                            Category.CATEGORY_ATTRIBUTE,
+                            objects.named(Category::class.java, Category.LIBRARY))
+                        attribute(
+                            LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE,
+                            objects.named(LibraryElements::class.java, LibraryElements.JAR))
+                        attribute(
+                            Bundling.BUNDLING_ATTRIBUTE,
+                            objects.named(Bundling::class.java, Bundling.EXTERNAL))
+                    }
+                }
+            val apiScopeFiles: FileCollection = files(apiScopePath)
+            // The optional dependencies: the external jars on the compile class path that the
+            // runtime class path does not have, by module (group and name, so that a version the
+            // two paths resolve differently still matches). A compileOnly project dependency is not
+            // optional: it counts as missing.
+            fun moduleOf(artifact: ResolvedArtifactResult): String? =
+                (artifact.id.componentIdentifier as? ModuleComponentIdentifier)?.let {
+                    "${it.group}:${it.module}"
+                }
+            val runtimeModules =
+                configurations.named("runtimeClasspath")
+                    .flatMap { it.incoming.artifacts.resolvedArtifacts }
+                    .map { artifacts -> artifacts.mapNotNull { moduleOf(it) }.toSet() }
+            val apiOptionalPath: Provider<List<File>> =
+                configurations.named("compileClasspath")
+                    .flatMap { it.incoming.artifacts.resolvedArtifacts }
+                    .zip(runtimeModules) { compile, runtime ->
+                        compile
+                            .filter { moduleOf(it).let { m -> m != null && m !in runtime } }
+                            .map { it.file }
+                    }
+            val apiOptionalFiles: FileCollection = files(apiOptionalPath)
+            // The defaults a decorator of this module keeps on purpose (the decorator rule of the
+            // checker), as class#method, each with its reason.
+            val decoratorInherits: List<String> =
+                when (project.path) {
+                    // or(other) composes through isConnectionFailure, which the class forwards; the
+                    // default keeps the store's classifier read on first use.
+                    ":streamrune-runtime" ->
+                        listOf("org.streamrune.runtime.StoreConnectionFailureClassifier#or")
+                    else -> emptyList()
+                }
             val apiLauncher =
                 the<JavaToolchainService>().launcherFor(the<JavaPluginExtension>().toolchain)
             val apiReport = layout.buildDirectory.file("reports/api-surface.txt")
@@ -1387,6 +1462,11 @@ subprojects {
                         .withPathSensitivity(PathSensitivity.RELATIVE)
                     inputs.files(apiClasspath).withPropertyName("classpath")
                         .withNormalizer(ClasspathNormalizer::class.java)
+                    inputs.files(apiScopeFiles).withPropertyName("consumerClasspath")
+                        .withNormalizer(ClasspathNormalizer::class.java)
+                    inputs.files(apiOptionalFiles).withPropertyName("optionalClasspath")
+                        .withNormalizer(ClasspathNormalizer::class.java)
+                    inputs.property("decoratorInherits", decoratorInherits)
                     // The JDK's class-file and compiler APIs read the classes and sources: a new
                     // toolchain runs the check again.
                     inputs.property("jdk", apiLauncher.map { it.metadata.javaRuntimeVersion })
@@ -1405,9 +1485,17 @@ subprojects {
                                 "--mode", mode,
                                 "--module", apiLabel,
                                 "--baseline", apiBaseline.absolutePath,
-                                "--report", apiReport.get().asFile.absolutePath) +
+                                "--report", apiReport.get().asFile.absolutePath,
+                                "--scope-check", "on") +
                                 apiClasses.files.flatMap { listOf("--classes", it.absolutePath) } +
                                 apiClasspath.files.flatMap { listOf("--classpath", it.absolutePath) } +
+                                apiScopeFiles.files.flatMap {
+                                    listOf("--consumer-classpath", it.absolutePath)
+                                } +
+                                apiOptionalFiles.files.flatMap {
+                                    listOf("--optional-classpath", it.absolutePath)
+                                } +
+                                decoratorInherits.flatMap { listOf("--decorator-inherits", it) } +
                                 apiSources.files.flatMap { listOf("--sources", it.absolutePath) }
                         })
                     doFirst { executable = apiLauncher.get().executablePath.asFile.absolutePath }

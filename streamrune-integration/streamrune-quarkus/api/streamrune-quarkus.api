@@ -5,14 +5,6 @@ public class org.streamrune.quarkus.CryptoForgetListenHealthRegistrar
   public <init>(jakarta.enterprise.inject.Instance<org.streamrune.core.crypto.CryptoEngine>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>)
   public void onStart(io.quarkus.runtime.StartupEvent)
 
-public class org.streamrune.quarkus.ProjectionIndexDeclarer
-  public <init>()
-
-public class org.streamrune.quarkus.ProjectionKeysValidator
-  protected <init>()
-  public <init>(org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>, jakarta.enterprise.inject.Instance<org.streamrune.core.projection.Projection>)
-  public void validate(io.quarkus.runtime.StartupEvent)
-
 public class org.streamrune.quarkus.ProjectionProducer
   public <init>()
   public org.streamrune.runtime.InlineProjectionInterceptor inlineProjectionInterceptor(jakarta.enterprise.inject.Instance<org.streamrune.core.projection.Projection>, org.eclipse.microprofile.config.Config, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, org.streamrune.core.tracing.StreamRuneTracing)
@@ -38,11 +30,6 @@ public class org.streamrune.quarkus.SagaEventPathRetentionConfigurer
   protected <init>()
   public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.SubscriptionLeadership>, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.AppendSignal>)
   public void apply(io.quarkus.runtime.StartupEvent)
-
-public class org.streamrune.quarkus.SagaParallelismStartupCheck
-  protected <init>()
-  public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<javax.sql.DataSource>, jakarta.enterprise.inject.Instance<org.streamrune.core.AggregateLocker>, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>)
-  public void check(io.quarkus.runtime.StartupEvent)
 
 public class org.streamrune.quarkus.SagaStateCryptoValidator
   protected <init>()

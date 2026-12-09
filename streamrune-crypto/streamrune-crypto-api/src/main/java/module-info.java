@@ -1,9 +1,12 @@
 open module org.streamrune.crypto {
-  requires org.streamrune.core;
-  requires com.fasterxml.jackson.databind;
-  requires com.fasterxml.jackson.core;
+  // Transitive: the exported signatures name the core crypto SPI and value types (CryptoEngine,
+  // SubjectId, StreamRuneMetrics), Jackson's databind and core types (CryptoShreddingModule is a
+  // SimpleModule) and SLF4J's Logger, so a module that requires this one reads them too.
+  requires transitive org.streamrune.core;
+  requires transitive com.fasterxml.jackson.databind;
+  requires transitive com.fasterxml.jackson.core;
+  requires transitive org.slf4j;
   requires com.github.benmanes.caffeine;
-  requires org.slf4j;
 
   exports org.streamrune.crypto;
 }

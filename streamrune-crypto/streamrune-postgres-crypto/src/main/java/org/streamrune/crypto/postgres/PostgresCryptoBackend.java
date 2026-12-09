@@ -8,8 +8,9 @@ import org.streamrune.crypto.CryptoForgetSignal;
 import org.streamrune.crypto.ForgottenSubjectStore;
 
 /**
- * The crypto half of the PostgreSQL backend: it builds the Postgres crypto classes the Spring,
- * Quarkus and Micronaut integrations built before the backend existed, with the same arguments.
+ * The crypto half of the PostgreSQL backend, the {@link CryptoBackend} named {@code postgres}: it
+ * builds the Postgres crypto classes over a {@code DataSource}. The Spring, Quarkus and Micronaut
+ * integrations build them through it; an application without an integration can too.
  *
  * <ul>
  *   <li>{@link #forgottenSubjects(DataSource)}: a {@link JdbcForgottenSubjectStore};

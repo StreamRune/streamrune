@@ -13,6 +13,7 @@ import org.springframework.context.ApplicationListener;
 import org.springframework.context.event.ContextRefreshedEvent;
 import org.springframework.core.env.Environment;
 import org.streamrune.core.AggregateLocker;
+import org.streamrune.core.Internal;
 import org.streamrune.integration.SagaConnectionBudget;
 import org.streamrune.postgres.ConnectionPools;
 import org.streamrune.runtime.SagaParallelismDefault;
@@ -32,7 +33,10 @@ import org.streamrune.runtime.SagaRunner;
  * a subscription no runner is bound to. The locker is the {@link AggregateLocker} bean; the
  * auto-configuration supplies the default striped locker, which holds no pool connection, when the
  * application defines none.
+ *
+ * @hidden
  */
+@Internal
 public class SagaParallelismStartupCheck
     implements ApplicationListener<ContextRefreshedEvent>, ApplicationContextAware {
 

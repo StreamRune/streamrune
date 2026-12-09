@@ -18,7 +18,8 @@ dependencies {
     api(libs.jackson.databind)
     implementation(libs.jackson.datatype.jsr310)
     implementation(libs.slf4j.api)
-    implementation(libs.caffeine)
+    // api: CachingQueryBusBuilder.ticker takes a Caffeine Ticker.
+    api(libs.caffeine)
     implementation(libs.cron.utils)
     testImplementation(project(":streamrune-test"))
     testImplementation(libs.opentelemetry.api)
@@ -42,8 +43,9 @@ dependencies {
     // runtime's main artifact gains no driver; its main code depends on java.sql alone.
     testImplementation(libs.sqlite.jdbc)
 
-    // JSR-380 Bean Validation API
-    implementation(libs.jakarta.validation.api)
+    // JSR-380 Bean Validation API. api: BeanValidationInterceptor and ValidatingProjectionDecorator
+    // take a jakarta.validation.Validator.
+    api(libs.jakarta.validation.api)
     // Hibernate Validator reference implementation (for tests)
     testImplementation(libs.hibernate.validator)
     testImplementation(libs.jakarta.el) // EL implementation for @Size

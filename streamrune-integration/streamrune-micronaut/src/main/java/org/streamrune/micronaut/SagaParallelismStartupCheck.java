@@ -13,6 +13,7 @@ import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.AggregateLocker;
+import org.streamrune.core.Internal;
 import org.streamrune.integration.SagaConnectionBudget;
 import org.streamrune.postgres.ConnectionPools;
 import org.streamrune.runtime.SagaParallelismDefault;
@@ -32,8 +33,11 @@ import org.streamrune.runtime.SagaRunner;
  * no runner is bound to. The locker is the {@link AggregateLocker} bean; the integration supplies
  * the default striped locker, which holds no pool connection, when the application defines none.
  * The check runs once, however many startup events are delivered.
+ *
+ * @hidden
  */
 @Singleton
+@Internal
 public class SagaParallelismStartupCheck
     implements ApplicationEventListener<StartupEvent>, Ordered {
 

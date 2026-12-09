@@ -1,8 +1,5 @@
 # The public API of :streamrune-postgres. verifyApiSurface (part of check) compares the build with this file;
 # after a deliberate change to the public API, ./gradlew apiDump rewrites it.
-public final class org.streamrune.postgres.ConnectionPools
-  public static java.util.OptionalInt maximumSize(javax.sql.DataSource)
-
 public final class org.streamrune.postgres.HybridEventSubscription implements org.streamrune.core.subscription.SubscriptionLifecycle, org.streamrune.runtime.ReadPoisonAware, org.streamrune.runtime.PushHealthAware, org.streamrune.runtime.LeaseRoleAware, org.streamrune.runtime.ReadFailureAware
   public boolean isRunning()
   public boolean pushHealthy()

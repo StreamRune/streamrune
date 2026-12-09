@@ -29,6 +29,7 @@ import org.streamrune.core.CommandInterceptor;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.Internal;
 import org.streamrune.core.QueryBus;
 import org.streamrune.core.RetryPolicy;
 import org.streamrune.core.SimpleEventTypeRegistry;
@@ -1349,9 +1350,12 @@ public class StreamRuneAutoConfiguration {
    * After every {@code SmartLifecycle} has started: unknown {@code
    * streamrune.saga.subscriptions.<name>.parallelism} names, one line per saga runner, the refusal
    * of a pool the aggregate locks can take whole, and the pool warning.
+   *
+   * @hidden
    */
   @Bean
   @ConditionalOnMissingBean(SagaParallelismStartupCheck.class)
+  @Internal
   public SagaParallelismStartupCheck sagaParallelismStartupCheck(
       ObjectProvider<org.streamrune.runtime.SagaRunner<?>> sagaRunners,
       StreamRuneProperties properties,

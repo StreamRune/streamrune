@@ -911,7 +911,7 @@ under `META-INF`, and sets `SPDX-License-Identifier: BUSL-1.1` in its manifest.
 | `streamrune-sqlite` | `:streamrune-sqlite` | `org.streamrune.sqlite` | `SqliteBackend`, the `SqliteDatabase` handle with its instance guard, the SQLite schema series, and every store on one SQLite file: event store, snapshots, offsets, sagas, outbox, inbox, dead letters, audit, `SqliteReadModelStore`. Brings the `sqlite-jdbc` driver. |
 | `streamrune-crypto-api` | `:streamrune-crypto:streamrune-crypto-api` | `org.streamrune.crypto` | `CryptoShreddingModule` (Jackson), `CachedCryptoEngine`, `ForgottenSubjectStore`. |
 | `streamrune-filesystem-crypto` | `:streamrune-crypto:streamrune-filesystem-crypto` | `org.streamrune.crypto.filesystem` | `FileSystemCryptoEngine` — AES-256-GCM keys on disk. |
-| `streamrune-postgres-crypto` | `:streamrune-crypto:streamrune-postgres-crypto` | `org.streamrune.crypto.postgres` | `PostgresCryptoEngine`, `JdbcForgottenSubjectStore`, `PostgresCryptoForgetSignal`, the crypto Flyway baseline. |
+| `streamrune-postgres-crypto` | `:streamrune-crypto:streamrune-postgres-crypto` | `org.streamrune.crypto.postgres` | `PostgresCryptoEngine`, `JdbcForgottenSubjectStore`, `PostgresCryptoForgetSignal`, `PostgresCryptoBackend`, the crypto Flyway baseline. |
 | `streamrune-sqlite-crypto` | `:streamrune-crypto:streamrune-sqlite-crypto` | `org.streamrune.crypto.sqlite` | `SqliteCryptoEngine`, `SqliteForgottenSubjectStore`, the in-process forget signal, `SqliteCryptoBackend`, the SQLite crypto schema series. |
 | `streamrune-vault-crypto` | `:streamrune-crypto:streamrune-vault-crypto` | `org.streamrune.crypto.vault` | `VaultCryptoEngine` — HashiCorp Vault transit engine. |
 | `streamrune-aws-kms-crypto` | `:streamrune-crypto:streamrune-aws-kms-crypto` | `org.streamrune.crypto.aws` | `AwsKmsCryptoEngine` — AWS KMS customer managed key with per-subject tombstones. |
@@ -935,11 +935,21 @@ configuration keys and their units, the metric names, the health component names
 schema the migrations create. `@Internal` marks what is public only because another StreamRune
 module uses it; it may change in any release and is left out of the generated API documentation.
 The `@Bean`, producer and factory methods of the three integrations are wiring the container
-calls, not API. Interfaces that applications implement (`EventStore`, `CommandBus`,
-`CommandInterceptor`, `SagaStore` and the other ports) may gain `default` methods in a minor
-release. A `CommandBus` or `EventStore` decorator forwards every method, the defaults included, on
-the calling thread (the class javadoc of each says why); `ForwardingCommandBus` and
-`ForwardingEventStore` in `streamrune-test` do. See [API stability](README.md#api-stability).
+calls, not API. The wiring helpers and startup checks that only the integrations use are
+`@Internal`: the backend selection (`BackendSelection`) and the saga connection budget
+(`SagaConnectionBudget`) of `streamrune-integration-api`, the pool-size reader `ConnectionPools` of
+`streamrune-postgres`, and the integrations' saga parallelism check
+(`SagaParallelismStartupCheck`), projection key check (`ProjectionKeysValidator`, Quarkus) and
+projection index declaration (`ProjectionIndexDeclarer`, Quarkus and Micronaut). The Spring
+auto-configuration classes listed in `META-INF/spring/…AutoConfiguration.imports`, whose names
+`spring.autoconfigure.exclude` takes, are public API. Interfaces that applications
+implement (`EventStore`, `CommandBus`, `CommandInterceptor`, `SagaStore` and the other ports) may
+gain `default` methods in a minor release. A `CommandBus` or `EventStore` decorator forwards every
+method, the defaults included, on the calling thread (the class javadoc of each says why);
+`ForwardingCommandBus` and `ForwardingEventStore` in `streamrune-test` do. So does every decorator
+StreamRune ships (the caching crypto engine, the query-bus and projection decorators, the
+Micronaut default read-model store and the others): `check` fails when one leaves a method of the
+interface it decorates to the interface's default. See [API stability](README.md#api-stability).
 
 ### Requirements
 
@@ -980,16 +990,36 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
   Micronaut integrations fails unless they resolve. StreamRune never creates them, and HikariCP uses
   them only when the application hands it a registry of its own.
 - `streamrune-runtime` brings, at runtime scope, cron-utils 9.2.1 (the cron schedules of
-  `CronExpression`), the Jakarta Validation API 3.0.2 (`BeanValidationInterceptor` and
-  `ValidatingProjectionDecorator`, which validate only with a provider the application adds), Caffeine
-  3.2 and Jackson's `jackson-datatype-jsr310`.
+  `CronExpression`) and Jackson's `jackson-datatype-jsr310`; and, as `api` dependencies (Maven
+  `compile` scope), the Jakarta Validation API 3.0.2 (`BeanValidationInterceptor` and
+  `ValidatingProjectionDecorator` take a `jakarta.validation.Validator`, and validate only with a
+  provider the application adds) and Caffeine 3.2 (`CachingQueryBusBuilder.ticker` takes a Caffeine
+  `Ticker`).
+- **Dependency scopes.** Every type a public signature of a published module names is the JDK's, the
+  module's own, or comes from a dependency the POM lists at `compile` scope (an `api` dependency of
+  the Gradle build), so an application compiles every documented call with the StreamRune module
+  alone. The one exception is an optional dependency that the application adds to use the feature
+  that names it, which the POM leaves out: Spring MVC, Spring Boot Actuator, the Servlet API, Spring
+  Security and OpenTelemetry in `streamrune-spring`; Quarkus REST, SmallRye Health, the Quarkus
+  Security extension (`io.quarkus:quarkus-security`) and Agroal in `streamrune-quarkus`; Micronaut
+  Management, Micronaut Security and OpenTelemetry in `streamrune-micronaut`. Two APIs of such
+  features reach the compile scope through other dependencies all the same: the Bean Validation API
+  through `streamrune-runtime` (the validation provider stays the application's), and the
+  `io.quarkus.security:quarkus-security` jar with `SecurityIdentity` through `quarkus-vertx`.
+  `check` holds every module to this (`verifyApiSurface`). So `streamrune-integration-api` brings
+  Micrometer (`micrometer-core`) at `compile` scope; `streamrune-spring` brings
+  `spring-boot-autoconfigure`, `streamrune-quarkus` brings `quarkus-core`, `quarkus-arc`,
+  `quarkus-vertx` and the OpenTelemetry API, and `streamrune-micronaut` brings `micronaut-runtime`,
+  `micronaut-inject`, `micronaut-serde-jackson` and Reactor, each at `compile` scope; and each of
+  the three integrations brings `streamrune-postgres` at `compile` scope.
 - Frameworks: Spring Boot 4.2.x (built and tested against 4.2.0, Spring Security 7.2.x), Quarkus
   3.40.x, Micronaut 5.2.x (Micronaut Security 5.4, Validation 5.2, Serde 3.2). Micrometer 1.16 or
   newer: the framework declares 1.16.3, the floor it is built against, and an application runs the
   version its framework manages (1.18 with Spring Boot 4.2, 1.17 with Quarkus 3.40). OpenTelemetry API 1.47 or
   newer (optional for Spring and Micronaut; Quarkus brings it).
 - Outbox brokers: Kafka clients 3.9 (`streamrune-kafka-outbox`), RabbitMQ `amqp-client` 5.25
-  (`streamrune-rabbitmq-outbox`). Crypto backends: AWS SDK v2 KMS 2.57.3 (`streamrune-aws-kms-crypto`);
+  (`streamrune-rabbitmq-outbox`), each an `api` dependency (Maven `compile` scope): the publisher's
+  builder takes the application's `KafkaProducer` or `Channel`. Crypto backends: AWS SDK v2 KMS 2.57.3 (`streamrune-aws-kms-crypto`);
   HashiCorp Vault with the transit engine enabled, over its HTTP API (`streamrune-vault-crypto`).
   `streamrune-crypto-api` brings Caffeine 3.2.
 - GraalVM native image: GraalVM CE 25.0.1.
@@ -1107,8 +1137,12 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
 - **Native image**: sealed hierarchies must be registered at the sealed type in
   `reachability-metadata.json`; Micronaut needs `-H:+SharedArenaSupport`.
 - **JPMS**: `streamrune-core`, `streamrune-test`, `streamrune-crypto-api` and
-  `streamrune-aws-kms-crypto` are explicit modules; the other twelve are automatic modules with
-  declared names.
+  `streamrune-aws-kms-crypto` are explicit modules; the other fourteen are automatic modules with
+  declared names. Each explicit module requires transitively the modules its exported signatures
+  name, so an application module that requires it alone reads them: `org.streamrune.crypto` brings
+  `org.streamrune.core`, Jackson's `databind` and `core` and SLF4J; `org.streamrune.test` brings
+  `org.streamrune.core`, `org.streamrune.runtime`, `org.streamrune.crypto`, JUnit's
+  `org.junit.jupiter.api` and Jackson's `databind` and `core`.
 
 ### License
 
