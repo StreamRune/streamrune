@@ -47,11 +47,12 @@ import org.streamrune.runtime.jdbc.Causes;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
-import org.streamrune.runtime.jdbc.EventAppendSupport.JsonGuard;
 import org.streamrune.runtime.jdbc.EventAppendSupport.SnapshotPayload;
 import org.streamrune.runtime.jdbc.EventReadPath;
 import org.streamrune.runtime.jdbc.EventReadPath.RawEventRow;
 import org.streamrune.runtime.jdbc.EventReadPath.StoredSnapshot;
+import org.streamrune.runtime.jdbc.StorableJson;
+import org.streamrune.runtime.jdbc.StorableJson.CheckedEvent;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
@@ -496,7 +497,8 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * The append: check the events' type names against the registry, then serialize (any
+   * The append: check the outbox entries' values, the events' type names against the registry and
+   * every event against the rules of a stored value ({@link StorableJson}), then serialize (any
    * {@code @Encrypted} field encrypted) before a connection is borrowed, then one write transaction
    * that reserves the offsets, checks the head, inserts the rows, writes the outbox entries and the
    * event audit rows, and commits.
@@ -523,9 +525,15 @@ public final class SqliteEventStore implements EventStore {
       return noOp.get();
     }
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
+    StorableJson.requireStorable(outboxEntries);
     List<EventRow> rows;
     try {
-      rows = support.serialize(events, traced, () -> serializeRows(events, expectedVersion));
+      rows =
+          support.serialize(
+              streamId,
+              events,
+              traced,
+              checked -> serializeRows(checked, shownStream, expectedVersion));
     } catch (JsonProcessingException e) {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
@@ -674,10 +682,11 @@ public final class SqliteEventStore implements EventStore {
       SagaOrigin forwardOf) {}
 
   /**
-   * The keyed append: the check of the events' type names against the registry and the
-   * serialization first, before the key is claimed, so a repetition whose names are refused fails
-   * with that refusal also when its key is recorded; then claim, fence, events, backfill, outbox
-   * entries, event audit rows, commit, in one write transaction.
+   * The keyed append: the check of the events' type names against the registry, the checks of the
+   * values ({@link StorableJson}) and the serialization first, before the key is claimed, so a
+   * repetition whose names or values are refused fails with that refusal also when its key is
+   * recorded; then claim, fence, events, backfill, outbox entries, event audit rows, commit, in one
+   * write transaction.
    *
    * @param append the arguments of the append
    * @param mappedOutboxEntries the outbox entries of {@code events}, or {@code null} to derive them
@@ -703,9 +712,15 @@ public final class SqliteEventStore implements EventStore {
         mappedOutboxEntries != null
             ? mappedOutboxEntries
             : EventAppendSupport.outboxEntriesOf(events, outboxStore != null, outboxEventMapper);
+    StorableJson.requireStorable(outboxEntries);
     List<EventRow> rows;
     try {
-      rows = support.serialize(events, traced, () -> serializeRows(events, expectedVersion));
+      rows =
+          support.serialize(
+              streamId,
+              events,
+              traced,
+              checked -> serializeRows(checked, shownStream, expectedVersion));
     } catch (JsonProcessingException e) {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
@@ -765,19 +780,20 @@ public final class SqliteEventStore implements EventStore {
     return result;
   }
 
-  private List<EventRow> serializeRows(List<EventEnvelope> events, Version expectedVersion)
+  private List<EventRow> serializeRows(
+      List<CheckedEvent> events, String shownStream, Version expectedVersion)
       throws JsonProcessingException {
     List<EventRow> rows = new ArrayList<>(events.size());
     long version = expectedVersion.value();
-    for (EventEnvelope envelope : events) {
+    for (CheckedEvent event : events) {
       version++;
       // The schema version is asked after the payload and the metadata are serialized.
       rows.add(
           support.serializeRow(
-              envelope,
+              event,
+              shownStream,
               version,
-              () -> upcasterChain.currentVersion(envelope.eventType()),
-              JsonGuard.NONE));
+              () -> upcasterChain.currentVersion(event.envelope().eventType())));
     }
     return rows;
   }
@@ -1028,7 +1044,7 @@ public final class SqliteEventStore implements EventStore {
       long snapshotPurgeGeneration) {
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
     // Serialized (and any @Encrypted field encrypted) before a connection is borrowed.
-    SnapshotPayload snapshot = support.serializeSnapshot(state, shownStream, JsonGuard.NONE);
+    SnapshotPayload snapshot = support.serializeSnapshot(state, shownStream);
     long createdAt = SqliteTimestamps.toMicros(clock.instant());
 
     // One statement in autocommit: SQLite runs it as one transaction of its own, which takes the

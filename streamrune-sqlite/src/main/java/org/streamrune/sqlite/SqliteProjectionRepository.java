@@ -61,6 +61,7 @@ import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.runtime.jdbc.AfterCommitActions;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.ReadModelRules;
+import org.streamrune.runtime.jdbc.StorableJson;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 
 /**
@@ -223,9 +224,9 @@ public final class SqliteProjectionRepository
   /**
    * The largest magnitude of a number's written exponent PostgreSQL's {@code numeric} reads ({@code
    * INT_MAX / 2}); beyond it, it refuses the number as "value overflows numeric format", even a
-   * zero.
+   * zero. The event stores refuse the same numbers ({@link StorableJson}).
    */
-  private static final long NUMERIC_EXPONENT = 1_073_741_823L;
+  private static final long NUMERIC_EXPONENT = StorableJson.NUMERIC_EXPONENT;
 
   private static final String DEPTH_REFUSAL =
       "the document nests deeper than "
@@ -268,12 +269,6 @@ public final class SqliteProjectionRepository
           .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
           .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
           .build();
-
-  /** The most digits PostgreSQL's {@code numeric} stores before the decimal point. */
-  private static final int NUMERIC_INTEGER_DIGITS = 131_072;
-
-  /** The most digits PostgreSQL's {@code numeric} stores after the decimal point. */
-  private static final int NUMERIC_FRACTION_DIGITS = 16_383;
 
   private final DataSource dataSource;
   private final SqliteWriter writer;
@@ -1018,29 +1013,12 @@ public final class SqliteProjectionRepository
     try (JsonParser parser = JSONB.createParser(json)) {
       for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
         if (token == JsonToken.VALUE_NUMBER_FLOAT
-            && literalExponentBeyondNumeric(parser.getText())) {
+            && StorableJson.exponentBeyondNumeric(parser.getText())) {
           return true;
         }
       }
     }
     return false;
-  }
-
-  /** Whether the JSON number {@code number} has an exponent beyond {@link #NUMERIC_EXPONENT}. */
-  private static boolean literalExponentBeyondNumeric(String number) {
-    int marker = Math.max(number.indexOf('e'), number.indexOf('E'));
-    if (marker < 0) {
-      return false;
-    }
-    int start = marker + 1;
-    if (number.charAt(start) == '+' || number.charAt(start) == '-') {
-      start++;
-    }
-    while (start < number.length() - 1 && number.charAt(start) == '0') {
-      start++;
-    }
-    String digits = number.substring(start);
-    return digits.length() > 10 || Long.parseLong(digits) > NUMERIC_EXPONENT;
   }
 
   private static boolean holdsNul(JsonNode node) {
@@ -1064,13 +1042,10 @@ public final class SqliteProjectionRepository
 
   private static boolean overflowsNumeric(JsonNode node) {
     if (node.isBigDecimal()) {
-      BigDecimal value = node.decimalValue();
-      return value.scale() > NUMERIC_FRACTION_DIGITS
-          || (value.signum() != 0
-              && (long) value.precision() - value.scale() > NUMERIC_INTEGER_DIGITS);
+      return StorableJson.overflowsNumeric(node.decimalValue());
     }
     if (node.isBigInteger()) {
-      return node.bigIntegerValue().abs().toString().length() > NUMERIC_INTEGER_DIGITS;
+      return StorableJson.overflowsNumeric(node.bigIntegerValue());
     }
     for (JsonNode child : node) {
       if (overflowsNumeric(child)) {
@@ -1089,8 +1064,11 @@ public final class SqliteProjectionRepository
       return "a string holds U+0000, which PostgreSQL jsonb cannot store";
     }
     if (overflowsNumeric(tree)) {
-      return "a number has more digits than PostgreSQL's numeric stores (131072 before"
-          + " the decimal point, 16383 after)";
+      return "a number has more digits than PostgreSQL's numeric stores ("
+          + StorableJson.NUMERIC_INTEGER_DIGITS
+          + " before the decimal point, "
+          + StorableJson.NUMERIC_FRACTION_DIGITS
+          + " after)";
     }
     return null;
   }

@@ -85,8 +85,10 @@ public final class CommandDeadLetteredException extends CommandExecutionExceptio
      * The retry schedule does not replay the entry; an operator replays or discards it. The command
      * ran without an idempotency key, so nothing pairs its replay with a send of the caller's own
      * and a re-send is a second operation; or it ran under one and its entry's replays exhausted
-     * their attempts, or its command was first received longer ago than the command-inbox window.
-     * The caller does not re-send until the operator has decided.
+     * their attempts, or its command was first received longer ago than the command-inbox window,
+     * or its entry holds no payload (the command could not be serialized, or its JSON is one no
+     * queue can store: the entry's error message says which), so no replay can apply it. The caller
+     * does not re-send until the operator has decided.
      */
     AWAITING_OPERATOR
   }

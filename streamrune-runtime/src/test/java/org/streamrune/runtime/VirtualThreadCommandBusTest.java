@@ -810,9 +810,13 @@ class VirtualThreadCommandBusTest {
     assertFalse(
         entry.commandPayload().contains("alice@example.com"),
         "the metadata-only payload must not leak @Encrypted PII");
-    // The recorded error metadata is the ORIGINAL command failure — why it was dead-lettered.
+    // The recorded error metadata is the ORIGINAL command failure — why it was dead-lettered —
+    // led by why the entry holds no payload.
     assertEquals(RuntimeException.class.getName(), entry.errorType());
-    assertEquals("simulated infra failure", entry.errorMessage());
+    assertEquals(
+        "[no payload recorded: the command could not be serialized"
+            + " (org.streamrune.core.crypto.CryptoOperationException)] simulated infra failure",
+        entry.errorMessage());
   }
 
   /**

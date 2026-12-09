@@ -655,6 +655,9 @@ public class org.streamrune.core.UnregisteredEventClassException extends org.str
   public <init>(java.lang.String, java.lang.Class<?>)
   public java.lang.Class<?> type()
 
+public class org.streamrune.core.UnstorableValueException extends java.lang.IllegalArgumentException
+  public <init>(java.lang.String)
+
 public final record org.streamrune.core.UserAuthority
   public <init>(java.util.Set<java.lang.String>, java.util.Set<java.lang.String>)
   public boolean hasAnyPermission(java.lang.String...)

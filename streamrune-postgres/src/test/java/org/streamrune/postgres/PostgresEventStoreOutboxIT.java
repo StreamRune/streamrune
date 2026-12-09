@@ -19,6 +19,7 @@ import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxEventMapper;
@@ -401,5 +402,42 @@ class PostgresEventStoreOutboxIT {
       }
     }
     assertEquals(0, countAllOutboxRows(), "no outbox row");
+  }
+
+  // ── (g) A payload jsonb refuses: refused as the caller's input before anything is written ────
+
+  @Test
+  void append_outboxPayloadJsonbRefuses_isRefusedAsInvalidInput_storesNothing() throws Exception {
+    OutboxEventMapper copiesTheValue =
+        envelope ->
+            List.of(
+                OutboxEntry.pending(
+                    OutboxEntryId.of(envelope.metadata().eventId().value()),
+                    ((MappedEvent) envelope.event()).value(),
+                    "MappedEvent",
+                    envelope.streamId()));
+    var store =
+        PostgresEventStore.builder()
+            .dataSource(dataSource)
+            .typeRegistry(typeRegistry)
+            .outboxStore(new PostgresOutboxStore(dataSource, Duration.ofMinutes(1)))
+            .outboxEventMapper(copiesTheValue)
+            .build();
+    var streamId = TestStreams.stream("unstorable-outbox-" + System.nanoTime());
+
+    for (String payload : List.of("{\"a\":\"\\u0000\"}", "not json", "{\"a\":1E+200000}")) {
+      var env = envelope(streamId, "MappedEvent", new MappedEvent(payload));
+      assertThatThrownBy(() -> store.append(streamId, List.of(env), Version.initial()))
+          .isInstanceOf(UnstorableValueException.class)
+          .hasMessageStartingWith("Outbox entry ")
+          .hasNoCause();
+    }
+    assertEquals(0, countAllOutboxRows(), "no outbox row");
+    try (var conn = dataSource.getConnection();
+        var stmt = conn.createStatement();
+        var rs = stmt.executeQuery("SELECT COUNT(*) FROM event_stream")) {
+      rs.next();
+      assertEquals(0, rs.getInt(1), "no event row");
+    }
   }
 }

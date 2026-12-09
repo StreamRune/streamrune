@@ -9,10 +9,19 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.BeanDescription;
 import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationConfig;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.databind.ser.BeanSerializerModifier;
+import com.fasterxml.jackson.databind.ser.ResolvableSerializer;
 import java.io.Closeable;
+import java.io.IOException;
 import java.lang.classfile.ClassFile;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.ConstantDescs;
@@ -43,6 +52,7 @@ import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
@@ -66,7 +76,6 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.jdbc.EventAppendSupport.EventRow;
-import org.streamrune.runtime.jdbc.EventAppendSupport.JsonGuard;
 import org.streamrune.runtime.jdbc.EventAppendSupport.SnapshotPayload;
 import org.streamrune.test.InMemoryCommandInbox;
 
@@ -80,6 +89,11 @@ class EventAppendSupportTest {
 
   /** A snapshot state, registered under its simple name. */
   public record CounterState(int count) implements AggregateState {}
+
+  /**
+   * A snapshot state with a text, registered under its simple name in {@link #WITH_NAMED_STATE}.
+   */
+  public record NamedState(String name) implements AggregateState {}
 
   /** A snapshot state the registry does not know. */
   public record UnregisteredState(int count) implements AggregateState {}
@@ -107,6 +121,11 @@ class EventAppendSupportTest {
       SimpleEventTypeRegistry.builder()
           .registerEvent("Opened", Opened.class)
           .registerEvent("Closed", Closed.class)
+          .build();
+  private static final EventTypeRegistry WITH_NAMED_STATE =
+      SimpleEventTypeRegistry.builder()
+          .registerEvent("Opened", Opened.class)
+          .registerState("NamedState", NamedState.class)
           .build();
   private static final String OUTBOX_NOT_CONFIGURED = "no outbox store on this test store";
   private static final Instant AT = Instant.parse("2026-11-27T09:00:00Z");
@@ -149,98 +168,105 @@ class EventAppendSupportTest {
   // ── Serialization ──────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void serializeRow_ordersPayloadMetadataGuardsThenSchemaVersion() throws Exception {
+  void serialize_checksEveryEventBeforeTheRows_andARowReusesTheCheckedText() throws Exception {
     List<String> order = new ArrayList<>();
     var mapper = new RecordingMapper(order, value -> false);
-    JsonGuard guard = (json, what) -> order.add("guard " + what);
     EventAppendSupport support = support(mapper, REGISTRY, LoggerFactory.getLogger(CATEGORY));
-    EventEnvelope envelope = envelope(STREAM, 1, metadata("e-1", SpanLink.NONE));
+    EventEnvelope first = envelope(STREAM, 1, metadata("e-1", SpanLink.NONE));
+    EventEnvelope second = envelope(STREAM, 2, metadata("e-2", SpanLink.NONE));
 
-    EventRow row =
-        support.serializeRow(
-            envelope,
-            7,
-            () -> {
-              order.add("schema version");
-              return 3;
-            },
-            guard);
+    List<EventRow> rows =
+        support.serialize(
+            STREAM,
+            List.of(first, second),
+            false,
+            checked -> {
+              order.add("rows");
+              List<EventRow> serialized = new ArrayList<>();
+              long version = 6;
+              for (StorableJson.CheckedEvent event : checked) {
+                serialized.add(
+                    support.serializeRow(
+                        event,
+                        SHOWN,
+                        ++version,
+                        () -> {
+                          order.add("schema version");
+                          return 3;
+                        }));
+              }
+              return serialized;
+            });
 
     assertThat(order)
         .containsExactly(
-            "payload", "metadata", "guard event payload", "guard event metadata", "schema version");
+            "payload",
+            "metadata",
+            "payload",
+            "metadata",
+            "rows",
+            "schema version",
+            "schema version");
+    EventRow row = rows.getFirst();
     assertThat(row.version()).isEqualTo(7);
     assertThat(row.eventType()).isEqualTo("Opened");
-    assertThat(row.payloadJson()).isEqualTo(MAPPER.writeValueAsString(envelope.event()));
-    assertThat(row.metadataJson()).isEqualTo(MAPPER.writeValueAsString(envelope.metadata()));
+    assertThat(row.payloadJson()).isEqualTo(MAPPER.writeValueAsString(first.event()));
+    assertThat(row.metadataJson()).isEqualTo(MAPPER.writeValueAsString(first.metadata()));
     assertThat(row.schemaVersion()).isEqualTo(3);
+    assertThat(rows.get(1).metadataJson()).isEqualTo(MAPPER.writeValueAsString(second.metadata()));
   }
 
   @Test
-  void serializeRow_aMetadataFailureWinsOverAGuardThatRefusesThePayload() {
+  void serialize_aMetadataFailureWinsOverARefusalOfThePayload() {
     List<String> order = new ArrayList<>();
     var mapper = new RecordingMapper(order, value -> value instanceof EventMetadata);
-    JsonGuard refusesPayload =
-        (json, what) -> {
-          throw new EventStoreException("refused " + what);
-        };
     EventAppendSupport support = support(mapper, REGISTRY, LoggerFactory.getLogger(CATEGORY));
 
     assertThrows(
         JsonProcessingException.class,
         () ->
-            support.serializeRow(
-                envelope(STREAM, 1, metadata("e-1", SpanLink.NONE)),
-                1,
-                () -> {
-                  order.add("schema version");
-                  return 1;
-                },
-                refusesPayload));
+            support.serialize(
+                STREAM, List.of(openedWithName(1, "a\u0000b")), false, recordingRows(order)));
 
     assertThat(order).containsExactly("payload", "metadata");
   }
 
   @Test
-  void serializeRow_aRefusingGuardStopsBeforeTheSchemaVersion() {
+  void serialize_aRefusedValueStopsTheCheckBeforeALaterEventAndTheRows() {
     List<String> order = new ArrayList<>();
     EventAppendSupport support =
         support(new RecordingMapper(order, value -> false), REGISTRY, logger());
-    JsonGuard refusesMetadata =
-        (json, what) -> {
-          order.add("guard " + what);
-          if (what.equals("event metadata")) {
-            throw new EventStoreException("refused " + what);
-          }
-        };
 
-    var e =
+    var refused =
         assertThrows(
-            EventStoreException.class,
+            UnstorableValueException.class,
             () ->
-                support.serializeRow(
-                    envelope(STREAM, 1, metadata("e-1", SpanLink.NONE)),
-                    1,
-                    () -> {
-                      order.add("schema version");
-                      return 1;
-                    },
-                    refusesMetadata));
+                support.serialize(
+                    STREAM,
+                    List.of(openedWithName(1, "a\u0000b"), opened(2, "Opened")),
+                    false,
+                    recordingRows(order)));
 
-    assertThat(e).hasMessage("refused event metadata");
-    assertThat(order)
-        .containsExactly("payload", "metadata", "guard event payload", "guard event metadata");
+    assertThat(refused)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            "The payload of event 1 of 2 for stream 'Account:a-1' cannot be stored: the string at /name holds"
+                + " U+0000, which PostgreSQL's jsonb cannot store. Nothing was stored")
+        .hasNoCause();
+    assertThat(order).containsExactly("payload", "metadata");
   }
 
   @Test
-  void jsonGuardNone_acceptsEveryText() throws Exception {
-    EventRow row =
-        support()
-            .serializeRow(
-                envelope(STREAM, 1, metadata("e-1", SpanLink.NONE)), 1, () -> 1, JsonGuard.NONE);
+  void serialize_theSixCharactersOfAnEscapeAreData() throws Exception {
+    EventAppendSupport support = support();
+    List<EventRow> rows =
+        support.serialize(
+            STREAM,
+            List.of(openedWithName(1, "literal \\u0000 text")),
+            false,
+            checked -> List.of(support.serializeRow(checked.getFirst(), SHOWN, 1, () -> 1)));
 
-    assertThat(row.payloadJson()).isEqualTo("{\"name\":\"n\"}");
-    JsonGuard.NONE.check("\u0000", "anything");
+    assertThat(rows.getFirst().payloadJson()).isEqualTo("{\"name\":\"literal \\\\u0000 text\"}");
   }
 
   @Test
@@ -249,10 +275,10 @@ class EventAppendSupportTest {
     List<EventRow> rows = List.of(new EventRow(1, "Opened", "{}", "{}", 1));
     List<EventEnvelope> events = List.of(opened(1, "Opened"), opened(2, "Opened"));
 
-    assertSame(rows, support.serialize(events, false, () -> rows));
+    assertSame(rows, support.serialize(STREAM, events, false, checked -> rows));
     assertThat(tracing.names()).isEmpty();
 
-    assertSame(rows, support.serialize(events, true, () -> rows));
+    assertSame(rows, support.serialize(STREAM, events, true, checked -> rows));
     var span = tracing.only(TraceAttributes.EVENT_STORE_APPEND_SERIALIZE);
     assertThat(span.kind).isEqualTo(SpanKind.INTERNAL);
     assertThat(span.attributes()).containsOnlyKeys(TraceAttributes.EVENT_COUNT);
@@ -272,9 +298,10 @@ class EventAppendSupportTest {
             JsonProcessingException.class,
             () ->
                 support.serialize(
+                    STREAM,
                     List.of(opened(1, "Opened")),
                     true,
-                    () -> {
+                    checked -> {
                       throw failure;
                     }));
 
@@ -295,7 +322,7 @@ class EventAppendSupportTest {
     var refused =
         assertThrows(
             UnknownEventTypeException.class,
-            () -> support().serialize(events, false, recordingRows(calls)));
+            () -> support().serialize(STREAM, events, false, recordingRows(calls)));
 
     assertThat(refused).hasMessageContaining("'Unknown'");
     assertThat(calls).isEmpty();
@@ -309,7 +336,9 @@ class EventAppendSupportTest {
     var refused =
         assertThrows(
             UnregisteredEventClassException.class,
-            () -> support.serialize(List.of(opened(1, "Closed")), false, recordingRows(calls)));
+            () ->
+                support.serialize(
+                    STREAM, List.of(opened(1, "Closed")), false, recordingRows(calls)));
 
     assertThat(refused.type()).isEqualTo(Opened.class);
     assertThat(refused)
@@ -334,7 +363,10 @@ class EventAppendSupportTest {
 
     support(MAPPER, renamed, logger())
         .serialize(
-            List.of(opened(1, "Opened"), opened(2, "account.opened")), false, recordingRows(calls));
+            STREAM,
+            List.of(opened(1, "Opened"), opened(2, "account.opened")),
+            false,
+            recordingRows(calls));
 
     assertThat(calls).containsExactly("rows");
   }
@@ -345,7 +377,7 @@ class EventAppendSupportTest {
     EventTypeRegistry polymorphic = resolvingEventsTo(DomainEvent.class);
 
     support(MAPPER, polymorphic, logger())
-        .serialize(List.of(opened(1, "Anything")), false, recordingRows(calls));
+        .serialize(STREAM, List.of(opened(1, "Anything")), false, recordingRows(calls));
 
     assertThat(calls).containsExactly("rows");
   }
@@ -358,7 +390,9 @@ class EventAppendSupportTest {
     var refused =
         assertThrows(
             UnregisteredEventClassException.class,
-            () -> support.serialize(List.of(opened(1, "Closed")), true, recordingRows(calls)));
+            () ->
+                support.serialize(
+                    STREAM, List.of(opened(1, "Closed")), true, recordingRows(calls)));
 
     var span = tracing.only(TraceAttributes.EVENT_STORE_APPEND_SERIALIZE);
     assertSame(refused, span.error);
@@ -900,27 +934,23 @@ class EventAppendSupportTest {
   // ── Snapshots ──────────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void serializeSnapshot_validationAndGuardOrder() throws Exception {
-    List<String> guarded = new ArrayList<>();
-    JsonGuard guard = (json, what) -> guarded.add(what + " " + json);
+  void serializeSnapshot_validationOrder() throws Exception {
     EventAppendSupport support = support();
 
-    SnapshotPayload payload = support.serializeSnapshot(new CounterState(5), SHOWN, guard);
+    SnapshotPayload payload = support.serializeSnapshot(new CounterState(5), SHOWN);
 
     assertThat(payload).isEqualTo(new SnapshotPayload("CounterState", "{\"count\":5}"));
-    assertThat(guarded).containsExactly("snapshot state {\"count\":5}");
 
-    guarded.clear();
     var unregistered =
         assertThrows(
             UnregisteredEventClassException.class,
-            () -> support.serializeSnapshot(new UnregisteredState(1), SHOWN, guard));
+            () -> support.serializeSnapshot(new UnregisteredState(1), SHOWN));
     assertThat(unregistered.type()).isEqualTo(UnregisteredState.class);
 
     var sameSimpleName =
         assertThrows(
             UnregisteredEventClassException.class,
-            () -> support.serializeSnapshot(new Elsewhere.CounterState(1), SHOWN, guard));
+            () -> support.serializeSnapshot(new Elsewhere.CounterState(1), SHOWN));
     assertThat(sameSimpleName.type()).isEqualTo(Elsewhere.CounterState.class);
 
     var unresolved =
@@ -928,7 +958,7 @@ class EventAppendSupportTest {
             EventStoreException.class,
             () ->
                 support(MAPPER, namingStatesAs("Ghost"), logger())
-                    .serializeSnapshot(new CounterState(1), SHOWN, guard));
+                    .serializeSnapshot(new CounterState(1), SHOWN));
     assertThat(unresolved)
         .hasMessage(
             "Snapshot state type 'Ghost', the name the EventTypeRegistry gives "
@@ -941,7 +971,7 @@ class EventAppendSupportTest {
             EventStoreException.class,
             () ->
                 support(MAPPER, namingStatesAs("CounterState"), logger())
-                    .serializeSnapshot(new Elsewhere.CounterState(1), SHOWN, guard));
+                    .serializeSnapshot(new Elsewhere.CounterState(1), SHOWN));
     assertThat(otherClass)
         .hasMessage(
             "Snapshot state type 'CounterState', the name the EventTypeRegistry gives "
@@ -950,7 +980,6 @@ class EventAppendSupportTest {
                 + CounterState.class.getName()
                 + ": the snapshot would be read back as the other class")
         .hasNoCause();
-    assertThat(guarded).isEmpty();
 
     var failing =
         support(
@@ -959,24 +988,25 @@ class EventAppendSupportTest {
             logger());
     var unserializable =
         assertThrows(
-            EventStoreException.class,
-            () -> failing.serializeSnapshot(new CounterState(1), SHOWN, guard));
+            EventStoreException.class, () -> failing.serializeSnapshot(new CounterState(1), SHOWN));
     assertThat(unserializable)
         .hasMessage("Failed to serialize snapshot for stream: Account:a-1")
         .hasCauseInstanceOf(JsonProcessingException.class);
-    assertThat(guarded).isEmpty();
+  }
+
+  @Test
+  void serializeSnapshot_refusesAStateABackendCannotStore() {
+    EventAppendSupport support = support(MAPPER, WITH_NAMED_STATE, logger());
 
     var refused =
         assertThrows(
-            EventStoreException.class,
-            () ->
-                support.serializeSnapshot(
-                    new CounterState(1),
-                    SHOWN,
-                    (json, what) -> {
-                      throw new EventStoreException("refused " + what);
-                    }));
-    assertThat(refused).hasMessage("refused snapshot state");
+            UnstorableValueException.class,
+            () -> support.serializeSnapshot(new NamedState("a\u0000b"), SHOWN));
+
+    assertThat(refused)
+        .hasMessage(
+            "The snapshot state for stream 'Account:a-1' cannot be stored: the string at /name"
+                + " holds U+0000, which PostgreSQL's jsonb cannot store. Nothing was stored");
   }
 
   @Test
@@ -987,8 +1017,7 @@ class EventAppendSupportTest {
             .build();
 
     SnapshotPayload payload =
-        support(MAPPER, registeredName, logger())
-            .serializeSnapshot(new CounterState(2), SHOWN, JsonGuard.NONE);
+        support(MAPPER, registeredName, logger()).serializeSnapshot(new CounterState(2), SHOWN);
 
     assertThat(payload.stateType()).isEqualTo("counter-state");
     assertThat(EventAppendSupport.snapshotStateType(registeredName, new CounterState(2)))
@@ -1004,7 +1033,7 @@ class EventAppendSupportTest {
     var refused =
         assertThrows(
             UnregisteredEventClassException.class,
-            () -> support.serializeSnapshot(new UnregisteredState(1), SHOWN, JsonGuard.NONE));
+            () -> support.serializeSnapshot(new UnregisteredState(1), SHOWN));
 
     assertThat(refused.type()).isEqualTo(UnregisteredState.class);
     assertThat(serialized).isEmpty();
@@ -1026,7 +1055,6 @@ class EventAppendSupportTest {
   void serializeSnapshot_checksTheStateTypeNameBeforeAnythingElse() throws Exception {
     AggregateState state = stateNamed("S".repeat(EventStore.MAX_STATE_TYPE_LENGTH + 1));
     List<String> serialized = new ArrayList<>();
-    List<String> guarded = new ArrayList<>();
     EventAppendSupport support =
         support(
             new RecordingMapper(serialized, value -> true),
@@ -1034,13 +1062,10 @@ class EventAppendSupportTest {
             logger());
 
     var refused =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> support.serializeSnapshot(state, SHOWN, (json, what) -> guarded.add(what)));
+        assertThrows(IllegalArgumentException.class, () -> support.serializeSnapshot(state, SHOWN));
 
     assertThat(refused).hasMessage("stateType is 256 characters; at most 255").hasNoCause();
     assertThat(serialized).isEmpty();
-    assertThat(guarded).isEmpty();
   }
 
   @Test
@@ -1128,9 +1153,22 @@ class EventAppendSupportTest {
         metadata("e-" + version, SpanLink.NONE));
   }
 
+  /**
+   * An {@link Opened} envelope of {@link #STREAM} at {@code version} whose name is {@code name}.
+   */
+  private static EventEnvelope openedWithName(long version, String name) {
+    return new EventEnvelope(
+        GlobalOffset.of(version),
+        STREAM,
+        new Version(version),
+        EventType.of("Opened"),
+        new Opened(name),
+        metadata("e-" + version, SpanLink.NONE));
+  }
+
   /** A rows serializer that records its call in {@code calls} and returns no row. */
   private static EventAppendSupport.RowsSerializer recordingRows(List<String> calls) {
-    return () -> {
+    return checked -> {
       calls.add("rows");
       return List.of();
     };
@@ -1314,23 +1352,64 @@ class EventAppendSupportTest {
    * A mapper that records what it serializes, {@code metadata} for event metadata and {@code
    * payload} for anything else, and fails on the values {@code failOn} accepts.
    */
+  /**
+   * The test mapper, recording each event payload ({@code "payload"}), metadata ({@code
+   * "metadata"}) and state it serializes, and failing for the values {@code failOn} names.
+   */
   private static final class RecordingMapper extends ObjectMapper {
-    private final transient List<String> order;
-    private final transient Predicate<Object> failOn;
 
     RecordingMapper(List<String> order, Predicate<Object> failOn) {
       super(MAPPER);
+      registerModule(
+          new SimpleModule()
+              .setSerializerModifier(
+                  new BeanSerializerModifier() {
+                    @Override
+                    public JsonSerializer<?> modifySerializer(
+                        SerializationConfig config,
+                        BeanDescription description,
+                        JsonSerializer<?> serializer) {
+                      Class<?> type = description.getBeanClass();
+                      if (type != EventMetadata.class
+                          && !DomainEvent.class.isAssignableFrom(type)
+                          && !AggregateState.class.isAssignableFrom(type)) {
+                        return serializer;
+                      }
+                      return new Recording(serializer, order, failOn);
+                    }
+                  }));
+    }
+  }
+
+  /** A serializer that records its value and fails for the values {@code failOn} names. */
+  private static final class Recording extends JsonSerializer<Object>
+      implements ResolvableSerializer {
+    private final JsonSerializer<?> serializer;
+    private final List<String> order;
+    private final Predicate<Object> failOn;
+
+    Recording(JsonSerializer<?> serializer, List<String> order, Predicate<Object> failOn) {
+      this.serializer = serializer;
       this.order = order;
       this.failOn = failOn;
     }
 
     @Override
-    public String writeValueAsString(Object value) throws JsonProcessingException {
+    @SuppressWarnings("unchecked")
+    public void serialize(Object value, JsonGenerator gen, SerializerProvider provider)
+        throws IOException {
       order.add(value instanceof EventMetadata ? "metadata" : "payload");
       if (failOn.test(value)) {
         throw new JsonMappingException((Closeable) null, "cannot serialize " + value);
       }
-      return super.writeValueAsString(value);
+      ((JsonSerializer<Object>) serializer).serialize(value, gen, provider);
+    }
+
+    @Override
+    public void resolve(SerializerProvider provider) throws JsonMappingException {
+      if (serializer instanceof ResolvableSerializer resolvable) {
+        resolvable.resolve(provider);
+      }
     }
   }
 

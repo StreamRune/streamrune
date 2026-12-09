@@ -62,6 +62,10 @@ public interface OutboxStore {
    * @throws OutboxOrderingViolationException if this store is {@link
    *     OutboxOrderingMode#STRICT_PER_AGGREGATE} and the entry's {@code streamId} is {@code null} —
    *     thrown before any write, unwrapped
+   * @throws org.streamrune.core.UnstorableValueException if the payload is not JSON a backend
+   *     stores (not JSON at all, a string or a name holding U+0000, a number PostgreSQL's {@code
+   *     numeric} cannot hold) or the payload type holds U+0000 — thrown before any write, by every
+   *     shipped store alike
    */
   void save(OutboxEntry entry);
 

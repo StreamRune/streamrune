@@ -60,7 +60,9 @@ stateDiagram-v2
 `VirtualThreadCommandBus` publishes a command to the `DeadLetterQueue` (if one is configured)
 after retries are exhausted — but **only for infrastructure/transient failures**. Business
 rejections are never dead-lettered: a `DomainException` (and its `ValidationException` /
-`AuthorizationException` subtypes), an `IllegalArgumentException`, or a failure with a
+`AuthorizationException` subtypes), an `IllegalArgumentException` (including
+`UnstorableValueException`, the event store's refusal of a value no backend can store: see
+[Getting started](../getting-started.md#text-and-numbers-the-event-store-refuses)), or a failure with a
 `SubjectForgottenException` anywhere in its cause chain (a command against a crypto-shredded
 subject) propagates to the caller without ever reaching the DLQ. Replaying a correctly-rejected
 command later would blindly re-append it — this classification exists specifically to prevent
@@ -97,9 +99,17 @@ application `ObjectMapper` without the crypto-shredding module would store `@Enc
 fields as plaintext. If payload serialization itself fails (for example the
 crypto module's fail-fast `CryptoOperationException`), the bus records a metadata-only entry — a
 JSON `null` payload plus the command type and error metadata — instead of losing the failure; it
-never falls back to `command.toString()`, which would re-emit `@Encrypted` PII. Such an entry has no
+never falls back to `command.toString()`, which would re-emit `@Encrypted` PII. The bus records the
+same metadata-only entry, and logs a WARN naming the rule, when the serialized command holds a value
+the queue's store cannot hold or the mapper cannot read back (a U+0000 in a text field the decider
+did not copy into an event, a number PostgreSQL's `numeric` refuses): the `jsonb` column of the
+PostgreSQL queue would refuse the insert, and the entry would be lost; every queue holds the same
+entry. The entry's error message starts with why it holds no payload (`[no payload recorded: the
+command could not be serialized (…)]` or `[no payload recorded: the command's JSON cannot be
+stored: …]`, naming the rule and where in the JSON, never the value). Such an entry has no
 command to replay: the retry runner logs a WARN naming it metadata-only, never hands it to the bus,
-and records a failed attempt so it ages toward discard like an unresolvable command type.
+and records a failed attempt so it ages toward discard like an unresolvable command type. Its
+caller is answered `AWAITING_OPERATOR`, also for a keyed command (below).
 
 **A command type must round-trip through that `ObjectMapper`.** This is the one place the framework
 serializes a command: the bus writes the failed command as JSON, and the retry runner rebuilds it
@@ -144,7 +154,9 @@ What a caller does with it, and how an HTTP endpoint answers it:
   one entry per command under a key (`PostgresDeadLetterQueue` through a unique index), and both
   callers are answered with the entry that is stored.
 - **A keyed command whose entry the schedule does not replay awaits an operator**
-  (`AWAITING_OPERATOR`). When the entry's replays have exhausted their attempts, or its command was
+  (`AWAITING_OPERATOR`). An entry that holds no payload (metadata-only, above) is never replayed,
+  so its keyed caller is answered `AWAITING_OPERATOR` from the start. When the entry's replays have
+  exhausted their attempts, or its command was
   first received longer ago than the command-inbox window ([Stale keyed entries](#stale-keyed-entries)),
   a re-send that fails again is answered with that entry's id and `AWAITING_OPERATOR`, and the
   endpoint answers it as below. The bus reads both rules from the retry runner's policy and inbox

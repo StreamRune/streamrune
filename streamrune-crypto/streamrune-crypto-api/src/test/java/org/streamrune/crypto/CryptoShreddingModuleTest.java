@@ -89,6 +89,33 @@ class CryptoShreddingModuleTest {
     assertEquals("en_US", restored.locale());
   }
 
+  /**
+   * Under a {@link PlaintextCheck} attribute nothing is encrypted and no key is created: the check
+   * receives each non-null plaintext after the field's name, and writes the value in its place.
+   */
+  @Test
+  void aPlaintextCheckReceivesThePlaintextInPlaceOfTheEncryption() throws Exception {
+    List<String> seen = new java.util.ArrayList<>();
+    PlaintextCheck check =
+        (gen, plaintext) -> {
+          seen.add(gen.getOutputContext().getCurrentName() + "=" + plaintext);
+          gen.writeString("checked");
+        };
+
+    String json =
+        mapper
+            .writer()
+            .withAttribute(PlaintextCheck.class, check)
+            .writeValueAsString(
+                new MultipleEncryptedFields("customer-1", "a@example.com", null, "gold"));
+
+    assertEquals(List.of("email=a@example.com"), seen);
+    assertEquals(
+        "{\"customerId\":\"customer-1\",\"email\":\"checked\",\"fullName\":null,\"tier\":\"gold\"}",
+        json);
+    assertFalse(cryptoEngine.isKeyAvailable(SubjectId.of("customer-1")), "no key is created");
+  }
+
   @Test
   void shreddedFieldReturnsRedacted() throws Exception {
     var event = new UserRegistered("user-99", "bob@example.com", "cs_CZ");

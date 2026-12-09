@@ -32,6 +32,7 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.OutboxRules;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StorableJson;
 import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
@@ -351,6 +352,7 @@ public final class SqliteOutboxStore implements OutboxStore {
       throw new IllegalArgumentException("entry is required");
     }
     OutboxRules.requireStreamIfStrict(orderingMode, entry);
+    StorableJson.requireStorable(List.of(entry));
     String shown = shown(entry.id());
     write(
         "outbox save",

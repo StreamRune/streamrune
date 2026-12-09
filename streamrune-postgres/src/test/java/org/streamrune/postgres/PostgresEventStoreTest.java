@@ -29,6 +29,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.saga.SagaState;
@@ -880,13 +881,13 @@ class PostgresEventStoreTest {
     StreamId streamId = TestStreams.stream("nul-payload-test");
     var ex =
         assertThrows(
-            EventStoreException.class,
+            UnstorableValueException.class,
             () ->
                 store.append(
                     streamId,
                     List.of(envelope(streamId, 1, new TestEvent("bad\0value"))),
                     Version.initial()));
-    assertTrue(ex.getMessage().contains("NUL"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("U+0000"), ex.getMessage());
     assertTrue(store.load(streamId).events().isEmpty(), "nothing may be committed");
   }
 
@@ -909,9 +910,9 @@ class PostgresEventStoreTest {
     StreamId streamId = TestStreams.stream("nul-snapshot-test");
     var ex =
         assertThrows(
-            EventStoreException.class,
+            UnstorableValueException.class,
             () -> store.saveSnapshot(streamId, new Version(1), new TestState("bad\0state")));
-    assertTrue(ex.getMessage().contains("NUL"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("U+0000"), ex.getMessage());
   }
 
   @Test

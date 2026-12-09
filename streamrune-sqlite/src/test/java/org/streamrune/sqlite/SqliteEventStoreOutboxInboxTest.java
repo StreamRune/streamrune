@@ -22,6 +22,7 @@ import org.streamrune.core.EventStoreException;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.StoreBusyException;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxEventMapper;
@@ -154,6 +155,56 @@ class SqliteEventStoreOutboxInboxTest {
     assertThat(result.globalOffsets()).containsExactly(GlobalOffset.of(1), GlobalOffset.of(2));
     assertThat(count(database, "outbox_events")).isEqualTo(4);
     assertThat(count(database, "event_stream")).isEqualTo(2);
+  }
+
+  /**
+   * An outbox entry whose payload PostgreSQL's {@code jsonb} refuses (a U+0000, text that is not
+   * JSON) is refused with the append, as on PostgreSQL, before anything is written: no event, no
+   * outbox row, no claimed key.
+   */
+  @Test
+  void anOutboxPayloadABackendCannotStoreRefusesTheAppend() throws Exception {
+    SqliteDatabase database = database("outbox-unstorable.db");
+    OutboxEventMapper copiesTheValue =
+        event ->
+            List.of(
+                OutboxEntry.pending(
+                    OutboxEntryId.of(event.metadata().eventId().value()),
+                    ((ContractEvent) event.event()).value(),
+                    "A",
+                    event.streamId()));
+    EventStore store =
+        factory(database)
+            .outboxStore(new SqliteOutboxStore(database))
+            .outboxEventMapper(copiesTheValue)
+            .commandInbox(new SqliteCommandInbox(database))
+            .create();
+    var inbox = new SqliteCommandInbox(database);
+    IdempotencyKey key = IdempotencyKey.of("place-unstorable");
+
+    for (String payload : List.of("{\"a\":\"\\u0000\"}", "not json")) {
+      List<EventEnvelope> events = List.of(valued(payload));
+      assertThatThrownBy(() -> store.append(STREAM, events, Version.initial()))
+          .isInstanceOf(UnstorableValueException.class)
+          .hasMessageStartingWith("Outbox entry ");
+      assertThatThrownBy(() -> store.appendWithKey(STREAM, events, Version.initial(), key, COMMAND))
+          .isInstanceOf(UnstorableValueException.class);
+    }
+
+    assertThat(inbox.find(key)).as("no claim").isEmpty();
+    assertThat(count(database, "event_stream")).isZero();
+    assertThat(count(database, "outbox_events")).isZero();
+  }
+
+  private static EventEnvelope valued(String value) {
+    EventEnvelope event = event(1, SpanLink.NONE);
+    return new EventEnvelope(
+        event.globalOffset(),
+        STREAM,
+        event.version(),
+        event.eventType(),
+        new ContractEvent(value),
+        event.metadata());
   }
 
   /**

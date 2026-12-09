@@ -27,6 +27,7 @@ import org.streamrune.core.tracing.SpanLink;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StorableJson;
 
 /**
  * In-memory {@link OutboxStore} for unit tests.
@@ -233,6 +234,8 @@ public final class InMemoryOutboxStore implements OutboxStore {
     if (orderingMode == OutboxOrderingMode.STRICT_PER_AGGREGATE && entry.streamId() == null) {
       throw new OutboxOrderingViolationException(entry.id(), entry.payloadType());
     }
+    // A payload no backend can store is refused, as the JDBC stores refuse it.
+    StorableJson.requireStorable(List.of(entry));
     // A link a tracing library would ignore is dropped; PostgresOutboxStore does not store one.
     OutboxEntry stored =
         !entry.traceLink().isPresent() || entry.traceLink().isW3c()

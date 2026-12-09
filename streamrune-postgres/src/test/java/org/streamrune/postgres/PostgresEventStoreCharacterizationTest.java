@@ -43,6 +43,7 @@ import org.streamrune.core.SnapshotMigration;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.Encrypted;
@@ -699,18 +700,25 @@ class PostgresEventStoreCharacterizationTest {
   // ── Serialization order ─────────────────────────────────────────────────────────────────────
 
   /**
-   * An upcaster whose {@code currentVersion()} throws and an event whose serialization fails: the
-   * schema version is asked first, so its failure wins, unwrapped, and no connection is borrowed.
+   * An upcaster whose {@code currentVersion()} throws: every event of the append is serialized and
+   * checked first, so a payload that cannot be serialized wins over it; with a payload that can,
+   * the upcaster's failure is the append's, unwrapped. No connection is borrowed either way.
    */
   @Test
-  void schemaVersionIsAskedBeforeThePayloadIsSerialized() {
+  void everyEventIsCheckedBeforeTheSchemaVersionIsAsked() {
     var marker = new IllegalStateException("schema version asked");
     PostgresEventStore store =
         builder().typeRegistry(ANY_EVENT).upcasters(List.of(throwingUpcaster(marker))).build();
     recorder.clear();
+    EventEnvelope serializable = envelope(A, EventStoreContract.EVENT_TYPE, new ContractEvent("x"));
     EventEnvelope unserializable = envelope(A, EventStoreContract.EVENT_TYPE, new Unserializable());
 
-    assertThat(catchThrowable(() -> store.append(A, List.of(unserializable), Version.initial())))
+    assertThat(
+            catchThrowable(
+                () -> store.append(A, List.of(serializable, unserializable), Version.initial())))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Failed to serialize event for stream: order:A");
+    assertThat(catchThrowable(() -> store.append(A, List.of(serializable), Version.initial())))
         .isSameAs(marker);
     assertThat(recorder.connectionsOpened()).isZero();
   }
@@ -747,19 +755,18 @@ class PostgresEventStoreCharacterizationTest {
                     Version.initial()));
 
     assertThat(thrown)
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(UnstorableValueException.class)
         .hasMessage(
-            "Serialized event payload for stream 'order:A' contains the Unicode NUL character"
-                + " (\\u0000), which PostgreSQL jsonb cannot store — remove NUL characters from"
-                + " the data before persisting")
+            "The payload of event 1 of 1 for stream 'order:A' cannot be stored: the string at /value holds"
+                + " U+0000, which PostgreSQL's jsonb cannot store. Nothing was stored")
         .hasNoCause();
     assertThat(thrown.getSuppressed()).isEmpty();
     assertThat(recorder.connectionsOpened()).isZero();
   }
 
   /**
-   * Both the payload and the metadata of an event are serialized before either is checked for the
-   * NUL character, so a metadata that cannot be serialized wins over a NUL in the payload.
+   * Both the payload and the metadata of an event are serialized before a refusal of either is
+   * reported, so a metadata that cannot be serialized wins over a NUL in the payload.
    */
   @Test
   @SuppressWarnings({"unchecked", "rawtypes"})
@@ -802,11 +809,10 @@ class PostgresEventStoreCharacterizationTest {
         catchThrowable(() -> store.saveSnapshot(A, new Version(1), new ContractState("a\u0000b")));
 
     assertThat(thrown)
-        .isExactlyInstanceOf(EventStoreException.class)
+        .isExactlyInstanceOf(UnstorableValueException.class)
         .hasMessage(
-            "Serialized snapshot state for stream 'order:A' contains the Unicode NUL character"
-                + " (\\u0000), which PostgreSQL jsonb cannot store — remove NUL characters from"
-                + " the data before persisting")
+            "The snapshot state for stream 'order:A' cannot be stored: the string at /marker holds"
+                + " U+0000, which PostgreSQL's jsonb cannot store. Nothing was stored")
         .hasNoCause();
     assertThat(recorder.connectionsOpened()).isZero();
   }
