@@ -1121,7 +1121,9 @@ license.
   `@JsonProperty` renames and `@JsonUnwrapped` prefixes/suffixes are supported (the latter needs
   jackson-databind 2.19+).
 - `CryptoEngine` SPI: `encrypt`, `decrypt`, `deleteKey` (terminal — GDPR Article 17), `reinstate`,
-  `isKeyAvailable`, `requiredCryptoTables`. After `deleteKey`, `encrypt` throws
+  `isKeyAvailable`, `requiredCryptoTables`, and `afterErasure`, a best-effort clean-up of the
+  engine's storage that `ForgetSubjectService.forget` calls last (a no-op by default; the SQLite key
+  store truncates its `-wal` file; a decorating engine forwards it). After `deleteKey`, `encrypt` throws
   `SubjectForgottenException` and `decrypt` of old ciphertext reads `[REDACTED]` on every shipped
   backend. `CryptoMappingException` marks a deterministic verdict on a blob (malformed, tampered,
   unsupported version) that read paths quarantine instead of retry; a bare `CryptoOperationException`
@@ -1195,7 +1197,8 @@ license.
 - `ForgetSubjectService.forget(subjectId, requestedBy)` deletes the key first, then runs every
   registered `SubjectDataPurger` (a failing purger is audited and counted on
   `streamrune.gdpr.purge_failed`, the rest still run), then evicts the query cache (a failed
-  eviction is audited and counted the same way), and returns a `ForgetResult` with `fullyErased()`,
+  eviction is audited and counted the same way), then calls the engine's `afterErasure` (whatever it
+  throws is logged and never fails the forget), and returns a `ForgetResult` with `fullyErased()`,
   `failedPurgers()` and `queryCacheEvicted()`. A controller may return it under Jackson 2, Jackson 3
   and Micronaut Serde; its `toString()` shows the subject's hash and no failure text. An interrupted erasure is completed by
   calling `forget` again. `ForgetSubjectService.reinstate(subjectId, requestedBy)` lifts a tombstone

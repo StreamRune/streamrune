@@ -136,7 +136,8 @@ public interface CryptoEngine {
    * by the service, never rethrown, except an {@link Error}.
    *
    * <p>The SQLite key-store engine truncates the database's {@code -wal} file here. The default
-   * does nothing: the other engines shipped with StreamRune have nothing to do after the delete.
+   * does nothing: the other engines shipped with StreamRune have nothing to do after the delete. An
+   * engine that decorates another (a cache, for example) must forward the call to it.
    *
    * @param subjectId the data subject just erased; must not be null
    * @throws IllegalArgumentException if {@code subjectId} is null

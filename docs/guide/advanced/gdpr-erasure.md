@@ -966,8 +966,9 @@ wal_checkpoint(TRUNCATE)`, which also removes the earlier images of the rows the
 from read models in the same file. A `deleteKey` called without `ForgetSubjectService` leaves the
 truncation to its caller's `afterErasure`.
 
-- **The truncation waits 200 ms at most** for the connections that still read the `-wal` file, and
-  holds the file's write lock that long at most, so the other writers wait that long at most. When a read
+- **The truncation is best effort and short.** It waits about 200 ms for the connections that still
+  read the `-wal` file, and holds the file's write lock for that wait plus the checkpoint's copy into
+  the database file; the other writers wait that long. When a read
   keeps the file in use longer (a long report, a large `VACUUM INTO`, a WAL-shipping replicator such
   as Litestream, which keeps a read transaction open on purpose), it gives up with a WARN naming the
   subject's hash; the forget has completed all the same. The next forget's truncation removes what
@@ -990,8 +991,11 @@ truncation to its caller's `afterErasure`.
 - A WAL-shipping replicator keeps the `-wal` frames it shipped, with the key's earlier page images,
   for as long as its own retention says, as a PostgreSQL WAL archive does.
 - With Vault, AWS KMS or the filesystem engine on the SQLite backend, no engine truncates the `-wal`
-  file after a forget: the purged rows' earlier page images stay in it until SQLite's own
-  checkpoints overwrite them or the last connection closes. Run `PRAGMA wal_checkpoint(TRUNCATE)`
+  file after a forget: the purged rows' earlier page images stay in it until later writes overwrite
+  their frames or the last connection closes. SQLite's automatic checkpoints are passive: they copy
+  pages into the database file and let the next writes start the `-wal` file from its beginning
+  again, but they neither truncate nor clear it, so old frames stay until new frames overwrite
+  those offsets. Run `PRAGMA wal_checkpoint(TRUNCATE)`
   after forgets when that matters.
 - The file system keeps what it keeps: the blocks of a truncated file and earlier versions on a
   copy-on-write file system or an SSD stay on the device until reused. Put the database on an

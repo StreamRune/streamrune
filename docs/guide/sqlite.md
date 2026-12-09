@@ -394,6 +394,11 @@ The consequences:
   keeps a one-row counter that each append advances inside its own transaction.
 - **Saga fencing uses the write lock.** The forward fence reads the saga row inside the append's own
   write transaction, so the write lock is the fence; there is no separate lock as on PostgreSQL.
+- **A forget's `-wal` truncation holds the lock briefly.** With the SQLite key store, the last step
+  of a forget truncates the `-wal` file (see
+  [What an erasure leaves behind](advanced/gdpr-erasure.md#what-an-erasure-leaves-behind)): it waits
+  about 200 ms for readers and holds the write lock for that wait plus the checkpoint's copy, so the
+  other writers wait that long. When readers keep the file, it gives up with a WARN.
 
 ### No subscription leadership
 
@@ -759,7 +764,7 @@ taken can be read again from the backup, so keep backups only as long as your er
 allows, and re-run the erasures recorded since the backup after a restore.
 
 After an erasure, `secure_delete=ON` has overwritten the key's row with zeros, and the forget's last
-step truncates the `-wal` file that held its earlier page images. One rare copy can remain: a page
+step truncates, best effort, the `-wal` file that held its earlier page images. One rare copy can remain: a page
 that SQLite rebuilt earlier can keep an old copy of a row in its unused space, which the later
 delete does not overwrite. A `VACUUM INTO` backup never holds it; an online backup holds it until a
 `VACUUM` has rewritten the file. See
@@ -852,7 +857,9 @@ More threads do not append faster: the file has one write lock.
   checkpoint.
 - **WAL growth.** SQLite moves the `-wal` file's pages into the database file at checkpoints, which
   a long-running read can hold back; a `-wal` file that keeps growing points at a read that does not
-  end.
+  end. A WAL-shipping replicator (Litestream, for example) is such a reader on purpose: it keeps a
+  read transaction open so that it can ship the frames, and a forget's `-wal` truncation then gives
+  up until the replicator lets go.
 - **Log lines after an erasure.** Every read of a forgotten subject's `@Encrypted` field logs a WARN
   that the decrypt fell back to `[REDACTED]`, and counts `streamrune.crypto.subject_redacted`. An
   application that lists read models of forgotten subjects logs one line per such field read; watch

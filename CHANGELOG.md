@@ -784,8 +784,9 @@ Unreleased fixes to GDPR erasure (Fixed):
   `CryptoEngine.afterErasure`, which `ForgetSubjectService.forget` calls after the purgers and the
   query-cache eviction, truncates the `-wal` file on the SQLite key store (`PRAGMA
   wal_checkpoint(TRUNCATE)`), removing the earlier page images of the key and of the purged rows.
-  It waits 200 ms at most for readers and never fails the forget: when a read keeps the file in
-  use, it logs a WARN, and the next forget truncates it. The cost of `secure_delete`, measured:
+  It is best effort: it waits about 200 ms for readers, holds the write lock for that wait plus the
+  checkpoint's copy, and never fails the forget: when a read keeps the file in use, it logs a WARN,
+  and the next forget truncates it. The cost of `secure_delete`, measured:
   none for appends, +1.9 % written bytes for batched deletes, +36 % for updates of 10 KB rows.
 - **The GDPR guide states what an erasure leaves behind, per backend.** On PostgreSQL a deleted key
   stays in the key table's pages until `VACUUM FULL encryption_keys` (or `pg_repack`) rewrites the

@@ -312,14 +312,14 @@ public final class SqliteCryptoEngine implements CryptoEngine {
    *
    * <p>Truncates the database's {@code -wal} file ({@code PRAGMA wal_checkpoint(TRUNCATE)}), so
    * that the earlier page images of the erased key, and of the rows the purgers deleted from read
-   * models in the same file, leave the {@code -wal} file and the database file. It waits at most
-   * 200 ms for the connections that still use the file, and holds the file's write mutex and
-   * SQLite's write lock that long at most, so it never stalls the other writers for longer. When a
-   * connection keeps the file in use longer (a long read, a WAL-shipping replicator), or the
-   * truncation fails, it logs a WARN with the reason and returns: the erasure stands, and the next
-   * erasure's truncation, SQLite's checkpoint when the last connection to the file closes, or an
-   * operator's {@code PRAGMA wal_checkpoint(TRUNCATE)} completes it. Inside a projection batch on
-   * the same file it does nothing but that WARN.
+   * models in the same file, leave the {@code -wal} file and the database file, best effort. It
+   * waits about 200 ms for the connections that still use the file, and holds the file's write
+   * mutex and SQLite's write lock for that wait plus the checkpoint's copy into the database file;
+   * the other writers wait that long. When a connection keeps the file in use longer (a long read,
+   * a WAL-shipping replicator), or the truncation fails, it logs a WARN with the reason and
+   * returns: the erasure stands, and the next erasure's truncation, SQLite's checkpoint when the
+   * last connection to the file closes, or an operator's {@code PRAGMA wal_checkpoint(TRUNCATE)}
+   * completes it. Inside a projection batch on the same file it does nothing but that WARN.
    *
    * <p>A copy that an earlier page rebuild left in a page's unused space is not overwritten by the
    * erasure and can, rarely, stay in the database file; a {@code VACUUM} removes it (see the GDPR
@@ -340,7 +340,8 @@ public final class SqliteCryptoEngine implements CryptoEngine {
               + SqliteTransactions.WAL_TRUNCATION_WAIT_MILLIS
               + " ms (a long read, or a WAL-shipping replicator)";
     } catch (Exception e) {
-      reason = e.toString();
+      // The type only, as the GDPR service logs failures: a message is not this log's to keep.
+      reason = e.getClass().getName();
     }
     log.warn(
         "The erasure of subject {} committed, but SQLite's -wal file was not truncated: {}. Until"

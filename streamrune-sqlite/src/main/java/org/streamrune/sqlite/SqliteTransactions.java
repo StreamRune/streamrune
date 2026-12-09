@@ -221,23 +221,35 @@ public final class SqliteTransactions {
   private static boolean truncateWalOn(Connection conn) throws SQLException {
     int busyTimeout = queryInt(conn, "PRAGMA busy_timeout");
     execute(conn, "PRAGMA busy_timeout = " + Math.min(busyTimeout, WAL_TRUNCATION_WAIT_MILLIS));
-    boolean truncated = false;
+    boolean truncated;
+    try (Statement statement = conn.createStatement();
+        ResultSet result = statement.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")) {
+      result.next();
+      truncated = result.getInt(1) == 0;
+    } catch (SQLException | RuntimeException checkpointFailure) {
+      restoreBusyTimeout(conn, busyTimeout, checkpointFailure);
+      throw checkpointFailure;
+    }
+    restoreBusyTimeout(conn, busyTimeout, null);
+    return truncated;
+  }
+
+  /**
+   * Restores the write connection's {@code busy_timeout}. A connection that cannot be restored must
+   * not keep the short wait: it is closed, so that it is replaced. The restore's failure rides on
+   * {@code checkpointFailure} as suppressed when there is one, and is thrown otherwise.
+   */
+  private static void restoreBusyTimeout(
+      Connection conn, int busyTimeout, Exception checkpointFailure) throws SQLException {
     try {
-      try (Statement statement = conn.createStatement();
-          ResultSet result = statement.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")) {
-        result.next();
-        truncated = result.getInt(1) == 0;
-      }
-    } finally {
-      try {
-        execute(conn, "PRAGMA busy_timeout = " + busyTimeout);
-      } catch (SQLException | RuntimeException restoreFailure) {
-        // A write connection must not keep the short wait: closed, it is replaced.
-        closePhysicalQuietly(conn);
+      execute(conn, "PRAGMA busy_timeout = " + busyTimeout);
+    } catch (SQLException | RuntimeException restoreFailure) {
+      closePhysicalQuietly(conn);
+      if (checkpointFailure == null) {
         throw restoreFailure;
       }
+      checkpointFailure.addSuppressed(restoreFailure);
     }
-    return truncated;
   }
 
   private static int queryInt(Connection conn, String sql) throws SQLException {

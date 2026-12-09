@@ -274,24 +274,64 @@ class SqliteCryptoErasedKeyRemanenceTest {
   /**
    * Many erasures on one key table: SQLite rebuilds pages as rows go, and a rebuild can leave a
    * copy of a row in the page's unused space, which the later delete of that row does not
-   * overwrite, even with {@code secure_delete=ON} and a truncated {@code -wal} file: this seeded
-   * workload leaves some. A {@code VACUUM} and a truncation remove every erased key from the files,
-   * and a {@code VACUUM INTO} copy holds none either.
+   * overwrite, even with {@code secure_delete=ON} and a truncated {@code -wal} file. Random
+   * workloads of mints and erasures are run, one seed after another, until one leaves such a copy
+   * (with SQLite 3.54.1 the second seed does: 2 of 2,416 erased keys). On that file a {@code
+   * VACUUM} and a truncation remove every erased key from the files, and a {@code VACUUM INTO} copy
+   * holds none either.
    */
   @Test
   void afterManyErasuresAVacuumLeavesNoErasedKeyInTheFiles() throws Exception {
-    Path file = dir.resolve("many.db");
-    HikariDataSource pool = pool(file, "");
-    engine(pool);
-    java.util.Random random = new java.util.Random(2);
+    Path file = null;
+    List<byte[]> erased = List.of();
+    for (int seed = 1; seed <= SEEDS && file == null; seed++) {
+      Path candidate = dir.resolve("many-" + seed + ".db");
+      List<byte[]> keys = mintAndErase(candidate, seed);
+      byte[] afterTruncation = Files.readAllBytes(candidate);
+      if (keys.stream().anyMatch(k -> indexOf(afterTruncation, k) >= 0)) {
+        file = candidate;
+        erased = keys;
+      }
+    }
+    assertThat(file)
+        .as(
+            "a workload among %d seeds whose page rebuilds left a stale copy of an erased key"
+                + " after the truncation; none did, so the GDPR guide's statement about such"
+                + " copies needs checking again for this SQLite version",
+            SEEDS)
+        .isNotNull();
+
+    try (Connection conn = rawConnection(file);
+        Statement st = conn.createStatement()) {
+      st.execute("VACUUM");
+      st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+      st.execute("VACUUM INTO '" + dir.resolve("copy.db") + "'");
+    }
+
+    byte[] database = Files.readAllBytes(file);
+    byte[] copy = Files.readAllBytes(dir.resolve("copy.db"));
+    Path wal = Path.of(file + "-wal");
+    byte[] walBytes = Files.exists(wal) ? Files.readAllBytes(wal) : new byte[0];
+    assertThat(erased).hasSizeGreaterThan(2_000);
+    assertThat(erased.stream().filter(k -> indexOf(database, k) >= 0 || indexOf(walBytes, k) >= 0))
+        .isEmpty();
+    assertThat(erased.stream().filter(k -> indexOf(copy, k) >= 0)).isEmpty();
+  }
+
+  /** How many random workloads the stale-copy test tries before it gives up. */
+  private static final int SEEDS = 10;
+
+  /**
+   * 6,000 random steps on a new database file with the crypto schema: a mint inserts a key, an
+   * erasure (40 % of the steps) deletes a random live one; then a truncation. Returns the erased
+   * keys.
+   */
+  private List<byte[]> mintAndErase(Path file, long seed) throws Exception {
+    engine(pool(file, ""));
+    java.util.Random random = new java.util.Random(seed);
     java.util.Map<String, byte[]> live = new java.util.LinkedHashMap<>();
     List<byte[]> erased = new ArrayList<>();
-    long leftByRebuilds;
-    try (Connection conn =
-            java.sql.DriverManager.getConnection(
-                "jdbc:sqlite:file:"
-                    + file
-                    + "?journal_mode=WAL&synchronous=OFF&secure_delete=true");
+    try (Connection conn = rawConnection(file);
         Statement st = conn.createStatement()) {
       for (int step = 0; step < 6_000; step++) {
         if (!live.isEmpty() && random.nextDouble() < 0.4) {
@@ -315,28 +355,14 @@ class SqliteCryptoErasedKeyRemanenceTest {
         }
       }
       st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
-      byte[] beforeVacuum = Files.readAllBytes(file);
-      leftByRebuilds = erased.stream().filter(k -> indexOf(beforeVacuum, k) >= 0).count();
-      st.execute("VACUUM");
-      st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
-      st.execute("VACUUM INTO '" + dir.resolve("copy.db") + "'");
     }
+    return erased;
+  }
 
-    byte[] database = Files.readAllBytes(file);
-    byte[] copy = Files.readAllBytes(dir.resolve("copy.db"));
-    Path wal = Path.of(file + "-wal");
-    byte[] walBytes = Files.exists(wal) ? Files.readAllBytes(wal) : new byte[0];
-    assertThat(erased).hasSizeGreaterThan(2_000);
-    assertThat(leftByRebuilds)
-        .as(
-            "erased keys whose stale copies page rebuilds left in the database file, with"
-                + " secure_delete=ON and a truncated -wal file (2 of 2,416 with SQLite 3.54.1; a"
-                + " SQLite upgrade can change the count, and then the GDPR guide's statement needs"
-                + " checking again)")
-        .isPositive();
-    assertThat(erased.stream().filter(k -> indexOf(database, k) >= 0 || indexOf(walBytes, k) >= 0))
-        .isEmpty();
-    assertThat(erased.stream().filter(k -> indexOf(copy, k) >= 0)).isEmpty();
+  /** A connection of its own, with secure_delete; synchronous=OFF only for speed. */
+  private static Connection rawConnection(Path file) throws java.sql.SQLException {
+    return java.sql.DriverManager.getConnection(
+        "jdbc:sqlite:file:" + file + "?journal_mode=WAL&synchronous=OFF&secure_delete=true");
   }
 
   /**
