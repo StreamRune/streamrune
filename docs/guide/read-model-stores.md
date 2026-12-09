@@ -44,12 +44,6 @@ is both the repository and the processor. It has its own migration series
 (`classpath:db/readmodel-migration`, history table `flyway_schema_history_readmodel`), separate from
 the event store's, because a store can live on a database that has no event tables.
 
-The repository creates a `<name>_view` table on first use, and only when it is missing; creating it
-needs `CREATE` on the schema. A role without that privilege needs the tables ahead of time: run
-`JdbcProjectionRepository.createTableSql(ProjectionName)` (and `createIndexSql` for each declared
-index) with the migration role, then grant the runtime role `SELECT`, `INSERT`, `UPDATE` and `DELETE`
-on them (see [Production](production.md)).
-
 ```java
 PostgresReadModelStore store = PostgresReadModelStore.create(
     "postgres", dataSource, JdbcProjectionRepository.createObjectMapper(cryptoEngine),
@@ -59,6 +53,13 @@ PostgresReadModelStore store = PostgresReadModelStore.create(
 
 `PostgresEventStoreFactory#createReadModelStore()` does the same on the event store's own
 `DataSource`, under the same schema switch, and names the store `postgres`.
+
+The repository creates a `<name>_view` table on first use, and only when it is missing; creating it
+needs `CREATE` on the schema. A role without that privilege needs the tables ahead of time: run
+`JdbcProjectionRepository.createTableSql(ProjectionName)` (and `createIndexSql` for each declared
+index) with the migration role, then grant the runtime role `SELECT`, `INSERT`, `UPDATE` and `DELETE`
+on them (see [Production](production.md)). The migration role also applies the read-model series
+(`classpath:db/readmodel-migration`) when `streamrune.read-model.schema.auto-initialize=false`.
 
 The SQLite implementation is `SqliteReadModelStore` (`streamrune-sqlite`), with the same parts on
 one SQLite file: `<name>_view` tables, checkpoints in `readmodel_checkpoint`, and a

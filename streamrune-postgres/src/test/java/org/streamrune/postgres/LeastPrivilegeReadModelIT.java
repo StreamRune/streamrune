@@ -151,7 +151,7 @@ class LeastPrivilegeReadModelIT {
 
     assertThatThrownBy(() -> store.repository().findById(ABSENT, "x", Counter.class))
         .isInstanceOf(EventStoreException.class)
-        .hasMessageContaining("absent_view")
+        .hasMessageContaining("no table absent_view exists in schema " + schema)
         .hasMessageContaining("createTableSql")
         .hasMessageContaining("grant CREATE on the schema");
     assertThatThrownBy(
@@ -167,5 +167,48 @@ class LeastPrivilegeReadModelIT {
                         null))
         .isInstanceOf(EventStoreException.class)
         .hasMessageContaining("createTableSql");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"public", "streamrune"})
+  void aMissingIndex_failsWithTheStatementToRunByTheMigrationRole(String schema) {
+    PostgresReadModelStore store = store(schema);
+    ProjectionIndex undeclared =
+        new ProjectionIndex(ORDERS, List.of(new Sort.Order("qty", SortDirection.DESC)));
+
+    assertThatThrownBy(() -> store.repository().declareIndex(undeclared))
+        .isInstanceOf(EventStoreException.class)
+        .hasMessageContaining("createIndexSql")
+        .hasMessageContaining(JdbcProjectionRepository.createIndexSql(undeclared));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"public", "streamrune"})
+  void aRelationThatIsNotATable_isNamedAsSuch(String schema) throws SQLException {
+    var admin = new PGSimpleDataSource();
+    admin.setUrl(PG.getJdbcUrl());
+    admin.setUser(PG.getUsername());
+    admin.setPassword(PG.getPassword());
+    try (Connection c = admin.getConnection();
+        Statement st = c.createStatement()) {
+      st.execute("CREATE VIEW " + schema + ".viewish_view AS SELECT 1 AS id");
+      st.execute("GRANT SELECT ON " + schema + ".viewish_view TO app_user");
+    }
+    PostgresReadModelStore store = store(schema);
+
+    assertThatThrownBy(
+            () -> store.repository().findById(ProjectionName.of("viewish"), "x", Counter.class))
+        .isInstanceOf(EventStoreException.class)
+        .hasMessageContaining("viewish_view exists in schema " + schema + " and is not a table");
+  }
+
+  @org.junit.jupiter.api.Test
+  void createTableSql_isTheStatementOfTheRepository_andChecksItsArgument() {
+    assertThat(JdbcProjectionRepository.createTableSql(ORDERS))
+        .startsWith("CREATE TABLE IF NOT EXISTS orders_view (id VARCHAR(255) COLLATE \"C\"");
+    assertThatThrownBy(() -> JdbcProjectionRepository.createTableSql(null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> JdbcProjectionRepository.createTableSql(ProjectionName.of("Bad-Name")))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 }

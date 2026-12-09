@@ -102,8 +102,8 @@ class JdbcProjectionRepositoryCharacterizationTest {
   }
 
   private static final String TABLE_PROBE =
-      "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = ?"
-          + " AND c.relkind IN ('r', 'p') AND n.nspname = current_schema()";
+      "SELECT current_schema(), (SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid ="
+          + " c.relnamespace WHERE c.relname = ? AND n.nspname = current_schema())";
 
   /** A table creation on a connection of its own: the catalog probe, then the statement. */
   private static List<String> creation(int n, String table) {

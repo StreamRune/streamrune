@@ -60,7 +60,10 @@ import org.streamrune.runtime.jdbc.StoreObjectMappers;
  * repository, by {@link #declareIndex}, or by {@link #prepareReadModel}, which the runners call
  * before each batch of a registration that writes through the handed repository. A checkpoint
  * commit alone creates no table, so an at-least-once projection that keeps its read models
- * elsewhere leaves no empty {@code <name>_view} behind.
+ * elsewhere leaves no empty {@code <name>_view} behind. The repository looks for the table in the
+ * catalog first and runs {@code CREATE TABLE} only when it is missing, which needs {@code CREATE}
+ * on the schema; a role without that privilege needs the tables created ahead of time with {@link
+ * #createTableSql}.
  *
  * <p><b>Where the checkpoints live.</b> Every repository checkpoints in {@code
  * readmodel_checkpoint} on its own DataSource — the read-model series ({@code
@@ -632,6 +635,17 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
           failure.addSuppressed(lost);
         }
         if (!lostCreationRace(failure) || attempt == TABLE_CREATION_ATTEMPTS) {
+          if ("42501".equals(failure.getSQLState())) {
+            throw new EventStoreException(
+                "Projection index "
+                    + LogSanitizer.sanitizeForLog(name)
+                    + " does not exist and this database role may not create it: create it with"
+                    + " the migration role (run the statement JdbcProjectionRepository"
+                    + ".createIndexSql returns for the index: "
+                    + ddl
+                    + ")",
+                failure);
+          }
           throw new EventStoreException(
               "Failed to create projection index: " + LogSanitizer.sanitizeForLog(name), failure);
         }
@@ -965,50 +979,81 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
         + ")";
   }
 
-  /** Creates the table unless it exists in the schema the projection tables go to. */
+  /**
+   * Creates the table unless a relation of that name exists in the schema the projection tables go
+   * to.
+   *
+   * @throws TableCreationDenied if the role may not create it
+   * @throws EventStoreException if the relation of that name is not a table
+   */
   private static void createTable(Connection conn, ProjectionName projectionName)
       throws SQLException {
     String table = ReadModelRules.tableName(projectionName);
-    if (tableExists(conn, table)) {
-      return;
+    String schema;
+    try (var ps =
+        conn.prepareStatement(
+            "SELECT current_schema(), (SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON"
+                + " n.oid = c.relnamespace WHERE c.relname = ? AND n.nspname = current_schema())")) {
+      ps.setString(1, table);
+      try (var rs = ps.executeQuery()) {
+        rs.next();
+        schema = rs.getString(1);
+        String kind = rs.getString(2);
+        if (kind != null) {
+          if (kind.equals("r") || kind.equals("p")) {
+            return;
+          }
+          throw new EventStoreException(
+              "A relation named "
+                  + table
+                  + " exists in schema "
+                  + schema
+                  + " and is not a table: the read model of projection "
+                  + projectionName.value()
+                  + " cannot be stored there; rename or drop it");
+        }
+      }
     }
     try (var stmt = conn.createStatement()) {
       stmt.execute(createTableSql(projectionName));
-    }
-  }
-
-  /**
-   * Whether a table named {@code table} exists in the schema the projection tables go to. The
-   * catalog needs no privilege, so the role that may only read and write finds the table the
-   * migration role created.
-   */
-  private static boolean tableExists(Connection conn, String table) throws SQLException {
-    try (var ps =
-        conn.prepareStatement(
-            "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
-                + " WHERE c.relname = ? AND c.relkind IN ('r', 'p')"
-                + " AND n.nspname = current_schema()")) {
-      ps.setString(1, table);
-      try (var rs = ps.executeQuery()) {
-        return rs.next();
+    } catch (SQLException failure) {
+      if ("42501".equals(failure.getSQLState()) || schema == null) {
+        throw new TableCreationDenied(schema, failure);
       }
+      throw failure;
     }
   }
 
   /**
-   * The failure of creating {@code projectionName}'s table. {@code 42501} (insufficient privilege)
-   * says what to do: create the table with the migration role, or grant {@code CREATE} on the
-   * schema.
+   * The role may not create the table: it lacks {@code CREATE} on the schema ({@code 42501}), or
+   * {@code USAGE} on it, which leaves no schema to create in.
+   */
+  private static final class TableCreationDenied extends SQLException {
+    private static final long serialVersionUID = 1L;
+    final transient String schema;
+
+    TableCreationDenied(String schema, SQLException cause) {
+      super(cause.getMessage(), "42501", cause);
+      this.schema = schema;
+    }
+  }
+
+  /**
+   * The failure of creating {@code projectionName}'s table. A denied creation says what to do:
+   * create the table with the migration role, or grant {@code CREATE} on the schema.
    */
   private static EventStoreException tableCreationFailure(
       ProjectionName projectionName, SQLException failure) {
     String table = ReadModelRules.tableName(projectionName);
-    if ("42501".equals(failure.getSQLState())) {
+    if (failure instanceof TableCreationDenied denied) {
+      String where =
+          denied.schema == null
+              ? "the role has no USAGE on a schema of its search path (grant USAGE on the schema)"
+              : "no table " + table + " exists in schema " + denied.schema;
       return new EventStoreException(
-          "Projection table "
-              + table
-              + " does not exist and this database role may not create it: create it with the"
-              + " migration role (run JdbcProjectionRepository.createTableSql(ProjectionName.of(\""
+          where
+              + " and this database role may not create it: create it with the migration role"
+              + " (run JdbcProjectionRepository.createTableSql(ProjectionName.of(\""
               + projectionName.value()
               + "\"))), or grant CREATE on the schema to the role",
           failure);
