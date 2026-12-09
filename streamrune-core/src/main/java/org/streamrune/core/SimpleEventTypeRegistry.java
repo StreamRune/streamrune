@@ -1,11 +1,13 @@
 package org.streamrune.core;
 
+import java.lang.reflect.Modifier;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.IdConstraints;
 
@@ -18,6 +20,7 @@ import org.streamrune.core.types.IdConstraints;
  * var registry = SimpleEventTypeRegistry.builder()
  *     .registerEvent("OrderCreated", OrderCreated.class)
  *     .registerEventAlias("OrderPlaced", OrderCreated.class)
+ *     .registerSealed(PaymentEvent.class, leaf -> "payment." + leaf.getSimpleName())
  *     .registerState("OrderState", OrderState.class)
  *     .build();
  * }</pre>
@@ -193,6 +196,84 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
       eventClassesByName.put(alias, type);
       aliases.put(alias, type);
       return this;
+    }
+
+    /**
+     * Registers every leaf of the sealed hierarchy under {@code sealedRoot} under its simple name
+     * ({@link Class#getSimpleName()}), as {@link #registerEvent(Class)} does for each. A leaf is a
+     * permitted subclass that is not sealed itself; the walk descends through every sealed level,
+     * and a sealed type is not registered itself. A permitted subclass added to the hierarchy is
+     * registered by the same call.
+     *
+     * <p>Two hierarchies whose leaves share simple names (two nested {@code Created} records)
+     * collide; give each a naming function with {@link #registerSealed(Class, Function)}.
+     *
+     * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, or a leaf is an
+     *     interface or an abstract class, whose implementations cannot be listed
+     * @throws IllegalStateException if a leaf's name is already registered, or a leaf already has a
+     *     canonical name; or if a sealed type of the hierarchy reports no permitted subclasses (a
+     *     GraalVM native image that did not register it for reflection)
+     */
+    public Builder registerSealed(Class<?> sealedRoot) {
+      return registerSealed(sealedRoot, Class::getSimpleName);
+    }
+
+    /**
+     * Registers every leaf of the sealed hierarchy under {@code sealedRoot} under the canonical
+     * name {@code naming} gives it, as {@link #registerSealed(Class)} does. Every name is computed
+     * and checked for a value before the first leaf is registered.
+     *
+     * @param sealedRoot a sealed class or interface
+     * @param naming the canonical name of each leaf, for example {@code leaf -> "order." +
+     *     leaf.getSimpleName()}
+     * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, a leaf is an interface
+     *     or an abstract class, or {@code naming} returns {@code null} or a blank name for a leaf
+     *     (the message names the leaf); or a name breaks the rules of {@link #registerEvent(String,
+     *     Class)}
+     * @throws IllegalStateException as {@link #registerSealed(Class)} describes, also when {@code
+     *     naming} gives two leaves the same name
+     */
+    public Builder registerSealed(Class<?> sealedRoot, Function<Class<?>, String> naming) {
+      Objects.requireNonNull(sealedRoot, "sealedRoot is required");
+      Objects.requireNonNull(naming, "naming is required");
+      if (!sealedRoot.isSealed()) {
+        throw new IllegalArgumentException(
+            sealedRoot.getName()
+                + " is not sealed: register its event classes with registerEvent, or pass the"
+                + " sealed type they implement");
+      }
+      var leaves = new LinkedHashMap<Class<?>, String>();
+      collectLeaves(sealedRoot, naming, leaves);
+      leaves.forEach((leaf, name) -> registerEvent(name, leaf));
+      return this;
+    }
+
+    private static void collectLeaves(
+        Class<?> type, Function<Class<?>, String> naming, Map<Class<?>, String> leaves) {
+      for (Class<?> permitted :
+          SealedHierarchy.permittedSubclasses(type, "event type registration")) {
+        if (permitted.isSealed()) {
+          collectLeaves(permitted, naming, leaves);
+        } else {
+          leaves.computeIfAbsent(permitted, leaf -> leafName(leaf, naming));
+        }
+      }
+    }
+
+    private static String leafName(Class<?> leaf, Function<Class<?>, String> naming) {
+      if (leaf.isInterface() || Modifier.isAbstract(leaf.getModifiers())) {
+        throw new IllegalArgumentException(
+            leaf.getName()
+                + " is a non-sealed interface or abstract class in a sealed event hierarchy: its"
+                + " implementations cannot be listed. Seal it, or register its event classes with"
+                + " registerEvent");
+      }
+      var name = naming.apply(leaf);
+      if (name == null || name.isBlank()) {
+        throw new IllegalArgumentException(
+            "The naming function gave no name for " + leaf.getName() + ": it returned " + name);
+      }
+      return name;
     }
 
     /**

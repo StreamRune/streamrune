@@ -489,7 +489,23 @@ EventTypeRegistry registry = SimpleEventTypeRegistry.builder()
 | `registerEvent(String name, Class<?> type)`, `registerEvent(EventType, Class<?>)` | `name` is the canonical name of `type`: written and read. |
 | `registerEvent(Class<?> type)` | The canonical name is `type.getSimpleName()`; a class without one (an anonymous class) is refused. |
 | `registerEventAlias(String formerName, Class<?> type)` | Read only: rows stored under `formerName` are read as `type`. `build()` refuses an alias whose class has no canonical name. |
+| `registerSealed(Class<?> sealedRoot)` | Every leaf of the sealed hierarchy under `sealedRoot`, through every sealed level, under its simple name. |
+| `registerSealed(Class<?> sealedRoot, Function<Class<?>, String> naming)` | The same, each leaf under `naming.apply(leaf)`. |
 | `registerState(String name, Class<?> type)`, `registerState(Class<?> type)` | The canonical name of a snapshot state class, explicit or the simple name. |
+
+A leaf of a sealed hierarchy is a permitted subclass that is not sealed itself; a sealed type is not
+registered. `registerSealed` refuses a root that is not sealed, a leaf that is an interface or an
+abstract class (its implementations cannot be listed), and a naming function that returns `null`
+or a blank name, each with an `IllegalArgumentException` naming the class. Two hierarchies whose
+leaves share simple names, such as two nested `Created` records, are kept apart by a naming
+function:
+
+```java
+EventTypeRegistry registry = SimpleEventTypeRegistry.builder()
+    .registerSealed(OrderEvent.class, leaf -> "order." + leaf.getSimpleName())
+    .registerSealed(PaymentEvent.class, leaf -> "payment." + leaf.getSimpleName())
+    .build();
+```
 
 Every name is checked when it is registered: an event name is non-blank and at most 255
 characters, counted in code points as the `event_type` column counts them; a state name is
