@@ -60,7 +60,9 @@ stateDiagram-v2
 `VirtualThreadCommandBus` publishes a command to the `DeadLetterQueue` (if one is configured)
 after retries are exhausted — but **only for infrastructure/transient failures**. Business
 rejections are never dead-lettered: a `DomainException` (and its `ValidationException` /
-`AuthorizationException` subtypes), an `IllegalArgumentException`, or a failure with a
+`AuthorizationException` subtypes), an `IllegalArgumentException` (including
+`UnstorableValueException`, the event store's refusal of a value no backend can store: see
+[Getting started](../getting-started.md#text-and-numbers-the-event-store-refuses)), or a failure with a
 `SubjectForgottenException` anywhere in its cause chain (a command against a crypto-shredded
 subject) propagates to the caller without ever reaching the DLQ. Replaying a correctly-rejected
 command later would blindly re-append it — this classification exists specifically to prevent
@@ -97,7 +99,12 @@ application `ObjectMapper` without the crypto-shredding module would store `@Enc
 fields as plaintext. If payload serialization itself fails (for example the
 crypto module's fail-fast `CryptoOperationException`), the bus records a metadata-only entry — a
 JSON `null` payload plus the command type and error metadata — instead of losing the failure; it
-never falls back to `command.toString()`, which would re-emit `@Encrypted` PII. Such an entry has no
+never falls back to `command.toString()`, which would re-emit `@Encrypted` PII. The bus records the
+same metadata-only entry, and logs a WARN naming the rule, when the serialized command holds a value
+the queue's store cannot hold or the mapper cannot read back (a U+0000 in a text field the decider
+did not copy into an event, a number PostgreSQL's `numeric` refuses): the `jsonb` column of the
+PostgreSQL queue would refuse the insert, and the entry would be lost; every queue holds the same
+entry. Such an entry has no
 command to replay: the retry runner logs a WARN naming it metadata-only, never hands it to the bus,
 and records a failed attempt so it ages toward discard like an unresolvable command type.
 

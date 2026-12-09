@@ -471,6 +471,17 @@ Changed
   with `EventStoreException` and keeps the stored entry, in memory as on PostgreSQL; the in-memory
   event audit store refuses a duplicate `eventId` with `EventStoreException`, storing nothing of the
   batch; a `PostgresReadModelStore` named `default` is refused.
+- **A value no backend can store is the caller's error.** An append or a snapshot save whose events
+  or state hold a string with U+0000, a number PostgreSQL's `numeric` cannot hold, or a number the
+  store's `ObjectMapper` would not read back (`1E+1000` under Jackson's defaults, which PostgreSQL
+  returns as 1001 digits) fails with `UnstorableValueException`, an `IllegalArgumentException` whose
+  message names the place of the value (a JSON Pointer) and never the value. It fails before
+  anything is written, before any `@Encrypted` field is encrypted, and the same on PostgreSQL, on
+  SQLite and in memory; the plaintext of an `@Encrypted` field is held to the same rules. The
+  command bus neither dead-letters such a command nor counts it toward the circuit breaker: map it
+  to `400`. An outbox entry whose payload is not JSON PostgreSQL's `jsonb` stores fails the append
+  the same way. A command dead-lettered for another reason whose payload no queue could store is
+  recorded metadata-only, with a JSON `null` payload.
 - **Contract suites.** `streamrune-test` adds contract suites for `DeadLetterQueue`,
   `ProjectionDeadLetterStore`, `AuditStore`, `EventAuditStore`, `CommandAuditQuery`,
   `EventAuditQuery`, `ComplianceReportQuery`, the crypto key store and `ForgottenSubjectStore`, and

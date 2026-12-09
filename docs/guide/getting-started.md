@@ -322,6 +322,32 @@ Key builder methods:
 
 `AggregateId.of(...)` is the *ingress* factory for a client-supplied id. It throws `IllegalArgumentException` for a blank value, one longer than 255 characters, or one containing a control character — C0 (`U+0000`–`U+001F`, which includes CR, LF, TAB and NUL), DEL (`U+007F`) or C1 (`U+0080`–`U+009F`) — without echoing the value. An aggregate id is stored verbatim in the `aggregate_id` column of `event_stream` (beside its `aggregate_type`) and of the audit and dead-letter tables — no table holds a composed id; `order:ord-1` is only how Java and JSON show the pair — so a CR/LF there forges a line for every reader and a NUL makes the PostgreSQL write fail. The `aggregate_id` columns are `VARCHAR(255)`, so without the length check a longer id would fail the append with an SQL error instead of a client error; a stream id built from a longer id is refused before any interceptor runs. The length is counted in UTF-16 code units (`String.length()`): a character outside the Basic Multilingual Plane, such as an emoji, counts as two, so the check is slightly stricter than the column and every id it accepts fits. Called in the id extractor, `of` fails the command inside the bus before any interceptor runs: nothing is audited, appended or dead-lettered. Map the exception to a `400`, as you would for a blank id. Bind the client value as a `String`, not as an `AggregateId` field: Jackson builds the record through its canonical constructor, which is the *decode* path and keeps only the blank rule, because the framework rebuilds stored ids through it. Use the constructor yourself only for an id derived from data already stored, such as a saga's state (see [Sagas](advanced/saga.md)).
 
+### Text and numbers the event store refuses
+
+Every shipped event store refuses, before anything is written, an append whose events hold a value
+one of its backends cannot store or the store cannot read back, and refuses it the same on
+PostgreSQL, on SQLite and in memory:
+
+- a string or a property name holding U+0000 (`"\u0000"` in a request body is valid JSON, and
+  Jackson binds it to a NUL character; PostgreSQL's `jsonb` cannot store it);
+- a number PostgreSQL's `numeric` cannot hold: a written exponent beyond ±1073741823 (even on a
+  zero), more than 131072 digits before the decimal point or 16383 after it (`{"amount": 1e200000}`
+  binds to a `BigDecimal`);
+- a value longer or deeper than the store's `ObjectMapper` reads back (its `StreamReadConstraints`):
+  a number with more digits as it is read back than `maxNumberLength` (PostgreSQL returns a number
+  in plain notation, so `1E+1000` reads back as 1001 digits, one more than Jackson's default), a
+  string beyond `maxStringLength`, a property name beyond `maxNameLength`, a nesting beyond
+  `maxNestingDepth`.
+
+The plaintext of an `@Encrypted` field is held to the same rules, and every event of the append is
+checked before the first one is encrypted, so a refused append creates no subject key. A snapshot
+save applies the same rules to the state. The refusal is an `UnstorableValueException`, an
+`IllegalArgumentException`: the command bus neither retries it, nor dead-letters it, nor counts it
+toward the circuit breaker. Map it to a `400`, as you would for an invalid id. Its message names
+the place of the value as a JSON Pointer (`the string at /customer/name holds U+0000, …`) and never
+the value. The six characters `\u0000` written as text are a string like any other and are
+stored.
+
 ---
 
 ## Execute Commands and Inspect Results

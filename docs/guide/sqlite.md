@@ -499,6 +499,11 @@ One limit is SQLite's own: its JSON functions nest at most **1000 levels** deep,
 document is refused too. Inside a projection batch each of these refusals aborts the batch, as the
 failed insert does on PostgreSQL.
 
+The event store refuses the same strings and numbers at the append, as it does on PostgreSQL (see
+[Getting started](getting-started.md#text-and-numbers-the-event-store-refuses)), although a SQLite
+text column could hold them: an event in the log can be copied whole into a read model, and a
+projection never meets a client's U+0000 or `1e200000` there.
+
 A projection name may not start with `sqlite_`, the prefix SQLite reserves for its own tables; such
 a projection is refused when it is registered with a runner over the SQLite store. The other
 projection-name rules are PostgreSQL's: `[a-z_][a-z0-9_]{0,57}`.
