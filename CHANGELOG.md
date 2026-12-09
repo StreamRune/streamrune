@@ -516,6 +516,10 @@ Changed
   are stored, as in single-flight mode. A batch that fails before it is sent fails its appends as
   not stored, never as an outcome that is unknown, and is not counted in
   `streamrune.events.append.outcome.unknown`.
+- **A failed data export keeps its failure.** When a collector of `ExportSubjectDataService` fails
+  and writing the FAILURE audit row throws as well, an `Error` included, the export still throws
+  the collector's failure (`GdprExportException`, or the collector's `Error`), with the audit
+  store's failure added to it as suppressed.
 - **Contract suites.** `streamrune-test` adds contract suites for `DeadLetterQueue`,
   `ProjectionDeadLetterStore`, `AuditStore`, `EventAuditStore`, `CommandAuditQuery`,
   `EventAuditQuery`, `ComplianceReportQuery`, the crypto key store and `ForgottenSubjectStore`, and
