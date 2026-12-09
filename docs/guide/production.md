@@ -116,7 +116,9 @@ are the points that matter in production:
 - **One write lock for the whole file.** Every write transaction holds it from `BEGIN IMMEDIATE` to
   `COMMIT`, so writes run one after another and a writer waits at most `busy_timeout`. Size
   `busy_timeout` above the longest projection batch or dead-letter replay; a dead-letter replay
-  waits behind an open batch of any projection.
+  waits behind an open batch of any projection. After a forget, the SQLite key store's truncation of
+  the `-wal` file holds the lock too, at most 200 ms while it waits for readers; it then gives up
+  with a WARN, and a later forget truncates the file.
 - **No application transaction around StreamRune calls.** The stores never join one, and on SQLite
   a framework transaction on the same file holds the write lock from its start, so a store write
   inside it waits `busy_timeout` and fails.
@@ -2354,7 +2356,9 @@ that an erased subject's `@Encrypted` fields read back `[REDACTED]`.
 table is rewritten, in the WAL, the WAL archive and on streaming replicas until those are recycled,
 and in every base backup or volume snapshot taken meanwhile. Run `VACUUM FULL encryption_keys` (or
 `pg_repack`) after erasures, keep base-backup and WAL-archive retention within your erasure deadline,
-and encrypt both. The SQLite key store leaves nothing in the file. The guide lists, per backend,
+and encrypt both. On SQLite the erased row is overwritten and the `-wal` file truncated after the
+forget, but a rare stale copy can stay in the database file and an online backup until a `VACUUM`;
+back up with `VACUUM INTO`. The guide lists, per backend,
 what an erasure leaves where:
 [What an erasure leaves behind](advanced/gdpr-erasure.md#what-an-erasure-leaves-behind).
 

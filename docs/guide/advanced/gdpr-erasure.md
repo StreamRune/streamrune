@@ -62,6 +62,8 @@ encrypt/decrypt:
 byte[] encrypt(SubjectId subjectId, byte[] plaintext);
 byte[] decrypt(SubjectId subjectId, byte[] ciphertext);
 void   deleteKey(SubjectId subjectId);            // terminal — GDPR Art. 17 — on every shipped backend
+default void afterErasure(SubjectId subjectId);   // best-effort storage clean-up; forget calls it
+                                                   // last (the SQLite key store truncates its -wal)
 default void reinstate(SubjectId subjectId);      // default throws UnsupportedOperationException; every
                                                    // shipped backend overrides it to actually work
 boolean isKeyAvailable(SubjectId subjectId);
@@ -76,7 +78,7 @@ and `decrypt` of old ciphertext throws `KeyNotFoundException` (mapped to `[REDAC
 |---|---|---|---|
 | filesystem | `org.streamrune.crypto.filesystem.FileSystemCryptoEngine` | `.keyDirectory(Path)` | AES-256-GCM; `deleteKey` writes a disk tombstone, deletes the key **file** and sweeps stray `*.tmp` hard links left by a crashed mint (see Caveats); the file system keeps the freed blocks (see [What an erasure leaves behind](#what-an-erasure-leaves-behind)). Each erasure step is fsynced before the next, and the delete before `deleteKey` returns; a freshly minted key is fsynced before `encrypt` uses it (see Caveats). `encrypt` re-checks the tombstone **after** claiming a freshly minted key file, so an erasure completing in another process mid-mint is refused instead of resurrected (see Caveats — the guarantee is POSIX-local; NFS caveat). Every key/tombstone existence probe fails **closed**: if the key directory becomes unreadable or its volume unavailable, operations throw `CryptoOperationException` rather than reporting the key as absent (which would read as a completed erasure and redact live PII into read models) |
 | postgres | `org.streamrune.crypto.postgres.PostgresCryptoEngine` | `.dataSource(DataSource)` | keys in `encryption_keys`, tombstones in `forgotten_subjects`; `deleteKey` deletes the key row and writes the tombstone in one transaction. The deleted row's bytes stay in the table's pages, the WAL and physical backups for a while (see [What an erasure leaves behind](#what-an-erasure-leaves-behind)) |
-| sqlite | `org.streamrune.crypto.sqlite.SqliteCryptoEngine` | `.database(SqliteDatabase)` | the PostgreSQL engine's semantics on one SQLite file (`streamrune-sqlite-crypto`, for `streamrune.backend=sqlite`): keys in `encryption_keys`, tombstones in `forgotten_subjects`, destroyed generations in `erased_key_generations`, all in the application's SQLite file; `deleteKey` records the generation, deletes the key row and writes the tombstone in one transaction. With `secure_delete=ON`, which every SQLite connection must carry, SQLite overwrites the deleted key with zeros, and `deleteKey` truncates the `-wal` file before it returns, so the key is in no file of the database afterwards. SQLite's write lock serializes a mint, an erasure and a reinstate, for every subject. Inside a projection batch a mint joins the batch's transaction and an erasure is refused (see *On the SQLite backend*) |
+| sqlite | `org.streamrune.crypto.sqlite.SqliteCryptoEngine` | `.database(SqliteDatabase)` | the PostgreSQL engine's semantics on one SQLite file (`streamrune-sqlite-crypto`, for `streamrune.backend=sqlite`): keys in `encryption_keys`, tombstones in `forgotten_subjects`, destroyed generations in `erased_key_generations`, all in the application's SQLite file; `deleteKey` records the generation, deletes the key row and writes the tombstone in one transaction. With `secure_delete=ON`, which every SQLite connection must carry, SQLite overwrites the deleted key's row with zeros, and after the forget's purgers `afterErasure` truncates the `-wal` file; a rare stale copy can remain in the database file until a `VACUUM` (see [What an erasure leaves behind](#what-an-erasure-leaves-behind)). SQLite's write lock serializes a mint, an erasure and a reinstate, for every subject. Inside a projection batch a mint joins the batch's transaction and an erasure is refused (see *On the SQLite backend*) |
 | vault | `org.streamrune.crypto.vault.VaultCryptoEngine` | `.vaultAddress(...).token(...).httpClient(...).forgottenSubjectStore(...)` | HashiCorp Vault transit engine; `deleteKey` deletes the Vault transit key **and** records a durable tombstone (Vault would otherwise silently re-mint the key on the next `encrypt`) — terminal, matching filesystem/postgres/aws-kms. `deleteKey` sets `deletion_allowed=true` on the key before deleting it, so the Vault token needs `update` on `<mount>/keys/+/config` as well as `delete` on `<mount>/keys/+` (full policy in the [module README](../../../streamrune-crypto/streamrune-vault-crypto/README.md)); without them the forget fails and the error names the missing capability. `encrypt` re-checks the tombstone **after** the Vault call and deletes a key that an in-flight encrypt racing the erasure resurrected (see Caveats). **`forgottenSubjectStore(...)` is mandatory** — see below |
 | aws-kms | `org.streamrune.crypto.aws.AwsKmsCryptoEngine` | `.kmsKeyId(...)` plus `.kmsClient(...)` or `.region(...)`, `.forgottenSubjectStore(...)` | envelope encryption under a **single shared** Customer Managed Key (CMK): each value is encrypted locally with AES-256-GCM under a data key from KMS `GenerateDataKey`, wrapped under the subject's encryption context and stored in the ciphertext, so values of any size are encrypted (KMS `Encrypt` itself refuses more than 4,096 bytes) and a cached data key serves many values. There is no per-subject key to delete: `deleteKey` records a durable per-subject **tombstone** (it does **not** throw, and the CMK itself is never touched) and drops the subject's cached data keys; every `encrypt` and `decrypt` reads the tombstone before it uses a cached data key or calls KMS, so a data key another replica still caches is never used for a forgotten subject, and expired keys are swept from heap at the next cache store, `deleteKey` or (at most once a second) lookup. The integrations size the data-key cache with `streamrune.crypto.aws.data-key-cache.maximum-size` (default `1000`, `0` disables it) and `.expire-after-write` (default 5 minutes), and turn it off when `streamrune.crypto.cache.enabled=false`. `encrypt` re-checks the tombstone **after** encrypting and discards the ciphertext if the erasure completed mid-flight — the CMK is never destroyed, so such a ciphertext would otherwise stay decryptable forever. A value longer than `AwsKmsCryptoEngine.MAX_PLAINTEXT_LENGTH` (the Java array limit less the envelope) is refused with `CryptoMappingException`, the deterministic type no classifier retries. A missing or inaccessible CMK is an **infrastructure fault**, never an erasure: `decrypt` and `isKeyAvailable` fail closed with `CryptoOperationException` instead of reporting every subject as erased. **`forgottenSubjectStore(...)` is mandatory** — see below |
 
@@ -436,7 +438,9 @@ forget.reinstate(SubjectId.of("customer-42"), UserId.of("dpo-admin"));
 `forget(SubjectId, UserId)` deletes the crypto key first (the terminal-erasure step — see
 *`reinstate(SubjectId)`* above for exactly what each backend can and cannot undo afterwards), then
 runs each registered `SubjectDataPurger` in turn, then evicts the query cache when one is set (see
-*Cached query answers are evicted* below). Every engine tombstones the subject even when it
+*Cached query answers are evicted* below), and last calls the engine's `afterErasure`, a
+best-effort clean-up of its storage that never fails the forget (see
+[What an erasure leaves behind](#what-an-erasure-leaves-behind)). Every engine tombstones the subject even when it
 never had a key, so a later `encrypt` for that id is refused until a reinstate: issue a forget only
 for subject ids known to exist. The `UserId` — who requested the erasure — is
 recorded in the audit log and may be `null`. When it equals the subject id (the subject asked for
@@ -954,22 +958,41 @@ restore point (see the [production guide](../production.md#backup-restore-and-di
 
 **SQLite key store.** Every connection must carry `secure_delete=ON`: `SqliteDatabase` refuses a
 pool without it at startup, and the erasure reads it back on the connection that deletes. SQLite
-then overwrites the key's row with zeros in its page, and zeroes every page the delete frees.
-`deleteKey` then checkpoints and truncates the `-wal` file (`PRAGMA wal_checkpoint(TRUNCATE)`)
-before it returns, so neither the database file nor the `-wal` file holds the key afterwards, and
-neither does a backup taken afterwards with `VACUUM INTO` or the online backup API.
+then overwrites the key's row with zeros in its page, and zeroes every page the delete frees. The
+page as it was before stays in the database file and the `-wal` file until a checkpoint and a
+truncation of the `-wal` file. `ForgetSubjectService.forget` asks the engine for that last, after the
+purgers and the query-cache eviction (`CryptoEngine.afterErasure`): the engine runs `PRAGMA
+wal_checkpoint(TRUNCATE)`, which also removes the earlier images of the rows the purgers deleted
+from read models in the same file. A `deleteKey` called without `ForgetSubjectService` leaves the
+truncation to its caller's `afterErasure`.
 
-- A read transaction that keeps reading the `-wal` file longer than `busy_timeout` stops the
-  truncation. The erasure has committed (the values read `[REDACTED]`), but the `-wal` file can
-  still hold the key's earlier page images, so `deleteKey` throws `CryptoOperationException`
-  saying so, and `forget` audits a `FAILURE` and runs no purger. Call `forget` again: the rerun
-  deletes nothing more, records nothing twice, truncates the file and runs the purgers.
-- A process that dies between the erasure's commit and the truncation leaves the key's earlier page
-  images in the files; the rerun of `forget` after the restart removes them. So does SQLite when
-  the last connection to the file closes cleanly: it checkpoints and deletes the `-wal` file.
-- Rows a purger deletes from read models in the same file are overwritten in their pages as well.
-  Their earlier page images stay in the `-wal` file until the next truncating checkpoint (the next
-  key erasure, or the last connection closing); the backup tools above copy current pages only.
+- **The truncation waits 200 ms at most** for the connections that still read the `-wal` file, and
+  holds the file's write lock that long at most, so the other writers wait that long at most. When a read
+  keeps the file in use longer (a long report, a large `VACUUM INTO`, a WAL-shipping replicator such
+  as Litestream, which keeps a read transaction open on purpose), it gives up with a WARN naming the
+  subject's hash; the forget has completed all the same. The next forget's truncation removes what
+  this one left, as does SQLite when the last connection to the file closes cleanly (it
+  checkpoints and deletes the `-wal` file), and so does `PRAGMA wal_checkpoint(TRUNCATE)` run by
+  an operator once the reader has finished.
+- A process that dies between the erasure's commit and the truncation leaves the same earlier page
+  images; the rerun of `forget`, or the next forget, removes them.
+- **A rare stale copy can stay in the database file.** When rows are deleted, SQLite rebalances
+  pages and rebuilds them; a rebuild can leave an old copy of a row it kept in the page's unused
+  space, and when that row is erased later, only its live copy is overwritten. In a test workload
+  of 6,000 mints and erasures, 2 of about 2,400 erased keys kept such a copy. It stays until the
+  page is rewritten, and an online backup copies it. A `VACUUM` rewrites the whole file without
+  them: run it after erasures, followed by `PRAGMA wal_checkpoint(TRUNCATE)`, with the application
+  stopped or in a quiet hour. It holds the write lock for the whole rewrite, so every store write
+  waits for it and fails after `busy_timeout`; it needs free disk space of up to twice the file's
+  size, and the `-wal` file grows by about the file's size until the truncation.
+- **Back up with `VACUUM INTO`.** It writes a compacted copy that holds no deleted row and no stale
+  copy. The online backup API copies pages as they are, stale copies included.
+- A WAL-shipping replicator keeps the `-wal` frames it shipped, with the key's earlier page images,
+  for as long as its own retention says, as a PostgreSQL WAL archive does.
+- With Vault, AWS KMS or the filesystem engine on the SQLite backend, no engine truncates the `-wal`
+  file after a forget: the purged rows' earlier page images stay in it until SQLite's own
+  checkpoints overwrite them or the last connection closes. Run `PRAGMA wal_checkpoint(TRUNCATE)`
+  after forgets when that matters.
 - The file system keeps what it keeps: the blocks of a truncated file and earlier versions on a
   copy-on-write file system or an SSD stay on the device until reused. Put the database on an
   encrypted volume.
@@ -991,7 +1014,8 @@ deleted row. Its bytes stay:
   streaming replica, which replays the same records into its own pages;
 - in physical backups (`pg_basebackup`, volume snapshots, a point-in-time-recovery base backup):
   one taken after the erasure copies the pages and the WAL as they are, so it holds the key unless
-  the table was rewritten before it. A logical dump (`pg_dump`) copies live rows only.
+  the table was rewritten before it and the WAL segments it copies all start after the
+  erasure. A logical dump (`pg_dump`) copies live rows only.
 
 So the bytes are gone from the live database once `VACUUM FULL encryption_keys` has run and the WAL
 segments of the erasure are recycled, and from backups and WAL archives once every one that spans
@@ -1004,8 +1028,9 @@ backup policy, or use Vault or AWS KMS.
 
 **Filesystem.** `deleteKey` deletes the subject's key file and any stray `*.tmp` link to it; the
 file system marks the blocks free without overwriting them, so the bytes stay on the device until
-reused, in every snapshot or backup of the key directory, and in earlier versions on a
-copy-on-write file system. Keep the key directory on an encrypted volume and bound the retention
+reused, in every block-level snapshot of the volume taken before they are, and in earlier versions
+on a copy-on-write file system; a file-level backup taken after the erasure does not copy the
+deleted file. Keep the key directory on an encrypted volume and bound the retention
 of its snapshots.
 
 **Vault.** `deleteKey` deletes the subject's transit key. Vault encrypts everything it stores
