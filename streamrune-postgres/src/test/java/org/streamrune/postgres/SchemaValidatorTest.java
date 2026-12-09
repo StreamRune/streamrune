@@ -490,6 +490,60 @@ class SchemaValidatorTest {
   }
 
   /**
+   * A readmodel_checkpoint in the schema that the connected role cannot read is left out of the
+   * rewind check with a WARNING naming the grant, and a table of that name without checkpoint
+   * columns is left out; neither fails the validation.
+   */
+  @Test
+  void aCheckpointTableTheRoleCannotRead_isAWarning() throws Exception {
+    var ds = migratedSchema("\"Rewind-Grants\"", "Rewind-Grants");
+    Flyway.configure()
+        .dataSource(ds)
+        .schemas("Rewind-Grants")
+        .locations("classpath:db/readmodel-migration")
+        .table("flyway_schema_history_readmodel")
+        .baselineOnMigrate(true)
+        .baselineVersion("0")
+        .load()
+        .migrate();
+    executeSql(
+        ds,
+        "DROP ROLE IF EXISTS rewind_grants_role",
+        "CREATE ROLE rewind_grants_role LOGIN PASSWORD 'pw'",
+        "GRANT USAGE ON SCHEMA \"Rewind-Grants\" TO rewind_grants_role",
+        "GRANT SELECT, UPDATE ON ALL TABLES IN SCHEMA \"Rewind-Grants\" TO rewind_grants_role",
+        "REVOKE SELECT ON readmodel_checkpoint FROM rewind_grants_role",
+        "INSERT INTO readmodel_checkpoint (projection_name, last_offset) VALUES ('stock', 7)");
+    var restricted = new PGSimpleDataSource();
+    restricted.setUrl(PG.getJdbcUrl() + "&currentSchema=%22Rewind-Grants%22");
+    restricted.setUser("rewind_grants_role");
+    restricted.setPassword("pw");
+
+    var result = SchemaValidator.validate(restricted);
+    assertTrue(result.isValid(), () -> "Only a warning: " + result.issues());
+    assertEquals(1, result.issues().size(), result.issues()::toString);
+    var issue = result.issues().getFirst();
+    assertEquals(SchemaIssue.Severity.WARNING, issue.severity());
+    assertEquals("readmodel_checkpoint", issue.table());
+    assertTrue(
+        issue
+            .message()
+            .endsWith(
+                "GRANT SELECT ON \"Rewind-Grants\".readmodel_checkpoint to the"
+                    + " role to have them checked"),
+        issue::message);
+
+    executeSql(
+        ds,
+        "DROP TABLE readmodel_checkpoint",
+        "CREATE TABLE readmodel_checkpoint (name text, position bigint)",
+        "INSERT INTO readmodel_checkpoint VALUES ('stock', 7)");
+    var foreign = SchemaValidator.validate(ds);
+    assertTrue(foreign.isValid(), () -> "A foreign table is not checked: " + foreign.issues());
+    assertTrue(foreign.issues().isEmpty(), foreign.issues()::toString);
+  }
+
+  /**
    * A checkpoint above the highest stored offset — the newest events deleted, or event_stream
    * restored from an older backup — fails validation, for subscription_checkpoint and for a
    * readmodel_checkpoint in the same schema; a checkpoint at the highest offset passes.

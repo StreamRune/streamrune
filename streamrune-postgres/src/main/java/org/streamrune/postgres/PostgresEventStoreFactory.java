@@ -77,8 +77,19 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   /** The event-store series' baseline, {@code V001}, which creates {@code global_offset_lock}. */
   private static final MigrationVersion BASELINE = MigrationVersion.fromVersion("1");
 
-  /** Freezes the one row of the global write lane ({@link #freezeTheLane()}). */
+  /** Freezes the one row of the global write lane ({@link #freezeTheLane(boolean)}). */
   static final String FREEZE_THE_LANE = "VACUUM (FREEZE) global_offset_lock";
+
+  /**
+   * Whether the lane's row is frozen: the table's {@code relfrozenxid} has passed the row's {@code
+   * xmin}, which a vacuum sets only once every older row version of the table is frozen.
+   */
+  static final String LANE_FROZEN =
+      "SELECT age(c.relfrozenxid) < age(l.xmin) FROM pg_class c, global_offset_lock l"
+          + " WHERE c.oid = 'global_offset_lock'::regclass";
+
+  /** How long a later start's {@code VACUUM} of the lane's row may wait for the row's page. */
+  static final long FREEZE_BOUND_MILLIS = 2_000;
 
   /**
    * What a connection's network timeout must exceed the statement bound by: the append's {@code
@@ -217,41 +228,93 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
           SeriesMigration.prepare(ShippedMigrationSeries.CRYPTO, dataSource, CRYPTO_HISTORY_TABLE);
     }
     List<MigrationVersion> applied = eventStore.migrate();
+    freezeTheLane(applied.contains(BASELINE));
     if (crypto != null) {
       crypto.migrate();
-    }
-    if (applied.contains(BASELINE)) {
-      freezeTheLane();
     }
   }
 
   /**
-   * Freezes the row of {@code global_offset_lock} once, right after the baseline created it.
+   * Freezes the row of {@code global_offset_lock} unless it is frozen already, right after the
+   * event-store series was applied, and checks that it was.
    *
    * <p>The row is locked by every append and never updated, so its {@code xmin} only ages; the
    * first anti-wraparound vacuum of the table has to freeze it, which needs the page's cleanup
    * lock, and the appends queued on the row keep that page pinned: under a lane that never idles
-   * that vacuum waits. Freezing the row while the table is new takes nothing from anyone. Later
-   * vacuums find it frozen and need no cleanup lock for it. {@code VACUUM} runs outside a
-   * transaction, so the connection is put in autocommit for it and restored afterwards. A failure
-   * is logged at WARN with the statement to run, and never fails the start: the lane works with an
-   * unfrozen row.
+   * that vacuum waits. Freezing the row while the table is new takes nothing from anyone; later
+   * vacuums find it frozen and need no cleanup lock for it.
+   *
+   * <p>{@code VACUUM} succeeds without freezing anything when the role does not own the table (it
+   * only warns) or when another session of the database holds a snapshot older than the row, so the
+   * row is checked before and after: it is frozen once the table's {@code relfrozenxid} has passed
+   * the row's {@code xmin}. A row the start did not freeze is tried again by every later start;
+   * that one may meet appends queued on the row, so its {@code VACUUM} is bounded by {@value
+   * #FREEZE_BOUND_MILLIS} ms. A row still unfrozen, and any failure, is logged at WARN with the
+   * statement to run, and never fails the start: the lane works with an unfrozen row. {@code
+   * VACUUM} runs outside a transaction, so the connection is put in autocommit for it; its settings
+   * are restored afterwards.
+   *
+   * @param created whether this start created the table, which nothing can be queued on yet
    */
-  private void freezeTheLane() {
+  private void freezeTheLane(boolean created) {
     try (Connection conn = dataSource.getConnection()) {
+      if (laneFrozen(conn)) {
+        return;
+      }
       boolean autoCommit = conn.getAutoCommit();
       conn.setAutoCommit(true);
       try (var st = conn.createStatement()) {
-        st.execute(FREEZE_THE_LANE);
+        String sessionBound = null;
+        if (!created) {
+          try (var rs = st.executeQuery("SELECT current_setting('statement_timeout')")) {
+            rs.next();
+            sessionBound = rs.getString(1);
+          }
+          st.execute("SET statement_timeout = " + FREEZE_BOUND_MILLIS);
+        }
+        try {
+          st.execute(FREEZE_THE_LANE);
+        } finally {
+          if (sessionBound != null) {
+            try (var restore =
+                conn.prepareStatement("SELECT set_config('statement_timeout', ?, false)")) {
+              restore.setString(1, sessionBound);
+              restore.execute();
+            }
+          }
+        }
       } finally {
         conn.setAutoCommit(autoCommit);
       }
+      if (!laneFrozen(conn)) {
+        log.warn(
+            "The row of global_offset_lock is not frozen: VACUUM froze nothing, because the role"
+                + " does not own the table or another session of the database holds an older"
+                + " snapshot. The next start tries again; or run '{}' as the owner of the table"
+                + " while no long transaction is open",
+            FREEZE_THE_LANE);
+      }
     } catch (SQLException | RuntimeException e) {
       log.warn(
-          "Could not freeze the row of global_offset_lock after creating it ({}); run '{}' once as"
-              + " the owner of the table",
+          "Could not freeze the row of global_offset_lock ({}); the next start tries again, or run"
+              + " '{}' once as the owner of the table",
           LogSanitizer.sanitizeFreeText(e.toString()),
           FREEZE_THE_LANE);
+    }
+  }
+
+  /**
+   * Whether the row of {@code global_offset_lock} is frozen, or there is none to freeze (validation
+   * reports a missing row).
+   */
+  static boolean laneFrozen(Connection conn) throws SQLException {
+    try (var st = conn.createStatement();
+        var rs = st.executeQuery(LANE_FROZEN)) {
+      boolean frozen = !rs.next() || rs.getBoolean(1);
+      if (!conn.getAutoCommit()) {
+        conn.commit();
+      }
+      return frozen;
     }
   }
 

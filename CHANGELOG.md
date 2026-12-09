@@ -220,11 +220,13 @@ Unreleased changes to the PostgreSQL append:
   offset of the append's block; both append modes call it once per flight, in the statement that
   writes the events. The lane leaves no row version behind, so a snapshot another session holds
   open does not slow appends. Offsets stay dense and commit-ordered, also with both modes on one
-  database. `initializeSchema()` freezes the lock row once after the baseline created it. A role
-  needs `SELECT` and `UPDATE` on `global_offset_lock` and `EXECUTE` on the function. A row written by
-  hand calls the function once, in a CTE, under READ COMMITTED; it refuses a count below 1 and any
-  other isolation level (SQLState `SR415`). A collision on `event_stream_pkey`, which only a row
-  written outside the function can cause, is an `EventStoreException` that names its causes; the
+  database. `initializeSchema()` freezes the lock row after the baseline created it and checks
+  that it is frozen; a start that could not freeze it logs a WARN and the next start tries again.
+  A role needs `SELECT` and `UPDATE` on `global_offset_lock` and `EXECUTE` on the function. A row
+  written by hand calls the function once, in a CTE, under READ COMMITTED; it refuses a count below
+  1 and any other isolation level (SQLState `SR415`), and offsets start at 1 whatever rows below 1
+  are stored. A collision on `event_stream_pkey`, which only a row written outside the function
+  can cause, is an `EventStoreException` that names its causes; the
   same append sent again takes the offsets after that row. `SchemaValidator` refuses a schema whose
   lock row is missing, whose role cannot lock it, whose function is missing, not `VOLATILE`
   returning `bigint` with `SET enable_seqscan = off`, or not executable, and one whose

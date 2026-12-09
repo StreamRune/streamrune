@@ -82,9 +82,9 @@ final class SeriesMigration {
     migrateConverging(
         historyTable,
         () ->
-            flyway
-                .migrate()
-                .getSuccessfulMigrations()
+            flyway.migrate().getSuccessfulMigrations().stream()
+                // A repeatable migration has no version.
+                .filter(done -> done.version != null && !done.version.isBlank())
                 .forEach(done -> applied.add(MigrationVersion.fromVersion(done.version))));
     return applied;
   }

@@ -133,8 +133,7 @@ final class GroupCommitFlight {
 
   // w holds the decisions by index for the filters of u, the claims and the fragments. c takes the
   // lane only when stored events exist; the events read c, so they are written while the batch
-  // holds
-  // the lane. c keeps the column name next_value (the last offset of the block), which the
+  // holds the lane. c keeps the column name next_value (the last offset of the block), which the
   // fragments read. n counts the written events once: a fragment that reads it once per entry
   // would, with the count inlined, count the events again for every entry.
   private static final String WRITE_EVENTS =

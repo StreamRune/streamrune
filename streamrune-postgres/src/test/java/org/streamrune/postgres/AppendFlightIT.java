@@ -881,6 +881,23 @@ class AppendFlightIT {
         .containsExactly(1L, 2L, 3L);
   }
 
+  /**
+   * Rows below offset 1, which only a hand-written insert can leave, do not lower the next block.
+   */
+  @Test
+  void offsetsStartAt1AboveRowsBelowIt() throws SQLException {
+    execute(
+        "INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
+            + " event_type, payload, metadata) VALUES (-5, 'test', 'below', 1, 'Old', '{}', '{}'),"
+            + " (0, 'test', 'below', 2, 'Old', '{}', '{}')");
+    try (Connection conn = connect()) {
+      assertEquals(
+          OptionalLong.of(2), send(conn, plain(TestStreams.stream("above"), 0, rows(0, 2))));
+    }
+    assertThat(column("SELECT global_offset FROM event_stream ORDER BY 1"))
+        .containsExactly(-5L, 0L, 1L, 2L);
+  }
+
   /** The function refuses a count below one and any isolation level but READ COMMITTED. */
   @ParameterizedTest
   @CsvSource({

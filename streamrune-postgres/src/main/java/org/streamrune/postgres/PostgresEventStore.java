@@ -309,9 +309,8 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
   // reused by the next holder — so a committed offset N implies every offset < N is committed. The
   // global stream therefore has no holes; a missing offset can only be the single tail append
   // currently holding the lane. Reading needs no visibility gate: select the committed rows above
-  // the checkpoint
-  // in offset order and deliver the contiguous prefix. No dependence on transaction ids /
-  // pg_snapshot_*, so delivery never stalls behind any other transaction.
+  // the checkpoint in offset order and deliver the contiguous prefix. No dependence on transaction
+  // ids / pg_snapshot_*, so delivery never stalls behind any other transaction.
   private static final String READ_GLOBAL =
       "SELECT global_offset, aggregate_type, aggregate_id, version, event_type, payload, metadata,"
           + " schema_version FROM event_stream WHERE global_offset > ? "
@@ -1392,8 +1391,8 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
       // offset < N has SETTLED — no lower offset is ever in-flight-and-about-to-commit beneath a
       // committed higher one, and appends never create holes. event_stream can still contain
       // PERMANENT holes, though: rows inserted by hand above the highest offset, or rows deleted
-      // out of band. Those offsets will never appear, so the
-      // reader must PAGE OVER them, not stall. The expectation is seeded from the FIRST returned
+      // out of band. Those offsets will never appear, so the reader must PAGE OVER them, not
+      // stall. The expectation is seeded from the FIRST returned
       // row (skipping any gap between the checkpoint and where committed data resumes) and stops
       // only at an INTERNAL discontinuity within the page; the next poll re-seeds from its own
       // first row, so a hole splits a page but never wedges the stream. This cannot strand a

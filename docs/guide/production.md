@@ -1614,7 +1614,10 @@ in a transaction, a standby with `hot_standby_feedback`) does not slow appends; 
 `xmin` only ages, and the first anti-wraparound vacuum of the table would have to freeze it with a
 cleanup lock on its page, which the appends queued on the row keep pinned: under a lane that never
 idles that vacuum waits. `initializeSchema()` therefore freezes the row once, right after the
-baseline created it (`VACUUM (FREEZE) global_offset_lock`, outside the migration's transaction).
+baseline created it (`VACUUM (FREEZE) global_offset_lock`, outside the migration's transaction),
+and checks that the row is frozen: a `VACUUM` run by a role that does not own the table, or while
+another session holds an older snapshot, freezes nothing. Then a WARN names the statement, and
+every later start tries again, its `VACUUM` bounded by two seconds.
 
 Rules that keep the offsets dense:
 
@@ -1627,9 +1630,11 @@ Rules that keep the offsets dense:
   in a CTE, under READ COMMITTED, and insert exactly `n` rows numbered from its result:
   `WITH c AS (SELECT streamrune_take_offsets(1) AS last) INSERT INTO event_stream (global_offset,
   …) SELECT c.last, … FROM c`. The function refuses a count below 1 and any other isolation level
-  (SQLState `SR415`). A call per row commits gaps; a row inserted without the function collides
-  with the next append (`23505` on `event_stream_pkey`, an `EventStoreException` that names both
-  causes and that the caller may send again).
+  (SQLState `SR415`). A call per row commits gaps. A row inserted without the function is read
+  into the next append's highest offset once it is committed, and one above the next free offset
+  leaves a permanent hole that readers page over; only a row written without the lane while an
+  append holds it collides with that append (`23505` on `event_stream_pkey`, an
+  `EventStoreException` that names the causes and that the caller may send again).
 - **A transaction that holds the lane stalls every append**: an open hand-written insert, an
   operator's `SELECT … FROM global_offset_lock FOR UPDATE`, or a prepared transaction that took it.
   The appends wait to their bound and fail with `57014`. Set `idle_in_transaction_session_timeout`
@@ -1738,9 +1743,8 @@ closed group-commit store, its stopped batcher or a failure of the batcher's own
 which proves the command wrong, ends the retries. So is one that meets a
 missing row of `global_offset_lock` (`SR414`, an `EventStoreException` caused by the server's
 error): every append fails until an operator inserts the row again, and the saga goes on then. The
-SQLite store reports its missing counter row the same way, caused by an `SQLException` with SQLState `SR414`. The store
-never repeats an
-append whose outcome is unknown; a repetition with the same expected version is refused if it was
+SQLite store reports its missing counter row the same way, caused by an `SQLException` with
+SQLState `SR414`. The store never repeats an append whose outcome is unknown; a repetition with the same expected version is refused if it was
 stored, and one with its key is answered from the recorded result.
 
 **Driver and server settings for the append.**
@@ -2307,11 +2311,13 @@ carry invariants that a restore from mixed points breaks:
   exist, and once later commands have appended them it is answered with those commands' offsets:
   restore both tables to one consistent point.
 - `event_stream` and `subscription_checkpoint`: readers select only offsets above their checkpoint, so a
-  checkpoint restored ahead of the stream silently skips the events later appended at the offsets in
-  between. Read models kept in the same database belong to the same point. Subscription health
-  reports such a checkpoint as `DEGRADED` with lag 0 and logs one `WARN` naming the subscription,
-  its checkpoint and the stream head, until appends carry the head past the checkpoint again (by
-  then the events in between have been skipped for good).
+  checkpoint restored ahead of the stream skips the events later appended at the offsets in between.
+  `SchemaValidator` refuses to start while such a checkpoint is in the event-store schema (above).
+  The skip stays silent for a checkpoint it does not see — one in another database, or one the new
+  appends passed before the next start. Read models kept in the same database belong to the same
+  point. Subscription health reports such a checkpoint as `DEGRADED` with lag 0 and logs one
+  `WARN` naming the subscription, its checkpoint and the stream head, until appends carry the head
+  past the checkpoint again (by then the events in between have been skipped for good).
 - `readmodel_checkpoint` and the `<name>_view` tables: a projection's checkpoint commits with its read
   models, so restore them to one point; a checkpoint restored ahead of its read models skips the
   events in between, one restored behind them re-applies them.

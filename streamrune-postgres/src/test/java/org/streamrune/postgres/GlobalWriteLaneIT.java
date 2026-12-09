@@ -289,7 +289,7 @@ class GlobalWriteLaneIT {
 
   private static long laneUpdates() throws SQLException {
     return scalar(
-        "SELECT n_tup_upd + n_tup_hot_upd FROM pg_stat_user_tables"
+        "SELECT n_tup_upd FROM pg_stat_user_tables"
             + " WHERE relid = 'global_offset_lock'::regclass");
   }
 

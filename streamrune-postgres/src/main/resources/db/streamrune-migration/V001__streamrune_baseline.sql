@@ -432,8 +432,9 @@ $$;
 -- streamrune_take_offsets — takes the global write lane and numbers a block of offsets.
 -- ===========================================================================================
 -- Locks the row of global_offset_lock, then reads the highest stored offset and returns the last
--- offset of a block of p_count offsets after it; the lock is held until the transaction ends. The
--- caller inserts the block's events in the same statement. Preconditions:
+-- offset of a block of p_count offsets after it (after 0 when no offset above 0 is stored); the
+-- lock is held until the transaction ends. The caller inserts the block's events in the same
+-- statement. Preconditions:
 --   * READ COMMITTED: each statement of a VOLATILE function then takes its own snapshot, so the
 --     max is read AFTER the lock is granted and sees the previous holder's commit. Any other
 --     isolation level is refused (SR415): its snapshot predates the grant.
@@ -465,6 +466,7 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = 'SR414', MESSAGE = 'global_offset_lock row missing';
     END IF;
     SELECT COALESCE(max(global_offset), 0) INTO v_max FROM event_stream;
-    RETURN v_max + p_count;
+    -- Offsets start at 1 whatever rows below 1 a hand-written insert left: readers read above 0.
+    RETURN GREATEST(v_max, 0) + p_count;
 END;
 $$;

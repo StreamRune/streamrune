@@ -763,7 +763,8 @@ public final class SchemaValidator {
     try (var stmt =
         conn.prepareStatement(
             "SELECT p.prokind = 'f' AND p.prorettype = 'bigint'::regtype AND p.provolatile = 'v'"
-                + " AND COALESCE('enable_seqscan=off' = ANY (p.proconfig), false),"
+                + " AND COALESCE(p.proconfig && ARRAY['enable_seqscan=off', 'enable_seqscan=false',"
+                + " 'enable_seqscan=0'], false),"
                 + " has_function_privilege(p.oid, 'EXECUTE'),"
                 + " p.pronamespace::regnamespace::text,"
                 + " quote_ident(current_user)"
@@ -812,20 +813,44 @@ public final class SchemaValidator {
    * running replica is never compared with an older highest offset. The check sees a rewind only
    * while it is still visible at the start: not rows deleted while the application runs, nor a
    * rewind that new appends have passed by the next start.
+   *
+   * <p>A checkpoint table that the connected role cannot read (a read-model store of another role
+   * in the same schema) is left out with a WARNING that names the grant; a table of that name
+   * without the checkpoint columns is left out. A failure of the statement is an ERROR of its own,
+   * after which the remaining checks still run.
    */
   private static void checkRewind(
       java.sql.Connection conn, DatabaseMetaData meta, String schema, List<SchemaIssue> issues)
       throws SQLException {
+    String qualifier = quoteIdent(conn, schema) + ".";
     List<String> tables = new ArrayList<>();
     for (String table : CHECKPOINT_TABLES) {
-      if (tableExists(meta, schema, table)) {
-        tables.add(table);
+      if (!tableExists(meta, schema, table)) {
+        continue;
       }
+      Set<String> columns = getColumns(meta, schema, table);
+      if (!columns.contains("projection_name") || !columns.contains("last_offset")) {
+        // subscription_checkpoint's missing columns are reported above; a readmodel_checkpoint
+        // without them is no table of the read-model series.
+        continue;
+      }
+      if (!canSelect(conn, qualifier + quoteIdent(conn, table))) {
+        issues.add(
+            new SchemaIssue(
+                SchemaIssue.Severity.WARNING,
+                table,
+                "The connected role cannot read this table, so its checkpoints were not compared"
+                    + " with the highest stored offset of event_stream — GRANT SELECT ON "
+                    + qualifier
+                    + quoteIdent(conn, table)
+                    + " to the role to have them checked"));
+        continue;
+      }
+      tables.add(table);
     }
     if (tables.isEmpty()) {
       return;
     }
-    String qualifier = quoteIdent(conn, schema) + ".";
     StringBuilder sql =
         new StringBuilder("WITH m AS (SELECT COALESCE(max(global_offset), 0) AS top FROM ")
             .append(qualifier)
@@ -850,6 +875,18 @@ public final class SchemaValidator {
             .computeIfAbsent(rs.getString(1), table -> new ArrayList<>())
             .add(LogSanitizer.sanitizeForLog(rs.getString(2)) + " at " + rs.getLong(3));
       }
+    } catch (SQLException e) {
+      // Its own issue; the checks after it still run.
+      if (!conn.getAutoCommit()) {
+        conn.rollback();
+      }
+      issues.add(
+          new SchemaIssue(
+              SchemaIssue.Severity.ERROR,
+              String.join(", ", tables),
+              "Cannot compare the checkpoints with the highest stored offset of event_stream: "
+                  + LogSanitizer.sanitizeFreeText(e.getMessage())));
+      return;
     }
     for (var entry : above.entrySet()) {
       List<String> named = entry.getValue();
@@ -872,6 +909,17 @@ public final class SchemaValidator {
                   + " the named checkpoints to at most "
                   + top
                   + " (or rebuild those projections)"));
+    }
+  }
+
+  /** Whether the connected role may read {@code table}, a quoted and qualified name. */
+  private static boolean canSelect(java.sql.Connection conn, String table) throws SQLException {
+    try (var stmt = conn.prepareStatement("SELECT has_table_privilege(?, 'SELECT')")) {
+      stmt.setString(1, table);
+      try (ResultSet rs = stmt.executeQuery()) {
+        rs.next();
+        return rs.getBoolean(1);
+      }
     }
   }
 
