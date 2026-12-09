@@ -51,6 +51,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Pins the contract for a duplicate <em>keyed</em> dispatch that reaches the bus while — or just
@@ -231,6 +232,7 @@ class VirtualThreadCommandBusKeyedDuplicateTest {
       ConfirmDecider decider,
       CommandInterceptor... interceptors) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .commandInbox(inbox)
         .locker(locker)
@@ -266,6 +268,7 @@ class VirtualThreadCommandBusKeyedDuplicateTest {
       DeadLetterQueue dlq,
       CommandInterceptor... interceptors) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .commandInbox(inbox)
         .locker(new LocalStripedLocker(16))
@@ -533,6 +536,7 @@ class VirtualThreadCommandBusKeyedDuplicateTest {
     var dlq = new InMemoryDeadLetterQueue();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inboxFailingAfterRejection(inMemoryInbox, decider))
             .locker(new LocalStripedLocker(16))

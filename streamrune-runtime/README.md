@@ -32,6 +32,8 @@ var streamRune = StreamRune.builder()
             .tracing(settings.tracing()))
     .cryptoEngine(cryptoEngine)
     .tracing(tracing)
+    // One registry for the store and the command bus: the bus stores OrderPlaced under
+    // "OrderPlaced", and the store reads that name back to the class.
     .registerEventType("OrderPlaced", OrderPlaced.class)
     .register(AggregateType.of("order"), PlaceOrderCommand.class,
         c -> AggregateId.of(c.orderId()), new OrderDecider())
@@ -46,13 +48,25 @@ CommandBus.CommandResult result = streamRune.execute(new PlaceOrderCommand(order
 > directly (e.g. `new PostgresEventStoreFactory(...).cryptoEngine(...)`) and do **not** also
 > call `.cryptoEngine(...)` on the `StreamRune` builder — `build()` rejects crypto, upcasters,
 > and `registerEventType`/`registerStateType` on those forms via `requireNotConfigured`.
+> Pass the registry that store reads with to `eventTypeRegistry(...)` instead: the command bus
+> names every event through it, and `build()` refuses these forms without it.
+>
+> ```java
+> var typeRegistry = SimpleEventTypeRegistry.builder().registerSealed(OrderEvent.class).build();
+> var streamRune = StreamRune.builder()
+>     .eventStore(new PostgresEventStoreFactory(dataSource, typeRegistry).create())
+>     .eventTypeRegistry(typeRegistry)
+>     .register(AggregateType.of("order"), PlaceOrderCommand.class,
+>         c -> AggregateId.of(c.orderId()), new OrderDecider())
+>     .build();
+> ```
 
 ## Key Components
 
 | Component | Description |
 |---|---|
 | `StreamRune` | Fluent builder facade, implements `CommandBus` and `AutoCloseable` |
-| `VirtualThreadCommandBus` | Command bus using Java virtual threads for concurrent command processing |
+| `VirtualThreadCommandBus` | Command bus using Java virtual threads for concurrent command processing; names every event it appends through its `EventTypeRegistry` and refuses an event class the registry has no name for before anything is written |
 | `LocalStripedLocker` | Per-aggregate-ID locking with configurable stripe count (default: 1024) |
 | `ContinuousProjectionRunner` | Runs projections continuously using event subscriptions |
 | `PollingProjectionRunner` | Runs projections by polling the global event stream |
@@ -65,6 +79,8 @@ CommandBus.CommandResult result = streamRune.execute(new PlaceOrderCommand(order
 | Option | Description |
 |---|---|
 | `eventStore(EventStore)` | A pre-built event store (not closed by `close()`) |
+| `eventTypeRegistry(EventTypeRegistry)` | The registry the command bus names every event through, and the one a factory form's `EventStoreSettings` carries; required with `eventStore(...)` and `eventStoreFactory(EventStoreFactory)`, exclusive with `registerEventType`/`registerStateType` |
+| `registerEventType(String, Class)` / `registerStateType(String, Class)` | Accumulate the facade's own registry, for the factory forms; with a decider registered, `build()` refuses a facade where neither these nor `eventTypeRegistry(...)` configure one |
 | `eventStoreFactoryProvider(settings -> factory)` | Builds the event store factory from the collected settings; the facade calls `create()`, and closes the factory on `close()` when it is `AutoCloseable` |
 | `register(AggregateType, Class, Function, Decider)` | Register a decider for a command type under the aggregate type its streams carry (`order` → streams `order:<id>`); refuses a duplicate command type, overlapping command roots under different types, and one decider instance under two types |
 | `commandInbox(CommandInbox)` | The inbox keyed commands (`execute(command, key)`) are recorded in; a saga runner and the dead-letter retry runner need it |

@@ -418,6 +418,8 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     List<Object> singletons = new ArrayList<>();
     if (dataSource == null) {
       singletons.add(new InMemoryEventStore(TYPES));
+      // The registry the in-memory store reads with names the events the bus appends.
+      singletons.add(TYPES);
       singletons.add(new InMemoryOffsetStore());
     } else {
       ApplicationBeans.current = dataSource;

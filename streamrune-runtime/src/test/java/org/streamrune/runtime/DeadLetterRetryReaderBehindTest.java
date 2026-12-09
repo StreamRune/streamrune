@@ -42,6 +42,7 @@ import org.streamrune.test.InjectedFaultException;
 import org.streamrune.test.MutableClock;
 import org.streamrune.test.RecordingStreamRuneMetrics;
 import org.streamrune.test.ScriptedSubscriptionLeadership;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A dead-letter replay on a replica that is behind the stored schema: the replayed command's
@@ -588,6 +589,7 @@ class DeadLetterRetryReaderBehindTest {
             .withCommandInbox(inbox);
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .deadLetterQueue(deadLetterQueue)

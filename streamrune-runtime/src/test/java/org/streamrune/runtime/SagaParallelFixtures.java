@@ -55,6 +55,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The parts of the tests of a runner that steps the sagas of a page in parallel.
@@ -434,6 +435,7 @@ final class SagaParallelFixtures {
     private VirtualThreadCommandBus newRealBus() {
       VirtualThreadCommandBus created =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(new LocalStripedLocker(64))
               .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

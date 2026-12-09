@@ -64,6 +64,7 @@ import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -698,18 +699,26 @@ class SseUnwritableEventTest {
   @Requires(property = "spec.name", value = SPEC)
   static class ApplicationFixture {
 
+    private static final EventTypeRegistry TYPES =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent(OrderEvent.Placed.class)
+            .registerEvent(OrderEvent.NotIntrospected.class)
+            .registerEvent(OrderEvent.Checked.class)
+            .registerEvent(OrderEvent.Unchecked.class)
+            .registerEvent(OrderEvent.Assertion.class)
+            .registerEvent(OrderEvent.OtherError.class)
+            .registerState("OrderState", OrderState.class)
+            .build();
+
+    /** The registry the event store reads with: the bus names the events through it. */
+    @Singleton
+    EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     @Singleton
     EventStore eventStore() {
-      return new InMemoryEventStore(
-          SimpleEventTypeRegistry.builder()
-              .registerEvent(OrderEvent.Placed.class)
-              .registerEvent(OrderEvent.NotIntrospected.class)
-              .registerEvent(OrderEvent.Checked.class)
-              .registerEvent(OrderEvent.Unchecked.class)
-              .registerEvent(OrderEvent.Assertion.class)
-              .registerEvent(OrderEvent.OtherError.class)
-              .registerState("OrderState", OrderState.class)
-              .build());
+      return new InMemoryEventStore(TYPES);
     }
 
     @Singleton

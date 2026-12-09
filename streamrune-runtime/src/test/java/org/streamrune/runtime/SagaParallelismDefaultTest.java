@@ -18,6 +18,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 class SagaParallelismDefaultTest {
 
@@ -447,6 +448,7 @@ class SagaParallelismDefaultTest {
             .withSagaStore(rows);
     VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .commandInbox(new InMemoryCommandInbox())
             .build();

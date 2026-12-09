@@ -56,6 +56,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * One process for the step-lock tests: a {@link SagaRunner}, the {@link SagaTimeoutRunner}, the
@@ -420,6 +421,7 @@ final class SagaStepLockFixture implements AutoCloseable {
   private final AtomicInteger triggerIds = new AtomicInteger();
   final VirtualThreadCommandBus realBus =
       VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
           .eventStore(eventStore)
           .locker(new LocalStripedLocker(64))
           .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

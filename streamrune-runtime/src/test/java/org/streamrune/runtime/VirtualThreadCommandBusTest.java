@@ -42,6 +42,7 @@ import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 class VirtualThreadCommandBusTest {
 
@@ -200,6 +201,7 @@ class VirtualThreadCommandBusTest {
 
   private VirtualThreadCommandBus buildBus(InMemoryEventStore store) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .locker(new LocalStripedLocker(16))
         .register(
@@ -274,6 +276,7 @@ class VirtualThreadCommandBusTest {
     var store = new InMemoryEventStore();
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(
@@ -312,6 +315,7 @@ class VirtualThreadCommandBusTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(5, Duration.ofMillis(1), 1.0))
@@ -346,6 +350,7 @@ class VirtualThreadCommandBusTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .snapshotPolicy(SnapshotPolicy.everyNEvents(3))
@@ -396,6 +401,7 @@ class VirtualThreadCommandBusTest {
     // everyNEvents(1, 3) → snapshot after every 1 event, snapshotVersion = 3
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .snapshotPolicy(SnapshotPolicy.everyNEvents(1, 3))
@@ -450,6 +456,7 @@ class VirtualThreadCommandBusTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .snapshotPolicy(SnapshotPolicy.never())
@@ -587,6 +594,7 @@ class VirtualThreadCommandBusTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -629,6 +637,7 @@ class VirtualThreadCommandBusTest {
     var dlq = new InMemoryDeadLetterQueue();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -732,6 +741,7 @@ class VirtualThreadCommandBusTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -777,6 +787,7 @@ class VirtualThreadCommandBusTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -818,6 +829,7 @@ class VirtualThreadCommandBusTest {
     var dlq = new RecordingDlq();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -878,6 +890,7 @@ class VirtualThreadCommandBusTest {
   private VirtualThreadCommandBus busWithIdExtractorReturning(
       InMemoryEventStore store, AggregateId extractedId, CommandInterceptor... interceptors) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .locker(new LocalStripedLocker(16))
         .interceptors(interceptors)
@@ -1077,6 +1090,7 @@ class VirtualThreadCommandBusTest {
     var store = new InMemoryEventStore();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .interceptors(first, second)
@@ -1162,6 +1176,7 @@ class VirtualThreadCommandBusTest {
     var store = new InMemoryEventStore();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .interceptors(first, throwing, afterThrower)
@@ -1263,6 +1278,7 @@ class VirtualThreadCommandBusTest {
     var store = new InMemoryEventStore();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .interceptors(first, rejecting, neverRan)
@@ -1298,6 +1314,7 @@ class VirtualThreadCommandBusTest {
     var store = new InMemoryEventStore();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .interceptors(new RejectingInterceptor(new CopyOnWriteArrayList<>()))
@@ -1386,6 +1403,7 @@ class VirtualThreadCommandBusTest {
     var wrapperThread = new AtomicReference<Thread>();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(
@@ -1444,6 +1462,7 @@ class VirtualThreadCommandBusTest {
     var store = new InMemoryEventStore();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(
@@ -1476,6 +1495,7 @@ class VirtualThreadCommandBusTest {
     var store = new InMemoryEventStore();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(
@@ -1528,6 +1548,7 @@ class VirtualThreadCommandBusTest {
     var store = new InMemoryEventStore();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(
@@ -1923,6 +1944,7 @@ class VirtualThreadCommandBusTest {
 
   private VirtualThreadCommandBus.Builder counterBusBuilder(InMemoryEventStore store) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .locker(new LocalStripedLocker(16))
         .register(
@@ -1937,6 +1959,7 @@ class VirtualThreadCommandBusTest {
 
   private VirtualThreadCommandBus.Builder failingBusBuilder(InMemoryEventStore store) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .locker(new LocalStripedLocker(16))
         .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -1958,6 +1981,7 @@ class VirtualThreadCommandBusTest {
    */
   private VirtualThreadCommandBus.Builder infraFailingBusBuilder(InMemoryEventStore store) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .locker(new LocalStripedLocker(16))
         .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
@@ -2540,6 +2564,7 @@ class VirtualThreadCommandBusTest {
     var dlq = new RecordingDlq();
     var builder =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore())
             .locker(new LocalStripedLocker(16))
             .deadLetterQueue(dlq)
@@ -2712,6 +2737,7 @@ class VirtualThreadCommandBusTest {
         };
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(
@@ -2799,6 +2825,7 @@ class VirtualThreadCommandBusTest {
 
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .maxInFlightAsyncCommands(n)
@@ -2891,6 +2918,7 @@ class VirtualThreadCommandBusTest {
     var store = new InMemoryEventStore();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(
@@ -2919,6 +2947,7 @@ class VirtualThreadCommandBusTest {
     var storeAb = new InMemoryEventStore();
     var busAb =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(storeAb)
             .locker(new LocalStripedLocker(16))
             .register(A, PolyA.class, c -> AggregateId.of("via-a"), new AnyCommandDecider<PolyA>())
@@ -2939,6 +2968,7 @@ class VirtualThreadCommandBusTest {
     var storeBa = new InMemoryEventStore();
     var busBa =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(storeBa)
             .locker(new LocalStripedLocker(16))
             .register(B, PolyB.class, c -> AggregateId.of("via-b"), new AnyCommandDecider<PolyB>())
@@ -2963,6 +2993,7 @@ class VirtualThreadCommandBusTest {
   void register_refusesADuplicateCommandType_atTheCall() {
     var builder =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore())
             .register(
                 PRODUCT, CreateProduct.class, c -> AggregateId.of(c.sku()), new ProductDecider());
@@ -2985,6 +3016,7 @@ class VirtualThreadCommandBusTest {
   void register_refusesOverlappingRootsWithDifferentTypes() {
     var builder =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore())
             .register(
                 AggregateType.of("poly"),
@@ -3013,6 +3045,7 @@ class VirtualThreadCommandBusTest {
     Decider<PolyB, CounterState, CounterEvent> sameInstance = (Decider) shared;
     var builder =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore())
             .register(AggregateType.of("a"), PolyA.class, c -> AggregateId.of("x"), shared);
     var ex =
@@ -3033,6 +3066,7 @@ class VirtualThreadCommandBusTest {
         IllegalArgumentException.class,
         () ->
             VirtualThreadCommandBus.builder()
+                .eventTypeRegistry(TestEventTypes.simpleNames())
                 .eventStore(new InMemoryEventStore())
                 .register(
                     new AggregateType("Product"),
@@ -3045,6 +3079,7 @@ class VirtualThreadCommandBusTest {
   void register_aRefusedRegistrationIsNotStored() {
     var builder =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore())
             .register(
                 PRODUCT, CreateProduct.class, c -> AggregateId.of(c.sku()), new ProductDecider());
@@ -3075,6 +3110,7 @@ class VirtualThreadCommandBusTest {
     logger.setLevel(ch.qos.logback.classic.Level.INFO);
     try {
       VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
           .eventStore(new InMemoryEventStore())
           .register(
               PRODUCT, CreateProduct.class, c -> AggregateId.of(c.sku()), new ProductDecider())
@@ -3162,6 +3198,7 @@ class VirtualThreadCommandBusTest {
     var clock = new SteppingClock(Instant.parse("2026-06-13T10:00:00Z"), Duration.ofSeconds(1));
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .clock(clock)
@@ -3207,6 +3244,7 @@ class VirtualThreadCommandBusTest {
     var clock = new SteppingClock(Instant.parse("2026-06-13T10:00:00Z"), Duration.ofSeconds(1));
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .clock(clock)
@@ -3246,6 +3284,7 @@ class VirtualThreadCommandBusTest {
     var clock = java.time.Clock.fixed(fixed, java.time.ZoneOffset.UTC);
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .clock(clock)
@@ -3330,6 +3369,7 @@ class VirtualThreadCommandBusTest {
     var store = new InMemoryEventStore();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(
@@ -3376,6 +3416,7 @@ class VirtualThreadCommandBusTest {
     var recorded = new CopyOnWriteArrayList<String>();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .metrics(recordingMetrics(recorded))
@@ -3475,6 +3516,7 @@ class VirtualThreadCommandBusTest {
     var store = new org.streamrune.test.InMemoryEventStore(TYPES);
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .snapshotPolicy(SnapshotPolicy.everyNEvents(1))
@@ -3512,6 +3554,7 @@ class VirtualThreadCommandBusTest {
         };
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore())
             .locker(new LocalStripedLocker(16))
             .interceptors(veto)

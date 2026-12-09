@@ -23,6 +23,7 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.AggregateId;
@@ -42,6 +43,12 @@ import org.streamrune.test.InMemoryEventStore;
  * serialize) and hands it to a batch processor whose exporter discards it.
  */
 public class TracingBenchmark {
+
+  private static final EventTypeRegistry TYPES =
+      SimpleEventTypeRegistry.builder()
+          .registerEvent("BenchmarkEvent", BenchmarkEvent.class)
+          .registerState("BenchmarkState", BenchmarkState.class)
+          .build();
 
   private static final AggregateType TYPE = AggregateType.of("benchmark");
 
@@ -68,17 +75,11 @@ public class TracingBenchmark {
                 OpenTelemetrySdk.builder().setTracerProvider(provider).build(),
                 TracingSettings.allEnabled());
       }
-      InMemoryEventStore store =
-          new InMemoryEventStore(
-                  SimpleEventTypeRegistry.builder()
-                      .registerEvent("BenchmarkEvent", BenchmarkEvent.class)
-                      .registerState("BenchmarkState", BenchmarkState.class)
-                      .build(),
-                  null)
-              .withTracing(traced);
+      InMemoryEventStore store = new InMemoryEventStore(TYPES, null).withTracing(traced);
       bus =
           VirtualThreadCommandBus.builder()
               .eventStore(store)
+              .eventTypeRegistry(TYPES)
               .register(TYPE, BenchmarkCommand.class, BenchmarkCommand::id, new BenchmarkDecider())
               .tracing(traced)
               .build();

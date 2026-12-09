@@ -323,6 +323,13 @@ class SseLiveFeedTest {
   /** An in-memory store that holds one event of {@code order/o-1} before the application starts. */
   @ApplicationScoped
   public static class EventStoreConfig {
+    /** The registry the event store reads with: the bus names the events through it. */
+    @Produces
+    @Singleton
+    public EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     @Produces
     @Singleton
     public EventStore eventStore() {

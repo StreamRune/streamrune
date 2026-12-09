@@ -28,6 +28,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * {@link InlineProjectionInterceptor}'s {@code after()} used to run AFTER {@link
@@ -115,6 +116,7 @@ class InlineProjectionOrderingTest {
 
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .lockTimeout(Duration.ofSeconds(20))
             .interceptors(inline)
@@ -193,6 +195,7 @@ class InlineProjectionOrderingTest {
 
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .interceptors(inline)

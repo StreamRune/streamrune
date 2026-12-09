@@ -520,7 +520,10 @@ classification treats it as deterministic: a command that fails with it is dead-
 succeeds once the class is registered) and does not count toward the circuit breaker.
 
 Alternatively, use `StreamRune.builder().registerEventType(name, class)` and
-`registerStateType(name, class)` which maintain an internal registry automatically.
+`registerStateType(name, class)` which maintain an internal registry automatically. The command
+bus names every event it appends through its registry (`VirtualThreadCommandBus.Builder` and
+`StreamRune.Builder` take it with `eventTypeRegistry(...)`): an event whose class has no canonical
+name fails the command before the store is called, so nothing of it is written.
 
 You encounter this when creating a `PostgresEventStoreFactory` or `PostgresEventStore` directly.
 A custom implementation that names classes for the write path implements `eventTypeOf` and
@@ -796,7 +799,8 @@ an application that needs one of those options builds the bus and its runners di
 | `eventStore(EventStore)` | Sets the event store directly. Mutually exclusive with `eventStoreFactory`. | — (required unless `eventStoreFactory` is set) |
 | `eventStoreFactory(EventStoreFactory)` | Sets a factory to lazily create the event store (e.g., `PostgresEventStoreFactory`). | — |
 | `eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)` | Sets a provider that receives the builder's accumulated settings (type registry, crypto engine, upcasters) and returns the `EventStoreFactory`. `close()` closes the factory it returned when it is `AutoCloseable`. | — |
-| `registerEventType(String name, Class<?> eventClass)` | Registers an event class for JSON deserialization by name. | — |
+| `eventTypeRegistry(EventTypeRegistry)` | The registry the command bus names every event through; for `eventStoreFactory(ConfiguredEventStoreFactory)` and `eventStoreFactoryProvider(...)` also the one `EventStoreSettings.typeRegistry()` carries. Exclusive with `registerEventType` / `registerStateType`. | — (required with `eventStore(...)` and `eventStoreFactory(EventStoreFactory)`) |
+| `registerEventType(String name, Class<?> eventClass)` | Registers an event class under a name in the facade's own registry: the command bus stores its events under that name, and the store the facade builds reads the name back. Factory forms only. With a decider registered and neither this, `registerStateType` nor `eventTypeRegistry(...)` called, `build()` refuses. | — |
 | `registerStateType(String name, Class<?> stateClass)` | Registers a snapshot state class for deserialization by name. | — |
 | `register(AggregateType, Class<C>, Function<C,AggregateId>, Decider<C,?,?>)` | Registers a decider for a command type under the aggregate type it belongs to, with a **typed** `AggregateId` extractor function (not a raw `String`). The call refuses (`IllegalArgumentException`) a second registration for the same command type, a command type that overlaps an already-registered one (one is assignable to the other) under a different aggregate type, and a decider instance already registered under a different aggregate type. Several unrelated command roots may share one aggregate type. | — (required per command type) |
 | `commandInbox(CommandInbox)` | The inbox the command bus executes keyed commands with: `execute(command, key)` records each key and answers a repeated key with the recorded result. A saga runner and the dead-letter retry runner need it; `supportsIdempotentExecution()` reports `true` only with it. The event store stores the inbox rows in the transaction of the append (for PostgreSQL, a `PostgresCommandInbox` over the store's `DataSource`). | none (a keyed call is refused) |

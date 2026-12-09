@@ -245,7 +245,10 @@ would reset a confirmed order to `NEW`.
 
 Start with the `InMemoryEventStore` so nothing needs a database to run. Like the PostgreSQL store,
 it stores each event as JSON and reads it back through an `EventTypeRegistry`, so register every
-event type — and the state type, for snapshots — the way production will:
+event type — and the state type, for snapshots — the way production will. Give the same registry
+to the facade: the command bus stores each event under the name the registry gives its class, and
+fails a command whose event class has no name there with `UnregisteredEventClassException` before
+anything is written:
 
 ```java
 import java.util.function.Function;
@@ -278,6 +281,8 @@ Function<OrderCommand, AggregateId> orderId = cmd -> switch (cmd) {
 
 var streamRune = StreamRune.builder()
     .eventStore(eventStore)
+    // The registry the store reads with: the bus names every event through it.
+    .eventTypeRegistry(typeRegistry)
     // Register the aggregate type with the command type, the id extractor and the decider.
     // One registration for the whole sealed OrderCommand hierarchy.
     .register(ORDER, OrderCommand.class, orderId, new OrderDecider())
@@ -308,6 +313,7 @@ Key builder methods:
 | Method | Purpose |
 |---|---|
 | `.eventStore(EventStore)` | Sets the persistence backend |
+| `.eventTypeRegistry(EventTypeRegistry)` | The registry the command bus names every event through; required with `.eventStore(...)`, where it is the registry that store reads with |
 | `.register(aggregateType, commandType, idExtractor, decider)` | Maps a command class to its decider under an aggregate type; `idExtractor` is `Function<C, AggregateId>` and locates the aggregate stream. Build the id with `AggregateId.of(...)`: it refuses a blank value, one longer than 255 characters, or one containing a control character (see below) |
 | `.registerProjection(name, projection, mode)` | Registers a read-model projection under its `ProjectionDeliveryMode` — required, no default (see [Delivery modes](concepts.md#delivery-modes--what-a-projection-promises)) |
 | `.registerProjection(name, projection, mode, store \| target)` | The same, naming where its checkpoint lives: a `ReadModelStore` (read models and checkpoint in that store) or a `CheckpointTarget` such as `offsetStore.subscriptionCheckpoint()` |
@@ -435,6 +441,7 @@ var offsetStore = new InMemoryOffsetStore();
 
 var streamRune = StreamRune.builder()
     .eventStore(eventStore)
+    .eventTypeRegistry(typeRegistry)
     .register(ORDER, OrderCommand.class, orderId, new OrderDecider())
     .registerProjection(ProjectionName.of("order_registry"), registry,
         ProjectionDeliveryMode.AT_LEAST_ONCE_IDEMPOTENT, offsetStore.subscriptionCheckpoint())

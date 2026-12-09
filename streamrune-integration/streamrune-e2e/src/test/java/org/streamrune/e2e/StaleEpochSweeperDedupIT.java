@@ -41,6 +41,7 @@ import org.streamrune.runtime.SagaCompensationRetrySweeper;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Epoch-fenced-leases, Part B — spec B.5: the saga compensation-retry <em>sweeper</em> needs NO
@@ -239,6 +240,7 @@ class StaleEpochSweeperDedupIT extends E2ETestBase {
    */
   private VirtualThreadCommandBus busFor(AtomicInteger executions) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .locker(new LocalStripedLocker(16))
         .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

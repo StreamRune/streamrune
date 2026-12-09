@@ -43,6 +43,7 @@ import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.StreamRune;
+import org.streamrune.test.TestEventTypes;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -225,6 +226,7 @@ class CartIntegrationTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(
                 TestStreams.TYPE,
@@ -289,6 +291,7 @@ class CartIntegrationTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(
                 TestStreams.TYPE,

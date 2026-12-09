@@ -47,6 +47,7 @@ import org.streamrune.integration.SseAuthorizer;
 import org.streamrune.runtime.AuthorizationCommandInterceptor;
 import org.streamrune.runtime.SseEventPublisher;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The HTTP identity fails CLOSED on Quarkus, exactly as it does on Spring. Regression matrix driven
@@ -686,6 +687,7 @@ class QuarkusRequestIdentityFailClosedTest {
     @Singleton
     public VirtualThreadCommandBus commandBus() {
       return VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
           .eventStore(mock(EventStore.class))
           .interceptors(new AuthorizationCommandInterceptor(CommandAuthorizationPolicy.allowAll()))
           .build();
@@ -698,7 +700,10 @@ class QuarkusRequestIdentityFailClosedTest {
     @Produces
     @Singleton
     public VirtualThreadCommandBus commandBus() {
-      return VirtualThreadCommandBus.builder().eventStore(mock(EventStore.class)).build();
+      return VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
+          .eventStore(mock(EventStore.class))
+          .build();
     }
   }
 

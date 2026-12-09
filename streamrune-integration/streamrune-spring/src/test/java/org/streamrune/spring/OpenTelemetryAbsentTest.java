@@ -18,6 +18,7 @@ import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventStoreFactory;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -89,6 +90,15 @@ class OpenTelemetryAbsentTest {
     @Bean
     DataSource dataSource() {
       return mock(DataSource.class);
+    }
+
+    /** The application's event types: the bus names the events through them. */
+    @Bean
+    EventTypeRegistry eventTypeRegistry() {
+      return SimpleEventTypeRegistry.builder()
+          .registerEvent(Probed.class)
+          .registerState("ProbeState", ProbeState.class)
+          .build();
     }
 
     @Bean

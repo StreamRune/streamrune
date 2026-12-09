@@ -421,6 +421,12 @@ class SseLiveFeedTest {
       return mock(AuditStore.class);
     }
 
+    /** The registry the event store reads with: the bus names the events through it. */
+    @Bean
+    EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     /** Holds one event of {@code order/o-1} before the application starts. */
     @Bean
     EventStore eventStore() {

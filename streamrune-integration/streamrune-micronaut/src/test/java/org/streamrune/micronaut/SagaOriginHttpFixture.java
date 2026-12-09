@@ -33,6 +33,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A running saga behind an HTTP endpoint: the real {@link VirtualThreadCommandBus} over the
@@ -220,6 +221,7 @@ final class SagaOriginHttpFixture implements AutoCloseable {
   SagaOriginHttpFixture(Routing routing, boolean confirmsItself) {
     this.bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

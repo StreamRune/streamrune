@@ -39,6 +39,7 @@ import org.streamrune.core.types.UserId;
 import org.streamrune.integration.SseAuthorizer;
 import org.streamrune.runtime.AuthorizationCommandInterceptor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The HTTP identity fails CLOSED. Regression matrix for the Spring integration, driven through the
@@ -502,6 +503,7 @@ class RequestIdentityFailClosedTest {
     @Bean
     VirtualThreadCommandBus commandBus() {
       return VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
           .eventStore(mock(EventStore.class))
           .interceptors(new AuthorizationCommandInterceptor(CommandAuthorizationPolicy.allowAll()))
           .build();
@@ -513,7 +515,10 @@ class RequestIdentityFailClosedTest {
   static class HandBuiltPlainBusConfig {
     @Bean
     VirtualThreadCommandBus commandBus() {
-      return VirtualThreadCommandBus.builder().eventStore(mock(EventStore.class)).build();
+      return VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
+          .eventStore(mock(EventStore.class))
+          .build();
     }
   }
 

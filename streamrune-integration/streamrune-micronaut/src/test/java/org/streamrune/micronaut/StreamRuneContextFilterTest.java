@@ -40,6 +40,7 @@ import org.streamrune.runtime.LocalStripedLocker;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.CommandBusProvenanceContract;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /** Tests for {@link StreamRuneContextFilter}. */
 class StreamRuneContextFilterTest {
@@ -682,6 +683,7 @@ class StreamRuneContextFilterTest {
     var eventStore = new InMemoryEventStore(TYPES);
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .register(

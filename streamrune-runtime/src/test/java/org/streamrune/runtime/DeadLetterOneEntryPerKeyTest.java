@@ -31,6 +31,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A keyed command that fails again under a key the dead letter queue already holds an entry of the
@@ -233,6 +234,7 @@ class DeadLetterOneEntryPerKeyTest {
     var otherInbox = new InMemoryCommandInbox();
     var replicaB =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(
                 new ForwardingEventStore(
                     new InMemoryEventStore(TYPES).withCommandInbox(otherInbox), outage))
@@ -511,6 +513,7 @@ class DeadLetterOneEntryPerKeyTest {
   void aRunnerOverABusThatAnswersNoKeyedReSend_logsNothing() {
     var noInbox =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .deadLetterQueue(deadLetters)
             .objectMapper(new ObjectMapper())
@@ -576,6 +579,7 @@ class DeadLetterOneEntryPerKeyTest {
 
   private VirtualThreadCommandBus.Builder bus(DeadLetterQueue deadLetterQueue) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .commandInbox(inbox)
         .deadLetterQueue(deadLetterQueue)

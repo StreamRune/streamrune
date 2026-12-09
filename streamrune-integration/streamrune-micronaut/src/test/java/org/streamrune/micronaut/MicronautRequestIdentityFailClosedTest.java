@@ -45,6 +45,7 @@ import org.streamrune.integration.AuthenticatedUserResolver;
 import org.streamrune.integration.SseAuthorizer;
 import org.streamrune.runtime.AuthorizationCommandInterceptor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 import reactor.core.publisher.Mono;
 
 /**
@@ -604,6 +605,7 @@ class MicronautRequestIdentityFailClosedTest {
     @Singleton
     VirtualThreadCommandBus commandBus() {
       return VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
           .eventStore(mock(EventStore.class))
           .interceptors(new AuthorizationCommandInterceptor(CommandAuthorizationPolicy.allowAll()))
           .build();
@@ -617,7 +619,10 @@ class MicronautRequestIdentityFailClosedTest {
   static class ApplicationPlainBusFixture {
     @Singleton
     VirtualThreadCommandBus commandBus() {
-      return VirtualThreadCommandBus.builder().eventStore(mock(EventStore.class)).build();
+      return VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
+          .eventStore(mock(EventStore.class))
+          .build();
     }
   }
 

@@ -73,6 +73,7 @@ public class StreamRuneBenchmark {
       bus =
           VirtualThreadCommandBus.builder()
               .eventStore(store)
+              .eventTypeRegistry(TYPES)
               .register(TYPE, BenchmarkCommand.class, BenchmarkCommand::id, new BenchmarkDecider())
               .build();
     }

@@ -22,6 +22,7 @@ import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.tracing.TraceScope;
 import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.runtime.ThrowingTracing.Fault;
+import org.streamrune.test.TestEventTypes;
 
 /** {@link GuardedTracing}: nothing the tracing it wraps throws reaches the traced work. */
 class GuardedTracingTest {
@@ -550,6 +551,7 @@ class GuardedTracingTest {
         org.streamrune.core.types.AggregateType.of("lamp");
     try (VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(
                 new org.streamrune.test.InMemoryEventStore(TracingFailureIsolationTest.TYPES))
             .register(

@@ -705,15 +705,16 @@ final class ReferenceApplication implements Application {
 
   /**
    * The builder of the application's command bus, as an integration starts it: on the event store,
-   * with the opt-out of the JVM check that {@value GraalJitGuard#ALLOW_PROPERTY} configures, unless
-   * the rule is broken, the application's command registrations and interceptors, the inline
-   * projections decorated, and the tracing, which adds the command interceptor unless the
-   * application declared one.
+   * naming events through the application's event types, with the opt-out of the JVM check that
+   * {@value GraalJitGuard#ALLOW_PROPERTY} configures, unless the rule is broken, the application's
+   * command registrations and interceptors, the inline projections decorated, and the tracing,
+   * which adds the command interceptor unless the application declared one.
    */
   private VirtualThreadCommandBus.Builder commandBusBuilder() {
     var bus =
         VirtualThreadCommandBus.builder()
             .eventStore(eventStore)
+            .eventTypeRegistry(TYPES)
             .tracing(keeps(Rule.ASYNC_CONTINUES_TRACE) ? tracing : withoutPropagation(tracing));
     for (AggregateLocker locker : beansOf(AggregateLocker.class)) {
       // The application's locker replaces the default; the integration traces a framework one.

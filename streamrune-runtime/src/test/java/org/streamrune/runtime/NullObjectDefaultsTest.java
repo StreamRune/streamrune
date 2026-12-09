@@ -21,6 +21,7 @@ import org.streamrune.core.subscription.SubscriptionLifecycle;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.runtime.gdpr.ForgetSubjectService;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The optional collaborators of the runtime's builders and constructors (metrics, leadership,
@@ -121,8 +122,15 @@ class NullObjectDefaultsTest {
         refused(
             "metrics",
             "VirtualThreadCommandBus.Builder",
-            () -> VirtualThreadCommandBus.builder().metrics(null)),
-        refused("metrics", "StreamRune.Builder", () -> StreamRune.builder().metrics(null)),
+            () ->
+                VirtualThreadCommandBus.builder()
+                    .eventTypeRegistry(TestEventTypes.simpleNames())
+                    .metrics(null)),
+        refused(
+            "metrics",
+            "StreamRune.Builder",
+            () ->
+                StreamRune.builder().eventTypeRegistry(TestEventTypes.simpleNames()).metrics(null)),
         refused("metrics", "OutboxPoller.Builder", () -> OutboxPoller.builder().metrics(null)),
         refused(
             "metrics",
@@ -200,7 +208,13 @@ class NullObjectDefaultsTest {
             "tracing",
             "TracingProjectionDecorator.traced",
             () -> TracingProjectionDecorator.traced(ProjectionName.of("p"), batch -> {}, null)),
-        refused("upcasters", "StreamRune.Builder", () -> StreamRune.builder().upcasters(null)));
+        refused(
+            "upcasters",
+            "StreamRune.Builder",
+            () ->
+                StreamRune.builder()
+                    .eventTypeRegistry(TestEventTypes.simpleNames())
+                    .upcasters(null)));
   }
 
   @ParameterizedTest(name = "{1} refuses a null {0}")

@@ -203,6 +203,7 @@ class OrderIntegrationTest {
     // aggregate type, so the events land in streams like "order:ord-1".
     streamRune = StreamRune.builder()
         .eventStore(new InMemoryEventStore(TYPES))
+        .eventTypeRegistry(TYPES)
         .register(ORDER, OrderCommand.class, cmd -> AggregateId.of(switch (cmd) {
               case OrderCommand.CreateOrder c  -> c.orderId();
               case OrderCommand.ConfirmOrder c -> c.orderId();

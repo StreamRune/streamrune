@@ -807,6 +807,7 @@ StreamRuneTracing tracing = OpenTelemetryTracing.of(openTelemetry,
     TracingSettings.builder().area(TracingArea.PROJECTION, false).build());
 VirtualThreadCommandBus bus = VirtualThreadCommandBus.builder()
     .eventStore(eventStore)
+    .eventTypeRegistry(typeRegistry)
     .tracing(tracing)
     .build();
 ```

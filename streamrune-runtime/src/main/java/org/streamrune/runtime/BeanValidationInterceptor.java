@@ -28,6 +28,7 @@ import org.streamrune.core.ValidationGroups;
  *
  * var streamRune = StreamRune.builder()
  *     .eventStore(eventStore)
+ *     .eventTypeRegistry(eventTypes)
  *     .interceptors(List.of(interceptor))
  *     .build();
  * }</pre>

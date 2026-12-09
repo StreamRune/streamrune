@@ -56,6 +56,7 @@ import org.streamrune.runtime.ScheduledProjectionRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * {@link StreamRuneLifecycle#onStart} and all three startup validators ({@link
@@ -225,6 +226,7 @@ class StreamRuneLifecycleOrderingTest {
               var guarded = guardedRegistration();
               return List.of(
                       VirtualThreadCommandBus.builder()
+                          .eventTypeRegistry(TestEventTypes.simpleNames())
                           .eventStore(mock(org.streamrune.core.EventStore.class))
                           .register(
                               guarded.aggregateType(),

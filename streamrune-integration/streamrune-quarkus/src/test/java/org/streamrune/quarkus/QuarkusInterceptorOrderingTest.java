@@ -93,6 +93,7 @@ class QuarkusInterceptorOrderingTest {
     try (VirtualThreadCommandBus bus =
         producers.virtualThreadCommandBus(
             new InMemoryEventStore(TYPES),
+            TYPES,
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,

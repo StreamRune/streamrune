@@ -27,6 +27,7 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Where the command bus takes the saga provenance of a dispatch's events from, and what it compares
@@ -182,6 +183,7 @@ class SagaDispatchOfferProvenanceTest {
     var store = new InMemoryEventStore(TYPES).withCommandInbox(inbox);
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .register(

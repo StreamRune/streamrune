@@ -1,0 +1,111 @@
+package org.streamrune.runtime;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.streamrune.core.AggregateState;
+import org.streamrune.core.Command;
+import org.streamrune.core.DeciderFactory;
+import org.streamrune.core.DomainEvent;
+import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.EventType;
+import org.streamrune.test.InMemoryEventStore;
+
+/**
+ * Pins how {@link StreamRune.Builder} resolves the one {@link EventTypeRegistry} it hands to the
+ * event store settings and to the command bus.
+ */
+class StreamRuneEventTypeRegistryTest {
+
+  private static final AggregateType COUNTER = AggregateType.of("counter");
+
+  record Increment(String counterId) implements Command {}
+
+  record Incremented(String counterId) implements DomainEvent {}
+
+  record Count(int value) implements AggregateState {}
+
+  private static StreamRune.Builder withCounter(StreamRune.Builder builder) {
+    return builder.register(
+        COUNTER,
+        Increment.class,
+        command -> AggregateId.of(command.counterId()),
+        DeciderFactory.<Increment, Count, Incremented>of(
+            () -> new Count(0),
+            (command, state) -> List.of(new Incremented(command.counterId())),
+            (state, event) -> new Count(state.value() + 1)));
+  }
+
+  private static EventTypeRegistry incrementedOnly() {
+    return SimpleEventTypeRegistry.builder().registerEvent(Incremented.class).build();
+  }
+
+  @Test
+  void aPreBuiltStoreNeedsAnEventTypeRegistry() {
+    var builder =
+        withCounter(StreamRune.builder().eventStore(new InMemoryEventStore(incrementedOnly())));
+    var e = assertThrows(IllegalStateException.class, builder::build);
+    assertTrue(e.getMessage().contains("eventTypeRegistry"), e.getMessage());
+  }
+
+  @Test
+  void aRegistryConfiguredTwiceIsRefused() {
+    var builder =
+        withCounter(
+            StreamRune.builder()
+                .eventStoreFactory(
+                    (StreamRune.ConfiguredEventStoreFactory)
+                        settings -> new InMemoryEventStore(settings.typeRegistry()))
+                .registerEventType("Incremented", Incremented.class)
+                .eventTypeRegistry(incrementedOnly()));
+    var e = assertThrows(IllegalStateException.class, builder::build);
+    assertTrue(e.getMessage().contains("eventTypeRegistry"), e.getMessage());
+  }
+
+  @Test
+  void aDeciderWithoutAnyRegistryIsRefused() {
+    var builder =
+        withCounter(
+            StreamRune.builder()
+                .eventStoreFactory(
+                    (StreamRune.ConfiguredEventStoreFactory)
+                        settings -> new InMemoryEventStore(settings.typeRegistry())));
+    var e = assertThrows(IllegalStateException.class, builder::build);
+    assertTrue(e.getMessage().contains("decider is registered"), e.getMessage());
+    assertTrue(e.getMessage().contains("no event type is"), e.getMessage());
+  }
+
+  @Test
+  void theBusNamesEventsWithTheRegistryTheStoreReceives() {
+    var received = new AtomicReference<EventTypeRegistry>();
+    try (var app =
+        withCounter(
+                StreamRune.builder()
+                    .eventStoreFactory(
+                        (StreamRune.ConfiguredEventStoreFactory)
+                            settings -> {
+                              received.set(settings.typeRegistry());
+                              return new InMemoryEventStore(settings.typeRegistry());
+                            })
+                    .registerEventType("counter.incremented", Incremented.class))
+            .build()) {
+      var result = app.execute(new Increment("c-1"));
+      var named = result.envelopes().getFirst().eventType();
+      assertEquals(new EventType("counter.incremented"), named);
+      assertEquals(Incremented.class, received.get().resolveEventType(named));
+      assertSame(received.get(), busRegistryOf(app));
+    }
+  }
+
+  private static EventTypeRegistry busRegistryOf(StreamRune app) {
+    return ((VirtualThreadCommandBus) app.commandBus()).eventTypeRegistry();
+  }
+}

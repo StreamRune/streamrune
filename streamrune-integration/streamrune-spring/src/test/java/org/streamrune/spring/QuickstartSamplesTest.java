@@ -158,11 +158,13 @@ class QuickstartSamplesTest {
 
   @Test
   void section6_oneRegistrationOfTheSealedRootHandlesEveryCommandItPermits() {
-    InMemoryEventStore eventStore = new InMemoryEventStore(section5TypeRegistry());
+    EventTypeRegistry typeRegistry = section5TypeRegistry();
+    InMemoryEventStore eventStore = new InMemoryEventStore(typeRegistry);
 
     StreamRune streamRune =
         StreamRune.builder()
             .eventStore(eventStore)
+            .eventTypeRegistry(typeRegistry)
             .register(
                 ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
             .build();
@@ -200,7 +202,10 @@ class QuickstartSamplesTest {
   }
 
   private static StreamRune.Builder section7Builder(
-      EventStore eventStore, DataSource dataSource, OrderSummaryRepository orderSummaryRepository) {
+      EventStore eventStore,
+      EventTypeRegistry typeRegistry,
+      DataSource dataSource,
+      OrderSummaryRepository orderSummaryRepository) {
     Projection orderSummary =
         batch -> {
           for (EventEnvelope envelope : batch) {
@@ -214,6 +219,7 @@ class QuickstartSamplesTest {
 
     return StreamRune.builder()
         .eventStore(eventStore)
+        .eventTypeRegistry(typeRegistry)
         .register(
             ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
         .registerProjection(
@@ -236,6 +242,7 @@ class QuickstartSamplesTest {
     StreamRune streamRune =
         section7Builder(
                 new InMemoryEventStore(TYPES, new InMemoryCryptoEngine()),
+                TYPES,
                 mock(DataSource.class),
                 (orderId, productId, qty) -> {})
             .build();
@@ -250,6 +257,7 @@ class QuickstartSamplesTest {
     var builder =
         StreamRune.builder()
             .eventStore(new InMemoryEventStore(TYPES, new InMemoryCryptoEngine()))
+            .eventTypeRegistry(TYPES)
             .register(
                 ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
             .registerProjection(
@@ -447,6 +455,7 @@ class QuickstartSamplesTest {
     var builder =
         StreamRune.builder()
             .eventStore(new InMemoryEventStore(TYPES, new InMemoryCryptoEngine()))
+            .eventTypeRegistry(TYPES)
             .cryptoEngine(crypto)
             .register(
                 ORDER,

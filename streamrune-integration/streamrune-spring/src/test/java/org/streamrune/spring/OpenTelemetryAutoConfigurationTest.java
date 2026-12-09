@@ -36,6 +36,7 @@ import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.TracingSettings;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemoryEventStoreFactory;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The {@link StreamRuneTracing} bean of the Spring integration and what it reaches. The rules the
@@ -314,6 +315,7 @@ class OpenTelemetryAutoConfigurationTest {
     VirtualThreadCommandBus applicationCommandBus(
         EventStore eventStore, StreamRuneTracing tracing) {
       return VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
           .eventStore(eventStore)
           .interceptors(new CommandInterceptor() {})
           .tracing(tracing)

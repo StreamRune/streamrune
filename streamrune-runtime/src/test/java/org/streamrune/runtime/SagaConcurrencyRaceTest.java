@@ -46,6 +46,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Deterministic concurrency race tests for saga CAS semantics.
@@ -513,6 +514,7 @@ class SagaConcurrencyRaceTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .commandInbox(inbox)
             .register(
@@ -585,6 +587,7 @@ class SagaConcurrencyRaceTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .commandInbox(inbox)
             .register(

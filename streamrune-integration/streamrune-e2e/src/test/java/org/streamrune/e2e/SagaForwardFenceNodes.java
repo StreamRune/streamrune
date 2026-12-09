@@ -73,6 +73,7 @@ import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.runtime.SagaTimeoutRunnerTestAccess;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Processes over one PostgreSQL database, in one JVM. A {@link Node} is what one process of an
@@ -465,6 +466,7 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
       saga = new OrderSaga(timeout);
       realBus =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(new LocalStripedLocker(64))
               .retryPolicy(new RetryPolicy(5, Duration.ofMillis(1), 1.0))

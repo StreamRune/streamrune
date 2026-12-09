@@ -47,6 +47,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * One saga runner and its compensation retry sweeper on one command bus, each on a virtual thread
@@ -87,6 +88,7 @@ class SagaDispatchConcurrencyTest {
     ThreadLocal<StreamRuneContext.RequestContext> request = new ThreadLocal<>();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .unboundRequestContext(request::get)

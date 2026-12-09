@@ -315,6 +315,13 @@ class QuarkusRequestContextBindingTest {
     private final InMemoryCommandInbox inbox = new InMemoryCommandInbox();
     private final InMemorySagaStore sagaStore = new InMemorySagaStore();
 
+    /** The registry the event store reads with: the bus names the events through it. */
+    @Produces
+    @Singleton
+    public EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
+    }
+
     @Produces
     @Singleton
     public EventStore eventStore() {

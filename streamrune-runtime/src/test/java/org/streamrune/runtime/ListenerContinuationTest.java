@@ -69,6 +69,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryEventSubscription;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A listener that reacts to a stored event by dispatching a command inside {@link
@@ -161,6 +162,7 @@ class ListenerContinuationTest {
     final InMemoryDeadLetterQueue dlq = new InMemoryDeadLetterQueue();
     final VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

@@ -21,6 +21,7 @@ import org.streamrune.core.UserAuthority;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A command bus checks its own registrations against its own interceptor chain when it is built: a
@@ -82,6 +83,7 @@ class VirtualThreadCommandBusAuthorizationEnforcementTest {
 
   private static VirtualThreadCommandBus.Builder busWith(Class<? extends Command> commandType) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(new InMemoryEventStore(TYPES))
         .register(TYPE, commandType, cmd -> AggregateId.of("agg-1"), new NoOpDecider<>());
   }
@@ -156,6 +158,7 @@ class VirtualThreadCommandBusAuthorizationEnforcementTest {
     var storesCreated = new AtomicInteger();
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStoreFactory(
                 settings -> {
                   storesCreated.incrementAndGet();

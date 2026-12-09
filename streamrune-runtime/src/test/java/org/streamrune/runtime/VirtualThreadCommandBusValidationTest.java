@@ -20,6 +20,7 @@ import org.streamrune.core.ValidationException;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 class VirtualThreadCommandBusValidationTest {
 
@@ -76,6 +77,7 @@ class VirtualThreadCommandBusValidationTest {
   private VirtualThreadCommandBus buildBus(InMemoryEventStore eventStore) {
     var interceptor = new BeanValidationInterceptor(validator);
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(eventStore)
         .register(TYPE, CreateItem.class, cmd -> AggregateId.of(cmd.id()), new ItemDecider())
         .interceptors(List.of(interceptor))

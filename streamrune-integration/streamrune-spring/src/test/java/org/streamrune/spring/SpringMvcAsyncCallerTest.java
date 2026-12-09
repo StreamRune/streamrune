@@ -138,6 +138,8 @@ class SpringMvcAsyncCallerTest {
 
   private static void declare(GenericApplicationContext context) {
     context.registerBean(
+        EventTypeRegistry.class, () -> new ContractBeans.ContractEventTypes().get());
+    context.registerBean(
         EventStoreFactory.class,
         () -> InMemoryEventStoreFactory.builder(context.getBean(EventTypeRegistry.class)).build());
     context.registerBean(OffsetStore.class, InMemoryOffsetStore::new);

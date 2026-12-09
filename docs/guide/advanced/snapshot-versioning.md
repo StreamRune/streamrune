@@ -43,6 +43,7 @@ SnapshotPolicy never = SnapshotPolicy.never();
 // Register policy with the command bus
 VirtualThreadCommandBus bus = VirtualThreadCommandBus.builder()
     .eventStore(eventStore)
+    .eventTypeRegistry(typeRegistry)
     .locker(locker)
     .snapshotPolicy(SnapshotPolicy.everyNEvents(100, 1))
     .build();

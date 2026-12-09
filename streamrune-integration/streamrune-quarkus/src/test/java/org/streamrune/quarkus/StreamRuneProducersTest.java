@@ -431,6 +431,7 @@ class StreamRuneProducersTest {
     VirtualThreadCommandBus bus =
         producers.virtualThreadCommandBus(
             mock(EventStore.class),
+            TYPES,
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -460,6 +461,7 @@ class StreamRuneProducersTest {
     VirtualThreadCommandBus bus =
         producers.virtualThreadCommandBus(
             mock(EventStore.class),
+            TYPES,
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -494,6 +496,7 @@ class StreamRuneProducersTest {
     VirtualThreadCommandBus bus =
         producers.virtualThreadCommandBus(
             mock(EventStore.class),
+            TYPES,
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1772,6 +1775,7 @@ class StreamRuneProducersTest {
             () ->
                 producers.virtualThreadCommandBus(
                     mock(EventStore.class),
+                    TYPES,
                     producers.aggregateLocker(
                         TestProperties.defaults(),
                         org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1812,6 +1816,7 @@ class StreamRuneProducersTest {
             () ->
                 producers.virtualThreadCommandBus(
                     mock(EventStore.class),
+                    TYPES,
                     producers.aggregateLocker(
                         TestProperties.defaults(),
                         org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1848,6 +1853,7 @@ class StreamRuneProducersTest {
     var bus =
         producers.virtualThreadCommandBus(
             mock(EventStore.class),
+            TYPES,
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1878,6 +1884,7 @@ class StreamRuneProducersTest {
         () ->
             producers.virtualThreadCommandBus(
                 mock(EventStore.class),
+                TYPES,
                 producers.aggregateLocker(
                     TestProperties.defaults(),
                     org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1921,6 +1928,7 @@ class StreamRuneProducersTest {
     var bus =
         producers.virtualThreadCommandBus(
             new org.streamrune.test.InMemoryEventStore(TYPES),
+            TYPES,
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1975,6 +1983,7 @@ class StreamRuneProducersTest {
     var bus =
         producers.virtualThreadCommandBus(
             new org.streamrune.test.InMemoryEventStore(TYPES).withCommandInbox(inbox),
+            TYPES,
             producers.aggregateLocker(
                 properties, org.streamrune.core.tracing.StreamRuneTracing.NOOP, unsatisfied()),
             properties,
@@ -2120,6 +2129,7 @@ class StreamRuneProducersTest {
     var commandBus =
         producers.virtualThreadCommandBus(
             eventStore,
+            TYPES,
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -2268,6 +2278,7 @@ class StreamRuneProducersTest {
     try (VirtualThreadCommandBus bus =
         producers.virtualThreadCommandBus(
             store,
+            TYPES,
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,

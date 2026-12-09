@@ -45,6 +45,7 @@ import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Verifies that the previously-unrecorded StreamRuneMetrics meters now fire at their call sites.
@@ -308,6 +309,7 @@ class MetricsWiringTest {
     var metrics = new RecordingStreamRuneMetrics();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(3, Duration.ofMillis(1), 1.0))
@@ -347,6 +349,7 @@ class MetricsWiringTest {
     var metrics = new RecordingStreamRuneMetrics();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .metrics(metrics)
@@ -393,6 +396,7 @@ class MetricsWiringTest {
     var metrics = new RecordingStreamRuneMetrics();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .metrics(metrics)
@@ -433,6 +437,7 @@ class MetricsWiringTest {
     var metrics = new RecordingStreamRuneMetrics();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .metrics(metrics)
@@ -515,6 +520,7 @@ class MetricsWiringTest {
     var metrics = new RecordingStreamRuneMetrics();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(purgedSinceLoad)
             .locker(new LocalStripedLocker(16))
             .metrics(metrics)

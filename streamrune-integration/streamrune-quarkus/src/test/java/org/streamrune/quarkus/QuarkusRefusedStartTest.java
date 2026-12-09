@@ -55,6 +55,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A start that a startup observer refuses stops every thread the framework started.
@@ -150,7 +151,10 @@ class QuarkusRefusedStartTest {
     @Singleton
     public VirtualThreadCommandBus commandBus(EventStore eventStore) {
       BUSES_CREATED.incrementAndGet();
-      return VirtualThreadCommandBus.builder().eventStore(eventStore).build();
+      return VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
+          .eventStore(eventStore)
+          .build();
     }
 
     @Produces

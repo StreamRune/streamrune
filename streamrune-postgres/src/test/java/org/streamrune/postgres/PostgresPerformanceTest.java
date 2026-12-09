@@ -56,6 +56,7 @@ class PostgresPerformanceTest {
 
     bus =
         org.streamrune.runtime.VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(registry)
             .eventStore(store)
             .register(
                 TestStreams.TYPE,

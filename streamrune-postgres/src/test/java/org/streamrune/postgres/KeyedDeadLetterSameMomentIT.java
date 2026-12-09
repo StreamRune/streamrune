@@ -30,6 +30,7 @@ import org.streamrune.test.ForwardingDeadLetterQueue;
 import org.streamrune.test.ForwardingEventStore;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -138,6 +139,7 @@ class KeyedDeadLetterSameMomentIT {
             .failAlways("appendWithKey")
             .failAlways("append");
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(
             new ForwardingEventStore(new InMemoryEventStore(TYPES).withCommandInbox(inbox), outage))
         .commandInbox(inbox)

@@ -46,6 +46,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A {@link HybridEventSubscription} hands its lease to the polling subscription inside it, so a
@@ -129,6 +130,7 @@ class HybridEventSubscriptionLeaseTest {
             .sagaStore(rows)
             .commandBus(
                 VirtualThreadCommandBus.builder()
+                    .eventTypeRegistry(TestEventTypes.simpleNames())
                     .eventStore(eventStore)
                     .commandInbox(inbox)
                     .build())

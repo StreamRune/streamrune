@@ -44,6 +44,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * No command the bus dead-letters carries a correlation id in the reserved form.
@@ -85,6 +86,7 @@ class ReservedCorrelationIdDeadLetterTest {
   private final InMemoryDeadLetterQueue deadLetters = new InMemoryDeadLetterQueue();
   private final VirtualThreadCommandBus bus =
       VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
           .eventStore(eventStore)
           .locker(new LocalStripedLocker(16))
           .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

@@ -38,6 +38,7 @@ import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A saga's forward command on a replica that is behind the stored schema, during the rolling
@@ -328,6 +329,7 @@ class SagaForwardSchemaAheadTest {
             .withSagaStore(sagaStore);
     final VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .deadLetterQueue(deadLetterQueue)

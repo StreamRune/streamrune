@@ -44,6 +44,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * When a dead-letter replay is a second execution of a command its caller already completed.
@@ -207,6 +208,7 @@ class DeadLetterReplaySafetyTest {
               : new InMemoryEventStore(TYPES);
       var busBuilder =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(new FailingAppends(store, appendFailures))
               .deadLetterQueue(dlq)
               .objectMapper(MAPPER)

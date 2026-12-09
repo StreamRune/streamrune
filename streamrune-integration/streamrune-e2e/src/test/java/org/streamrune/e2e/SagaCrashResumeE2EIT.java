@@ -50,6 +50,7 @@ import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The first end-to-end saga integration test on <em>real</em> infrastructure — a real {@link
@@ -236,6 +237,7 @@ class SagaCrashResumeE2EIT extends E2ETestBase {
 
   private VirtualThreadCommandBus commandBus() {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .locker(new LocalStripedLocker(16))
         // The forward command's failure is permanent for one execution — fail fast to compensation.

@@ -14,6 +14,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 
 class DeciderAutoRegistrationTest {
 
@@ -59,6 +60,7 @@ class DeciderAutoRegistrationTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .register(
                 registration.aggregateType(),

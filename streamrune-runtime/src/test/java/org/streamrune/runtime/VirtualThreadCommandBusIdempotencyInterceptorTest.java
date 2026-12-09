@@ -31,6 +31,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Verifies that {@link VirtualThreadCommandBus#execute(Command, IdempotencyKey)} runs the
@@ -119,6 +120,7 @@ class VirtualThreadCommandBusIdempotencyInterceptorTest {
       Decider<WidgetCommand, WidgetState, WidgetEvent> decider,
       CommandInterceptor... interceptors) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .commandInbox(inbox)
         .interceptors(interceptors)
@@ -246,6 +248,7 @@ class VirtualThreadCommandBusIdempotencyInterceptorTest {
     var interceptor = new RecordingInterceptor();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(new ThrowingFindInbox())
             .interceptors(interceptor)
@@ -276,6 +279,7 @@ class VirtualThreadCommandBusIdempotencyInterceptorTest {
 
     var busForWidget =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(inbox)
             .register(TYPE, WidgetCommand.class, cmd -> AggregateId.of(cmd.widgetId()), decider)
@@ -351,6 +355,7 @@ class VirtualThreadCommandBusIdempotencyInterceptorTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .commandInbox(blindInbox)
             .register(

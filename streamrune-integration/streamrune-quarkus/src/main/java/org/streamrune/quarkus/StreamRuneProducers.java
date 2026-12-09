@@ -1496,7 +1496,8 @@ public class StreamRuneProducers {
   }
 
   /**
-   * Creates a default VirtualThreadCommandBus.
+   * Creates a default VirtualThreadCommandBus. The bus names every event it appends through the
+   * {@link EventTypeRegistry} bean, the registry the event store reads with.
    *
    * <p><b>Interceptor chain:</b> the union of the application's {@link CommandInterceptor} beans
    * and the framework's, collected through {@link CommandInterceptorBeans} rather than an {@code
@@ -1557,6 +1558,7 @@ public class StreamRuneProducers {
   @SuppressWarnings("unchecked")
   public VirtualThreadCommandBus virtualThreadCommandBus(
       EventStore eventStore,
+      EventTypeRegistry eventTypeRegistry,
       org.streamrune.core.AggregateLocker locker,
       StreamRuneQuarkusProperties properties,
       Instance<SnapshotPolicy> snapshotPolicyInstance,
@@ -1610,6 +1612,7 @@ public class StreamRuneProducers {
         VirtualThreadCommandBus.builder()
             .allowGraalJit(properties.jvm().allowGraalJit())
             .eventStore(eventStore)
+            .eventTypeRegistry(eventTypeRegistry)
             .locker(traced(locker, boundTracing))
             // Adds the command interceptor in its slot, unless the chain holds the application's.
             .tracing(boundTracing)

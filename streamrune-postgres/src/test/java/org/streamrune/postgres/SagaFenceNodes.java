@@ -70,6 +70,7 @@ import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.runtime.SagaTimeoutRunnerTestAccess;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Processes of one application over one PostgreSQL database, in one JVM, for the forward fence's
@@ -393,6 +394,7 @@ final class SagaFenceNodes {
           };
       realBus =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(new LocalStripedLocker(64))
               .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

@@ -27,6 +27,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /** Performance tests for StreamRune framework. */
 class PerformanceTest {
@@ -48,6 +49,7 @@ class PerformanceTest {
 
     bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .register(TYPE, TestCommand.class, cmd -> AggregateId.of(cmd.id()), new TestDecider())
             .build();

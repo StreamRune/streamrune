@@ -73,6 +73,7 @@ import org.streamrune.runtime.SagaTimeoutRunnerTestAccess;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.ForwardingCommandBus;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Processes of an application that steps the sagas of a page in parallel, over one PostgreSQL
@@ -674,6 +675,7 @@ final class SagaParallelPostgresNodes {
               .build();
       realBus =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(locker)
               .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

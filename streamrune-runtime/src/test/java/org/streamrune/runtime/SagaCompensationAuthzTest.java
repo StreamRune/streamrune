@@ -37,6 +37,7 @@ import org.streamrune.core.types.UserId;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * End-to-end: a saga's {@code @RequireRole}-gated compensation command, dispatched via {@link
@@ -98,6 +99,7 @@ class SagaCompensationAuthzTest {
     var inbox = new InMemoryCommandInbox();
     EventStore eventStore = new InMemoryEventStore(TYPES).withCommandInbox(inbox);
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(eventStore)
         .locker(new LocalStripedLocker(16))
         .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

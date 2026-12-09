@@ -16,6 +16,7 @@ import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Pins the {@link VirtualThreadCommandBus.Builder} wiring guards: a mis-wiring is refused where it
@@ -57,7 +58,10 @@ class VirtualThreadCommandBusBuilderGuardsTest {
 
   @Test
   void nullLockTimeout_isRefusedAtTheBuilder_notAtTheFirstCommand() {
-    var builder = VirtualThreadCommandBus.builder().eventStore(new InMemoryEventStore(TYPES));
+    var builder =
+        VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStore(new InMemoryEventStore(TYPES));
 
     NullPointerException refused =
         assertThrows(NullPointerException.class, () -> builder.lockTimeout(null));
@@ -66,7 +70,10 @@ class VirtualThreadCommandBusBuilderGuardsTest {
 
   @Test
   void aRegistrationWithoutAnAggregateType_isRefusedAtTheBuilder() {
-    var builder = VirtualThreadCommandBus.builder().eventStore(new InMemoryEventStore(TYPES));
+    var builder =
+        VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStore(new InMemoryEventStore(TYPES));
 
     IllegalArgumentException refused =
         assertThrows(
@@ -81,6 +88,7 @@ class VirtualThreadCommandBusBuilderGuardsTest {
   void secondDeciderForTheSameCommandType_isRefused_insteadOfSilentlyReplacingTheFirst() {
     var builder =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .register(TYPE, Ping.class, cmd -> AggregateId.of(cmd.id()), new PingDecider());
 
@@ -98,9 +106,22 @@ class VirtualThreadCommandBusBuilderGuardsTest {
     assertDoesNotThrow(
         () ->
             VirtualThreadCommandBus.builder()
+                .eventTypeRegistry(TestEventTypes.simpleNames())
                 .eventStore(new InMemoryEventStore(TYPES))
                 .register(TYPE, Ping.class, cmd -> AggregateId.of(cmd.id()), new PingDecider())
                 .build()
                 .execute(new Ping("p-1")));
+  }
+
+  @Test
+  void buildRefusesABusWithoutAnEventTypeRegistry() {
+    var e =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                VirtualThreadCommandBus.builder()
+                    .eventStore(new InMemoryEventStore(SimpleEventTypeRegistry.builder().build()))
+                    .build());
+    assertTrue(e.getMessage().contains("eventTypeRegistry"));
   }
 }

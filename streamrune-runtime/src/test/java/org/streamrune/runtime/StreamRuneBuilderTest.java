@@ -58,6 +58,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryEventStoreFactory;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemoryProjectionRepository;
+import org.streamrune.test.TestEventTypes;
 
 /** Tests for enhanced StreamRune.Builder API */
 class StreamRuneBuilderTest {
@@ -75,7 +76,11 @@ class StreamRuneBuilderTest {
   void shouldCreateWithEventStore() {
     var store = new InMemoryEventStore(TYPES);
 
-    var streamRune = StreamRune.builder().eventStore(store).build();
+    var streamRune =
+        StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStore(store)
+            .build();
 
     assertInstanceOf(CommandBus.class, streamRune);
   }
@@ -108,6 +113,7 @@ class StreamRuneBuilderTest {
     var storeCreated = new AtomicReference<Boolean>(false);
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStoreFactory(
                 settings -> {
                   storeCreated.set(true);
@@ -157,6 +163,7 @@ class StreamRuneBuilderTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStoreFactory(
                 settings -> {
                   received.set(settings);
@@ -176,6 +183,7 @@ class StreamRuneBuilderTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStoreFactory(
                 settings -> {
                   received.set(settings);
@@ -193,6 +201,7 @@ class StreamRuneBuilderTest {
     var received = new AtomicReference<StreamRune.EventStoreSettings>();
 
     StreamRune.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStoreFactory(
             settings -> {
               received.set(settings);
@@ -211,6 +220,7 @@ class StreamRuneBuilderTest {
     var received = new AtomicReference<StreamRune.EventStoreSettings>();
 
     StreamRune.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStoreFactory(
             settings -> {
               received.set(settings);
@@ -231,6 +241,7 @@ class StreamRuneBuilderTest {
     var received = new AtomicReference<StreamRune.EventStoreSettings>();
 
     StreamRune.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStoreFactoryProvider(
             settings -> {
               received.set(settings);
@@ -283,7 +294,9 @@ class StreamRuneBuilderTest {
   @Test
   void shouldThrowWhenConfiguredFactoryReturnsNull() {
     var builder =
-        StreamRune.builder().eventStoreFactory((StreamRune.ConfiguredEventStoreFactory) s -> null);
+        StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStoreFactory((StreamRune.ConfiguredEventStoreFactory) s -> null);
 
     var ex = assertThrows(IllegalStateException.class, builder::build);
     assertTrue(ex.getMessage().contains("null"), ex.getMessage());
@@ -295,6 +308,7 @@ class StreamRuneBuilderTest {
   void shouldThrowWhenCryptoEngineSetWithPrebuiltStore() {
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .cryptoEngine(new TestCryptoEngine());
 
@@ -306,6 +320,7 @@ class StreamRuneBuilderTest {
   void shouldThrowWhenCryptoEngineSetWithPlainEventStoreFactory() {
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStoreFactory(InMemoryEventStoreFactory.builder(TYPES).build())
             .cryptoEngine(new TestCryptoEngine());
 
@@ -317,6 +332,7 @@ class StreamRuneBuilderTest {
   void shouldThrowWhenUpcastersSetWithPrebuiltStore() {
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .upcasters(List.of(new TestUpcaster()));
 
@@ -350,6 +366,7 @@ class StreamRuneBuilderTest {
   void shouldThrowWhenSubscriptionConfigSetWithoutProjectionRunnerFactory() {
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .subscriptionConfig(SubscriptionConfig.pollingOnly(Duration.ofMillis(100)));
 
@@ -368,6 +385,7 @@ class StreamRuneBuilderTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .subscriptionConfig(config)
             .projectionRunnerFactory(
@@ -388,6 +406,7 @@ class StreamRuneBuilderTest {
     var receivedConfig = new AtomicReference<SubscriptionConfig>();
 
     StreamRune.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(new InMemoryEventStore(TYPES))
         .projectionRunnerFactory(
             (eventStore, subscriptionConfig) -> {
@@ -417,6 +436,7 @@ class StreamRuneBuilderTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .projectionRunnerFactory((eventStore, subscriptionConfig) -> runner)
             .registerProjection(
@@ -434,7 +454,10 @@ class StreamRuneBuilderTest {
 
   @Test
   void registerProjectionRefusesANullMode() {
-    var builder = StreamRune.builder().eventStore(new InMemoryEventStore(TYPES));
+    var builder =
+        StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStore(new InMemoryEventStore(TYPES));
     var ex =
         assertThrows(
             IllegalArgumentException.class,
@@ -466,6 +489,7 @@ class StreamRuneBuilderTest {
 
     try (var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .projectionRunnerFactory((eventStore, subscriptionConfig) -> recording)
             .registerProjection(
@@ -488,6 +512,7 @@ class StreamRuneBuilderTest {
   void shouldThrowWhenProjectionRunnerFactoryReturnsNull() {
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .projectionRunnerFactory((eventStore, subscriptionConfig) -> null);
 
@@ -499,6 +524,7 @@ class StreamRuneBuilderTest {
   void shouldThrowWhenBothProjectionRunnerAndFactoryConfigured() {
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .projectionRunner(new NoOpProjectionRunner())
             .projectionRunnerFactory(
@@ -514,6 +540,7 @@ class StreamRuneBuilderTest {
   void shouldThrowWhenMultipleEventStoreSourcesConfigured() {
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .eventStoreFactory(InMemoryEventStoreFactory.builder(TYPES).build());
 
@@ -525,6 +552,7 @@ class StreamRuneBuilderTest {
   void shouldThrowWhenEventStoreAndConfiguredFactoryConfigured() {
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .eventStoreFactory(settings -> new InMemoryEventStore(TYPES));
 
@@ -539,6 +567,7 @@ class StreamRuneBuilderTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .snapshotPolicy(org.streamrune.core.SnapshotPolicy.never())
             .build();
@@ -552,6 +581,7 @@ class StreamRuneBuilderTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .retryPolicy(
                 new org.streamrune.core.RetryPolicy(3, java.time.Duration.ofMillis(100), 2.0))
@@ -566,6 +596,7 @@ class StreamRuneBuilderTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .lockTimeout(java.time.Duration.ofSeconds(10))
             .build();
@@ -577,7 +608,12 @@ class StreamRuneBuilderTest {
   void shouldSetStripeCount() {
     var store = new InMemoryEventStore(TYPES);
 
-    var streamRune = StreamRune.builder().eventStore(store).stripeCount(512).build();
+    var streamRune =
+        StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStore(store)
+            .stripeCount(512)
+            .build();
 
     assertInstanceOf(CommandBus.class, streamRune);
   }
@@ -603,14 +639,20 @@ class StreamRuneBuilderTest {
 
   @Test
   void shouldThrowWhenNoEventStoreConfigured() {
-    assertThrows(IllegalStateException.class, () -> StreamRune.builder().build());
+    assertThrows(
+        IllegalStateException.class,
+        () -> StreamRune.builder().eventTypeRegistry(TestEventTypes.simpleNames()).build());
   }
 
   @Test
   void shouldReturnCommandBusAccessor() {
     var store = new InMemoryEventStore(TYPES);
 
-    var streamRune = StreamRune.builder().eventStore(store).build();
+    var streamRune =
+        StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStore(store)
+            .build();
 
     CommandBus bus = streamRune.commandBus();
     assertNotNull(bus);
@@ -622,7 +664,11 @@ class StreamRuneBuilderTest {
     // Covers the plain (no-settings) EventStoreFactory branch in build()
     var factory = InMemoryEventStoreFactory.builder(TYPES).build();
 
-    var streamRune = StreamRune.builder().eventStoreFactory(factory).build();
+    var streamRune =
+        StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStoreFactory(factory)
+            .build();
 
     assertInstanceOf(CommandBus.class, streamRune);
   }
@@ -647,6 +693,7 @@ class StreamRuneBuilderTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .projectionRunner(runner)
             .registerProjection(
@@ -670,6 +717,7 @@ class StreamRuneBuilderTest {
 
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .registerProjection(
                 ProjectionName.of("noop"), (Projection) batch -> {}, AT_LEAST_ONCE_IDEMPOTENT);
@@ -711,6 +759,7 @@ class StreamRuneBuilderTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .projectionRunner(blockingRunner)
             .registerProjection(
@@ -779,6 +828,7 @@ class StreamRuneBuilderTest {
 
     try (var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .projectionRunnerFactory(
                 (eventStore, subscriptionConfig) -> {
@@ -833,6 +883,7 @@ class StreamRuneBuilderTest {
 
     try (var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .projectionRunnerFactory(
                 (store, subscriptionConfig) ->
@@ -890,6 +941,7 @@ class StreamRuneBuilderTest {
         new java.util.concurrent.CopyOnWriteArrayList<org.streamrune.core.EventEnvelope>();
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .projectionRunnerFactory(
                 (store, subscriptionConfig) ->
@@ -947,6 +999,7 @@ class StreamRuneBuilderTest {
 
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .projectionRunner(runner)
             .registerProjection(
@@ -969,7 +1022,11 @@ class StreamRuneBuilderTest {
   void closeShouldCloseAnAutoCloseableEventStoreFactory() {
     var factory = new RecordingCloseableEventStoreFactory();
 
-    var streamRune = StreamRune.builder().eventStoreFactory(factory).build();
+    var streamRune =
+        StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStoreFactory(factory)
+            .build();
     assertFalse(factory.closed, "factory must not be closed before close()");
 
     streamRune.close();
@@ -997,6 +1054,7 @@ class StreamRuneBuilderTest {
     // ProjectionRunner recording "projections" on close() pins that end to end.
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStoreFactory(factory)
             .projectionRunner(new RecordingCloseableProjectionRunner(order))
             .registerProjection(
@@ -1017,6 +1075,7 @@ class StreamRuneBuilderTest {
     // InMemoryEventStoreFactory does not implement AutoCloseable — close() must simply skip it.
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStoreFactory(InMemoryEventStoreFactory.builder(TYPES).build())
             .build();
 
@@ -1029,7 +1088,11 @@ class StreamRuneBuilderTest {
     // javadoc: a factory constructed INSIDE the settings lambda is invisible to the facade (the
     // lambda returns only the EventStore), so it is the caller's responsibility to close it.
     var factory = new RecordingCloseableEventStoreFactory();
-    var streamRune = StreamRune.builder().eventStoreFactory(settings -> factory.create()).build();
+    var streamRune =
+        StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStoreFactory(settings -> factory.create())
+            .build();
 
     streamRune.close();
 
@@ -1102,6 +1165,7 @@ class StreamRuneBuilderTest {
         };
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStoreFactory(factory)
             .projectionRunner(new RecordingCloseableProjectionRunner(order))
             .registerProjection(
@@ -1118,11 +1182,13 @@ class StreamRuneBuilderTest {
   void closeShouldCloseTheEventStoreOfEverySettingsThreadedForm() {
     var order = new java.util.concurrent.CopyOnWriteArrayList<String>();
     StreamRune.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStoreFactory(
             settings -> closeable(new InMemoryEventStore(TYPES), () -> order.add("lambda")))
         .build()
         .close();
     StreamRune.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStoreFactoryProvider(
             settings -> () -> closeable(new InMemoryEventStore(TYPES), () -> order.add("provider")))
         .build()
@@ -1136,6 +1202,7 @@ class StreamRuneBuilderTest {
     var closed = new AtomicBoolean();
     var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(closeable(new InMemoryEventStore(TYPES), () -> closed.set(true)))
             .build();
 
@@ -1149,6 +1216,7 @@ class StreamRuneBuilderTest {
     var closed = new AtomicBoolean();
     var builder =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStoreFactory(
                 settings -> closeable(new InMemoryEventStore(TYPES), () -> closed.set(true)))
             .registerProjection(
@@ -1171,7 +1239,11 @@ class StreamRuneBuilderTest {
                 });
           }
         };
-    var streamRune = StreamRune.builder().eventStoreFactory(factory).build();
+    var streamRune =
+        StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStoreFactory(factory)
+            .build();
 
     var thrown = assertThrows(IllegalStateException.class, streamRune::close);
 
@@ -1354,6 +1426,7 @@ class StreamRuneBuilderTest {
 
     try (var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .projectionRunnerFactory(
                 (es, config) ->
@@ -1398,6 +1471,7 @@ class StreamRuneBuilderTest {
 
     try (var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .projectionRunner(
                 new PollingProjectionRunner(
@@ -1433,6 +1507,7 @@ class StreamRuneBuilderTest {
     logger.addAppender(appender);
     try (var streamRune =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(new InMemoryEventStore(TYPES))
             .projectionRunner(
                 new ProjectionRunner() {
@@ -1480,7 +1555,7 @@ class StreamRuneBuilderTest {
             new InMemoryOffsetStore(),
             AtomicBatchProcessor.nonAtomicAtLeastOnce());
     var elsewhere = new InMemoryProjectionRepository();
-    var builder = StreamRune.builder();
+    var builder = StreamRune.builder().eventTypeRegistry(TestEventTypes.simpleNames());
 
     var refused =
         assertThrows(
@@ -1510,7 +1585,7 @@ class StreamRuneBuilderTest {
 
   @Test
   void registerProjectionWithStoreOrTarget_refusesNull() {
-    var builder = StreamRune.builder();
+    var builder = StreamRune.builder().eventTypeRegistry(TestEventTypes.simpleNames());
     var name = ProjectionName.of("widget_seen");
 
     var noStore =

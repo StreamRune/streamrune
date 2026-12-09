@@ -785,7 +785,9 @@ public class StreamRuneMicronautModule {
   }
 
   /**
-   * Creates a default VirtualThreadCommandBus when the application does not define its own.
+   * Creates a default VirtualThreadCommandBus when the application does not define its own. The bus
+   * names every event it appends through the {@link EventTypeRegistry} bean, the registry the event
+   * store reads with.
    *
    * <p><b>Fail-fast on {@code @Encrypted} command fields:</b> command types are validated at wiring
    * time via {@code CryptoConfigValidator}; if a registered command carries an {@code @Encrypted}
@@ -853,6 +855,7 @@ public class StreamRuneMicronautModule {
   @Bean(preDestroy = "close")
   public VirtualThreadCommandBus virtualThreadCommandBus(
       EventStore eventStore,
+      EventTypeRegistry eventTypeRegistry,
       org.streamrune.core.AggregateLocker locker,
       StreamRuneMicronautProperties properties,
       @jakarta.annotation.Nullable SnapshotPolicy snapshotPolicy,
@@ -901,6 +904,7 @@ public class StreamRuneMicronautModule {
     var builder =
         VirtualThreadCommandBus.builder()
             .eventStore(eventStore)
+            .eventTypeRegistry(eventTypeRegistry)
             .locker(traced(locker, boundTracing))
             // Adds the command interceptor in its slot, unless the chain holds the application's.
             .tracing(boundTracing)

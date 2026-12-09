@@ -45,6 +45,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The bus hands the event store the saga origin of a saga's forward command — for that command's
@@ -154,6 +155,7 @@ class VirtualThreadCommandBusForwardFenceTest {
 
   private static VirtualThreadCommandBus.Builder bus(EventStore store, ShipDecider decider) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(store)
         .locker(new LocalStripedLocker(16))
         .retryPolicy(new RetryPolicy(3, Duration.ofMillis(1), 1.0))
@@ -274,6 +276,7 @@ class VirtualThreadCommandBusForwardFenceTest {
     assertSame(store.rows, bus(store, decider).build().sagaFenceStorageIdentity());
     var facade =
         StreamRune.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .register(TYPE, Ship.class, cmd -> AggregateId.of(cmd.shipmentId()), decider)
@@ -309,6 +312,7 @@ class VirtualThreadCommandBusForwardFenceTest {
     var decider = new ShipDecider();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(3, Duration.ofMillis(1), 1.0))

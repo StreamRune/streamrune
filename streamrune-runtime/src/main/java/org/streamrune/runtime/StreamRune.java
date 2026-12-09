@@ -370,15 +370,17 @@ public final class StreamRune implements CommandBus, AutoCloseable {
   }
 
   /**
-   * Event-store settings collected by {@link Builder}: the event/state type registry populated via
-   * {@link Builder#registerEventType(String, Class)} / {@link Builder#registerStateType(String,
-   * Class)}, the crypto engine from {@link Builder#cryptoEngine(CryptoEngine)}, the upcasters from
-   * {@link Builder#upcasters(List)} and the tracing from {@link
-   * Builder#tracing(StreamRuneTracing)}. Handed to a {@link ConfiguredEventStoreFactory} so the
-   * factory can apply them when constructing the store, for example {@code
-   * PostgresEventStoreFactory.tracing(settings.tracing())}.
+   * Event-store settings collected by {@link Builder}: the event/state type registry, given to
+   * {@link Builder#eventTypeRegistry(EventTypeRegistry)} or populated via {@link
+   * Builder#registerEventType(String, Class)} / {@link Builder#registerStateType(String, Class)},
+   * the crypto engine from {@link Builder#cryptoEngine(CryptoEngine)}, the upcasters from {@link
+   * Builder#upcasters(List)} and the tracing from {@link Builder#tracing(StreamRuneTracing)}.
+   * Handed to a {@link ConfiguredEventStoreFactory} so the factory can apply them when constructing
+   * the store, for example {@code PostgresEventStoreFactory.tracing(settings.tracing())}.
    *
-   * @param typeRegistry the registry of event and state types (never null, possibly empty)
+   * @param typeRegistry the registry of event and state types (never null, possibly empty): the
+   *     same instance the facade's command bus names its events through, so a store built with it
+   *     reads back every name the bus writes
    * @param cryptoEngine the configured crypto engine, or {@code null} if none was configured
    * @param upcasters the configured upcasters (never null, possibly empty)
    * @param tracing the configured tracing, guarded: the tracing given to {@link
@@ -458,6 +460,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    * StreamRune app =
    *     StreamRune.builder()
    *         .eventStoreFactory(factory) // retained; closed by app.close() if AutoCloseable
+   *         .eventTypeRegistry(typeRegistry) // the registry the factory's store reads with
    *         .register(...)
    *         .build();
    * }</pre>
@@ -532,6 +535,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
     private CryptoEngine cryptoEngine;
     private List<EventUpcaster> upcasters;
     private boolean hasTypeRegistrations;
+    private EventTypeRegistry eventTypeRegistry;
     private EventStoreFactory eventStoreFactory;
     private ConfiguredEventStoreFactory configuredEventStoreFactory;
     private ConfiguredEventStoreFactoryProvider configuredEventStoreFactoryProvider;
@@ -542,7 +546,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
 
     // ==================== Event Store Configuration ====================
 
-    /** Sets the event store for persistence. */
+    /**
+     * Sets the event store for persistence. The facade cannot read the store's registry, so this
+     * form needs {@link #eventTypeRegistry(EventTypeRegistry)} as well: the registry the store was
+     * built with.
+     */
     public Builder eventStore(EventStore eventStore) {
       busBuilder.eventStore(eventStore);
       return this;
@@ -591,10 +599,34 @@ public final class StreamRune implements CommandBus, AutoCloseable {
     }
 
     /**
-     * Registers an event type for serialization. Honored only when the event store is created via
-     * {@link #eventStoreFactory(ConfiguredEventStoreFactory)} or {@link
-     * #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)} — {@link #build()} throws
-     * otherwise, because the facade cannot inject the registry into a pre-built store.
+     * Sets the event type registry the command bus names every event through, and, for a store
+     * created via {@link #eventStoreFactory(ConfiguredEventStoreFactory)} or {@link
+     * #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)}, the one {@link
+     * EventStoreSettings#typeRegistry()} hands to the store, so the store reads back every name the
+     * bus writes. Use it for a registry built outside the facade, with aliases or {@code
+     * SimpleEventTypeRegistry.Builder#registerSealed}, for example.
+     *
+     * <p>Required with a pre-built {@link #eventStore(EventStore)} or a plain {@link
+     * #eventStoreFactory(EventStoreFactory)}: pass the registry that store reads with. Exclusive
+     * with {@link #registerEventType(String, Class)} and {@link #registerStateType(String, Class)},
+     * which accumulate a registry of the facade's own; {@link #build()} refuses both together.
+     *
+     * @param eventTypeRegistry the registry; not {@code null}
+     * @return this builder
+     */
+    public Builder eventTypeRegistry(EventTypeRegistry eventTypeRegistry) {
+      this.eventTypeRegistry =
+          Objects.requireNonNull(eventTypeRegistry, "eventTypeRegistry is required");
+      return this;
+    }
+
+    /**
+     * Registers an event type: the command bus stores events of {@code eventClass} under {@code
+     * name}, and the event store reads {@code name} back as {@code eventClass}. Honored only when
+     * the event store is created via {@link #eventStoreFactory(ConfiguredEventStoreFactory)} or
+     * {@link #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)} — {@link #build()}
+     * throws otherwise, because the facade cannot inject the registry into a pre-built store — and
+     * exclusive with {@link #eventTypeRegistry(EventTypeRegistry)}.
      */
     public Builder registerEventType(String name, Class<?> eventClass) {
       typeRegistryBuilder.registerEvent(name, eventClass);
@@ -606,7 +638,8 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * Registers a state type for snapshots. Honored only when the event store is created via {@link
      * #eventStoreFactory(ConfiguredEventStoreFactory)} or {@link
      * #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)} — {@link #build()} throws
-     * otherwise, because the facade cannot inject the registry into a pre-built store.
+     * otherwise, because the facade cannot inject the registry into a pre-built store — and
+     * exclusive with {@link #eventTypeRegistry(EventTypeRegistry)}.
      */
     public Builder registerStateType(String name, Class<?> stateClass) {
       typeRegistryBuilder.registerState(name, stateClass);
@@ -1005,10 +1038,14 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      *
      * @throws IllegalStateException if no event store source is configured, if more than one is
      *     configured, if a configured setting (cryptoEngine, upcasters, registerEventType /
-     *     registerStateType, subscriptionConfig) cannot be honored, or if registerProjection(...)
-     *     was called but no projectionRunner(...) / projectionRunnerFactory(...) is configured to
-     *     run it — the builder fails loudly instead of silently discarding it; or if a registered
-     *     command type declares {@code @RequireRole}/{@code @RequirePermission} and no {@link
+     *     registerStateType, subscriptionConfig) cannot be honored, if the event type registry is
+     *     configured both by eventTypeRegistry(...) and by registerEventType / registerStateType,
+     *     if a pre-built store or a plain EventStoreFactory comes without eventTypeRegistry(...),
+     *     if a decider is registered and no event type registry is configured, or if
+     *     registerProjection(...) was called but no projectionRunner(...) /
+     *     projectionRunnerFactory(...) is configured to run it — the builder fails loudly instead
+     *     of silently discarding it; or if a registered command type declares
+     *     {@code @RequireRole}/{@code @RequirePermission} and no {@link
      *     AnnotationAuthorizationInterceptor} is among the interceptors, which is refused before
      *     any event store is created
      */
@@ -1022,6 +1059,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       EventStore eventStore = resolvedEventStore.store();
       try {
         busBuilder.eventStore(eventStore);
+        busBuilder.eventTypeRegistry(resolvedEventStore.eventTypes());
         ResolvedProjectionRunners runners = resolveProjectionRunners(eventStore);
         return new StreamRune(
             busBuilder.build(),
@@ -1065,12 +1103,19 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * object for at all (see that interface's javadoc).
      */
     private record ResolvedEventStore(
-        EventStore store, AutoCloseable created, AutoCloseable retainedFactory) {
+        EventStore store,
+        AutoCloseable created,
+        AutoCloseable retainedFactory,
+        EventTypeRegistry eventTypes) {
 
       /** A store the facade created from a factory: closed with the facade when it can be. */
-      static ResolvedEventStore created(EventStore store, AutoCloseable retainedFactory) {
+      static ResolvedEventStore created(
+          EventStore store, AutoCloseable retainedFactory, EventTypeRegistry eventTypes) {
         return new ResolvedEventStore(
-            store, store instanceof AutoCloseable closeable ? closeable : null, retainedFactory);
+            store,
+            store instanceof AutoCloseable closeable ? closeable : null,
+            retainedFactory,
+            eventTypes);
       }
     }
 
@@ -1106,8 +1151,8 @@ public final class StreamRune implements CommandBus, AutoCloseable {
         // not the store — call create() on it ourselves, and retain the factory (closed exactly
         // like the plain eventStoreFactory(EventStoreFactory) form) so builder-accumulated
         // settings and automatic cleanup are not mutually exclusive.
-        var settings =
-            new EventStoreSettings(typeRegistryBuilder.build(), cryptoEngine, upcasters, tracing);
+        EventTypeRegistry eventTypes = settingsEventTypes();
+        var settings = new EventStoreSettings(eventTypes, cryptoEngine, upcasters, tracing);
         EventStoreFactory factory = configuredEventStoreFactoryProvider.create(settings);
         if (factory == null) {
           throw new IllegalStateException("ConfiguredEventStoreFactoryProvider returned null");
@@ -1117,17 +1162,17 @@ public final class StreamRune implements CommandBus, AutoCloseable {
           throw new IllegalStateException("EventStoreFactory returned null");
         }
         AutoCloseable retained = factory instanceof AutoCloseable closeable ? closeable : null;
-        return ResolvedEventStore.created(store, retained);
+        return ResolvedEventStore.created(store, retained, eventTypes);
       }
 
       if (configuredEventStoreFactory != null) {
-        var settings =
-            new EventStoreSettings(typeRegistryBuilder.build(), cryptoEngine, upcasters, tracing);
+        EventTypeRegistry eventTypes = settingsEventTypes();
+        var settings = new EventStoreSettings(eventTypes, cryptoEngine, upcasters, tracing);
         EventStore store = configuredEventStoreFactory.create(settings);
         if (store == null) {
           throw new IllegalStateException("ConfiguredEventStoreFactory returned null");
         }
-        return ResolvedEventStore.created(store, null);
+        return ResolvedEventStore.created(store, null, eventTypes);
       }
 
       // Pre-built store or no-settings factory: the facade cannot thread these settings into the
@@ -1143,7 +1188,15 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       requireNotConfigured(
           hasTypeRegistrations,
           "registerEventType/registerStateType",
-          "pass the registry to the store itself (e.g. new PostgresEventStoreFactory(dataSource, typeRegistry))");
+          "pass the registry to the store itself (e.g. new PostgresEventStoreFactory(dataSource,"
+              + " typeRegistry)) and to eventTypeRegistry(...)");
+      if (eventTypeRegistry == null) {
+        throw new IllegalStateException(
+            "eventTypeRegistry(...) is required with eventStore(...) or"
+                + " eventStoreFactory(EventStoreFactory): the command bus names every event"
+                + " through it, and the facade cannot read the store's own. Pass the registry the"
+                + " store reads with.");
+      }
 
       if (eventStoreFactory != null) {
         // Retain the plain EventStoreFactory (not the settings-threaded
@@ -1151,9 +1204,33 @@ public final class StreamRune implements CommandBus, AutoCloseable {
         // AutoCloseable (a factory that owns resources, such as a pool it built).
         AutoCloseable retained =
             eventStoreFactory instanceof AutoCloseable closeable ? closeable : null;
-        return ResolvedEventStore.created(eventStoreFactory.create(), retained);
+        return ResolvedEventStore.created(eventStoreFactory.create(), retained, eventTypeRegistry);
       }
-      return new ResolvedEventStore(busBuilder.eventStore(), null, null);
+      return new ResolvedEventStore(busBuilder.eventStore(), null, null, eventTypeRegistry);
+    }
+
+    /**
+     * The one registry a settings-receiving factory and the command bus share, built once: the one
+     * given to {@link #eventTypeRegistry(EventTypeRegistry)}, otherwise the one {@link
+     * #registerEventType} / {@link #registerStateType} accumulated.
+     */
+    private EventTypeRegistry settingsEventTypes() {
+      if (eventTypeRegistry != null) {
+        if (hasTypeRegistrations) {
+          throw new IllegalStateException(
+              "The event type registry is configured twice, by eventTypeRegistry(...) and by"
+                  + " registerEventType/registerStateType. Configure one: register the types on"
+                  + " the registry given to eventTypeRegistry(...), or leave it out.");
+        }
+        return eventTypeRegistry;
+      }
+      if (!hasTypeRegistrations && busBuilder.hasDeciders()) {
+        throw new IllegalStateException(
+            "A decider is registered and no event type is: the command bus names every event a"
+                + " decider returns through the event type registry. Configure it with"
+                + " eventTypeRegistry(...) or registerEventType(...).");
+      }
+      return typeRegistryBuilder.build();
     }
 
     /**

@@ -40,6 +40,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Three interceptors stash per-execution state in a flat {@link ThreadLocal} on the documented
@@ -203,6 +204,7 @@ class CommandInterceptorReentrancyTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             // Registration order mirrors CommandInterceptorOrdering: ORDER_AUDIT (2000) is outer,
             // ORDER_INLINE_PROJECTION (6000) innermost — and after() runs in REVERSE, so the
@@ -355,6 +357,7 @@ class CommandInterceptorReentrancyTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(nonReentrant)
             .interceptors(
@@ -397,6 +400,7 @@ class CommandInterceptorReentrancyTest {
         };
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(locker)
             .interceptors(
@@ -442,6 +446,7 @@ class CommandInterceptorReentrancyTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(nonReentrant)
             .interceptors(
@@ -477,6 +482,7 @@ class CommandInterceptorReentrancyTest {
 
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(nonReentrant)
             .register(

@@ -29,6 +29,7 @@ import org.streamrune.core.types.UserId;
 import org.streamrune.runtime.AnnotationAuthorizationInterceptor;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Behavioural startup contract for the Spring {@link StreamRuneAuthorizationValidator}, mirroring
@@ -213,6 +214,7 @@ class StreamRuneAuthorizationValidatorTest {
     DeciderRegistration<GuardedCommand, TestState, TestEvent> guarded =
         registrationFor(GuardedCommand.class);
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(mock(EventStore.class))
         .register(
             guarded.aggregateType(),

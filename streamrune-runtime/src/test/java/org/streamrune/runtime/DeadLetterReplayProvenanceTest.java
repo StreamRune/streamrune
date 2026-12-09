@@ -52,6 +52,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * A replay of a command dead-letter entry supplies no provenance: the events of the replayed
@@ -117,6 +118,7 @@ class DeadLetterReplayProvenanceTest {
     final InMemoryDeadLetterQueue dlq = new InMemoryDeadLetterQueue();
     final VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

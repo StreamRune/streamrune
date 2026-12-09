@@ -51,6 +51,7 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
+import org.streamrune.test.TestEventTypes;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -241,6 +242,7 @@ class PostgresSagaEpisodeStampReadFromRowTest {
               dataSource, new ObjectMapper().registerModule(new JavaTimeModule()));
       realBus =
           VirtualThreadCommandBus.builder()
+              .eventTypeRegistry(TestEventTypes.simpleNames())
               .eventStore(eventStore)
               .locker(new LocalStripedLocker(16))
               .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

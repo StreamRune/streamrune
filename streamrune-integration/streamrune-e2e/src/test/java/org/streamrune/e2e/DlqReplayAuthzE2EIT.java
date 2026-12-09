@@ -34,6 +34,7 @@ import org.streamrune.runtime.AnnotationAuthorizationInterceptor;
 import org.streamrune.runtime.CommandDeadLetteredException;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * End-to-end proof of the headline DLQ-replay claim: a {@code @RequireRole}-protected command that
@@ -162,6 +163,7 @@ class DlqReplayAuthzE2EIT extends E2ETestBase {
 
   private VirtualThreadCommandBus commandBus(FlakyDecider decider) {
     return VirtualThreadCommandBus.builder()
+        .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(eventStore(dataSource))
         .objectMapper(objectMapper)
         .deadLetterQueue(dlq)
@@ -295,6 +297,7 @@ class DlqReplayAuthzE2EIT extends E2ETestBase {
     var resolver = new RequestScopedUserRoleResolver();
     var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore(dataSource))
             .objectMapper(objectMapper)
             .deadLetterQueue(dlq)

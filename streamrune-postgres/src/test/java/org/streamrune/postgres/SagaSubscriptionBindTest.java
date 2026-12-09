@@ -31,6 +31,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /** A subscription built with {@code sagaRunner(runner)} binds its name to the runner. */
 class SagaSubscriptionBindTest {
@@ -279,7 +280,11 @@ class SagaSubscriptionBindTest {
         .correlateByEventData((streamId, e) -> Optional.empty())
         .sagaStore(rows)
         .commandBus(
-            VirtualThreadCommandBus.builder().eventStore(eventStore).commandInbox(inbox).build())
+            VirtualThreadCommandBus.builder()
+                .eventTypeRegistry(TestEventTypes.simpleNames())
+                .eventStore(eventStore)
+                .commandInbox(inbox)
+                .build())
         .sagaDeadLetterStore(new InMemorySagaDeadLetterStore(rows))
         .build();
   }

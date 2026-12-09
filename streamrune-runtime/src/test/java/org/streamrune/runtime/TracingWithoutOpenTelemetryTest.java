@@ -89,6 +89,9 @@ class TracingWithoutOpenTelemetryTest {
       Object builder = busType.getMethod("builder").invoke(null);
       Class<?> builderType = builder.getClass();
       builderType.getMethod("eventStore", storeType).invoke(builder, store);
+      builderType
+          .getMethod("eventTypeRegistry", load(loader, "org.streamrune.core.EventTypeRegistry"))
+          .invoke(builder, emptyRegistry(loader));
       builderType.getMethod("tracing", tracingType).invoke(builder, noop);
       try (AutoCloseable bus = (AutoCloseable) builderType.getMethod("build").invoke(builder)) {
         assertThat((List<?>) busType.getMethod("interceptors").invoke(bus)).isEmpty();
@@ -168,6 +171,10 @@ class TracingWithoutOpenTelemetryTest {
           .getClass()
           .getMethod("eventStore", load(loader, "org.streamrune.core.EventStore"))
           .invoke(builder, inMemoryEventStore(loader));
+      builder
+          .getClass()
+          .getMethod("eventTypeRegistry", load(loader, "org.streamrune.core.EventTypeRegistry"))
+          .invoke(builder, emptyRegistry(loader));
       builder.getClass().getMethod("tracing", tracingType).invoke(builder, tracing);
       Object interceptor;
       try (AutoCloseable bus =
@@ -523,14 +530,18 @@ class TracingWithoutOpenTelemetryTest {
 
   /** An {@code InMemoryEventStore} of {@code loader}, over an empty type registry. */
   private static Object inMemoryEventStore(ClassLoader loader) throws ReflectiveOperationException {
+    return load(loader, "org.streamrune.test.InMemoryEventStore")
+        .getConstructor(load(loader, "org.streamrune.core.EventTypeRegistry"))
+        .newInstance(emptyRegistry(loader));
+  }
+
+  /** An empty {@code SimpleEventTypeRegistry} of {@code loader}. */
+  private static Object emptyRegistry(ClassLoader loader) throws ReflectiveOperationException {
     Object registryBuilder =
         load(loader, "org.streamrune.core.SimpleEventTypeRegistry")
             .getMethod("builder")
             .invoke(null);
-    Object registry = registryBuilder.getClass().getMethod("build").invoke(registryBuilder);
-    return load(loader, "org.streamrune.test.InMemoryEventStore")
-        .getConstructor(load(loader, "org.streamrune.core.EventTypeRegistry"))
-        .newInstance(registry);
+    return registryBuilder.getClass().getMethod("build").invoke(registryBuilder);
   }
 
   private static Object proxy(ClassLoader loader, Class<?> type) {

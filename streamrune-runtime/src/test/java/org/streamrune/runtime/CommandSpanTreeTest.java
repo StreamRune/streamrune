@@ -27,6 +27,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The span tree of one command on the in-memory store, recorded through {@link
@@ -80,6 +81,7 @@ class CommandSpanTreeTest {
             .withTracing(tracing);
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store)
             .snapshotPolicy(SnapshotPolicy.everyNEvents(1))
             .register(LAMP, Switch.class, c -> AggregateId.of(c.lampId()), new LampDecider())

@@ -63,6 +63,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.MutableClock;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The executor takes the stamp of a compensation episode — the episode version that scopes the
@@ -425,6 +426,7 @@ class SagaEpisodeStampReadFromRowTest {
     private final AtomicInteger triggerIds = new AtomicInteger();
     final VirtualThreadCommandBus realBus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

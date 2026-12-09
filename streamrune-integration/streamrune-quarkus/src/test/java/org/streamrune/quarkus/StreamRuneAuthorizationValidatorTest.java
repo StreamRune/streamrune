@@ -27,6 +27,7 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.runtime.AnnotationAuthorizationInterceptor;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 
 class StreamRuneAuthorizationValidatorTest {
 
@@ -67,7 +68,10 @@ class StreamRuneAuthorizationValidatorTest {
     DeciderRegistration<? extends Command, TestState, TestEvent> registration =
         registrationFor(type);
     return register(
-        VirtualThreadCommandBus.builder().eventStore(mock(EventStore.class)), registration);
+        VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
+            .eventStore(mock(EventStore.class)),
+        registration);
   }
 
   private static <C extends Command> VirtualThreadCommandBus.Builder register(
@@ -128,6 +132,7 @@ class StreamRuneAuthorizationValidatorTest {
       DeciderRegistration<GuardedCommand, TestState, TestEvent> guarded =
           registrationFor(GuardedCommand.class);
       return VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
           .eventStore(mock(EventStore.class))
           .register(
               guarded.aggregateType(),

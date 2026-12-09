@@ -27,6 +27,7 @@ import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /** The startup report of a saga runner that carries no lease while a real leadership exists. */
 class SagaLeaseWiringTest {
@@ -124,6 +125,7 @@ class SagaLeaseWiringTest {
             .withSagaStore(rows);
     VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(eventStore)
             .commandInbox(new InMemoryCommandInbox())
             .build();

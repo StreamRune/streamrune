@@ -17,6 +17,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.projection.Projection;
@@ -551,15 +552,15 @@ class MicronautInlineProjectionCommandBusCycleTest {
   private static ApplicationContext start(String spec, Map<String, String> properties) {
     var configuration = new java.util.HashMap<String, Object>(properties);
     configuration.put(SPEC, spec);
+    EventTypeRegistry types =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent(Pinged.class)
+            .registerState("PingState", PingState.class)
+            .build();
     return ApplicationContext.builder()
         .properties(configuration)
-        .singletons(
-            new InMemoryEventStore(
-                SimpleEventTypeRegistry.builder()
-                    .registerEvent(Pinged.class)
-                    .registerState("PingState", PingState.class)
-                    .build()),
-            new InMemoryOffsetStore())
+        // The registry the event store reads with names the events the bus appends.
+        .singletons(new InMemoryEventStore(types), types, new InMemoryOffsetStore())
         .start();
   }
 

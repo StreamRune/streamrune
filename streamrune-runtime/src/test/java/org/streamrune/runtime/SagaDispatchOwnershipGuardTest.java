@@ -31,6 +31,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * An ownership check in {@link Decider#guard} against commands a saga dispatches. A saga runs as
@@ -116,6 +117,7 @@ class SagaDispatchOwnershipGuardTest {
   private final InMemoryEventStore store = new InMemoryEventStore(TYPES).withCommandInbox(inbox);
   private final VirtualThreadCommandBus bus =
       VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
           .eventStore(store)
           .locker(new LocalStripedLocker(16))
           .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))

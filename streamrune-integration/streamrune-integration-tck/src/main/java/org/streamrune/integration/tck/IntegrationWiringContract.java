@@ -74,6 +74,7 @@ import org.streamrune.integration.tck.ContractBeans.BusInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
+import org.streamrune.integration.tck.ContractBeans.ContractEventTypes;
 import org.streamrune.integration.tck.ContractBeans.ContractInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractOutboxMapper;
 import org.streamrune.integration.tck.ContractBeans.ContractProjection;
@@ -92,7 +93,6 @@ import org.streamrune.integration.tck.ContractBeans.SagaWithBuilderParallelism;
 import org.streamrune.integration.tck.ContractBeans.SagaWithSubscription;
 import org.streamrune.integration.tck.ContractBeans.SecondLeadership;
 import org.streamrune.integration.tck.ContractBeans.UngatedSagaRunner;
-import org.streamrune.integration.tck.MultiReadModelStoreScenario.ContractEventTypes;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
 import org.streamrune.runtime.MultiProjectionRunner;
@@ -681,7 +681,10 @@ public abstract class IntegrationWiringContract {
   @Test
   public void healthReportsTheHeadOfTheEventStoreWithoutAnError() {
     try (Application application =
-        start(database(), Map.of(), Set.of(ContractCommandRegistration.class))) {
+        start(
+            database(),
+            Map.of(),
+            Set.of(ContractEventTypes.class, ContractCommandRegistration.class))) {
       assertStarted(application);
       application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("head-1"));
       long head = application.bean(EventStore.class).lastGlobalOffset().value();
@@ -1439,7 +1442,10 @@ public abstract class IntegrationWiringContract {
         start(
             database(),
             Map.of(),
-            Set.of(OpenTelemetryBean.class, ContractCommandRegistration.class))) {
+            Set.of(
+                OpenTelemetryBean.class,
+                ContractEventTypes.class,
+                ContractCommandRegistration.class))) {
       assertStarted(application);
       application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("traced-1"));
 
@@ -1506,7 +1512,10 @@ public abstract class IntegrationWiringContract {
         start(
             database(),
             Map.of("streamrune.tracing.event-store.enabled", "false"),
-            Set.of(OpenTelemetryBean.class, ContractCommandRegistration.class))) {
+            Set.of(
+                OpenTelemetryBean.class,
+                ContractEventTypes.class,
+                ContractCommandRegistration.class))) {
       assertStarted(application);
       application.bean(VirtualThreadCommandBus.class).execute(new ContractCommand("untraced-1"));
 

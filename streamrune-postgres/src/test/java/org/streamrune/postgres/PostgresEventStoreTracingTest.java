@@ -44,6 +44,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.TestEventTypes;
 import org.streamrune.testsupport.PostgresTestImage;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -660,6 +661,7 @@ class PostgresEventStoreTracingTest {
   private static void runCommand(RecordingTracing tracing) {
     try (var bus =
         VirtualThreadCommandBus.builder()
+            .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(store(tracing))
             .locker(new PgAdvisoryLocker(dataSource).traced(tracing))
             .snapshotPolicy(SnapshotPolicy.everyNEvents(100))

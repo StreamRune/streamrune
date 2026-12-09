@@ -631,6 +631,7 @@ EventStore eventStore = stores.eventStoreFactory(new EventStoreOptions(
 // 4. The command bus takes the same inbox.
 VirtualThreadCommandBus commandBus = VirtualThreadCommandBus.builder()
     .eventStore(eventStore)
+    .eventTypeRegistry(typeRegistry)
     .commandInbox(inbox)
     .register(/* deciders */)
     .build();
