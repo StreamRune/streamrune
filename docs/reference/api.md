@@ -461,27 +461,57 @@ stale snapshots are not silently misinterpreted.
 
 ### 4.2 EventTypeRegistry
 
-Maps string event-type names and aggregate state class names to their Java `Class<?>` counterparts.
-Required by `PostgresEventStore` for JSON deserialization — without it, the store cannot map the
-`event_type` column value back to the correct Java class.
+Maps event and snapshot state classes to the names they are stored under, in both directions.
+`eventTypeOf(Class)` and `stateTypeOf(Class)` name a class for the write path;
+`resolveEventType(EventType)` and `resolveStateType(String)` resolve a stored name back to its
+class for the read path. Required by `PostgresEventStore` for JSON deserialization — without it,
+the store cannot map the `event_type` column value back to the correct Java class.
+
+Each class has one **canonical** name: the name it is written under. An **alias** is a former
+name of a class: rows stored under it are read as the class, and it is never written. Renaming an
+event class is therefore a registry change, not a data migration: register the new name as
+canonical and the old one as an alias. Naming is by exact class: a subclass of a registered class
+has no name until it is registered itself.
 
 The default implementation is `SimpleEventTypeRegistry`, built via its fluent builder:
 
 ```java
 EventTypeRegistry registry = SimpleEventTypeRegistry.builder()
     .registerEvent("OrderPlaced", OrderPlaced.class)
-    .registerEvent("OrderCancelled", OrderCancelled.class)
+    .registerEventAlias("OrderCreated", OrderPlaced.class)
+    .registerEvent(OrderCancelled.class) // canonical name "OrderCancelled", the simple name
     .registerState("OrderState", OrderState.class)
     .build();
 ```
+
+| Builder method | Meaning |
+|---|---|
+| `registerEvent(String name, Class<?> type)`, `registerEvent(EventType, Class<?>)` | `name` is the canonical name of `type`: written and read. |
+| `registerEvent(Class<?> type)` | The canonical name is `type.getSimpleName()`; a class without one (an anonymous class) is refused. |
+| `registerEventAlias(String formerName, Class<?> type)` | Read only: rows stored under `formerName` are read as `type`. `build()` refuses an alias whose class has no canonical name. |
+| `registerState(String name, Class<?> type)`, `registerState(Class<?> type)` | The canonical name of a snapshot state class, explicit or the simple name. |
+
+Every name is checked when it is registered: an event name is non-blank and at most 255
+characters, counted in code points as the `event_type` column counts them; a state name is
+non-blank and at most 255 code points; neither may contain a control character. A name is
+registered once, canonical or alias, and a class has one canonical name: either conflict is an
+`IllegalStateException` that names both parties.
+
+`eventTypeOf` and `stateTypeOf` refuse a class without a canonical name with
+`UnregisteredEventClassException`, an `EventStoreException`. The command bus's failure
+classification treats it as deterministic: a command that fails with it is dead-lettered (a replay
+succeeds once the class is registered) and does not count toward the circuit breaker.
 
 Alternatively, use `StreamRune.builder().registerEventType(name, class)` and
 `registerStateType(name, class)` which maintain an internal registry automatically.
 
 You encounter this when creating a `PostgresEventStoreFactory` or `PostgresEventStore` directly.
-A custom implementation must also implement `registeredTypes()`: building a `PostgresEventStore`
-without a `CryptoEngine` lists every registered type to refuse one with an `@Encrypted` field, and
-refuses a registry that cannot list its types.
+A custom implementation that names classes for the write path implements `eventTypeOf` and
+`stateTypeOf`; their defaults throw `UnsupportedOperationException`, so a registry that only
+resolves names fails loudly when asked to name a class. It must also implement
+`registeredTypes()`: building a `PostgresEventStore` without a `CryptoEngine` lists every
+registered type to refuse one with an `@Encrypted` field, and refuses a registry that cannot list
+its types.
 
 ---
 

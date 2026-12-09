@@ -251,4 +251,19 @@ class CommandFailureClassificationTest {
     return new EventSchemaAheadException(
         "OrderPlaced is stored at schema_version 2", new EventType("OrderPlaced"), 2, 1);
   }
+
+  @Test
+  void anUnregisteredEventClassIsDeadLetteredAndNotCountedByTheBreaker() {
+    var error = new UnregisteredEventClassException("event", String.class);
+    assertFalse(CommandFailureClassification.PERMANENT_REJECTION.test(error));
+    assertTrue(CommandFailureClassification.DLQ_ELIGIBLE.test(error));
+    assertFalse(CommandFailureClassification.BREAKER_ELIGIBLE.test(error));
+  }
+
+  @Test
+  void anUnregisteredEventClassInTheCauseChainIsDeterministic() {
+    var error =
+        new RuntimeException(new UnregisteredEventClassException(String.class, "wrapped refusal"));
+    assertTrue(CommandFailureClassification.isDeterministicPerAggregate(error));
+  }
 }

@@ -53,7 +53,8 @@ package org.streamrune.core;
  * or a permit the operation needed was not granted in time; it keeps its {@link
  * java.sql.SQLException} cause. The other subtypes report a stored event this reader cannot read
  * ({@link EventDeserializationException}, {@link UnknownEventTypeException}, {@link
- * EventSchemaAheadException}).
+ * EventSchemaAheadException}), and {@link UnregisteredEventClassException} a class with no name to
+ * be stored under.
  *
  * <p>Deliberately <b>not</b> the supertype of {@link OptimisticLockException} or {@link
  * LockException}: a version conflict is an expected, retryable concurrency-control signal (the

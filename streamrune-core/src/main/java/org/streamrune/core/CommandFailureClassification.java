@@ -29,7 +29,8 @@ import org.streamrune.core.saga.SagaForwardFencedException;
  *       SubjectForgottenException} anywhere)
  *       </td><td>no</td><td>no</td><td>the typed rejection</td></tr>
  *   <tr><td>deterministic per-aggregate stored-data failure ({@link #isDeterministicPerAggregate}:
- *       {@link EventDeserializationException} / {@link UnknownEventTypeException} anywhere)</td>
+ *       {@link EventDeserializationException} / {@link UnknownEventTypeException} / {@link
+ *       UnregisteredEventClassException} anywhere)</td>
  *       <td><b>YES</b></td><td><b>NO</b></td><td>a typed {@link EventStoreException}</td></tr>
  *   <tr><td>reader behind the stored schema ({@link #isReaderBehindStoredSchema}: {@link
  *       EventSchemaAheadException} anywhere)</td>
@@ -147,14 +148,18 @@ public final class CommandFailureClassification {
    * be bound — corrupt bytes, a malformed or throwing upcaster) or {@link
    * UnknownEventTypeException} (a persisted type name with no registered class — strictly
    * per-event-type rather than per-aggregate, but equally a fact about stored data and a registry,
-   * not about infrastructure). Such a failure re-fails identically on every retry <em>of that
-   * aggregate</em> while saying nothing about the health of anything shared — see the class
-   * javadoc's matrix for how the two consumers split on it.
+   * not about infrastructure), or {@link UnregisteredEventClassException} (an event or state class
+   * the registry has no name to store it under: the command is valid, nothing was written, and a
+   * replay succeeds once a deployment registers the class). Such a failure re-fails identically on
+   * every retry <em>of that aggregate</em> while saying nothing about the health of anything shared
+   * — see the class javadoc's matrix for how the two consumers split on it.
    */
   public static boolean isDeterministicPerAggregate(Throwable error) {
     Throwable c = error;
     for (int depth = 0; c != null && depth < MAX_CAUSE_DEPTH; depth++, c = c.getCause()) {
-      if (c instanceof EventDeserializationException || c instanceof UnknownEventTypeException) {
+      if (c instanceof EventDeserializationException
+          || c instanceof UnknownEventTypeException
+          || c instanceof UnregisteredEventClassException) {
         return true;
       }
     }
