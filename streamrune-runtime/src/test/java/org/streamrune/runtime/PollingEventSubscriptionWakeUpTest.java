@@ -183,6 +183,67 @@ class PollingEventSubscriptionWakeUpTest {
     }
   }
 
+  /**
+   * A signal whose source paces itself (a hybrid subscription's notifications) is waited on for the
+   * whole interval right after the poll that caught up: no minimum idle time is slept first, so a
+   * notification that comes a moment after that poll is served at once.
+   */
+  @Test
+  void anImmediateWakeSignalIsWaitedOnAtOnce_withNoMinimumIdleTime() throws Exception {
+    List<Duration> waits = new CopyOnWriteArrayList<>();
+    ImmediateWakeSignal immediate =
+        new ImmediateWakeSignal() {
+          @Override
+          public long current() {
+            return signal.current();
+          }
+
+          @Override
+          public boolean awaitChange(long seen, Duration timeout) throws InterruptedException {
+            waits.add(timeout);
+            return signal.awaitChange(seen, timeout);
+          }
+        };
+    PollingEventSubscription subscription = builder().appendSignal(immediate).build();
+    subscriptions.add(subscription);
+    subscription.start();
+    signal.awaitIdle(1);
+
+    assertThat(waits).containsExactly(HOUR);
+    assertThat(AppendWait.floorOf(immediate, HOUR)).isZero();
+    assertThat(AppendWait.floorOf(signal, HOUR))
+        .isEqualTo(Duration.ofMillis(AppendWait.MIN_IDLE_MS));
+
+    appendAndSignal();
+
+    awaitDelivered(1);
+  }
+
+  /** With the immediate signal already changed, the wait returns without sleeping at all. */
+  @Test
+  void anImmediateWakeSignalThatChangedEndsTheWaitWithoutAnySleep() throws Exception {
+    ImmediateWakeSignal changed =
+        new ImmediateWakeSignal() {
+          @Override
+          public long current() {
+            return 1;
+          }
+
+          @Override
+          public boolean awaitChange(long seen, Duration timeout) {
+            return seen != 1;
+          }
+        };
+    Thread.currentThread().interrupt();
+    try {
+      // A sleep of the minimum idle time would throw on the interrupt; the immediate signal
+      // sleeps nothing and answers from its value.
+      assertThat(AppendWait.await(changed, 0, HOUR)).isTrue();
+    } finally {
+      assertThat(Thread.interrupted()).isTrue();
+    }
+  }
+
   @Test
   void aPollingIntervalBelowTheMinimumIdleTimeStaysTheInterval() {
     started(b -> b.config(new SubscriptionConfig(false, Duration.ofMillis(2), Duration.ZERO)));

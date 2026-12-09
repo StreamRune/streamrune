@@ -219,7 +219,7 @@ public final class HybridEventSubscription
   public void pause() {
     // Delegates state CAS (RUNNING → PAUSED) to pollingSubscription.
     // Throws IllegalStateException if not RUNNING.
-    // Notification callback guard (state() == RUNNING) stops forwarding automatically.
+    // A paused polling thread does not wait on the notifications, so none wakes it.
     pollingSubscription.pause();
   }
 

@@ -4,12 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
 import org.junit.jupiter.api.RepeatedTest;
-import org.junit.jupiter.api.Test;
 
 /**
  * The backoff of {@link PostgresNotificationSubscription} after polls that failed in a row: the
- * polling interval doubled per failure after the first, capped at 60 seconds or at the interval
- * when that is longer, and spread between half and all of that by jitter.
+ * polling interval (at least 10 ms) doubled per failure after the first, capped at 60 seconds or at
+ * the interval when that is longer, and spread between half and all of that by jitter.
  */
 class PostgresNotificationSubscriptionBackoffTest {
 
@@ -45,9 +44,11 @@ class PostgresNotificationSubscriptionBackoffTest {
         .isBetween(Duration.ofMinutes(1), twoMinutes);
   }
 
-  @Test
-  void anIntervalBelowOneMillisecondWaitsAtMostOneMillisecond() {
+  @RepeatedTest(20)
+  void anIntervalBelowTenMillisecondsStartsAtTenMilliseconds() {
     assertThat(PostgresNotificationSubscription.failureBackoff(Duration.ZERO, 1))
-        .isBetween(Duration.ZERO, Duration.ofMillis(1));
+        .isBetween(Duration.ofMillis(5), Duration.ofMillis(10));
+    assertThat(PostgresNotificationSubscription.failureBackoff(Duration.ofMillis(1), 2))
+        .isBetween(Duration.ofMillis(10), Duration.ofMillis(20));
   }
 }

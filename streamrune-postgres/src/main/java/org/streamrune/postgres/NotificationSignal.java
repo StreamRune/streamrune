@@ -5,6 +5,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.runtime.ImmediateWakeSignal;
 
 /**
  * The notifications a {@link HybridEventSubscription} hears, as the {@link AppendSignal} of the
@@ -12,8 +13,12 @@ import org.streamrune.core.subscription.AppendSignal;
  * waiting between two polls, reads at once. The notifying thread only counts and wakes; it reads
  * nothing and delivers nothing, so it never runs the listener and never shortens the backoff of a
  * failed page, which the polling thread sleeps without looking at this signal.
+ *
+ * <p>It is an {@link ImmediateWakeSignal}: a notification wakes the polling thread at once, with no
+ * minimum idle time after the poll that last caught up. The notifications pace themselves — each
+ * event store sends at most one every 20 ms — and the driver hands over all pending ones at once.
  */
-final class NotificationSignal implements AppendSignal {
+final class NotificationSignal implements ImmediateWakeSignal {
 
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition changed = lock.newCondition();

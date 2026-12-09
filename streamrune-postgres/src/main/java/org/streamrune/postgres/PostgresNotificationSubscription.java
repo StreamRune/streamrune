@@ -67,10 +67,11 @@ import org.streamrune.runtime.TracingEventListener;
  *
  * <p><b>A page that fails waits for its backoff.</b> A read or a delivery that fails is logged at
  * {@code ERROR} and tried again from the checkpoint after a capped exponential backoff with jitter:
- * the polling interval after the first failure, doubled for each failure in a row, at most 60
- * seconds (or the polling interval, when that is longer). A notification or a fallback tick that
- * comes during the backoff does not deliver the page again; it is served by the retry that ends the
- * backoff, which drains to the head of the stream. A poll that succeeds ends the backoff.
+ * the polling interval (at least 10 ms) after the first failure, doubled for each failure in a row,
+ * at most 60 seconds (or the polling interval, when that is longer). A notification or a fallback
+ * tick that comes during the backoff does not deliver the page again; it is served by the retry
+ * that ends the backoff, which drains to the head of the stream. A poll that succeeds ends the
+ * backoff.
  *
  * <p><b>Read-poison bound.</b> A read that fails DETERMINISTICALLY — an event whose type is not in
  * this replica's {@code EventTypeRegistry} after a rolling deploy, or a corrupt /
@@ -133,6 +134,9 @@ public final class PostgresNotificationSubscription implements EventSubscription
 
   /** How long {@link #close()} waits for the listen thread, matching the sibling runners. */
   private static final long CLOSE_JOIN_TIMEOUT_MS = 30_000;
+
+  /** The shortest first backoff after a failed poll, as the poll loops of the runtime keep. */
+  private static final long MIN_INITIAL_BACKOFF_MS = 10;
 
   /** The longest backoff after failed polls, unless the polling interval is longer. */
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
@@ -706,7 +710,12 @@ public final class PostgresNotificationSubscription implements EventSubscription
     Exception failure = pollAndDeliver();
     long now = System.nanoTime();
     if (!running.get()) {
-      return now; // stopped: by close(), or terminally by the read-poison bound
+      // Stopped: by close(), or terminally by the read-poison bound, which logged its own ERROR.
+      if (failure != null) {
+        log.debug(
+            "Subscription '{}' stopped while a poll failed", subscriptionName.value(), failure);
+      }
+      return now;
     }
     if (failure == null) {
       if (failedPolls > 0) {
@@ -732,13 +741,13 @@ public final class PostgresNotificationSubscription implements EventSubscription
   }
 
   /**
-   * The backoff after {@code failures} polls that failed in a row: {@code interval} doubled per
-   * failure after the first, at most {@link #MAX_FAILURE_BACKOFF} (or {@code interval}, when that
-   * is longer), and spread between half and all of that by jitter so that replicas do not retry in
-   * step.
+   * The backoff after {@code failures} polls that failed in a row: {@code interval} (at least 10
+   * ms) doubled per failure after the first, at most {@link #MAX_FAILURE_BACKOFF} (or {@code
+   * interval}, when that is longer), and spread between half and all of that by jitter so that
+   * replicas do not retry in step.
    */
   static Duration failureBackoff(Duration interval, int failures) {
-    long initial = Math.max(1, interval.toMillis());
+    long initial = Math.max(MIN_INITIAL_BACKOFF_MS, interval.toMillis());
     long max = Math.max(initial, MAX_FAILURE_BACKOFF.toMillis());
     long exponential = initial << Math.min(failures - 1, 32);
     long capped = exponential <= 0 ? max : Math.min(exponential, max);

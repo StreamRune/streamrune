@@ -194,6 +194,83 @@ class HybridEventSubscriptionNotificationTest {
             });
   }
 
+  /**
+   * A projection whose live subscription is a factory-built hybrid: a batch that fails is retried
+   * at the subscription's backoff pace, so steady notifications do not run the runner's count of
+   * consecutive errors up to its halt.
+   */
+  @Test
+  void aFactoryBuiltHybridProjection_doesNotCountANotificationAsAnotherFailedBatch() {
+    AtomicReference<HybridEventSubscription> live = new AtomicReference<>();
+    AtomicInteger batches = new AtomicInteger();
+    var runner =
+        org.streamrune.runtime.ContinuousProjectionRunner.builder()
+            .atomicProcessor(
+                org.streamrune.core.projection.AtomicBatchProcessor.nonAtomicAtLeastOnce())
+            .eventStore(store)
+            .offsetStore(offsets)
+            .fetchSize(10)
+            .batchSize(10)
+            .subscriptionConfig(new SubscriptionConfig(false, Duration.ofHours(1), Duration.ZERO))
+            .errorStrategy(org.streamrune.core.projection.ProjectionErrorStrategy.HALT)
+            .subscriptionFactory(
+                (name, listener, readPoisonBound, checkpoints) -> {
+                  HybridEventSubscription hybrid =
+                      HybridEventSubscription.builder()
+                          .subscriptionName(SubscriptionName.of(name.value()))
+                          .dataSource(deadPool())
+                          .eventStore(store)
+                          .offsetStore(checkpoints)
+                          .listener(listener)
+                          .config(new SubscriptionConfig(false, Duration.ofHours(1), Duration.ZERO))
+                          .readPoisonBound(readPoisonBound)
+                          .build();
+                  live.set(hybrid);
+                  return hybrid;
+                })
+            .build();
+    org.streamrune.core.types.ProjectionName projection =
+        org.streamrune.core.types.ProjectionName.of("order-summary");
+    Thread thread =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try {
+                    runner.run(
+                        projection,
+                        events -> {
+                          batches.incrementAndGet();
+                          throw new IllegalStateException("the read model refuses");
+                        },
+                        org.streamrune.core.projection.ProjectionDeliveryMode
+                            .AT_LEAST_ONCE_IDEMPOTENT);
+                  } catch (RuntimeException _) {
+                    // a halt ends the run; the assertions below say whether it happened
+                  }
+                });
+    try {
+      await().atMost(PATIENCE).until(() -> live.get() != null && live.get().isRunning());
+      append(1);
+      live.get().onNotificationReceived();
+      await().atMost(PATIENCE).until(() -> batches.get() == 1);
+
+      for (int i = 0; i < 60; i++) {
+        live.get().onNotificationReceived();
+      }
+      await().pollDelay(Duration.ofMillis(300)).atMost(PATIENCE).until(() -> true);
+
+      assertThat(batches).hasValue(1);
+      assertThat(runner.state()).isEqualTo(org.streamrune.runtime.ProjectionState.LIVE);
+    } finally {
+      runner.close();
+      try {
+        thread.join(10_000);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
   private HybridEventSubscription started(Duration interval, EventListener listener) {
     HybridEventSubscription built =
         HybridEventSubscription.builder()

@@ -382,7 +382,6 @@ public final class org.streamrune.runtime.PollingEventSubscription implements or
   public boolean isRunning()
   public int consecutiveFailures()
   public int consecutiveReadFailures()
-  public int triggerImmediatePoll()
   public org.streamrune.core.subscription.LeaseRole leaseRole()
   public org.streamrune.core.subscription.SubscriptionLifecycleState state()
   public org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()

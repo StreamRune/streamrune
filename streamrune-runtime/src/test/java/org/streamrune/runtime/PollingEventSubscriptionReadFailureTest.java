@@ -62,11 +62,16 @@ class PollingEventSubscriptionReadFailureTest {
 
   private final InMemoryEventStore events = new InMemoryEventStore(TYPES);
   private final AtomicBoolean readFails = new AtomicBoolean(true);
+  private final AtomicBoolean transientFailure = new AtomicBoolean();
   private final ForwardingEventStore store =
       new ForwardingEventStore(events) {
         @Override
         public List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount) {
           if (readFails.get()) {
+            if (transientFailure.get()) {
+              throw new org.streamrune.core.EventStoreException(
+                  "connection reset", new java.sql.SQLException("08006"));
+            }
             throw new UnknownEventTypeException("event type", "Refunded", List.of("Added"));
           }
           return super.readGlobalStream(afterOffset, maxCount);
@@ -198,7 +203,8 @@ class PollingEventSubscriptionReadFailureTest {
     assertThat(warnings.getFirst())
         .contains("'" + NAME + "'")
         .contains("after offset 1")
-        .contains("DEGRADED");
+        .contains("retries the read with backoff")
+        .contains("a deployment makes it readable");
 
     readFails.set(false);
     poll(subscription);
@@ -207,6 +213,23 @@ class PollingEventSubscriptionReadFailureTest {
     poll(subscription);
 
     assertThat(log.list.stream().filter(e -> e.getLevel() == Level.WARN)).hasSize(2);
+  }
+
+  @Test
+  void aFailedReadThatIsNotDeterministic_isLoggedWithoutTheHintAboutUnreadableEvents() {
+    transientFailure.set(true);
+    PollingEventSubscription subscription = startedAndFirstReadFailed();
+    poll(subscription);
+
+    List<String> warnings =
+        log.list.stream()
+            .filter(e -> e.getLevel() == Level.WARN)
+            .map(ILoggingEvent::getFormattedMessage)
+            .toList();
+    assertThat(warnings).hasSize(1);
+    assertThat(warnings.getFirst())
+        .contains("cannot read the event stream after offset 0")
+        .doesNotContain("deployment");
   }
 
   @Test

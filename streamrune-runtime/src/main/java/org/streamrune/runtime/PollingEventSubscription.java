@@ -14,6 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
+import org.streamrune.core.Internal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.AppendSignal;
@@ -41,8 +42,9 @@ import org.streamrune.core.types.SubscriptionName;
  * subscription that is paused, closed or standing by for its lease is not woken. Two polls are at
  * least {@value AppendWait#MIN_IDLE_MS} ms apart however many appends are signalled, so a steady
  * stream of appends is read, and its checkpoint saved, in batches. {@code HybridEventSubscription}
- * hands its LISTEN/NOTIFY notifications to the polling subscription inside it the same way, so a
- * notification never delivers a failed page again before its backoff is over.
+ * hands its LISTEN/NOTIFY notifications to the polling subscription inside it the same way, as an
+ * {@link ImmediateWakeSignal}, which leaves no minimum idle time (the notifications pace
+ * themselves); a notification never delivers a failed page again before its backoff is over.
  *
  * <p><b>A read that fails.</b> A read of the event stream that fails is retried by the poll loop
  * with capped exponential backoff, like a page whose listener throws, and the subscription stays
@@ -107,8 +109,8 @@ public final class PollingEventSubscription
   private final AtomicReference<SubscriptionLifecycleState> lifecycleState =
       new AtomicReference<>(SubscriptionLifecycleState.CREATED);
   private final ResilientPollLoop pollLoop;
-  // Serializes pollOnce() between the background poll loop and triggerImmediatePoll() (called
-  // from a LISTEN/NOTIFY dispatcher thread). Without it, two concurrent polls read the same
+  // Serializes pollOnce() between the background poll loop and a caller of triggerImmediatePoll()
+  // on another thread. Without it, two concurrent polls read the same
   // offset, deliver the same batch twice, and can save offsets backwards.
   private final ReentrantLock pollLock = new ReentrantLock();
   // A wake-up (triggerImmediatePoll) that may not have been served yet. Set before the wake-up
@@ -338,11 +340,11 @@ public final class PollingEventSubscription
    *
    * <p>Waits up to {@value #CLOSE_JOIN_TIMEOUT_MS} ms; if the thread is still alive after that
    * (e.g. a stuck listener), a warning is logged and close() returns anyway. Calling close() from
-   * the listener — on the polling thread, or on a wake-up drain's thread ({@link
-   * #triggerImmediatePoll()}, which a notification drives) — only signals and returns: joining the
-   * thread that is inside the page would deadlock. The page in flight is then saved, and the
-   * subscription's lease resigned, after close() returns. If the closing thread is interrupted
-   * while waiting, the wait is abandoned and the interrupt flag restored.
+   * the listener — on the polling thread, or on the thread of a drain that a test or a hand-driven
+   * node runs itself — only signals and returns: joining the thread that is inside the page would
+   * deadlock. The page in flight is then saved, and the subscription's lease resigned, after
+   * close() returns. If the closing thread is interrupted while waiting, the wait is abandoned and
+   * the interrupt flag restored.
    *
    * <p>A saga runner at a parallelism above 1 ({@link SagaRunner.Builder#parallelism}) runs its
    * steps on worker threads of its own, not on the poll thread. A close() called from inside such a
@@ -423,12 +425,12 @@ public final class PollingEventSubscription
 
   /**
    * Drains to the head of the stream at once, on the calling thread: for a caller that decides
-   * itself when to read, such as a test or a node driven by hand. It does not wait for the failure
-   * backoff of the polling thread, so a push path does not call it: it wakes the polling thread
-   * through {@link Builder#appendSignal}, as {@code HybridEventSubscription} does with its
-   * notifications, and a failed page then waits for its backoff. A read or a page that fails here
-   * is thrown to the caller and counted as by the polling thread ({@link
-   * #consecutiveReadFailures()}, the health entry).
+   * itself when to read, such as a test or a node driven by hand. Not public API: it does not wait
+   * for the failure backoff of the polling thread, so a push path must not call it; a push path
+   * wakes the polling thread through {@link Builder#appendSignal}, as {@code
+   * HybridEventSubscription} does with its notifications, and a failed page then waits for its
+   * backoff. A read or a page that fails here is thrown to the caller and counted as by the polling
+   * thread ({@link #consecutiveReadFailures()}, the health entry).
    *
    * <p>If a poll cycle is already in progress on another thread, this method returns {@code 0}
    * without polling instead of racing it on the same offset or waiting for it. The wake-up is not
@@ -437,7 +439,9 @@ public final class PollingEventSubscription
    *
    * @return number of events processed; {@code 0} if no events were available or a concurrent poll
    *     was already in progress
+   * @hidden
    */
+  @Internal
   public int triggerImmediatePoll() {
     pollRequested.set(true);
     if (!pollLock.tryLock()) {
@@ -450,7 +454,7 @@ public final class PollingEventSubscription
   /**
    * Runs one poll cycle, DRAINING to the head of the global stream, and returns the total number of
    * events delivered across the cycle. Poll cycles are serialized via {@code pollLock} so that the
-   * background loop and notification-driven immediate polls never process the same offset range
+   * background loop and immediate polls on another thread never process the same offset range
    * concurrently; the lock is held for the whole drain, so a {@link #triggerImmediatePoll()}
    * arriving mid-drain simply lets the in-flight drain pick its events up.
    *
@@ -583,14 +587,16 @@ public final class PollingEventSubscription
     }
     failingReadCheckpoint = checkpoint;
     logger.warn(
-        "Subscription '{}' cannot read the event stream after offset {} ({}). It stays at that"
-            + " checkpoint, retries the read with backoff and reports DEGRADED in subscription"
-            + " health until a read succeeds. An event this replica cannot read (a type its"
-            + " EventTypeRegistry does not register, a payload its class cannot bind, an upcaster"
-            + " that throws) is read once a deployment makes it readable",
+        "Subscription '{}' cannot read the event stream after offset {} ({}). It retries the read"
+            + " with backoff from that checkpoint{}",
         subscriptionName.value(),
         checkpoint.value(),
-        readError.toString());
+        readError.toString(),
+        ReadPoisonClassifier.isDeterministicReadPoison(readError)
+            ? ". The read fails the same way every time: an event this replica cannot read (a type"
+                + " its EventTypeRegistry does not register, a payload its class cannot bind, an"
+                + " upcaster that throws) is read once a deployment makes it readable"
+            : "");
   }
 
   /** Ends a run of failed reads: a read succeeded, or this replica stands by for the lease. */
@@ -602,8 +608,8 @@ public final class PollingEventSubscription
   /**
    * {@inheritDoc}
    *
-   * <p>Counted by the polling thread and by {@link #triggerImmediatePoll()}; a read that a {@link
-   * #pause()} or {@link #close()} cut short is not counted.
+   * <p>Counted by the polling thread and by a drain a test runs on its own thread; a read that a
+   * {@link #pause()} or {@link #close()} cut short is not counted.
    */
   @Override
   public int consecutiveReadFailures() {

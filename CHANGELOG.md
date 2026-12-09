@@ -989,6 +989,12 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
 - **The circuit breaker is per-JVM, in-memory state**; each replica opens and closes independently.
 - **`SnapshotPolicy` is global per `VirtualThreadCommandBus`.**
 - **Subscriptions are at-least-once across `pause()`/`resume()`**; listeners must be idempotent.
+- **An event a replica cannot read holds its whole page.** A subscription reads the global stream in
+  pages, so the readable events before such an event in its page wait with it until a deployment
+  makes the event readable; nothing skips or dead-letters it automatically. To skip it, deploy the
+  subscription with `fetchSize(1)` and move its checkpoint to the event's offset
+  (`OffsetStore.saveOffset`), as the production guide describes under "Subscription resilience
+  configuration". A `PostgresNotificationSubscription` has no health entry of its own.
 - **Projection dead-letter replay is an at-least-once, out-of-order patch** behind the checkpoint
   and requires an idempotent `process`. The replay's commit and the entry's discard are two steps.
 - **Nothing compares a projection processor's `DataSource` with the offset store's at startup.** The
