@@ -2,7 +2,8 @@ description = "StreamRune integration API: framework-agnostic integration contra
 
 dependencies {
     api(project(":streamrune-core"))
-    implementation(libs.micrometer.core)
+    // api: MicrometerStreamRuneMetrics.Builder.registry takes a MeterRegistry.
+    api(libs.micrometer.core)
     implementation(libs.slf4j.api)
 
     // The meter-shape guard needs a REAL PrometheusMeterRegistry, not SimpleMeterRegistry.

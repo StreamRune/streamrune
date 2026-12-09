@@ -95,9 +95,29 @@ import javax.tools.ToolProvider;
  *       class files mark, so a marker the source reading cannot see fails too.
  * </ul>
  *
+ * <p><b>The dependency rule</b> (with {@code --scope-check on}; both tasks fail on a violation):
+ * every type a listed signature names is the JDK's, the module's own, or on the compile class path
+ * of an application that depends on the module: in a jar of the module's published compile scope
+ * ({@code --consumer-classpath}, what the module's {@code api} dependencies bring, transitively),
+ * or in a jar of an optional dependency ({@code --optional-classpath}: declared {@code
+ * compileOnly}, absent from the published POM, added by the application that uses the feature). A
+ * type from a dependency published at {@code runtime} scope is on the application's class path when
+ * it runs but not when it compiles, so a call that has to pass such a type does not compile.
+ *
+ * <p><b>The decorator rule</b> (both tasks fail on a violation): a class of the module that
+ * implements a StreamRune interface and holds an instance of it in a field of its own (the type of
+ * the field, or a type argument of it, names the interface) is a decorator, and it declares every
+ * instance method of the interface, the {@code default} ones included, itself or in a superclass of
+ * the module. A {@code default} method added to the interface later would otherwise compile in the
+ * decorator and answer with the default, not with what the decorated instance answers. A decorator
+ * that keeps a default on purpose names it with {@code --decorator-inherits <binary class
+ * name>#<method name>}.
+ *
  * <p>Arguments: {@code --mode check|dump}, {@code --module <gradle path>}, {@code --baseline
  * <file>}, {@code --report <file>}, and one or more {@code --classes <dir>}, {@code --classpath
- * <dir or jar>} and {@code --sources <dir>}. It needs nothing but the JDK and runs with the source
+ * <dir or jar>} and {@code --sources <dir>}; optionally {@code --scope-check on} with any number of
+ * {@code --consumer-classpath <dir or jar>} and {@code --optional-classpath <dir or jar>}; any
+ * number of {@code --decorator-inherits}. It needs nothing but the JDK and runs with the source
  * launcher ({@code java ApiSurfaceCheck.java ...}).
  */
 public final class ApiSurfaceCheck {
@@ -118,6 +138,8 @@ public final class ApiSurfaceCheck {
 
   private final Map<String, Info> own = new TreeMap<>();
   private final List<Root> classpath = new ArrayList<>();
+  private final List<Root> consumer = new ArrayList<>();
+  private final List<Root> optional = new ArrayList<>();
   private final Map<String, Optional<Info>> resolved = new HashMap<>();
 
   public static void main(String[] args) throws IOException {
@@ -141,17 +163,20 @@ public final class ApiSurfaceCheck {
     for (String dir : options.getOrDefault("--classes", List.of())) {
       check.readOwn(Path.of(dir));
     }
-    for (String entry : options.getOrDefault("--classpath", List.of())) {
-      Path path = Path.of(entry);
-      if (Files.exists(path)) {
-        check.classpath.add(new Root(path));
-      }
-    }
+    roots(options, "--classpath", check.classpath);
+    roots(options, "--consumer-classpath", check.consumer);
+    roots(options, "--optional-classpath", check.optional);
+    boolean scopeCheck =
+        options.containsKey("--scope-check") && one(options, "--scope-check").equals("on");
     List<String> api = check.dump();
     List<String> violations = new ArrayList<>(check.exposures());
     violations.addAll(
         check.hiddenViolations(
             options.getOrDefault("--sources", List.of()).stream().map(Path::of).toList()));
+    List<String> scopeViolations = scopeCheck ? check.scopeViolations() : List.of();
+    List<String> decoratorViolations =
+        check.decoratorViolations(
+            new TreeSet<>(options.getOrDefault("--decorator-inherits", List.of())));
     String header =
         "# The public API of "
             + module
@@ -187,6 +212,25 @@ public final class ApiSurfaceCheck {
               + String.join("\n  ", violations));
       failed = true;
     }
+    if (!scopeViolations.isEmpty()) {
+      err.println(
+          module
+              + " names types in its public API that an application compiling against it does"
+              + " not have: the published POM brings their jars at runtime scope or not at all."
+              + " Declare each jar's dependency api(...) (Maven compile scope), or stop naming the"
+              + " type:\n  "
+              + String.join("\n  ", scopeViolations));
+      failed = true;
+    }
+    if (!decoratorViolations.isEmpty()) {
+      err.println(
+          module
+              + " has decorators that leave methods of the interface they decorate to its default"
+              + " (README, \"API stability\"): declare each method and forward it to the"
+              + " decorated instance:\n  "
+              + String.join("\n  ", decoratorViolations));
+      failed = true;
+    }
     Files.createDirectories(report.toAbsolutePath().getParent());
     Files.writeString(
         report,
@@ -200,6 +244,15 @@ public final class ApiSurfaceCheck {
             + "\n",
         StandardCharsets.UTF_8);
     return failed ? 1 : 0;
+  }
+
+  private static void roots(Map<String, List<String>> options, String name, List<Root> roots) {
+    for (String entry : options.getOrDefault(name, List.of())) {
+      Path path = Path.of(entry);
+      if (Files.exists(path)) {
+        roots.add(new Root(path));
+      }
+    }
   }
 
   // ── Class files ─────────────────────────────────────────────────────────────────────────────
@@ -250,6 +303,20 @@ public final class ApiSurfaceCheck {
         }
         ZipEntry e = zip.getEntry(entry);
         return e == null ? null : zip.getInputStream(e).readAllBytes();
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    }
+
+    boolean has(String entry) {
+      try {
+        if (Files.isDirectory(path)) {
+          return Files.isRegularFile(path.resolve(entry));
+        }
+        if (zip == null) {
+          zip = new ZipFile(path.toFile());
+        }
+        return zip.getEntry(entry) != null;
       } catch (IOException e) {
         throw new UncheckedIOException(e);
       }
@@ -481,7 +548,7 @@ public final class ApiSurfaceCheck {
     return ClassSignature.parseFrom(raw.toString());
   }
 
-  /** The listed members of an API type, each with the StreamRune types its signature names. */
+  /** The listed members of an API type, each with the classes its signature names. */
   private Map<String, Set<String>> members(Info info) {
     Map<String, Set<String>> members = new TreeMap<>();
     boolean finalType = info.has(AccessFlag.FINAL);
@@ -584,9 +651,7 @@ public final class ApiSurfaceCheck {
             .forEach(
                 e -> {
                   thrown.add(binary(e.asInternalName()));
-                  if (e.asInternalName().startsWith(OWN_PREFIX)) {
-                    refs.add(e.asInternalName());
-                  }
+                  refs.add(e.asInternalName());
                 });
       }
       if (!thrown.isEmpty()) {
@@ -753,16 +818,13 @@ public final class ApiSurfaceCheck {
     };
   }
 
-  /** Adds the internal names of the StreamRune classes a signature names. */
+  /** Adds the internal names of the classes a signature names. */
   private static void collect(Signature signature, Set<String> refs) {
     switch (signature) {
       case Signature.ArrayTypeSig array -> collect(array.componentSignature(), refs);
       case Signature.ClassTypeSig cls -> {
         cls.outerType().ifPresent(o -> collect(o, refs));
-        String name = internal(cls);
-        if (name.startsWith(OWN_PREFIX)) {
-          refs.add(name);
-        }
+        refs.add(internal(cls));
         for (Signature.TypeArg argument : cls.typeArgs()) {
           if (argument instanceof Signature.TypeArg.Bounded b) {
             collect(b.boundType(), refs);
@@ -786,9 +848,9 @@ public final class ApiSurfaceCheck {
 
   // ── The @Internal rules ─────────────────────────────────────────────────────────────────────
 
-  /** Every listed signature that names a StreamRune type application code may not name. */
-  private List<String> exposures() {
-    List<String> violations = new ArrayList<>();
+  /** Every listed signature, as the line that locates it, with the classes it names. */
+  private Map<String, Set<String>> listedSignatures() {
+    Map<String, Set<String>> listed = new LinkedHashMap<>();
     for (Info info : own.values()) {
       if (!isApiType(info)) {
         continue;
@@ -799,15 +861,24 @@ public final class ApiSurfaceCheck {
       signature.typeParameters().forEach(p -> collect(p, headerRefs));
       collect(signature.superclassSignature(), headerRefs);
       signature.superinterfaceSignatures().forEach(s -> collect(s, headerRefs));
-      check(header, headerRefs, violations);
-      members(info)
-          .forEach((line, refs) -> check(header + " :: " + line.strip(), refs, violations));
+      listed.put(header, headerRefs);
+      members(info).forEach((line, refs) -> listed.put(header + " :: " + line.strip(), refs));
     }
+    return listed;
+  }
+
+  /** Every listed signature that names a StreamRune type application code may not name. */
+  private List<String> exposures() {
+    List<String> violations = new ArrayList<>();
+    listedSignatures().forEach((where, refs) -> check(where, refs, violations));
     return violations;
   }
 
   private void check(String where, Set<String> refs, List<String> violations) {
     for (String ref : refs) {
+      if (!ref.startsWith(OWN_PREFIX)) {
+        continue;
+      }
       Optional<Info> target = find(ref);
       String reason =
           target.isEmpty()
@@ -817,6 +888,183 @@ public final class ApiSurfaceCheck {
         violations.add(where + "\n      names " + binary(ref) + ", " + reason);
       }
     }
+  }
+
+  // ── The decorator rule ──────────────────────────────────────────────────────────────────────
+
+  /**
+   * Every method of a StreamRune interface that a decorator of the module (a class implementing the
+   * interface with a field of its own that holds one) neither declares nor inherits from a
+   * superclass of the module, except the ones {@code inherits} names as {@code class#method}.
+   */
+  private List<String> decoratorViolations(Set<String> inherits) {
+    List<String> violations = new ArrayList<>();
+    Set<String> used = new TreeSet<>();
+    for (Info info : own.values()) {
+      if (info.has(AccessFlag.INTERFACE)) {
+        continue;
+      }
+      Set<String> implemented = new TreeSet<>();
+      for (String type = info.name(); type != null; ) {
+        Info current = own.get(type);
+        if (current == null) {
+          break;
+        }
+        current.model().interfaces().forEach(i -> implemented.add(i.asInternalName()));
+        type = current.model().superclass().map(ClassEntry::asInternalName).orElse(null);
+      }
+      for (String iface : implemented) {
+        if (!iface.startsWith(OWN_PREFIX) || !holds(info, iface)) {
+          continue;
+        }
+        Map<String, String> required = new TreeMap<>();
+        if (!interfaceMethods(iface, required, new TreeSet<>())) {
+          violations.add(
+              binary(info.name())
+                  + " decorates "
+                  + binary(iface)
+                  + ", which is not on the compile class path, so it cannot be checked");
+          continue;
+        }
+        Set<String> declared = declaredInModule(info);
+        List<String> missing = new ArrayList<>();
+        required.forEach(
+            (key, shown) -> {
+              if (declared.contains(key)) {
+                return;
+              }
+              String name = binary(info.name()) + "#" + key.substring(0, key.indexOf('('));
+              if (inherits.contains(name)) {
+                used.add(name);
+              } else {
+                missing.add(shown);
+              }
+            });
+        if (!missing.isEmpty()) {
+          violations.add(
+              binary(info.name())
+                  + " decorates "
+                  + binary(iface)
+                  + " and leaves to the default: "
+                  + String.join(", ", missing));
+        }
+      }
+    }
+    for (String name : inherits) {
+      if (!used.contains(name)) {
+        violations.add(
+            "--decorator-inherits " + name + " names no method a decorator leaves to its default");
+      }
+    }
+    return violations;
+  }
+
+  /** Whether a field of the class's own holds the interface: its type names it. */
+  private static boolean holds(Info info, String iface) {
+    String plain = "L" + iface + ";";
+    String generic = "L" + iface + "<";
+    for (FieldModel field : info.model().fields()) {
+      if (field.flags().has(AccessFlag.STATIC)) {
+        continue;
+      }
+      String type =
+          field
+              .findAttribute(Attributes.signature())
+              .map(a -> a.signature().stringValue())
+              .orElse(field.fieldType().stringValue());
+      if (type.contains(plain) || type.contains(generic)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Adds the instance methods of an interface and its superinterfaces, by name and descriptor;
+   * false when one of them is not on the class path.
+   */
+  private boolean interfaceMethods(String iface, Map<String, String> methods, Set<String> seen) {
+    if (!seen.add(iface)) {
+      return true;
+    }
+    Optional<Info> info = find(iface);
+    if (info.isEmpty()) {
+      return iface.startsWith("java/");
+    }
+    for (MethodModel method : info.get().model().methods()) {
+      AccessFlags flags = method.flags();
+      if (flags.has(AccessFlag.STATIC)
+          || flags.has(AccessFlag.PRIVATE)
+          || flags.has(AccessFlag.SYNTHETIC)) {
+        continue;
+      }
+      String name = method.methodName().stringValue();
+      String key = name + method.methodType().stringValue();
+      methods.putIfAbsent(
+          key,
+          name + (flags.has(AccessFlag.ABSTRACT) ? "" : " (default)") + " of " + binary(iface));
+    }
+    boolean complete = true;
+    for (ClassEntry parent : info.get().model().interfaces()) {
+      complete &= interfaceMethods(parent.asInternalName(), methods, seen);
+    }
+    return complete;
+  }
+
+  /** The methods, by name and descriptor, the class and its superclasses in the module declare. */
+  private Set<String> declaredInModule(Info info) {
+    Set<String> declared = new TreeSet<>();
+    for (String type = info.name(); type != null; ) {
+      Info current = own.get(type);
+      if (current == null) {
+        break;
+      }
+      for (MethodModel method : current.model().methods()) {
+        if (!method.flags().has(AccessFlag.ABSTRACT)) {
+          declared.add(method.methodName().stringValue() + method.methodType().stringValue());
+        }
+      }
+      type = current.model().superclass().map(ClassEntry::asInternalName).orElse(null);
+    }
+    return declared;
+  }
+
+  // ── The dependency rule ─────────────────────────────────────────────────────────────────────
+
+  /**
+   * Every listed signature that names a class an application compiling against the module does not
+   * have: not the JDK's, not the module's own, not in a jar of the published compile scope and not
+   * in a jar of an optional dependency.
+   */
+  private List<String> scopeViolations() {
+    List<String> violations = new ArrayList<>();
+    listedSignatures()
+        .forEach(
+            (where, refs) -> {
+              for (String ref : refs) {
+                String entry = ref + ".class";
+                if (own.containsKey(ref)
+                    || ClassLoader.getPlatformClassLoader().getResource(entry) != null
+                    || consumer.stream().anyMatch(r -> r.has(entry))
+                    || optional.stream().anyMatch(r -> r.has(entry))) {
+                  continue;
+                }
+                String from =
+                    classpath.stream()
+                        .filter(r -> r.has(entry))
+                        .findFirst()
+                        .map(r -> "which comes from " + r.path.getFileName())
+                        .orElse("which is not on the compile class path");
+                violations.add(
+                    where
+                        + "\n      names "
+                        + binary(ref)
+                        + ", "
+                        + from
+                        + ", not on an application's compile class path");
+              }
+            });
+    return violations;
   }
 
   /**

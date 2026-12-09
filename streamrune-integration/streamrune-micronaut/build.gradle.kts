@@ -15,21 +15,22 @@ dependencies {
     api(project(":streamrune-crypto:streamrune-postgres-crypto"))
     api(project(":streamrune-crypto:streamrune-vault-crypto"))
     api(project(":streamrune-crypto:streamrune-aws-kms-crypto"))
-    // The event store MUST be on the published jar's runtime classpath. StreamRuneMicronautModule
-    // hard-references PostgresEventStoreFactory/PostgresAuditStore/etc. from a @Requires(beans =
-    // DataSource.class) @Factory method, so a standalone Micronaut consumer (no transitive postgres)
-    // crashed with NoClassDefFoundError at context startup. `implementation` (matching Quarkus; Spring
-    // gets it via the spring-boot-starter's `api`) puts it on the runtime closure. There is no
-    // streamrune-micronaut-starter, so this module must carry it directly.
-    implementation(project(":streamrune-postgres"))
+    // The event store is in the published POM: StreamRuneMicronautModule references
+    // PostgresEventStoreFactory/PostgresAuditStore/etc. from a @Requires(beans = DataSource.class)
+    // @Factory method, so an application without it fails at context startup with
+    // NoClassDefFoundError. There is no streamrune-micronaut-starter, so this module carries it
+    // directly; api (compile scope), because public factory methods name Postgres store types.
+    api(project(":streamrune-postgres"))
     api(project(":streamrune-integration:streamrune-integration-api"))
 
-    // Micronaut core
-    implementation(libs.micronaut.runtime)
+    // Micronaut core. api: public types take and implement Micronaut context, event, HTTP and
+    // JSON types, which micronaut-runtime and micronaut-inject bring.
+    api(libs.micronaut.runtime)
     implementation(libs.micronaut.http.server.netty)
-    implementation(libs.micronaut.inject)
+    api(libs.micronaut.inject)
     implementation(libs.micronaut.validation)
-    implementation(libs.micronaut.serde.jackson)
+    // api: the SSE controller takes the application's Micronaut JsonMapper (micronaut-json-core).
+    api(libs.micronaut.serde.jackson)
     implementation(libs.jakarta.annotation.api)
     implementation(libs.snakeyaml)
 
@@ -43,8 +44,8 @@ dependencies {
     compileOnly(libs.micronaut.security)
     testImplementation(libs.micronaut.security)
 
-    // Reactive
-    implementation(libs.reactor.core)
+    // Reactive. api: the SSE controller returns a Reactor Flux.
+    api(libs.reactor.core)
 
     // Testing
     testImplementation(libs.assertj.core)
@@ -61,8 +62,6 @@ dependencies {
     testImplementation(libs.micronaut.test.junit5)
     testImplementation("org.junit.jupiter:junit-jupiter")
     testImplementation(libs.mockito.core)
-    // micrometer-core is compileOnly on main and integration-api keeps it
-    // `implementation`, so it never reached this module's test compile classpath.
     // MicronautOutboxMetricsWiringTest builds the factory's MicrometerStreamRuneMetrics over a
     // SimpleMeterRegistry to pin the four blockage/skip series, like Spring's and Quarkus's.
     testImplementation(libs.micrometer.core)

@@ -14,7 +14,9 @@ description = "StreamRune Quarkus integration: CDI producers, config mapping, re
 dependencies {
     api(project(":streamrune-core"))
     api(project(":streamrune-runtime"))
-    implementation(project(":streamrune-postgres"))
+    // api: the event store is in the published POM (the producers build the Postgres stores), at
+    // compile scope because public producer methods name Postgres store types.
+    api(project(":streamrune-postgres"))
     api(project(":streamrune-integration:streamrune-integration-api"))
 
     // Crypto engine modules
@@ -25,12 +27,15 @@ dependencies {
     api(project(":streamrune-crypto:streamrune-aws-kms-crypto"))
 
     implementation(libs.aws.kms)
-    implementation(libs.quarkus.core)
-    implementation(libs.quarkus.arc)
-    implementation(libs.quarkus.vertx)
+    // api: public types take and implement Quarkus, CDI, MicroProfile Config, Mutiny and Quarkus
+    // Security types, which these bring.
+    api(libs.quarkus.core)
+    api(libs.quarkus.arc)
+    api(libs.quarkus.vertx)
     compileOnly(libs.quarkus.rest)
     compileOnly(libs.quarkus.smallrye.health)
-    implementation(libs.opentelemetry.api)
+    // api: the tracing producer takes an OpenTelemetry instance.
+    api(libs.opentelemetry.api)
     compileOnly(libs.quarkus.security)
     // The crypto-forget LISTEN pool is opened from the application's Agroal datasource settings
     // when the injected DataSource is Agroal (every quarkus-agroal application); compile-only so an

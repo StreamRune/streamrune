@@ -14,10 +14,10 @@ import javax.tools.ToolProvider;
 
 /**
  * Tests {@link ApiSurfaceCheck} on small fixtures it compiles itself: the exposure rule, the
- * {@code @hidden} rule, the baseline difference and what the baseline records. Run by the root
- * build's {@code testApiSurfaceCheck} (part of {@code check}) with the source launcher, which
- * compiles {@code ApiSurfaceCheck.java} beside it on demand. Exits 1 on the first failed
- * expectation; argument: a scratch directory.
+ * {@code @hidden} rule, the dependency rule, the decorator rule, the baseline difference and what
+ * the baseline records. Run by the root build's {@code testApiSurfaceCheck} (part of {@code check})
+ * with the source launcher, which compiles {@code ApiSurfaceCheck.java} beside it on demand. Exits
+ * 1 on the first failed expectation; argument: a scratch directory.
  */
 public final class ApiSurfaceCheckTest {
 
@@ -41,6 +41,8 @@ public final class ApiSurfaceCheckTest {
     exposureRule(scratch.resolve("exposure"));
     hiddenRule(scratch.resolve("hidden"));
     unresolvedReference(scratch.resolve("unresolved"));
+    dependencyRule(scratch.resolve("scope"));
+    decoratorRule(scratch.resolve("decorator"));
     differenceAndRecording(scratch.resolve("difference"));
     System.out.println("ApiSurfaceCheckTest: " + checks + " expectations hold");
   }
@@ -273,6 +275,174 @@ public final class ApiSurfaceCheckTest {
         result);
   }
 
+  /**
+   * A listed signature naming a type of a jar an application does not compile against fails the
+   * run; the jar on the published compile scope or optional passes, and so do JDK types.
+   */
+  private static void dependencyRule(Path dir) throws IOException {
+    Path lib =
+        compile(
+            dir.resolve("lib"),
+            Map.of(
+                "com/acme/Client.java", "package com.acme; public class Client {}",
+                "com/acme/Unused.java", "package com.acme; public class Unused {}"));
+    Path classes =
+        compile(
+            dir.resolve("module"),
+            Map.of(
+                "org/streamrune/scope/Publisher.java",
+                """
+                package org.streamrune.scope;
+                public class Publisher {
+                  public Publisher client(com.acme.Client client) { return this; }
+                  public java.time.Duration timeout() { return null; }
+                  public javax.sql.DataSource dataSource() { return null; }
+                  void hidden(com.acme.Unused unused) {}
+                }
+                """),
+            List.of(lib));
+    List<String> base = List.of("--classpath", lib.toString(), "--scope-check", "on");
+
+    Result runtimeScope = run(dir, "dump", classes, base);
+    expect(runtimeScope.status == 1, "a type of a runtime-scope jar fails the run", runtimeScope);
+    expect(
+        runtimeScope.err.contains(
+            "client(com.acme.Client)\n      names com.acme.Client, which comes from "
+                + lib.getFileName()
+                + ", not on an application's compile class path"),
+        "the signature, the type and where it comes from are named",
+        runtimeScope);
+    expect(
+        !runtimeScope.err.contains("Duration")
+            && !runtimeScope.err.contains("DataSource")
+            && !runtimeScope.err.contains("Unused"),
+        "JDK types and signatures that are not listed pass",
+        runtimeScope);
+
+    Result compileScope = run(dir, "dump", classes, concat(base, "--consumer-classpath", lib));
+    expect(compileScope.status == 0, "a type of a compile-scope jar passes", compileScope);
+    Result optional = run(dir, "dump", classes, concat(base, "--optional-classpath", lib));
+    expect(optional.status == 0, "a type of an optional jar passes", optional);
+    Result off = run(dir, "dump", classes, List.of("--classpath", lib.toString()));
+    expect(off.status == 0, "without --scope-check on the rule does not run", off);
+  }
+
+  /**
+   * A class holding the StreamRune interface it implements declares every method of it, defaults
+   * and inherited interface methods included, or names the default it keeps.
+   */
+  private static void decoratorRule(Path dir) throws IOException {
+    Path classes =
+        compile(
+            dir,
+            Map.of(
+                "org/streamrune/dx/Base.java",
+                "package org.streamrune.dx; public interface Base { default int base() { return 0; } }",
+                "org/streamrune/dx/Spi.java",
+                """
+                package org.streamrune.dx;
+                public interface Spi extends Base {
+                  void run();
+                  default int answer() { return 1; }
+                  static Spi none() { return () -> {}; }
+                }
+                """,
+                "org/streamrune/dx/Partial.java",
+                """
+                package org.streamrune.dx;
+                final class Partial implements Spi {
+                  private final Spi delegate;
+                  Partial(Spi delegate) { this.delegate = delegate; }
+                  @Override public void run() { delegate.run(); }
+                }
+                """,
+                "org/streamrune/dx/Lazy.java",
+                """
+                package org.streamrune.dx;
+                import java.util.function.Supplier;
+                final class Lazy implements Spi {
+                  private final Supplier<? extends Spi> delegate;
+                  Lazy(Supplier<? extends Spi> delegate) { this.delegate = delegate; }
+                  @Override public void run() { delegate.get().run(); }
+                  @Override public int answer() { return delegate.get().answer(); }
+                }
+                """,
+                "org/streamrune/dx/ForwardingBase.java",
+                """
+                package org.streamrune.dx;
+                abstract class ForwardingBase implements Spi {
+                  @Override public int answer() { return 2; }
+                  @Override public int base() { return 3; }
+                }
+                """,
+                "org/streamrune/dx/Full.java",
+                """
+                package org.streamrune.dx;
+                final class Full extends ForwardingBase {
+                  private final Spi delegate;
+                  Full(Spi delegate) { this.delegate = delegate; }
+                  @Override public void run() { delegate.run(); }
+                }
+                """,
+                "org/streamrune/dx/Adapter.java",
+                """
+                package org.streamrune.dx;
+                final class Adapter implements Spi {
+                  private final Runnable action;
+                  Adapter(Runnable action) { this.action = action; }
+                  @Override public void run() { action.run(); }
+                }
+                """));
+    Result result = run(dir, "dump", classes, List.of());
+    expect(result.status == 1, "a decorator that leaves a default fails the run", result);
+    expect(
+        result.err.contains(
+            "org.streamrune.dx.Partial decorates org.streamrune.dx.Spi and leaves to the default:"
+                + " answer (default) of org.streamrune.dx.Spi, base (default) of"
+                + " org.streamrune.dx.Base"),
+        "the decorator and every default it leaves, of the superinterface too",
+        result);
+    expect(
+        result.err.contains(
+            "org.streamrune.dx.Lazy decorates org.streamrune.dx.Spi and leaves to the default:"
+                + " base (default) of org.streamrune.dx.Base"),
+        "a field holding a supplier of the interface makes a decorator",
+        result);
+    expect(
+        !result.err.contains("dx.Full ") && !result.err.contains("dx.Adapter "),
+        "methods of a superclass in the module count; a class without such a field is no"
+            + " decorator",
+        result);
+
+    Result kept =
+        run(
+            dir,
+            "dump",
+            classes,
+            List.of(
+                "--decorator-inherits", "org.streamrune.dx.Partial#answer",
+                "--decorator-inherits", "org.streamrune.dx.Partial#base",
+                "--decorator-inherits", "org.streamrune.dx.Lazy#base"));
+    expect(kept.status == 0, "a named default passes", kept);
+    Result stale =
+        run(
+            dir,
+            "dump",
+            classes,
+            List.of(
+                "--decorator-inherits", "org.streamrune.dx.Partial#answer",
+                "--decorator-inherits", "org.streamrune.dx.Partial#base",
+                "--decorator-inherits", "org.streamrune.dx.Lazy#base",
+                "--decorator-inherits", "org.streamrune.dx.Full#answer"));
+    expect(stale.status == 1, "a name no decorator needs fails the run", stale);
+    expect(
+        stale.err.contains(
+            "--decorator-inherits org.streamrune.dx.Full#answer names no method a decorator"
+                + " leaves to its default"),
+        "the stale name is named",
+        stale);
+  }
+
   /** The baseline records annotation and enum details, and the difference is per type. */
   private static void differenceAndRecording(Path dir) throws IOException {
     Path before =
@@ -413,6 +583,11 @@ public final class ApiSurfaceCheckTest {
   private record Result(int status, String out, String err) {}
 
   private static Path compile(Path dir, Map<String, String> sources) throws IOException {
+    return compile(dir, sources, List.of());
+  }
+
+  private static Path compile(Path dir, Map<String, String> sources, List<Path> classpath)
+      throws IOException {
     Path src = dir.resolve("src");
     Path classes = dir.resolve("classes");
     List<Path> files = new ArrayList<>();
@@ -425,6 +600,11 @@ public final class ApiSurfaceCheckTest {
     Files.createDirectories(classes);
     JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
     List<String> arguments = new ArrayList<>(List.of("-d", classes.toString(), "-proc:none"));
+    if (!classpath.isEmpty()) {
+      arguments.add("-cp");
+      arguments.add(
+          String.join(java.io.File.pathSeparator, classpath.stream().map(Path::toString).toList()));
+    }
     files.forEach(f -> arguments.add(f.toString()));
     ByteArrayOutputStream errors = new ByteArrayOutputStream();
     int status = compiler.run(null, null, errors, arguments.toArray(String[]::new));
@@ -434,8 +614,31 @@ public final class ApiSurfaceCheckTest {
     return classes;
   }
 
+  private static List<String> concat(List<String> args, String option, Path value) {
+    List<String> all = new ArrayList<>(args);
+    all.add(option);
+    all.add(value.toString());
+    return all;
+  }
+
+  private static Result run(Path dir, String mode, Path classes, List<String> extra)
+      throws IOException {
+    return run(dir, mode, classes, List.of(), List.of(), extra);
+  }
+
   private static Result run(
       Path dir, String mode, Path classes, List<Path> classpath, List<Path> sources)
+      throws IOException {
+    return run(dir, mode, classes, classpath, sources, List.of());
+  }
+
+  private static Result run(
+      Path dir,
+      String mode,
+      Path classes,
+      List<Path> classpath,
+      List<Path> sources,
+      List<String> extra)
       throws IOException {
     List<String> args =
         new ArrayList<>(
@@ -447,6 +650,7 @@ public final class ApiSurfaceCheckTest {
                 "--classes", classes.toString()));
     classpath.forEach(c -> args.addAll(List.of("--classpath", c.toString())));
     sources.forEach(s -> args.addAll(List.of("--sources", s.toString())));
+    args.addAll(extra);
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     ByteArrayOutputStream err = new ByteArrayOutputStream();
     int status =

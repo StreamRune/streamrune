@@ -3,14 +3,12 @@ description = "StreamRune Spring Boot integration: auto-configuration, configura
 dependencies {
     api(project(":streamrune-core"))
     api(project(":streamrune-runtime"))
-    // Implementation (not compileOnly) so the Postgres event store is on the PUBLISHED POM's
-    // runtime classpath — the auto-configuration instantiates PostgresEventStoreFactory /
-    // PostgresCommandInbox / PostgresOffsetStore unconditionally when a DataSource is present, and
-    // the streamrune-spring README tells users to add streamrune-spring alone. compileOnly is
-    // dropped from the POM, so that documented install crashed at startup with NoClassDefFoundError:
-    // org/streamrune/postgres/PostgresEventStoreFactory. Quarkus and Micronaut already carry it as
-    // implementation — this restores parity.
-    implementation(project(":streamrune-postgres"))
+    // api, not compileOnly: the auto-configuration instantiates PostgresEventStoreFactory /
+    // PostgresCommandInbox / PostgresOffsetStore when a DataSource is present, and the
+    // streamrune-spring README tells users to add streamrune-spring alone, so the Postgres event
+    // store is in the published POM; compileOnly would leave it out and fail the start with
+    // NoClassDefFoundError. Compile scope, because public bean methods name Postgres store types.
+    api(project(":streamrune-postgres"))
     api(project(":streamrune-integration:streamrune-integration-api"))
     api(project(":streamrune-crypto:streamrune-filesystem-crypto"))
     api(project(":streamrune-crypto:streamrune-postgres-crypto"))
@@ -20,7 +18,8 @@ dependencies {
     implementation(libs.aws.kms)
     // Jackson 2 JavaTimeModule for the dead-letter fallback ObjectMapper (Boot 4 ships Jackson 3)
     implementation(libs.jackson.datatype.jsr310)
-    implementation(libs.spring.boot.autoconfigure)
+    // api: the auto-configuration's public types implement and take Spring types.
+    api(libs.spring.boot.autoconfigure)
     compileOnly(libs.spring.boot.starter.web)
     compileOnly(libs.spring.boot.starter.actuator)
     compileOnly(libs.jakarta.servlet.api)
@@ -39,8 +38,7 @@ dependencies {
     // whose rules deny /error: the answer to a refused request must not depend on an error dispatch.
     testImplementation(libs.spring.security.web)
     testImplementation(libs.spring.security.config)
-    // streamrune-postgres is now an implementation dependency, so it is already on the test
-    // classpath — no separate testImplementation needed.
+    // streamrune-postgres is an api dependency, so it is on the test classpath already.
     testImplementation(libs.spring.boot.starter.test)
     testImplementation(libs.spring.boot.starter.actuator)
     testImplementation(libs.spring.boot.starter.web)
