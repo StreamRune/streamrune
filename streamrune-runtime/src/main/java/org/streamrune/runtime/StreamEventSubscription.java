@@ -296,12 +296,12 @@ public final class StreamEventSubscription implements StreamSubscription, ReadPo
    *
    * <p><b>No {@code pollLock}, deliberately.</b> The sibling {@link
    * PollingEventSubscription#pollOnce()} serializes under one because it has a SECOND public entry
-   * point — {@code triggerImmediatePoll()}, called from a LISTEN/NOTIFY dispatcher thread. This
-   * class has none: {@code pollOnce()} is package-private with exactly one production caller (the
-   * poll loop below), and {@link #start()} refuses to spawn a second poll thread while the previous
-   * one is alive. Single-poller is therefore enforced by the lifecycle guard rather than by a lock
-   * that no reachable caller could contend, and adding one would advertise a concurrent-poll
-   * contract this class does not offer.
+   * point — {@code triggerImmediatePoll()}, which a test or a hand-driven node calls on its own
+   * thread. This class has none: {@code pollOnce()} is package-private with exactly one production
+   * caller (the poll loop below), and {@link #start()} refuses to spawn a second poll thread while
+   * the previous one is alive. Single-poller is therefore enforced by the lifecycle guard rather
+   * than by a lock that no reachable caller could contend, and adding one would advertise a
+   * concurrent-poll contract this class does not offer.
    *
    * <p>The drain ends on an EMPTY read, never on a short page: {@code readGlobalStream}'s
    * contiguity guard truncates a page at a permanent hole, so a short page does not mean the head

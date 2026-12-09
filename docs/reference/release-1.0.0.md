@@ -635,7 +635,10 @@ license.
 - `SubscriptionConfig.DEFAULT` = LISTEN/NOTIFY on, 5 s polling interval, 1 s jitter;
   `SubscriptionConfig.pollingOnly(interval)` for transaction-pooling proxies.
 - `ResilientPollLoop`: a transient `RuntimeException` in the poll loop is logged and retried with
-  capped exponential backoff plus jitter. A read that the owner's own interrupt cut short on a stop
+  capped exponential backoff plus jitter. Nothing shortens the backoff: an append signal, and a
+  LISTEN/NOTIFY notification of a `HybridEventSubscription`, end only the idle wait of the polling
+  thread, which alone reads and delivers; `PostgresNotificationSubscription` waits out the same
+  backoff after a failed poll, and a notification during the backoff is served by the retry. A read that the owner's own interrupt cut short on a stop
   or a pause — the thread is interrupted, or the failure's cause chain holds an interruption — ends
   the loop with one INFO line and no stack trace, not an ERROR. `PgNotificationListener` reconnects with capped backoff and
   detects a connection whose server vanished without closing it: after 10 s without a notification it
@@ -646,8 +649,10 @@ license.
   `event_stream`, so a lost notification costs latency, never delivery.
 - `SubscriptionHealthContributor` + `HealthTrackingEventListener`: per-subscription status.
   `DOWN` only for a stopped or terminally halted subscription; `DEGRADED` for lag at or above
-  `streamrune.subscription.health.lag-threshold` (default 1000 events), consecutive delivery errors,
-  `PAUSED`, a dead push path, or a checkpoint ahead of the stream head (one WARN per episode); `UP`
+  `streamrune.subscription.health.lag-threshold` (default 1000 events), consecutive delivery errors
+  or failed reads of the event stream (`ReadFailureAware`: `PollingEventSubscription`,
+  `HybridEventSubscription` and the live subscription of a `ContinuousProjectionRunner` count
+  them in `errorCount`), `PAUSED`, a dead push path, or a checkpoint ahead of the stream head (one WARN per episode); `UP`
   otherwise. Lag never turns the health check `DOWN`, so a catch-up or a rebuild keeps every replica
   ready; alert on the `streamrune.subscriptions.lag` gauge.
 - Single-active-consumer leadership: `LeaseBasedLeadership` is a persisted, database-clocked lease in
@@ -669,8 +674,8 @@ license.
   `build()` refuses two of them that name one thing. A `SubscriptionLease` is a named lease over a
   `SubscriptionLeadership` with one anchor per process — the subscription, which alone acquires and
   resigns — and followers that act only while the anchor leads. A leased subscription asks for the
-  lease before every checkpoint read, at most once per polling interval however many notifications
-  wake it; a standby reads and saves nothing. A lease lost during a drain ends it after the page in
+  lease before every checkpoint read, at most once per polling interval, and no notification wakes
+  it; a standby reads and saves nothing. A lease lost during a drain ends it after the page in
   flight; pause, close and a terminal exit resign only after the poll thread left its page, and
   `resume()` waits for that page before it takes the lease again (a `resume()` from inside the
   listener cannot, and resigns before that page's checkpoint is saved). `LeaseRole` (`NOT_REPORTED`,

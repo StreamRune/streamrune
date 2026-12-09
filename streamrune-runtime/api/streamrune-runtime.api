@@ -378,10 +378,10 @@ public final class org.streamrune.runtime.OutboxRetentionSweeper implements org.
   public void close()
   public void start()
 
-public final class org.streamrune.runtime.PollingEventSubscription implements org.streamrune.core.subscription.SubscriptionLifecycle, org.streamrune.runtime.ReadPoisonAware, org.streamrune.runtime.LeaseRoleAware
+public final class org.streamrune.runtime.PollingEventSubscription implements org.streamrune.core.subscription.SubscriptionLifecycle, org.streamrune.runtime.ReadPoisonAware, org.streamrune.runtime.LeaseRoleAware, org.streamrune.runtime.ReadFailureAware
   public boolean isRunning()
   public int consecutiveFailures()
-  public int triggerImmediatePoll()
+  public int consecutiveReadFailures()
   public org.streamrune.core.subscription.LeaseRole leaseRole()
   public org.streamrune.core.subscription.SubscriptionLifecycleState state()
   public org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()
@@ -469,6 +469,9 @@ public static enum org.streamrune.runtime.PushHealthAware$PushPathStatus
   public static final org.streamrune.runtime.PushHealthAware$PushPathStatus NOT_CONFIGURED
   public static org.streamrune.runtime.PushHealthAware$PushPathStatus valueOf(java.lang.String)
   public static org.streamrune.runtime.PushHealthAware$PushPathStatus[] values()
+
+public interface org.streamrune.runtime.ReadFailureAware
+  public abstract int consecutiveReadFailures()
 
 public interface org.streamrune.runtime.ReadPoisonAware
   public abstract org.streamrune.runtime.ProjectionReadPoisonException readPoisonError()

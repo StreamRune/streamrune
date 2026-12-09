@@ -1721,10 +1721,15 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * {@code UNGATED} on a replica that leads under a lease. A runner without a lease reports the
    * subscription's own role ({@code UNGATED} for the default polling one, a factory-built
    * subscription's role when it delivers under a lease of its own). Its errors survive a standby,
-   * as the runner's own view's do ({@link StandbyKeepsErrors}).
+   * as the runner's own view's do ({@link StandbyKeepsErrors}). The reads of the live subscription
+   * that failed in a row count as errors while they last ({@link ReadFailureAware}).
    */
   private final class LiveHealthView
-      implements SubscriptionLifecycle, LeaseRoleAware, PushHealthAware, StandbyKeepsErrors {
+      implements SubscriptionLifecycle,
+          LeaseRoleAware,
+          PushHealthAware,
+          ReadFailureAware,
+          StandbyKeepsErrors {
 
     private final ProjectionName projectionName;
     private final SubscriptionLifecycle live;
@@ -1747,6 +1752,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       return live instanceof PushHealthAware push
           ? push.pushPathStatus()
           : PushPathStatus.NOT_CONFIGURED;
+    }
+
+    @Override
+    public int consecutiveReadFailures() {
+      return live instanceof ReadFailureAware reads ? reads.consecutiveReadFailures() : 0;
     }
 
     @Override

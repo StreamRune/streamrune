@@ -4,9 +4,12 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -62,21 +65,24 @@ import org.streamrune.runtime.TracingEventListener;
  * <p>For production, {@link HybridEventSubscription} is the recommended subscription; this class is
  * the pure LISTEN/NOTIFY variant with an equivalent drain-and-poll-fallback delivery guarantee.
  *
+ * <p><b>A page that fails waits for its backoff.</b> A read or a delivery that fails is logged at
+ * {@code ERROR} and tried again from the checkpoint after a capped exponential backoff with jitter:
+ * the polling interval (at least 10 ms) after the first failure, doubled for each failure in a row,
+ * at most 60 seconds (or the polling interval, when that is longer). A notification or a fallback
+ * tick that comes during the backoff does not deliver the page again; it is served by the retry
+ * that ends the backoff, which drains to the head of the stream. A poll that succeeds ends the
+ * backoff.
+ *
  * <p><b>Read-poison bound.</b> A read that fails DETERMINISTICALLY — an event whose type is not in
  * this replica's {@code EventTypeRegistry} after a rolling deploy, or a corrupt /
- * schema-incompatible payload — fails identically forever. Retrying it on every NOTIFY and every
- * fallback tick froze the read model at that checkpoint while {@code isRunning()} stayed {@code
- * true}, so the owning {@code ContinuousProjectionRunner}'s liveness check never fired, its
- * read-poison branch could not apply (this class was not {@link ReadPoisonAware}), and /health
- * reported UP — for a low-volume projection, indefinitely, because the lag never crossed the health
- * threshold. The SAME event on the default polling path HALTs the projection after {@code
- * readPoisonBound} attempts. This class now applies that identical bound: after {@code
- * readPoisonBound} consecutive deterministic poison reads AT THE SAME CHECKPOINT it stops itself
+ * schema-incompatible payload — fails identically on every retry. After {@code readPoisonBound}
+ * consecutive deterministic poison reads AT THE SAME CHECKPOINT this subscription stops itself
  * ({@code isRunning() == false}) and exposes the terminal {@link ProjectionReadPoisonException} via
- * {@link #readPoisonError()}, which is exactly what the runner reads to HALT with health DOWN. A
- * transient infrastructure read failure, or any progress of the checkpoint, resets the streak and
- * keeps the previous unbounded-retry behaviour. {@code readPoisonBound == 0} (the {@link Builder}
- * default, so standalone callers are unaffected) disables the bound entirely.
+ * {@link #readPoisonError()}, which the owning {@code ContinuousProjectionRunner} reads to HALT
+ * with health DOWN, as on the default polling path. A transient infrastructure read failure, or any
+ * progress of the checkpoint, resets the streak. {@code readPoisonBound == 0} (the {@link Builder}
+ * default) disables the bound: the subscription retries the read with its backoff until a
+ * deployment makes the event readable.
  *
  * <h2>Setup</h2>
  *
@@ -129,6 +135,15 @@ public final class PostgresNotificationSubscription implements EventSubscription
   /** How long {@link #close()} waits for the listen thread, matching the sibling runners. */
   private static final long CLOSE_JOIN_TIMEOUT_MS = 30_000;
 
+  /** The shortest first backoff after a failed poll, as the poll loops of the runtime keep. */
+  private static final long MIN_INITIAL_BACKOFF_MS = 10;
+
+  /** The longest backoff after failed polls, unless the polling interval is longer. */
+  private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
+
+  /** The longest wait for notifications in one call, so that a stop is seen soon. */
+  private static final long MAX_NOTIFICATION_WAIT_MS = 500;
+
   private final SubscriptionName subscriptionName;
   private final DataSource listenDataSource;
   private final EventStore eventStore;
@@ -145,6 +160,14 @@ public final class PostgresNotificationSubscription implements EventSubscription
    * listen thread, so its plain fields suffice.
    */
   private final ReadPoisonStreak readPoisonStreak;
+
+  /**
+   * The polls that failed in a row, and when the backoff after the last of them ends ({@link
+   * System#nanoTime()}). Touched only on the listen thread, so plain fields suffice.
+   */
+  private int failedPolls;
+
+  private long retryAtNanos;
 
   /** The terminal read-poison error that stopped this subscription; {@code null} otherwise. */
   private final AtomicReference<ProjectionReadPoisonException> readPoison = new AtomicReference<>();
@@ -306,10 +329,14 @@ public final class PostgresNotificationSubscription implements EventSubscription
     /**
      * The read-poison bound: consecutive deterministic poison reads at the same checkpoint
      * tolerated before the subscription stops terminally. {@code 0} (the default) disables the
-     * bound (unbounded retry); a negative value is treated as {@code 0}. Set it from a {@code
+     * bound: the subscription retries the read with its backoff until a deployment makes the event
+     * readable; a negative value is treated as {@code 0}. Set it from a {@code
      * ContinuousProjectionRunner.SubscriptionFactory}, threading the {@code readPoisonBound} the
      * factory is handed, so a deterministic live read poison HALTs the projection instead of
-     * freezing the read model while health reports UP.
+     * freezing the read model while health reports UP. Leave it at {@code 0} on a leased
+     * subscription, a saga's above all: an event no replica can read stops each replica that takes
+     * the lease in turn, and then no replica holds the lease, so none claims the saga type's
+     * deadlines.
      */
     public Builder readPoisonBound(int readPoisonBound) {
       this.readPoisonBound = readPoisonBound;
@@ -579,16 +606,35 @@ public final class PostgresNotificationSubscription implements EventSubscription
           }
 
           // Catch-up poll: events appended before start() or while the connection was down
-          // produced NOTIFYs this subscription never saw. Poll once now that LISTEN is active
-          // so they are delivered without waiting for the next notification.
-          pollAndDeliver();
-          long nextPollDueAt = System.nanoTime() + pollFallbackNanos();
+          // produced NOTIFYs this subscription never saw, so it polls now that LISTEN is active —
+          // unless a failed page's backoff is still running, whose retry serves them.
+          long nextPollDueAt = System.nanoTime();
 
           while (running.get()) {
             try {
-              // getNotifications blocks for timeoutMs milliseconds, returns null on timeout
+              // Periodic poll fallback. pg_notify is best-effort — a dropped, failed,
+              // or coalesced NOTIFY would otherwise never be recovered because there is no other
+              // trigger. Poll on the configured interval even when no notification was observed
+              // (mirrors HybridEventSubscription's polling path), so a lost NOTIFY is always
+              // caught up. During the backoff after a failed poll neither a notification nor the
+              // fallback polls: the notification stays recorded, and the retry at the end of the
+              // backoff reads to the head of the stream.
+              long now = System.nanoTime();
+              boolean backingOff = failedPolls > 0 && now - retryAtNanos < 0;
+              if (!backingOff && (notified.get() || now - nextPollDueAt >= 0)) {
+                notified.set(false);
+                nextPollDueAt = pollAndPace();
+              } else if (backingOff) {
+                nextPollDueAt = retryAtNanos;
+              }
+              if (!running.get()) {
+                break;
+              }
+              // getNotifications blocks for timeoutMs milliseconds, returns null on timeout. It
+              // waits at most until the next poll is due, so a retry is not late.
               var notifications =
-                  conn.unwrap(org.postgresql.PGConnection.class).getNotifications(500);
+                  conn.unwrap(org.postgresql.PGConnection.class)
+                      .getNotifications(waitMillisUntil(nextPollDueAt));
               if (notifications != null && notifications.length > 0) {
                 probe.heard();
                 notified.set(true);
@@ -596,18 +642,6 @@ public final class PostgresNotificationSubscription implements EventSubscription
                 // A connection whose server vanished without closing it never fails the wait
                 // above; only a probe that has to be answered can expose it.
                 probe.probeIfQuiet(conn);
-              }
-
-              // Periodic poll fallback. pg_notify is best-effort — a dropped, failed,
-              // or coalesced NOTIFY would otherwise never be recovered because there is no other
-              // trigger. Poll on the configured interval even when no notification was observed
-              // (mirrors HybridEventSubscription's polling path), so a lost NOTIFY is always
-              // caught up.
-              boolean pollDue = System.nanoTime() - nextPollDueAt >= 0;
-              if (notified.get() || pollDue) {
-                notified.set(false);
-                pollAndDeliver();
-                nextPollDueAt = System.nanoTime() + pollFallbackNanos();
               }
             } catch (SQLException e) {
               // Connection lost — reconnect
@@ -666,10 +700,77 @@ public final class PostgresNotificationSubscription implements EventSubscription
     }
   }
 
-  private void pollAndDeliver() {
+  /**
+   * Polls once and paces the next poll: after a poll that succeeded, the fallback interval; after a
+   * failed one, the end of its backoff, which grows with the failures in a row.
+   *
+   * @return when the next poll is due ({@link System#nanoTime()})
+   */
+  private long pollAndPace() {
+    Exception failure = pollAndDeliver();
+    long now = System.nanoTime();
+    if (!running.get()) {
+      // Stopped: by close(), or terminally by the read-poison bound, which logged its own ERROR.
+      if (failure != null) {
+        log.debug(
+            "Subscription '{}' stopped while a poll failed", subscriptionName.value(), failure);
+      }
+      return now;
+    }
+    if (failure == null) {
+      if (failedPolls > 0) {
+        log.info(
+            "Subscription '{}' recovered after {} failed poll(s) in a row",
+            subscriptionName.value(),
+            failedPolls);
+      }
+      failedPolls = 0;
+      return now + pollFallbackNanos();
+    }
+    failedPolls++;
+    Duration backoff = failureBackoff(config.pollingInterval(), failedPolls);
+    retryAtNanos = now + backoff.toNanos();
+    log.error(
+        "Subscription '{}' failed to poll/deliver events ({} failed poll(s) in a row); retrying"
+            + " from its checkpoint in {} ms",
+        subscriptionName.value(),
+        failedPolls,
+        backoff.toMillis(),
+        failure);
+    return retryAtNanos;
+  }
+
+  /**
+   * The backoff after {@code failures} polls that failed in a row: {@code interval} (at least 10
+   * ms) doubled per failure after the first, at most {@link #MAX_FAILURE_BACKOFF} (or {@code
+   * interval}, when that is longer), and spread between half and all of that by jitter so that
+   * replicas do not retry in step.
+   */
+  static Duration failureBackoff(Duration interval, int failures) {
+    long initial = Math.max(MIN_INITIAL_BACKOFF_MS, interval.toMillis());
+    long max = Math.max(initial, MAX_FAILURE_BACKOFF.toMillis());
+    long exponential = initial << Math.min(failures - 1, 32);
+    long capped = exponential <= 0 ? max : Math.min(exponential, max);
+    long half = capped / 2;
+    return Duration.ofMillis(half + ThreadLocalRandom.current().nextLong(capped - half + 1));
+  }
+
+  /** The wait for notifications until {@code dueAt}, between 1 ms and the longest wait. */
+  private static int waitMillisUntil(long dueAt) {
+    long left = TimeUnit.NANOSECONDS.toMillis(dueAt - System.nanoTime());
+    return (int) Math.clamp(left, 1L, MAX_NOTIFICATION_WAIT_MS);
+  }
+
+  /**
+   * Drains to the head of the stream.
+   *
+   * @return the failure of a read or a delivery, or {@code null} when the poll succeeded, read
+   *     nothing as a standby, or ended because the subscription stopped
+   */
+  private Exception pollAndDeliver() {
     SubscriptionLease.Anchor current = anchor;
     if (lease.isGated() && (current == null || !current.lead(config.pollingInterval()))) {
-      return; // a standby reads no checkpoint, no event, saves nothing
+      return null; // a standby reads no checkpoint, no event, saves nothing
     }
     ProjectionName name = ProjectionName.of(subscriptionName.value());
     try {
@@ -691,12 +792,12 @@ public final class PostgresNotificationSubscription implements EventSubscription
             // close() interrupted the read; nothing was delivered from it.
             log.debug(
                 "Subscription '{}' read ended by close()", subscriptionName.value(), readError);
-            return;
+            return null;
           }
           // Only the READ is a read-poison candidate. A listener/delivery failure below
           // is a processing failure the owning runner's error strategy handles, never bounded here.
           if (recordReadFailure(lastOffset, readError)) {
-            return; // stopped terminally; the error is already logged with its remedy
+            return null; // stopped terminally; the error is already logged with its remedy
           }
           throw readError;
         }
@@ -710,14 +811,11 @@ public final class PostgresNotificationSubscription implements EventSubscription
           break; // the lease left during the page: that page is done, no further one
         }
       }
+      return null;
     } catch (Exception e) {
-      // Don't let delivery errors stop the listener loop — but never swallow them silently. The
-      // periodic poll fallback (and the next notification) re-attempts from the last saved offset.
-      log.error(
-          "Subscription '{}' failed to poll/deliver events; will retry on the next"
-              + " poll/notification",
-          subscriptionName.value(),
-          e);
+      // Don't let delivery errors stop the listener loop — but never swallow them: the caller
+      // logs the failure and retries from the last saved offset after its backoff.
+      return e;
     }
   }
 

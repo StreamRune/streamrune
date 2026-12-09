@@ -316,6 +316,43 @@ class StreamRuneHealthIndicatorTest {
   }
 
   @Test
+  void aSubscriptionWhoseReadsFailKeepsTheCheckUp_withTheFailedReadsInItsDetails()
+      throws Exception {
+    // A subscription that cannot read the next page is still running and retries the read: like
+    // lag it is a DEGRADED detail, never a DOWN check, and its failed reads are its errors.
+    DataSource ds = validDataSource();
+
+    var indicator = new StreamRuneHealthIndicator(ds, contributorWithOrdersFailingReads(3));
+    Health health = indicator.health();
+
+    assertThat(health.getStatus()).isEqualTo(Status.UP);
+    assertThat(health.getDetails().get("subscription.orders"))
+        .asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.MAP)
+        .containsEntry("errorCount", 3)
+        .containsEntry("state", "RUNNING")
+        .containsEntry("status", "DEGRADED");
+  }
+
+  /** A contributor whose caught-up {@code orders} subscription has failed {@code reads} reads. */
+  private static SubscriptionHealthContributor contributorWithOrdersFailingReads(int reads) {
+    EventStore eventStore = mock(EventStore.class);
+    when(eventStore.lastGlobalOffset()).thenReturn(GlobalOffset.of(10));
+    OffsetStore offsetStore = mock(OffsetStore.class);
+    when(offsetStore.getLastOffset(ProjectionName.of("orders"))).thenReturn(GlobalOffset.of(10));
+    SubscriptionLifecycle orders =
+        mock(
+            SubscriptionLifecycle.class,
+            org.mockito.Mockito.withSettings()
+                .extraInterfaces(org.streamrune.runtime.ReadFailureAware.class));
+    when(orders.state()).thenReturn(SubscriptionLifecycleState.RUNNING);
+    when(((org.streamrune.runtime.ReadFailureAware) orders).consecutiveReadFailures())
+        .thenReturn(reads);
+    var contributor = new SubscriptionHealthContributor(eventStore, offsetStore);
+    contributor.register(SubscriptionName.of("orders"), orders);
+    return contributor;
+  }
+
+  @Test
   void aTerminallyHaltedSubscriptionTurnsTheCheckDown() throws Exception {
     DataSource ds = validDataSource();
     var contributor = contributorWithOrdersAt(10, 10);

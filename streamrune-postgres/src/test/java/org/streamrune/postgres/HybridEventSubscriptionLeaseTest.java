@@ -88,7 +88,7 @@ class HybridEventSubscriptionLeaseTest {
   private final RecordingLeadership leadership = new RecordingLeadership();
 
   @Test
-  void notificationsOnAStandbyAskForTheLeaseOncePerInterval() {
+  void notificationsDoNotWakeAStandby_whichAsksForTheLeaseOncePerInterval() {
     EventStore eventStore = mock(EventStore.class);
     OffsetStore offsetStore = mock(OffsetStore.class);
     var sub =

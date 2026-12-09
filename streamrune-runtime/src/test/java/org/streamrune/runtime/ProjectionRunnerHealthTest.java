@@ -175,6 +175,69 @@ class ProjectionRunnerHealthTest {
   }
 
   @Test
+  void continuousRunner_aLiveReadThatFails_readsDegraded_untilAReadSucceeds() throws Exception {
+    var readFails = new java.util.concurrent.atomic.AtomicBoolean();
+    EventStore store =
+        new org.streamrune.test.ForwardingEventStore(eventStore) {
+          @Override
+          public List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount) {
+            if (readFails.get()) {
+              throw new org.streamrune.core.EventStoreException(
+                  "connection reset", new java.sql.SQLException("08006"));
+            }
+            return super.readGlobalStream(afterOffset, maxCount);
+          }
+        };
+    var contributor = new SubscriptionHealthContributor(eventStore, offsetStore, 100);
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+            .eventStore(store)
+            .offsetStore(offsetStore)
+            .fetchSize(10)
+            .batchSize(10)
+            .subscriptionConfig(fastConfig())
+            .healthContributor(contributor)
+            .build();
+    Thread t =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    runner.run(
+                        ProjectionName.of("orders"), events -> {}, AT_LEAST_ONCE_IDEMPOTENT));
+    try {
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(10))
+          .until(() -> runner.state() == ProjectionState.LIVE);
+
+      readFails.set(true);
+
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(
+              () -> {
+                SubscriptionHealth h = contributor.health().getFirst();
+                assertTrue(h.errorCount() > 0, "a failed live read is an error of the entry");
+                assertEquals(SubscriptionHealth.Status.DEGRADED, h.status());
+              });
+
+      readFails.set(false);
+
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(
+              () -> {
+                SubscriptionHealth h = contributor.health().getFirst();
+                assertEquals(0, h.errorCount());
+                assertEquals(SubscriptionHealth.Status.UP, h.status());
+              });
+    } finally {
+      runner.close();
+      t.join(TimeUnit.SECONDS.toMillis(3));
+    }
+  }
+
+  @Test
   void continuousRunner_withoutContributor_isNoOpAndDelivers() throws Exception {
     StreamId s = StreamId.of(TYPE, AggregateId.of("noop-stream"));
     eventStore.append(s, List.of(envelope(s, 1, "ok")), Version.initial());

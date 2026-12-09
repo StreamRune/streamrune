@@ -104,6 +104,18 @@ jars. In brief:
   integrations: a trusted gateway's `X-User-Id` header when
   `streamrune.security.trust-user-id-header=true`, otherwise the authenticated principal, otherwise
   anonymous. Startup is refused when command authorization is configured and the mode is anonymous.
+- **A subscription that cannot read says so, and a failing page waits for its backoff.** A read of
+  the event stream that fails — the store is unreachable, or an event of the page cannot be read
+  (an unregistered type, a payload that does not bind, an upcaster that throws) — keeps a
+  `PollingEventSubscription` or `HybridEventSubscription` running at its checkpoint and retrying,
+  and its health entry reads `DEGRADED` with every failed read counted in `errorCount` until a read
+  succeeds (`ReadFailureAware`, `consecutiveReadFailures()`); the first failed read at a checkpoint
+  logs a `WARN` naming it. A saga runner that leads keeps claiming its deadlines meanwhile, and a
+  deployment that makes the event readable lets the subscription go on by itself. A LISTEN/NOTIFY
+  notification only wakes the polling thread, which alone reads and delivers, so a page that failed
+  is delivered again after its backoff, not on every notification; `PostgresNotificationSubscription`
+  waits out the same backoff after a failed poll. The production guide describes how to skip an
+  event that cannot be made readable, and why a saga's subscription keeps `readPoisonBound` at `0`.
 - **Tracing wherever OpenTelemetry is present.** The command, store, lock, outbox, subscription,
   projection and saga paths emit named spans (`command/PlaceOrder`, `eventstore/append`,
   `lock/acquire`, `outbox/publish`, `saga/{type}/step`, …) through a seam that costs one branch when
@@ -977,6 +989,12 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
 - **The circuit breaker is per-JVM, in-memory state**; each replica opens and closes independently.
 - **`SnapshotPolicy` is global per `VirtualThreadCommandBus`.**
 - **Subscriptions are at-least-once across `pause()`/`resume()`**; listeners must be idempotent.
+- **An event a replica cannot read holds its whole page.** A subscription reads the global stream in
+  pages, so the readable events before such an event in its page wait with it until a deployment
+  makes the event readable; nothing skips or dead-letters it automatically. To skip it, deploy the
+  subscription with `fetchSize(1)` and move its checkpoint to the event's offset
+  (`OffsetStore.saveOffset`), as the production guide describes under "Subscription resilience
+  configuration". A `PostgresNotificationSubscription` has no health entry of its own.
 - **Projection dead-letter replay is an at-least-once, out-of-order patch** behind the checkpoint
   and requires an idempotent `process`. The replay's commit and the entry's discard are two steps.
 - **Nothing compares a projection processor's `DataSource` with the offset store's at startup.** The

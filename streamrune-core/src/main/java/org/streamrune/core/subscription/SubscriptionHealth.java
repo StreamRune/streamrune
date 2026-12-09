@@ -9,7 +9,7 @@ import org.streamrune.core.types.SubscriptionName;
  * @param name the subscription name
  * @param state current lifecycle state
  * @param lag number of events behind the global head
- * @param errorCount number of consecutive delivery errors
+ * @param errorCount number of consecutive delivery errors and failed reads of the event stream
  * @param status computed health status
  * @param role the subscription's role under its lease ({@link LeaseRole#NOT_REPORTED} when it
  *     reports none)
@@ -40,7 +40,7 @@ public record SubscriptionHealth(
    * @param name the subscription name
    * @param state current lifecycle state
    * @param lag number of events behind the global head
-   * @param errorCount number of consecutive delivery errors
+   * @param errorCount number of consecutive delivery errors and failed reads of the event stream
    * @param status computed health status
    * @param role the subscription's role under its lease
    */
