@@ -1015,15 +1015,20 @@ interface it decorates to the interface's default. See [API stability](README.md
   ones the framework is built and tested with; an application whose build imports a BOM (Spring
   Boot's `spring-boot-dependencies`, through `io.spring.dependency-management` or
   `spring-boot-starter-parent`) runs the BOM's versions of the libraries it manages instead. Spring
-  Boot 4.2.0 manages Flyway 12.11.0, HikariCP 7.1.0, `sqlite-jdbc` 3.53.4.0 (SQLite 3.53), Jackson 2.21.8,
-  Caffeine 3.3.1, PostgreSQL JDBC 42.7.14 and Kafka clients 4.4.0, so a Spring Boot application runs
-  those, not the versions of `streamrune-postgres`, `streamrune-sqlite` and `streamrune-kafka-outbox`.
-  StreamRune calls only the basic API of each (Flyway's `configure()...migrate()`, a HikariCP pool, a
-  JDBC connection, `KafkaProducer.send`), and its own tests do not run with the Spring Boot BOM: the
+  Boot 4.2.0 manages Flyway 12.11.0 (`streamrune-postgres`, `streamrune-sqlite`), HikariCP 7.1.0
+  (`streamrune-postgres`), PostgreSQL JDBC 42.7.14 (`streamrune-postgres`,
+  `streamrune-postgres-crypto`), `sqlite-jdbc` 3.53.4.0 with SQLite 3.53 (`streamrune-sqlite`),
+  Jackson 2.21.8 (`streamrune-runtime`, `-postgres`, `-sqlite`, `-crypto-api`, `-vault-crypto`),
+  Caffeine 3.3.1 (`streamrune-runtime`, `-crypto-api`), Micrometer 1.18.0
+  (`streamrune-integration-api`, `-postgres`) and Kafka clients 4.4.0 (`streamrune-kafka-outbox`),
+  so a Spring Boot application runs those, not the versions the modules are built with. StreamRune
+  calls only the basic API of each (Flyway's `configure()...migrate()`, a HikariCP pool, a JDBC
+  connection, `KafkaProducer.send`), and its own tests do not run with the Spring Boot BOM: the
   Kafka clients 4.x line is not exercised by them. An application that needs the framework's version
   pins it, with `ext["flyway.version"] = "13.13.0"` (Gradle, `io.spring.dependency-management`) or
-  `<flyway.version>13.13.0</flyway.version>` (Maven, `spring-boot-starter-parent`) and the property of
-  each other library (`hikaricp.version`, `sqlite-jdbc.version`, `kafka.version`).
+  `<flyway.version>13.13.0</flyway.version>` (Maven, `spring-boot-starter-parent`) and the property
+  of each other library (`hikaricp.version`, `sqlite-jdbc.version`, `kafka.version`,
+  `caffeine.version`, `jackson-2-bom.version`).
 - Outbox brokers: Kafka clients 3.9 (`streamrune-kafka-outbox`), RabbitMQ `amqp-client` 5.25
   (`streamrune-rabbitmq-outbox`), each an `api` dependency (Maven `compile` scope): the publisher's
   builder takes the application's `KafkaProducer` or `Channel`. Crypto backends: AWS SDK v2 KMS 2.57.3 (`streamrune-aws-kms-crypto`);
