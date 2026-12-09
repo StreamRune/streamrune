@@ -127,15 +127,36 @@ public interface CryptoEngine {
   void deleteKey(SubjectId subjectId);
 
   /**
+   * Removes, best effort, what the engine's storage still keeps of an erasure after {@link
+   * #deleteKey(SubjectId)} committed it: earlier images of the deleted key in a log of the storage,
+   * for example. {@code ForgetSubjectService} calls it once a forget's purgers and query-cache
+   * eviction have run, so it also reaches what those deleted from the same storage. It must not
+   * fail the erasure, which has already happened: an engine that cannot do it at that moment
+   * reports that in its own log and leaves the work to its next call; a failure it throws is logged
+   * by the service, never rethrown, except an {@link Error}.
+   *
+   * <p>The SQLite key-store engine truncates the database's {@code -wal} file here. The default
+   * does nothing: the other engines shipped with StreamRune have nothing to do after the delete.
+   *
+   * @param subjectId the data subject just erased; must not be null
+   * @throws IllegalArgumentException if {@code subjectId} is null
+   */
+  default void afterErasure(SubjectId subjectId) {
+    if (subjectId == null) {
+      throw new IllegalArgumentException("subjectId must not be null");
+    }
+  }
+
+  /**
    * Lifts the terminal-erasure tombstone for a forgotten subject, allowing {@link
    * #encrypt(SubjectId, byte[])} to mint a fresh key again for legitimate re-registration.
    *
    * <p>This is the explicit escape hatch from terminal erasure. After a completed erasure on an
    * engine that keeps per-subject keys in its own store (for example PostgreSQL or the filesystem),
    * or on Vault, it does <b>not</b> recover the old key or make pre-erasure ciphertext readable
-   * again — those are gone forever; it only stops a future {@code encrypt} from throwing {@link
-   * SubjectForgottenException}. On AWS KMS it does make pre-erasure ciphertext readable again (see
-   * below). Idempotent: reinstating a subject that was never forgotten is a no-op.
+   * again — the engine never reads them again; it only stops a future {@code encrypt} from throwing
+   * {@link SubjectForgottenException}. On AWS KMS it does make pre-erasure ciphertext readable
+   * again (see below). Idempotent: reinstating a subject that was never forgotten is a no-op.
    *
    * <p><b>The engine writes no audit record.</b> A reinstate reverses part of an erasure, so it
    * must be a recorded, authorized decision: reinstate through {@code

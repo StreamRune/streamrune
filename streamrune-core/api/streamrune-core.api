@@ -870,6 +870,7 @@ public interface org.streamrune.core.crypto.CryptoEngine
   public abstract byte[] encrypt(org.streamrune.core.types.SubjectId, byte[])
   public abstract void deleteKey(org.streamrune.core.types.SubjectId)
   public default java.util.Set<java.lang.String> requiredCryptoTables()
+  public default void afterErasure(org.streamrune.core.types.SubjectId)
   public default void reinstate(org.streamrune.core.types.SubjectId)
 
 public class org.streamrune.core.crypto.CryptoMappingException extends org.streamrune.core.crypto.CryptoOperationException

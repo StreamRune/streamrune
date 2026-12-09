@@ -148,9 +148,10 @@ final class SqliteSetup {
   /**
    * Refuses a connection without {@code secure_delete=ON}. With it SQLite overwrites with zeros
    * what a statement deletes, on the page that held it and on every page it frees; without it a
-   * deleted row (an erased subject's key, a purged read-model row) stays in the database file, and
-   * in every backup taken from it, until SQLite happens to reuse the space. {@code FAST} is refused
-   * too: it leaves the pages it frees as they were.
+   * deleted row (an erased subject's key, a purged read-model row) stays in its page, and in every
+   * backup taken from the file, until SQLite happens to reuse the space. {@code FAST} is refused
+   * too: it leaves the pages it frees as they were. (An old copy that an earlier page rebuild left
+   * in a page's unused space is not a deleted row; only a {@code VACUUM} removes it.)
    *
    * @throws IllegalStateException naming the value and the required one
    */
@@ -161,8 +162,8 @@ final class SqliteSetup {
           "secure_delete",
           // SQLite reports only 0 (OFF), 1 (ON) and 2 (FAST).
           secureDelete == SECURE_DELETE_FAST ? "FAST" : "OFF",
-          "secure_delete=ON, so that SQLite overwrites what it deletes and an erasure leaves"
-              + " nothing of it in the database file",
+          "secure_delete=ON, so that SQLite overwrites what it deletes and an erased row does"
+              + " not stay in its page",
           "secure_delete=true");
     }
   }

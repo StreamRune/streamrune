@@ -61,11 +61,12 @@ table `flyway_schema_history_crypto`) when the engine reports crypto tables.
 
 - **The keys live in the same file as the ciphertext.** Protect the file, and its backups, as you
   protect a key store.
-- **An erased key leaves the file.** The connections carry `secure_delete=ON` (required at
-  startup), so SQLite overwrites the deleted key with zeros, and `deleteKey` truncates the `-wal`
-  file before it returns: neither file, nor a backup taken afterwards, holds the key. When a read
-  keeps the `-wal` file in use longer than `busy_timeout`, the erasure commits and `deleteKey`
-  throws, saying so; call it again. See
+- **An erased key is overwritten.** The connections carry `secure_delete=ON` (required at
+  startup), so SQLite overwrites the deleted key's row with zeros, and `afterErasure`, which
+  `ForgetSubjectService` calls after its purgers, truncates the `-wal` file that holds its earlier
+  page images; it waits 200 ms at most for readers and otherwise leaves the work to the next
+  forget, with a WARN. A rare stale copy that an earlier page rebuild left can stay in the database
+  file until a `VACUUM`; back up with `VACUUM INTO`. See
   [What an erasure leaves behind](../../docs/guide/advanced/gdpr-erasure.md#what-an-erasure-leaves-behind).
 - **Never erase inside a projection batch.** `deleteKey`, `reinstate` and the forgotten-subject
   store's `forget` and `reinstate` refuse at once with an `IllegalStateException` on a thread that

@@ -22,11 +22,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * {@link SqliteTransactions#inErasureTransaction}: what an erasure deletes leaves the database
- * file, the {@code -wal} file and a backup taken after it, on the write connection of an open
- * handle and on a connection a closed handle borrows; a connection without {@code secure_delete=ON}
- * is refused before anything is written; and a read that holds the {@code -wal} file longer than
- * {@code busy_timeout} leaves the erasure committed, reported, and completed by its rerun.
+ * {@link SqliteTransactions#inErasureTransaction} and {@link SqliteTransactions#truncateWal}: what
+ * an erasure deletes leaves the database file, the {@code -wal} file and a backup taken after the
+ * truncation, on the write connection of an open handle and on a connection a closed handle
+ * borrows; a connection without {@code secure_delete=ON} is refused before anything is written; and
+ * a read that holds the {@code -wal} file makes the truncation give up after its short bound, while
+ * the store writes go on, until a later truncation completes it.
  */
 class SqliteErasureTransactionTest {
 
@@ -52,8 +53,10 @@ class SqliteErasureTransactionTest {
     List<byte[]> secrets = fortySecrets(database);
 
     int deleted = erase(database, 20);
+    boolean truncated = SqliteTransactions.truncateWal(database, LOG, "test truncation");
 
     assertThat(deleted).isEqualTo(1);
+    assertThat(truncated).isTrue();
     assertGone(file, secrets.get(20));
     Path backup = dir.resolve("backup.db");
     try (Connection conn = database.dataSource().getConnection();
@@ -79,6 +82,7 @@ class SqliteErasureTransactionTest {
     database.close();
 
     assertThat(erase(database, 7)).isEqualTo(1);
+    assertThat(SqliteTransactions.truncateWal(database, LOG, "test truncation")).isTrue();
 
     assertGone(file, secrets.get(7));
   }
@@ -99,8 +103,8 @@ class SqliteErasureTransactionTest {
         .isExactlyInstanceOf(IllegalStateException.class)
         .hasMessage(
             "The SQLite connection setting secure_delete is OFF, but StreamRune requires"
-                + " secure_delete=ON, so that SQLite overwrites what it deletes and an erasure"
-                + " leaves nothing of it in the database file. Set it in the connection"
+                + " secure_delete=ON, so that SQLite overwrites what it deletes and an erased row"
+                + " does not stay in its page. Set it in the connection"
                 + " properties of the DataSource (for example secure_delete=true as a JDBC URL"
                 + " parameter or a sqlite-jdbc SQLiteConfig property).");
 
@@ -108,16 +112,15 @@ class SqliteErasureTransactionTest {
   }
 
   /**
-   * A read transaction opened before the erasure keeps reading the {@code -wal} file longer than
-   * {@code busy_timeout}: the erasure has committed, but the file cannot be truncated, so the
-   * erasure reports {@link SqliteTransactions.WalNotTruncated}. Once the read ends, the rerun
-   * deletes nothing more and truncates the file.
+   * A read transaction opened before the erasure keeps reading the {@code -wal} file. The erasure
+   * commits; the truncation gives up after its bound, far below {@code busy_timeout} (5 s), and
+   * restores the write connection's {@code busy_timeout}; store writes run meanwhile. Once the read
+   * has ended, the next truncation removes the erased bytes.
    */
   @Test
-  void aReadHoldingTheWalLeavesTheErasureCommittedAndReportedAndTheRerunCompletesIt()
-      throws Exception {
+  void aReadHoldingTheWalMakesTheTruncationGiveUpSoonAndTheNextOneCompletesIt() throws Exception {
     Path file = dir.resolve("reader.db");
-    SqliteDatabase database = open(pool(file, "&busy_timeout=200"));
+    SqliteDatabase database = open(pool(file, ""));
     List<byte[]> secrets = fortySecrets(database);
     try (Connection reader = TestDatabases.dataSource(file).getConnection();
         Statement st = reader.createStatement()) {
@@ -126,20 +129,30 @@ class SqliteErasureTransactionTest {
         rs.next();
       }
 
-      assertThatThrownBy(() -> erase(database, 11))
-          .isExactlyInstanceOf(SqliteTransactions.WalNotTruncated.class)
-          .hasMessage(
-              "The erasure committed, but SQLite could not truncate the database's -wal file"
-                  + " within busy_timeout: another connection kept using it (a long read, for"
-                  + " example). Until the file is truncated it can still hold earlier images of"
-                  + " the pages the erasure overwrote. Run the erasure again.");
-      assertThat(rows(database)).as("the erasure committed").isEqualTo(39);
+      assertThat(erase(database, 11)).as("the erasure commits").isOne();
+      long started = System.nanoTime();
+      boolean truncated = SqliteTransactions.truncateWal(database, LOG, "test truncation");
+      long waitedMillis = (System.nanoTime() - started) / 1_000_000;
+
+      assertThat(truncated).isFalse();
+      assertThat(waitedMillis)
+          .as("bounded by the truncation's wait, not by busy_timeout")
+          .isLessThan(1_000);
+      long busyTimeout = onWriteConnection(database, conn -> single(conn, "PRAGMA busy_timeout"));
+      assertThat(busyTimeout)
+          .as("the write connection's busy_timeout is restored")
+          .isEqualTo(5_000);
+      assertThat(erase(database, 12))
+          .as("store writes go on while the read holds the file")
+          .isOne();
+      assertThat(rows(database)).isEqualTo(38);
       st.execute("COMMIT");
     }
 
-    assertThat(erase(database, 11)).as("the rerun deletes nothing more").isZero();
+    assertThat(SqliteTransactions.truncateWal(database, LOG, "test truncation")).isTrue();
 
     assertGone(file, secrets.get(11));
+    assertGone(file, secrets.get(12));
   }
 
   private HikariDataSource pool(Path file, String settings) {
@@ -224,6 +237,14 @@ class SqliteErasureTransactionTest {
   private static <T> T onWriteConnection(SqliteDatabase database, SqliteTransactions.Work<T> work)
       throws SQLException {
     return database.writer().onWriteConnection(LOG, "test", work);
+  }
+
+  private static long single(Connection conn, String sql) throws SQLException {
+    try (Statement st = conn.createStatement();
+        ResultSet rs = st.executeQuery(sql)) {
+      rs.next();
+      return rs.getLong(1);
+    }
   }
 
   private static Void execute(Connection conn, String sql) throws SQLException {

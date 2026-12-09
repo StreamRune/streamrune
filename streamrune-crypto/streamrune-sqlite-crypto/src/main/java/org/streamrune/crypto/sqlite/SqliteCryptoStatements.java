@@ -92,18 +92,27 @@ final class SqliteCryptoStatements {
   }
 
   /**
-   * Runs a key's erasure as {@link #writeAlone} runs an erasure, then truncates the database's
-   * {@code -wal} file ({@link SqliteTransactions#inErasureTransaction}), so that no earlier image
-   * of a page that held the key remains in the files of the database.
+   * Runs a key's erasure as {@link #writeAlone} runs an erasure, on a connection whose {@code
+   * secure_delete=ON} is read back first ({@link SqliteTransactions#inErasureTransaction}).
    *
    * @throws IllegalStateException inside a projection batch on the same file, before anything runs,
    *     or on a connection without {@code secure_delete=ON}, before anything is written
-   * @throws SqliteTransactions.WalNotTruncated if the erasure committed but the {@code -wal} file
-   *     could not be truncated within {@code busy_timeout}
    */
   <T> T eraseAlone(Work<T> writes) throws SQLException {
     refuseInsideABatch();
     return SqliteTransactions.inErasureTransaction(database, log, transaction, writes::run);
+  }
+
+  /**
+   * Truncates the database's {@code -wal} file, waiting a short bound for the connections that
+   * still use it ({@link SqliteTransactions#truncateWal}).
+   *
+   * @return whether the file was truncated
+   * @throws IllegalStateException inside a projection batch on the same file, before anything runs
+   */
+  boolean truncateWal() throws SQLException {
+    refuseInsideABatch();
+    return SqliteTransactions.truncateWal(database, log, transaction);
   }
 
   /**

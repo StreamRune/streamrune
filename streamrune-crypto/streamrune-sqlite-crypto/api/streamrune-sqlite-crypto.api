@@ -26,6 +26,7 @@ public final class org.streamrune.crypto.sqlite.SqliteCryptoEngine implements or
   public java.util.Set<java.lang.String> requiredCryptoTables()
   public static final java.lang.String DEFAULT_TABLE_NAME = "encryption_keys"
   public static org.streamrune.crypto.sqlite.SqliteCryptoEngine$Builder builder()
+  public void afterErasure(org.streamrune.core.types.SubjectId)
   public void deleteKey(org.streamrune.core.types.SubjectId)
   public void reinstate(org.streamrune.core.types.SubjectId)
 

@@ -335,8 +335,8 @@ public interface StreamRuneMetrics {
 
   /**
    * Records a GDPR right-to-erasure read-model purge that FAILED after the subject's key was
-   * already crypto-shredded (a lock timeout, a renamed table, a revoked grant). The key deletion is
-   * irreversible, so the forget cannot be rolled back — but the failed purge leaves unencrypted
+   * already crypto-shredded (a lock timeout, a renamed table, a revoked grant). The key deletion
+   * has committed, so the forget cannot be rolled back — but the failed purge leaves unencrypted
    * derived PII behind in that read model, an Article-17 gap that needs remediation. This is the
    * terminal, alert-worthy signal for the erasure path: any nonzero value means a data subject was
    * told "erased" while plaintext PII may still be queryable. See {@link

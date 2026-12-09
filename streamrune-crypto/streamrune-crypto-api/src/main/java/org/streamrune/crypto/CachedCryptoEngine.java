@@ -351,6 +351,16 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
     publishForget(subjectId);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Delegates: the cache holds nothing the delegate's storage keeps.
+   */
+  @Override
+  public void afterErasure(SubjectId subjectId) {
+    delegate.afterErasure(subjectId);
+  }
+
   private void publishForget(SubjectId subjectId) {
     if (forgetSignal == CryptoForgetSignal.NOOP) {
       return;

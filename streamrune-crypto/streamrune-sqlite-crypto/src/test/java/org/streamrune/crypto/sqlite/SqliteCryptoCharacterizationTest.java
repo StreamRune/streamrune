@@ -497,7 +497,13 @@ class SqliteCryptoCharacterizationTest {
         List.of(SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
         dataSource.sqlSeen());
     assertEquals(
-        erasureOn(1, SELECT_KEY_VERSION, UPSERT_ERASED_GENERATION, DELETE_KEY, INSERT_TOMBSTONE),
+        writeTransactionOn(
+            1,
+            "COMMIT",
+            SELECT_KEY_VERSION,
+            UPSERT_ERASED_GENERATION,
+            DELETE_KEY,
+            INSERT_TOMBSTONE),
         dataSource.transcript());
   }
 
@@ -507,7 +513,27 @@ class SqliteCryptoCharacterizationTest {
 
     assertEquals(List.of(SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), dataSource.sqlSeen());
     assertEquals(
-        erasureOn(1, SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE), dataSource.transcript());
+        writeTransactionOn(1, "COMMIT", SELECT_KEY_VERSION, DELETE_KEY, INSERT_TOMBSTONE),
+        dataSource.transcript());
+  }
+
+  /**
+   * afterErasure: on the write connection, outside any transaction, the busy_timeout lowered to the
+   * truncation's bound for the checkpoint and restored afterwards.
+   */
+  @Test
+  void goldenSql_afterErasure() {
+    plainEngine.afterErasure(S);
+
+    assertEquals(
+        List.of(
+            "#1 getConnection",
+            "#1 execute PRAGMA busy_timeout",
+            "#1 execute PRAGMA busy_timeout = 200",
+            "#1 execute PRAGMA wal_checkpoint(TRUNCATE)",
+            "#1 execute PRAGMA busy_timeout = 5000",
+            "#1 close"),
+        dataSource.transcript());
   }
 
   @Test
@@ -605,16 +631,6 @@ class SqliteCryptoCharacterizationTest {
     }
     calls.add("#" + c + " execute " + end);
     calls.add("#" + c + " close");
-    return calls;
-  }
-
-  /**
-   * A key erasure's calls on connection {@code c}: its committed write transaction, then the
-   * truncation of the {@code -wal} file before the connection is returned.
-   */
-  static List<String> erasureOn(int c, String... sql) {
-    List<String> calls = writeTransactionOn(c, "COMMIT", sql);
-    calls.add(calls.size() - 1, "#" + c + " execute PRAGMA wal_checkpoint(TRUNCATE)");
     return calls;
   }
 
