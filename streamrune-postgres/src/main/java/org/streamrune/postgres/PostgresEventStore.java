@@ -1168,7 +1168,8 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     long version = expectedVersion.value();
     for (CheckedEvent event : events) {
       version++;
-      // The schema version is asked before the event is serialized.
+      // The schema version is asked after every event was checked (and, without an @Encrypted
+      // field, serialized) and before an encrypted payload is written again.
       int schemaVersion = upcasterChain.currentVersion(event.envelope().eventType());
       rows.add(support.serializeRow(event, shownStream, version, () -> schemaVersion));
     }

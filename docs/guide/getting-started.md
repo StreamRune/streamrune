@@ -344,8 +344,10 @@ checked before the first one is encrypted, so a refused append creates no subjec
 save applies the same rules to the state. The refusal is an `UnstorableValueException`, an
 `IllegalArgumentException`: the command bus neither retries it, nor dead-letters it, nor counts it
 toward the circuit breaker. Map it to a `400`, as you would for an invalid id. Its message names
-the place of the value as a JSON Pointer (`the string at /customer/name holds U+0000, …`) and never
-the value. The six characters `\u0000` written as text are a string like any other and are
+the event of the append and the place of the value as a JSON Pointer (`The payload of event 1 of 1
+for stream 'order:o-1' cannot be stored: the string at /customer/name holds U+0000, …`) and carries
+none of the client's data: only the property names your classes declare appear in the pointer, a
+map key is shown as `*`, and a refused key is not shown at all. The six characters `\u0000` written as text are a string like any other and are
 stored.
 
 ---

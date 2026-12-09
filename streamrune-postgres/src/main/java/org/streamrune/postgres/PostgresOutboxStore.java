@@ -29,6 +29,7 @@ import org.streamrune.runtime.jdbc.Causes;
 import org.streamrune.runtime.jdbc.Connections;
 import org.streamrune.runtime.jdbc.OutboxRules;
 import org.streamrune.runtime.jdbc.RetentionBatches;
+import org.streamrune.runtime.jdbc.StorableJson;
 import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
 
@@ -504,6 +505,7 @@ public final class PostgresOutboxStore implements OutboxStore {
     }
     // strict-mode stream check, before the try: surfaces unwrapped
     OutboxRules.requireStreamIfStrict(orderingMode, entry);
+    StorableJson.requireStorable(List.of(entry));
     try {
       PostgresTransactions.onBorrowed(
           dataSource,

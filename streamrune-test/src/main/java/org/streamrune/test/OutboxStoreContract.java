@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.StopSignal;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEntryId;
 import org.streamrune.core.outbox.OutboxOrderingMode;
@@ -34,13 +35,13 @@ import org.streamrune.core.types.TraceId;
  * InMemoryOutboxStoreContractTest} and {@code PostgresOutboxStoreContractTest}, so the two shipped
  * stores cannot diverge in outcome: every status transition, both modes' head rules, the delete
  * guard (delete refuses FAILED), retention (never deletes FAILED), the strict null-aggregate
- * rejection, position-preserving replay, the audited skip, the blockage sample, the read-only
- * lookups, the trace link an entry carries, and entry ids, payload types and skip operators as long
- * as core allows ({@value OutboxEntryId#MAX_LENGTH}, {@value OutboxEntry#MAX_PAYLOAD_TYPE_LENGTH}
- * and {@value OutboxStore#MAX_SKIPPED_BY_LENGTH} characters, counted in code points) stored and
- * read back unchanged, and a longer operator refused before anything is written. Cases where the
- * mode matters exist once per mode and share a helper, so a reader sees both behaviours side by
- * side.
+ * rejection, the refusal of an entry a backend cannot store, position-preserving replay, the
+ * audited skip, the blockage sample, the read-only lookups, the trace link an entry carries, and
+ * entry ids, payload types and skip operators as long as core allows ({@value
+ * OutboxEntryId#MAX_LENGTH}, {@value OutboxEntry#MAX_PAYLOAD_TYPE_LENGTH} and {@value
+ * OutboxStore#MAX_SKIPPED_BY_LENGTH} characters, counted in code points) stored and read back
+ * unchanged, and a longer operator refused before anything is written. Cases where the mode matters
+ * exist once per mode and share a helper, so a reader sees both behaviours side by side.
  */
 public abstract class OutboxStoreContract {
 
@@ -117,6 +118,32 @@ public abstract class OutboxStoreContract {
     assertEquals(List.of(id), claimIds(store), "the head must be the only claimable row");
     assertTrue(store.markFailed(OutboxEntryId.of(id), 10, "poison", store.claimedBy()));
     assertEquals(OutboxStatus.FAILED, statusOf(store, id));
+  }
+
+  // ── Values a backend cannot store ──────────────────────────────────────────────────────
+
+  /**
+   * An entry whose payload PostgreSQL's {@code jsonb} refuses (U+0000, a number {@code numeric}
+   * cannot hold, text that is not JSON) or whose payload type holds U+0000 is refused with {@link
+   * UnstorableValueException}, the caller's input, before anything is written, by every store.
+   */
+  @Test
+  public void anEntryABackendCannotStoreIsRefusedAndNothingIsStored() {
+    var store = newStore(OutboxOrderingMode.STRICT_PER_AGGREGATE);
+    List<OutboxEntry> refused =
+        List.of(
+            OutboxEntry.pending(OutboxEntryId.of("nul"), "{\"a\":\"\\u0000\"}", "T", A),
+            OutboxEntry.pending(OutboxEntryId.of("huge"), "{\"a\":1E+200000}", "T", A),
+            OutboxEntry.pending(OutboxEntryId.of("text"), "not json", "T", A),
+            OutboxEntry.pending(OutboxEntryId.of("type"), "{}", "T\u0000", A));
+
+    for (OutboxEntry entry : refused) {
+      assertThrows(UnstorableValueException.class, () -> store.save(entry));
+    }
+
+    assertTrue(store.findByStatus(OutboxStatus.PENDING, 10).isEmpty(), "nothing is stored");
+    store.save(OutboxEntry.pending(OutboxEntryId.of("ok"), "{\"a\":\"x\"}", "T", A));
+    assertEquals(1, store.findByStatus(OutboxStatus.PENDING, 10).size());
   }
 
   // ── Head-only claim, per mode ──────────────────────────────────────────────────────────

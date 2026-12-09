@@ -642,7 +642,7 @@ class SqliteEventStoreTest {
     assertThatThrownBy(() -> store.append(A, List.of(event(A, "a\u0000b")), Version.initial()))
         .isInstanceOf(UnstorableValueException.class)
         .hasMessage(
-            "The event payload for stream 'order:A' cannot be stored: the string at /value holds"
+            "The payload of event 1 of 1 for stream 'order:A' cannot be stored: the string at /value holds"
                 + " U+0000, which PostgreSQL's jsonb cannot store. Nothing was stored");
     store.append(A, List.of(event(A, "ab")), Version.initial());
     assertThatThrownBy(() -> store.saveSnapshot(A, new Version(1), new ContractState("c\u0000d")))

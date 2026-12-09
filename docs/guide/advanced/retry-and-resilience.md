@@ -104,9 +104,12 @@ same metadata-only entry, and logs a WARN naming the rule, when the serialized c
 the queue's store cannot hold or the mapper cannot read back (a U+0000 in a text field the decider
 did not copy into an event, a number PostgreSQL's `numeric` refuses): the `jsonb` column of the
 PostgreSQL queue would refuse the insert, and the entry would be lost; every queue holds the same
-entry. Such an entry has no
+entry. The entry's error message starts with why it holds no payload (`[no payload recorded: the
+command could not be serialized (…)]` or `[no payload recorded: the command's JSON cannot be
+stored: …]`, naming the rule and where in the JSON, never the value). Such an entry has no
 command to replay: the retry runner logs a WARN naming it metadata-only, never hands it to the bus,
-and records a failed attempt so it ages toward discard like an unresolvable command type.
+and records a failed attempt so it ages toward discard like an unresolvable command type. Its
+caller is answered `AWAITING_OPERATOR`, also for a keyed command (below).
 
 **A command type must round-trip through that `ObjectMapper`.** This is the one place the framework
 serializes a command: the bus writes the failed command as JSON, and the retry runner rebuilds it
@@ -151,7 +154,9 @@ What a caller does with it, and how an HTTP endpoint answers it:
   one entry per command under a key (`PostgresDeadLetterQueue` through a unique index), and both
   callers are answered with the entry that is stored.
 - **A keyed command whose entry the schedule does not replay awaits an operator**
-  (`AWAITING_OPERATOR`). When the entry's replays have exhausted their attempts, or its command was
+  (`AWAITING_OPERATOR`). An entry that holds no payload (metadata-only, above) is never replayed,
+  so its keyed caller is answered `AWAITING_OPERATOR` from the start. When the entry's replays have
+  exhausted their attempts, or its command was
   first received longer ago than the command-inbox window ([Stale keyed entries](#stale-keyed-entries)),
   a re-send that fails again is answered with that entry's id and `AWAITING_OPERATOR`, and the
   endpoint answers it as below. The bus reads both rules from the retry runner's policy and inbox

@@ -475,7 +475,8 @@ Changed
   or state hold a string with U+0000, a number PostgreSQL's `numeric` cannot hold, or a number the
   store's `ObjectMapper` would not read back (`1E+1000` under Jackson's defaults, which PostgreSQL
   returns as 1001 digits) fails with `UnstorableValueException`, an `IllegalArgumentException` whose
-  message names the place of the value (a JSON Pointer) and never the value. It fails before
+  message names the event and the place of the value (a JSON Pointer of declared property names
+  and indexes, `*` for a map key) and carries none of the client's data. It fails before
   anything is written, before any `@Encrypted` field is encrypted, and the same on PostgreSQL, on
   SQLite and in memory; the plaintext of an `@Encrypted` field is held to the same rules. The
   command bus neither dead-letters such a command nor counts it toward the circuit breaker: map it

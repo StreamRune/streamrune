@@ -2108,6 +2108,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       }
     }
     String commandPayload;
+    // Why the entry holds no payload, recorded on the entry; null when it holds one.
+    String noPayload = null;
     try {
       commandPayload = objectMapper.writeValueAsString(command);
     } catch (JsonProcessingException | RuntimeException e) {
@@ -2120,6 +2122,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // request already carries, so an operator still sees that a command failed and why — without
       // leaking the payload. Mirrors the saga poison quarantine's metadata-only philosophy.
       commandPayload = METADATA_ONLY_PAYLOAD;
+      noPayload = "the command could not be serialized (" + e.getClass().getName() + ")";
       LOG.warn(
           "Serializing command {} ({}) for the dead letter queue failed ({}); recording a "
               + "metadata-only entry with a JSON-null payload to avoid leaking @Encrypted PII and "
@@ -2135,6 +2138,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // would fail the entry's insert, and the entry, the command's only recovery channel, would
       // not exist. The same metadata-only entry is recorded instead, on every backend alike.
       commandPayload = METADATA_ONLY_PAYLOAD;
+      noPayload = "the command's JSON cannot be stored: " + refusal;
       LOG.warn(
           "The payload of command {} ({}) cannot be stored in the dead letter queue: {}; recording"
               + " a metadata-only entry with a JSON-null payload",
@@ -2172,7 +2176,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
               // dead_letter_queue.error_message is a persisted-text sink; a NUL in the raw
               // message would fail this INSERT and the entry — the command's only recovery channel
               // — would never exist.
-              LogSanitizer.sanitizeFreeText(exception.getMessage()),
+              LogSanitizer.sanitizeFreeText(storedErrorMessage(exception, noPayload)),
               attempts,
               timestamp,
               correlationId,
@@ -2192,10 +2196,11 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
         }
       }
       metrics.recordDeadLetterPublished(command.getClass().getSimpleName());
-      // A fresh entry: no replay has been attempted, and its command was first received now.
+      // A fresh entry: no replay has been attempted, and its command was first received now. An
+      // entry without a payload has nothing a replay could apply: it waits for an operator.
       return new DeadLetterRecord(
           commandId,
-          key != null
+          key != null && noPayload == null
               ? CommandDeadLetteredException.PendingOutcome.QUEUED_FOR_REPLAY
               : CommandDeadLetteredException.PendingOutcome.AWAITING_OPERATOR);
     } catch (RuntimeException e) {
@@ -2212,6 +2217,18 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           e);
       return null;
     }
+  }
+
+  /**
+   * The error text a dead-letter entry stores: the failure's message, led, for an entry without a
+   * payload, by why it has none, so an operator reads it on the entry. Sanitized by the caller.
+   */
+  private static String storedErrorMessage(Throwable exception, String noPayload) {
+    String message = exception.getMessage();
+    if (noPayload == null) {
+      return message;
+    }
+    return "[no payload recorded: " + noPayload + "]" + (message == null ? "" : " " + message);
   }
 
   /** The dead-letter entry that holds a failed command, and what happens to it. */
@@ -2347,6 +2364,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   private CommandDeadLetteredException.PendingOutcome outcomeOf(
       DeadLetterQueue.DeadLetterEntry entry) {
+    if (METADATA_ONLY_PAYLOAD.equals(entry.commandPayload())) {
+      return CommandDeadLetteredException.PendingOutcome.AWAITING_OPERATOR;
+    }
     boolean exhausted = entry.dlqAttempts() >= deadLetterRetryPolicy.maxRetries();
     boolean stale =
         inboxRetentionMaxAge != null

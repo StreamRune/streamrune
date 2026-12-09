@@ -8,6 +8,7 @@ import com.fasterxml.jackson.core.JsonStreamContext;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.SerializableString;
 import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.TreeNode;
 import com.fasterxml.jackson.core.exc.StreamConstraintsException;
 import com.fasterxml.jackson.core.io.SegmentedStringWriter;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
@@ -21,8 +22,10 @@ import java.io.Reader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.IntPredicate;
 import java.util.function.Supplier;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.EventEnvelope;
@@ -136,11 +139,19 @@ public final class StorableJson {
    * An event of an append whose payload and metadata passed the rules.
    *
    * @param envelope the event
+   * @param position the event's place in the append, from {@code 1}
+   * @param count the number of events of the append
    * @param payloadJson the payload as stored, or {@code null} when it has an {@code @Encrypted}
    *     field and is written again, encrypting ({@link #payloadJson})
    * @param metadataJson the metadata as stored
    */
-  public record CheckedEvent(EventEnvelope envelope, String payloadJson, String metadataJson) {
+  public record CheckedEvent(
+      EventEnvelope envelope, int position, int count, String payloadJson, String metadataJson) {
+
+    /** What a refusal of the event's {@code part} names, without any of its data. */
+    String subject(String part) {
+      return "The " + part + " of event " + position + " of " + count;
+    }
 
     /** The event without its JSON. */
     @Override
@@ -170,13 +181,17 @@ public final class StorableJson {
   public List<CheckedEvent> checkEvents(String shownStream, List<EventEnvelope> events)
       throws JsonProcessingException {
     List<CheckedEvent> checked = new ArrayList<>(events.size());
-    for (EventEnvelope envelope : events) {
+    for (int i = 0; i < events.size(); i++) {
+      EventEnvelope envelope = events.get(i);
+      CheckedEvent position = new CheckedEvent(envelope, i + 1, events.size(), null, null);
       Written payload = write(envelope.event(), true);
       // EventMetadata, a framework record, has no @Encrypted field: the plain writer.
       Written metadata = write(envelope.metadata(), false);
-      payload.require("The event payload", shownStream);
-      metadata.require("The event metadata", shownStream);
-      checked.add(new CheckedEvent(envelope, payload.storedJson(), metadata.storedJson()));
+      payload.require(position.subject("payload"), shownStream);
+      metadata.require(position.subject("metadata"), shownStream);
+      checked.add(
+          new CheckedEvent(
+              envelope, i + 1, events.size(), payload.storedJson(), metadata.storedJson()));
     }
     return checked;
   }
@@ -195,7 +210,7 @@ public final class StorableJson {
   public String payloadJson(CheckedEvent event, String shownStream) throws JsonProcessingException {
     return event.payloadJson() != null
         ? event.payloadJson()
-        : encrypted(event.envelope().event(), "The event payload", shownStream);
+        : encrypted(event.envelope().event(), event.subject("payload"), shownStream);
   }
 
   /**
@@ -210,7 +225,7 @@ public final class StorableJson {
       throws JsonProcessingException {
     return event.metadataJson() != null
         ? event.metadataJson()
-        : encrypted(event.envelope().metadata(), "The event metadata", shownStream);
+        : encrypted(event.envelope().metadata(), event.subject("metadata"), shownStream);
   }
 
   /**
@@ -512,16 +527,48 @@ public final class StorableJson {
         + " the store's ObjectMapper reads (StreamReadConstraints.maxNestingDepth)";
   }
 
-  /** {@code what} at {@code pointer}, for a message: the pointer sanitized and shortened. */
-  private static String at(String what, String pointer) {
-    if (pointer.isEmpty()) {
+  /** {@code what} at {@code place}, for a message: the place shortened. */
+  private static String at(String what, String place) {
+    if (place.isEmpty()) {
       return "the " + what + " at the root";
     }
-    String shown = LogSanitizer.sanitizeForLog(pointer);
-    if (shown.length() > MAX_SHOWN_POINTER) {
-      shown = shown.substring(0, MAX_SHOWN_POINTER) + "...";
-    }
+    String shown =
+        place.length() > MAX_SHOWN_POINTER ? place.substring(0, MAX_SHOWN_POINTER) + "..." : place;
     return "the " + what + " at " + shown;
+  }
+
+  /**
+   * The place of a value in structural terms, as a JSON Pointer that carries no data of the
+   * value's: an array element is named by its index, an object member by its name only where {@code
+   * declared} says the name is a property its class declares (a record component, a bean property),
+   * and by {@code *} where it is data (a map key, a tree's field, any name of text parsed here).
+   * {@code innermost} is the context the value is written or read in; {@code nextIndex} counts the
+   * element an array context has not counted yet; {@code withName} is {@code false} for a refused
+   * name, which is left out.
+   */
+  private static String place(
+      JsonStreamContext innermost, IntPredicate declared, boolean nextIndex, boolean withName) {
+    List<String> segments = new ArrayList<>();
+    for (JsonStreamContext context = innermost;
+        context != null && !context.inRoot();
+        context = context.getParent()) {
+      boolean isInnermost = context == innermost;
+      if (context.inArray()) {
+        segments.add(
+            String.valueOf(context.getCurrentIndex() + (isInnermost && nextIndex ? 1 : 0)));
+      } else if (!isInnermost || withName) {
+        String name = context.getCurrentName();
+        segments.add(
+            name != null && declared.test(context.getNestingDepth())
+                ? LogSanitizer.sanitizeForLog(name).replace("~", "~0").replace("/", "~1")
+                : "*");
+      }
+    }
+    StringBuilder pointer = new StringBuilder();
+    for (int i = segments.size() - 1; i >= 0; i--) {
+      pointer.append('/').append(segments.get(i));
+    }
+    return pointer.toString();
   }
 
   /**
@@ -551,7 +598,6 @@ public final class StorableJson {
 
   private static String tokenRefusal(
       JsonParser parser, JsonToken token, StreamReadConstraints reads) throws IOException {
-    String pointer = parser.getParsingContext().pathAsPointer().toString();
     String reason =
         switch (token) {
           case FIELD_NAME -> nameRefusal(parser.currentName(), reads);
@@ -575,10 +621,13 @@ public final class StorableJson {
           case VALUE_NUMBER_INT, VALUE_NUMBER_FLOAT -> "number";
           default -> "value";
         };
-    if (token.isStructStart()) {
-      pointer = parser.getParsingContext().getParent().pathAsPointer().toString();
-    }
-    return at(what, pointer) + " " + reason;
+    // The place is computed for a refusal only; no name of parsed text is shown (it is data).
+    JsonStreamContext context = parser.getParsingContext();
+    String where =
+        token.isStructStart()
+            ? place(context.getParent(), depth -> false, false, true)
+            : place(context, depth -> false, false, token != JsonToken.FIELD_NAME);
+    return at(what, where) + " " + reason;
   }
 
   // ── The checked write ─────────────────────────────────────────────────────────────────────────
@@ -623,8 +672,10 @@ public final class StorableJson {
         throw JsonMappingException.fromUnexpectedIOE(e);
       }
       try {
-        (checkPass ? writer.withAttribute(PlaintextCheck.class, checker) : writer)
-            .writeValue(checker, value);
+        ObjectWriter through =
+            checkPass ? writer.withAttribute(PlaintextCheck.class, checker) : writer;
+        checker.nested = through;
+        through.writeValue(checker, value);
         checker.close();
       } catch (IOException | RuntimeException e) {
         closeQuietly(checker);
@@ -683,8 +734,13 @@ public final class StorableJson {
    * broken. A refused value is written as {@code null}, so the write runs to its end and the text
    * is thrown away. Every method of {@link JsonGeneratorDelegate} that would hand a name or a value
    * to the underlying generator unchecked is overridden here (the test of this class pins that);
-   * the convenience methods of {@link JsonGenerator} call these. Text a serializer writes raw is
-   * not checked here: {@link #rawWritten} has the whole text parsed after the write.
+   * the convenience methods of {@link JsonGenerator} call these. A value a serializer hands on
+   * whole ({@link #writeObject}, {@link #writeTree}) is written through the write's own writer
+   * ({@link #nested}), so it is checked as part of this write. Text a serializer writes raw is not
+   * checked here: {@link #rawWritten} has the whole text parsed after the write.
+   *
+   * <p>A refusal names the place of the value structurally ({@link StorableJson#place}): no map
+   * key, no tree field name and no refused name is shown, as they are data.
    *
    * <p>In the check pass it is also the {@link PlaintextCheck} the crypto module calls in place of
    * encrypting a field.
@@ -702,6 +758,20 @@ public final class StorableJson {
     /** Whether a serializer wrote text raw, which only a parse can check. */
     boolean rawWritten;
 
+    /**
+     * The writer of this write, which carries the check pass's attribute: a value a serializer
+     * hands to {@link #writeObject} or {@link #writeTree} is written through it, so it is checked,
+     * and encrypted only when the write encrypts.
+     */
+    ObjectWriter nested;
+
+    /**
+     * The nesting depths whose current member name is one its class declares ({@link
+     * #writeFieldName(SerializableString)}), so a message may show it; a name written as a {@code
+     * String} (a map key, a tree's field) is data and is not shown.
+     */
+    private final BitSet declaredNames = new BitSet();
+
     Checker(JsonGenerator delegate, StreamReadConstraints reads) {
       super(delegate, false);
       this.reads = reads;
@@ -709,17 +779,9 @@ public final class StorableJson {
 
     // ── Where ──
 
-    /** The JSON Pointer of the value the generator writes next. */
-    private String nextValuePointer() {
-      JsonStreamContext context = delegate.getOutputContext();
-      if (context.inArray()) {
-        return pointerOf(context.getParent()) + "/" + (context.getCurrentIndex() + 1);
-      }
-      return pointerOf(context);
-    }
-
-    private static String pointerOf(JsonStreamContext context) {
-      return context == null ? "" : context.pathAsPointer().toString();
+    /** The place of the value the generator writes next. */
+    private String nextValuePlace() {
+      return place(delegate.getOutputContext(), declaredNames::get, true, true);
     }
 
     /**
@@ -730,20 +792,13 @@ public final class StorableJson {
       if (reason == null) {
         return false;
       }
-      record(what, nextValuePointer(), reason);
+      record(what, nextValuePlace(), reason);
       return true;
     }
 
-    /** Records {@code reason}, at the place of {@code context}, when it is not null. */
-    private void refusedHere(String what, JsonStreamContext context, String reason) {
-      if (reason != null) {
-        record(what, pointerOf(context), reason);
-      }
-    }
-
-    private void record(String what, String pointer, String reason) {
+    private void record(String what, String place, String reason) {
       if (refusal == null) {
-        refusal = at(what, pointer) + " " + reason;
+        refusal = at(what, place) + " " + reason;
       }
     }
 
@@ -752,14 +807,25 @@ public final class StorableJson {
     @Override
     public void writeFieldName(String name) throws IOException {
       delegate.writeFieldName(name);
-      refusedHere("property name", delegate.getOutputContext(), nameRefusal(name, reads));
+      named(false, nameRefusal(name, reads));
     }
 
     @Override
     public void writeFieldName(SerializableString name) throws IOException {
       delegate.writeFieldName(name);
-      refusedHere(
-          "property name", delegate.getOutputContext(), nameRefusal(name.getValue(), reads));
+      named(true, nameRefusal(name.getValue(), reads));
+    }
+
+    /**
+     * Records whether the name just written is declared and, for a refused name, the refusal at the
+     * place of its object: the refused name itself is never shown.
+     */
+    private void named(boolean declared, String reason) {
+      JsonStreamContext context = delegate.getOutputContext();
+      declaredNames.set(context.getNestingDepth(), declared);
+      if (reason != null) {
+        record("property name", place(context, declaredNames::get, false, false), reason);
+      }
     }
 
     // ── Containers ──
@@ -768,7 +834,10 @@ public final class StorableJson {
       JsonStreamContext context = delegate.getOutputContext();
       int depth = context.getNestingDepth();
       if (depth > reads.getMaxNestingDepth()) {
-        refusedHere("value", context.getParent(), depthRefusal(depth, reads.getMaxNestingDepth()));
+        record(
+            "value",
+            place(context.getParent(), declaredNames::get, false, true),
+            depthRefusal(depth, reads.getMaxNestingDepth()));
       }
     }
 
@@ -1087,8 +1156,39 @@ public final class StorableJson {
     @Override
     public void encryptedValue(JsonGenerator gen, String plaintext) throws IOException {
       encryptedLeftOut = true;
-      refusedHere("string", gen.getOutputContext(), stringRefusal(plaintext, reads));
+      String reason = stringRefusal(plaintext, reads);
+      if (reason != null) {
+        // The crypto module writes the field's declared name; inside a buffer of this generator
+        // the names are not known to be declared.
+        IntPredicate declared = gen == this ? declaredNames::get : depth -> false;
+        record("string", place(gen.getOutputContext(), declared, false, true), reason);
+      }
       gen.writeString("");
+    }
+
+    // ── Values a serializer hands on whole ──
+
+    @Override
+    public void writeObject(Object pojo) throws IOException {
+      if (pojo == null) {
+        writeNull();
+        return;
+      }
+      nested.writeValue(this, pojo);
+    }
+
+    @Override
+    public void writePOJO(Object pojo) throws IOException {
+      writeObject(pojo);
+    }
+
+    @Override
+    public void writeTree(TreeNode tree) throws IOException {
+      if (tree == null) {
+        writeNull();
+        return;
+      }
+      nested.writeValue(this, tree);
     }
   }
 }

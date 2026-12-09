@@ -1376,7 +1376,8 @@ public final class CryptoShreddingModule extends SimpleModule {
       // An event store's check pass (PlaintextCheck): no encryption, so no key is created, and no
       // plaintext in the output.
       if (prov.getAttribute(PlaintextCheck.class) instanceof PlaintextCheck check) {
-        gen.writeFieldName(getName());
+        // The declared name as a SerializableString, as a bean property writes it.
+        gen.writeFieldName(_name);
         check.encryptedValue(gen, plaintext);
         return;
       }

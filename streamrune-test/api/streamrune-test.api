@@ -925,6 +925,7 @@ public abstract class org.streamrune.test.OutboxStoreContract
   public <init>()
   public void aStorageOutageIsAStoreFailure_whenTheDataSourceThrowsUnchecked()
   public void aStorageOutageIsAStoreFailure_whenTheStorageThrowsAnSqlException()
+  public void anEntryABackendCannotStoreIsRefusedAndNothingIsStored()
   public void claimReturnsOnlyTheLowestSeqHeadOfEachAggregate_availabilityFirst_freeNullRows()
   public void claimReturnsOnlyTheLowestSeqHeadOfEachAggregate_strict()
   public void deleteDelivered_stopsAfterTheBatchInFlight_andTheNextCallDeletesTheRest()

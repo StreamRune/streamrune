@@ -11,8 +11,10 @@ package org.streamrune.core;
  * <p>It is an {@link IllegalArgumentException}: the caller's input is wrong and stays wrong, so the
  * command bus neither dead-letters the command nor counts it toward the circuit breaker (see {@link
  * CommandFailureClassification}), and an endpoint maps it to a {@code 400}. The message names the
- * place of the value in the JSON (a JSON Pointer such as {@code /customer/name}) and the rule it
- * breaks, never the value itself.
+ * event of the append and the place of the value in the JSON, and the rule it breaks, and carries
+ * no data of the value: the place is a JSON Pointer such as {@code /customer/name} or {@code
+ * /lines/2/sku} in which only the names a class declares appear, a map key or any other name that
+ * is data is shown as {@code *}, and a refused name is not shown at all.
  */
 public class UnstorableValueException extends IllegalArgumentException {
 

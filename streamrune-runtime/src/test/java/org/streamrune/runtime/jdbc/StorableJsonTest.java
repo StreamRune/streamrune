@@ -168,7 +168,7 @@ class StorableJsonTest {
     assertThat(refused)
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(
-            "The event payload for stream 'Account:a-1' cannot be stored: the string at /name holds"
+            "The payload of event 1 of 1 for stream 'Account:a-1' cannot be stored: the string at /name holds"
                 + " U+0000, which PostgreSQL's jsonb cannot store. Nothing was stored")
         .hasNoCause();
   }
@@ -177,15 +177,15 @@ class StorableJsonTest {
   void aNulIsFoundWhereverItIs() {
     Map<String, Object> nested = new LinkedHashMap<>();
     nested.put("ok", List.of("a", "b", "c\0"));
-    assertThat(refusalOf(new Valued(nested))).contains("the string at /value/ok/2 holds U+0000");
+    assertThat(refusalOf(new Valued(nested))).contains("the string at /value/*/2 holds U+0000");
     assertThat(refusalOf(new Valued(Map.of("k\0", 1))))
-        .contains("the property name at /value/k holds U+0000");
+        .contains("the property name at /value holds U+0000");
     assertThat(refusalOf(new Valued(new String[] {"a", "\0"})))
         .contains("the string at /value/1 holds U+0000");
     assertThat(refusalOf(new Valued(new char[] {'a', '\0'})))
         .contains("the string at /value holds U+0000");
     assertThat(refusalOf(new Valued(List.of(Map.of("deep", "\0")))))
-        .contains("the string at /value/0/deep holds U+0000");
+        .contains("the string at /value/0/* holds U+0000");
   }
 
   @Test
@@ -219,14 +219,16 @@ class StorableJsonTest {
             () -> new StorableJson(MAPPER).checkEvents(SHOWN, List.of(event)));
 
     assertThat(refused)
-        .hasMessageStartingWith("The event metadata for stream 'Account:a-1' cannot be stored:")
-        .hasMessageContaining("/baggage/tenant holds U+0000");
+        .hasMessageStartingWith(
+            "The metadata of event 1 of 1 for stream 'Account:a-1' cannot be stored:")
+        .hasMessageContaining("the string at /baggage/* holds U+0000")
+        .hasMessageNotContaining("tenant");
   }
 
   @Test
   void aNulReachedThroughWriteObjectIsRefused() {
     assertThat(refusalOf(new ViaWriteObject(Map.of("k", "\0"))))
-        .contains("the string at /value/k holds U+0000");
+        .contains("the string at /value/* holds U+0000");
   }
 
   @Test
@@ -379,7 +381,8 @@ class StorableJsonTest {
                 + " reads (StreamReadConstraints.maxStringLength)");
     assertThat(refusalOf(small, new Valued(Map.of("a".repeat(20), 1)))).isNull();
     assertThat(refusalOf(small, new Valued(Map.of("b".repeat(21), 1))))
-        .contains("the property name at /value/" + "b".repeat(21) + " is 21 characters long")
+        .contains("the property name at /value is 21 characters long")
+        .doesNotContain("bbb")
         .contains("maxNameLength");
   }
 
@@ -416,8 +419,8 @@ class StorableJsonTest {
   void rawTextIsParsedAfterTheWrite() throws Exception {
     assertThat(payloadOf(MAPPER, new Raw("{\"a\":[1,2]}"))).isEqualTo("{\"json\":{\"a\":[1,2]}}");
     assertThat(refusalOf(new Raw("{\"a\":\"\\u0000\"}")))
-        .contains("the string at /json/a holds U+0000");
-    assertThat(refusalOf(new Raw("{\"a\":1E+1073741824}"))).contains("/json/a has an exponent");
+        .contains("the string at /*/* holds U+0000");
+    assertThat(refusalOf(new Raw("{\"a\":1E+1073741824}"))).contains("/*/* has an exponent");
     assertThat(refusalOf(new Raw("{")))
         .contains("cannot be stored: the text is not a JSON document");
     assertThat(refusalOf(new Raw("NaN"))).contains("not a JSON document");
@@ -504,6 +507,51 @@ class StorableJsonTest {
     assertThat(state).doesNotContain("\"s\"}");
   }
 
+  /**
+   * A serializer that hands an {@code @Encrypted}-carrying value on with {@code gen.writeObject}:
+   * the value is written through the check's own writer, so its plaintext is checked and no key is
+   * created during the check.
+   */
+  @Test
+  void aValueHandedOnWithWriteObjectIsCheckedAndEncryptedOnlyWhenStored() throws Exception {
+    var crypto = new InMemoryCryptoEngine();
+    ObjectMapper mapper = encrypting(crypto);
+    StorableJson storable = new StorableJson(mapper);
+
+    var refused =
+        assertThrows(
+            UnstorableValueException.class,
+            () ->
+                storable.checkEvents(
+                    SHOWN, List.of(envelope(new ViaWriteObject(new Secret("subject-a", "x\0"))))));
+    assertThat(refused).hasMessageContaining("the string at /value/value holds U+0000");
+    assertThat(crypto.isKeyAvailable(SubjectId.of("subject-a"))).isFalse();
+
+    CheckedEvent checked =
+        storable
+            .checkEvents(
+                SHOWN, List.of(envelope(new ViaWriteObject(new Secret("subject-b", "secret")))))
+            .getFirst();
+    assertThat(checked.payloadJson()).isNull();
+    assertThat(crypto.isKeyAvailable(SubjectId.of("subject-b"))).isFalse();
+    String stored = storable.payloadJson(checked, SHOWN);
+    assertThat(stored).doesNotContain("secret");
+    assertThat(crypto.isKeyAvailable(SubjectId.of("subject-b"))).isTrue();
+  }
+
+  /** No data of the payload reaches a message: not a map key, not a refused name. */
+  @Test
+  void aRefusalCarriesNoDataOfThePayload() {
+    assertThat(refusalOf(new Valued(Map.of("alice@example.com", "\0"))))
+        .contains("the string at /value/* holds U+0000")
+        .doesNotContain("alice");
+    assertThat(refusalOf(new Valued(Map.of("bob@example.com\0", 1))))
+        .contains("the property name at /value holds U+0000")
+        .doesNotContain("bob");
+    assertThat(new StorableJson(MAPPER).refusal("{\"carol@example.com\":{\"x\":\"\\u0000\"}}"))
+        .isEqualTo("the string at /*/* holds U+0000, which PostgreSQL's jsonb cannot store");
+  }
+
   @Test
   void aNullEncryptedFieldIsNoEncryptedField() throws Exception {
     var crypto = new InMemoryCryptoEngine();
@@ -523,8 +571,8 @@ class StorableJsonTest {
 
     assertThat(storable.refusal("{\"a\":[1,\"b\",{\"c\":null}],\"d\":true}")).isNull();
     assertThat(storable.refusal("{\"a\":[\"x\",\"\\u0000\"]}"))
-        .isEqualTo("the string at /a/1 holds U+0000, which PostgreSQL's jsonb cannot store");
-    assertThat(storable.refusal("{\"\\u0000\":1}")).startsWith("the property name at /");
+        .isEqualTo("the string at /*/1 holds U+0000, which PostgreSQL's jsonb cannot store");
+    assertThat(storable.refusal("{\"\\u0000\":1}")).startsWith("the property name at the root");
     assertThat(storable.refusal("[1E+1000]")).startsWith("the number at /0 has 1001 digits");
     assertThat(storable.refusal("[0E+1073741824]")).contains("exponent");
     assertThat(storable.refusal("{} {}")).isEqualTo("the text is not a JSON document");
@@ -540,7 +588,7 @@ class StorableJsonTest {
                     .streamReadConstraints(
                         StreamReadConstraints.builder().maxNestingDepth(1).build())
                     .build()));
-    assertThat(shallow.refusal("{\"a\":[]}")).startsWith("the value at /a nests 2 levels deep");
+    assertThat(shallow.refusal("{\"a\":[]}")).startsWith("the value at /* nests 2 levels deep");
   }
 
   @Test
@@ -560,7 +608,7 @@ class StorableJsonTest {
                             OutboxEntry.pending(
                                 OutboxEntryId.of("o-3"), "{\"a\":\"\\u0000\"}", "Named", stream)))))
         .hasMessage(
-            "Outbox entry o-3 cannot be stored: the string at /a holds U+0000, which PostgreSQL's"
+            "Outbox entry o-3 cannot be stored: the string at /* holds U+0000, which PostgreSQL's"
                 + " jsonb cannot store. Nothing was stored");
     assertThat(
             assertThrows(
@@ -618,9 +666,6 @@ class StorableJsonTest {
             "writeNull()",
             "writeOmittedField(String)",
             // With delegateCopyMethods false these write through this generator's own methods.
-            "writePOJO(Object)",
-            "writeObject(Object)",
-            "writeTree(TreeNode)",
             "copyCurrentEvent(JsonParser)",
             "copyCurrentStructure(JsonParser)");
     List<String> missing = new ArrayList<>();

@@ -1276,12 +1276,13 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       return null;
     }
     if (command == null) {
-      // The bus records a command it could not serialize as metadata only (a JSON null payload).
-      // There is nothing to replay; age the entry like any other unreplayable one so it cannot
-      // hold a slot of the oldest-first batch forever.
+      // The bus records a command it could not serialize, or whose JSON no queue can store, as
+      // metadata only (a JSON null payload); its error message says which. There is nothing to
+      // replay; age the entry like any other unreplayable one so it cannot hold a slot of the
+      // oldest-first batch forever.
       LOG.warn(
-          "DLQ entry {} ({}) was recorded metadata only — its payload could not be serialized when"
-              + " it was dead-lettered — and cannot be replayed",
+          "DLQ entry {} ({}) was recorded metadata only — no payload was recorded when it was"
+              + " dead-lettered; its error message says why — and cannot be replayed",
           LogSanitizer.sanitizeForLog(entry.commandId().value()),
           entry.commandType());
       recordFailedAttempt(

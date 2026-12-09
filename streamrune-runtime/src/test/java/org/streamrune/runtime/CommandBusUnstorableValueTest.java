@@ -119,11 +119,57 @@ class CommandBusUnstorableValueTest {
         catchThrowable(() -> bus.execute(new Note("n-7", "fine", BigDecimal.ONE, "fail\u0000")));
 
     assertThat(failed).isInstanceOf(CommandDeadLetteredException.class);
+    assertThat(((CommandDeadLetteredException) failed).pendingOutcome())
+        .isEqualTo(CommandDeadLetteredException.PendingOutcome.AWAITING_OPERATOR);
     List<DeadLetterEntry> entries = deadLetters.read(10);
     assertThat(entries).hasSize(1);
     assertThat(entries.getFirst().commandPayload()).isEqualTo("null");
     assertThat(entries.getFirst().commandType()).isEqualTo(Note.class.getName());
     assertThat(entries.getFirst().errorType()).isEqualTo(IllegalStateException.class.getName());
+    assertThat(entries.getFirst().errorMessage())
+        .isEqualTo(
+            "[no payload recorded: the command's JSON cannot be stored: the string at /* holds"
+                + " U+0000, which PostgreSQL's jsonb cannot store] the downstream service is"
+                + " unavailable");
+  }
+
+  /**
+   * A keyed command whose entry holds no payload is not queued for replay: no replay can apply it,
+   * so its caller is answered that it awaits an operator.
+   */
+  @Test
+  void aKeyedCommandWithAMetadataOnlyEntry_awaitsAnOperator() {
+    Throwable failed =
+        catchThrowable(
+            () ->
+                bus.execute(
+                    new Note("n-9", "fine", BigDecimal.ONE, "fail\u0000"),
+                    IdempotencyKey.of("k-9")));
+    Throwable again =
+        catchThrowable(
+            () ->
+                bus.execute(
+                    new Note("n-9", "fine", BigDecimal.ONE, "fail\u0000"),
+                    IdempotencyKey.of("k-9")));
+
+    for (Throwable outcome : List.of(failed, again)) {
+      assertThat(outcome).isInstanceOf(CommandDeadLetteredException.class);
+      assertThat(((CommandDeadLetteredException) outcome).pendingOutcome())
+          .isEqualTo(CommandDeadLetteredException.PendingOutcome.AWAITING_OPERATOR);
+    }
+    assertThat(deadLetters.read(10)).hasSize(1);
+  }
+
+  @Test
+  void aKeyedCommandWithAPayload_isQueuedForReplay() {
+    Throwable failed =
+        catchThrowable(
+            () ->
+                bus.execute(
+                    new Note("n-10", "fine", BigDecimal.ONE, "fail"), IdempotencyKey.of("k-10")));
+
+    assertThat(((CommandDeadLetteredException) failed).pendingOutcome())
+        .isEqualTo(CommandDeadLetteredException.PendingOutcome.QUEUED_FOR_REPLAY);
   }
 
   @Test

@@ -250,7 +250,7 @@ class EventAppendSupportTest {
     assertThat(refused)
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(
-            "The event payload for stream 'Account:a-1' cannot be stored: the string at /name holds"
+            "The payload of event 1 of 2 for stream 'Account:a-1' cannot be stored: the string at /name holds"
                 + " U+0000, which PostgreSQL's jsonb cannot store. Nothing was stored")
         .hasNoCause();
     assertThat(order).containsExactly("payload", "metadata");
