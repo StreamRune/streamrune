@@ -4,9 +4,12 @@ import org.streamrune.core.types.EventType;
 
 /**
  * Registry of the names events and snapshot states are stored under, in both directions: it names a
- * class for the write path ({@link #eventTypeOf}, {@link #stateTypeOf}) and resolves a stored name
- * to its class for the read path ({@link #resolveEventType}, {@link #resolveStateType}). Populate
- * via {@link SimpleEventTypeRegistry.Builder} and pass to {@code PostgresEventStoreFactory}.
+ * class ({@link #eventTypeOf}, {@link #stateTypeOf}) and resolves a name to its class ({@link
+ * #resolveEventType}, {@link #resolveStateType}). The read path resolves every stored name; an
+ * event store also resolves the name of every event it appends, and of every snapshot state it
+ * saves, to check that it reads back as the class it was written for, so a resolution is cheap and
+ * has no side effect. Populate via {@link SimpleEventTypeRegistry.Builder} and pass to {@code
+ * PostgresEventStoreFactory}.
  *
  * <p>A class has one <b>canonical</b> name: the name it is written under, and a name the registry
  * resolves back to that class. A registry may also resolve <b>aliases</b>, former names of a class

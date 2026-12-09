@@ -146,7 +146,7 @@ public final class CommandFailureClassification {
    * True when {@code error}'s cause chain (bounded) carries the typed deterministic stored-data
    * family: {@link EventDeserializationException} (a stored payload that deterministically cannot
    * be bound — corrupt bytes, a malformed or throwing upcaster) or {@link
-   * UnknownEventTypeException} (a persisted type name with no registered class — strictly
+   * UnknownEventTypeException} (a stored or appended type name with no registered class — strictly
    * per-event-type rather than per-aggregate, but equally a fact about stored data and a registry,
    * not about infrastructure), or {@link UnregisteredEventClassException} (an event or state class
    * the registry has no name to store it under: the command is valid, nothing was written, and a

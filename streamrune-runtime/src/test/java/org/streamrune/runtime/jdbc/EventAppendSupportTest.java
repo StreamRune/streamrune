@@ -379,10 +379,45 @@ class EventAppendSupportTest {
 
     assertThat(refused.type()).isEqualTo(Opened.class);
     assertThat(refused)
-        .hasMessageStartingWith(
-            "Event type 'Opened' resolves to no class in the EventTypeRegistry, but the event"
-                + " appended under it is "
-                + Opened.class.getName());
+        .hasMessage(
+            "Event type 'Opened' resolves to no class in the EventTypeRegistry, so the event"
+                + " appended under it, "
+                + Opened.class.getName()
+                + ", could not be read back. Name each event with EventTypeRegistry#eventTypeOf"
+                + " of the store's registry");
+  }
+
+  @Test
+  void snapshotStateType_refusesANameTheRegistryResolvesToNoClass() {
+    EventTypeRegistry resolvingStatesToNull =
+        new EventTypeRegistry() {
+          @Override
+          public Class<?> resolveEventType(EventType eventType) {
+            return REGISTRY.resolveEventType(eventType);
+          }
+
+          @Override
+          public Class<?> resolveStateType(String stateType) {
+            return null;
+          }
+
+          @Override
+          public String stateTypeOf(Class<?> stateClass) {
+            return "CounterState";
+          }
+        };
+
+    var refused =
+        assertThrows(
+            EventStoreException.class,
+            () -> EventAppendSupport.snapshotStateType(resolvingStatesToNull, new CounterState(1)));
+
+    assertThat(refused)
+        .hasMessage(
+            "Snapshot state type 'CounterState', the name the EventTypeRegistry gives "
+                + CounterState.class.getName()
+                + ", resolves to no class: the snapshot could not be read back on load")
+        .hasNoCause();
   }
 
   @Test

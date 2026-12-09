@@ -100,9 +100,10 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * EventStoreException} that says how to re-seed it, because a retry reserves the same offsets. The
  * read path classifies a stored event it cannot read exactly as {@code PostgresEventStore} does:
  * both take the classification, snapshot decision and deserialization from {@link EventReadPath}.
- * Both take the append's argument rules, serialization, spans and the mapping of a failed append
- * from {@link EventAppendSupport}; this store answers which SQLite failure is which, and keeps its
- * statements and its write transaction.
+ * Both take the append's argument rules, the check of the events' type names against the registry
+ * ({@link EventAppendSupport#requireReadableNames}, before the first event is serialized),
+ * serialization, spans and the mapping of a failed append from {@link EventAppendSupport}; this
+ * store answers which SQLite failure is which, and keeps its statements and its write transaction.
  *
  * <p><b>Timestamps.</b> The store stamps {@code created_at} of the event and snapshot rows with the
  * application {@link Clock} it was built with, as epoch microseconds; there is no database clock.
@@ -495,9 +496,10 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * The append: serialize (any {@code @Encrypted} field encrypted) before a connection is borrowed,
-   * then one write transaction that reserves the offsets, checks the head, inserts the rows, writes
-   * the outbox entries and the event audit rows, and commits.
+   * The append: check the events' type names against the registry, then serialize (any
+   * {@code @Encrypted} field encrypted) before a connection is borrowed, then one write transaction
+   * that reserves the offsets, checks the head, inserts the rows, writes the outbox entries and the
+   * event audit rows, and commits.
    *
    * @param traced whether the append runs inside its span, so its serialization starts a child
    */
@@ -672,8 +674,10 @@ public final class SqliteEventStore implements EventStore {
       SagaOrigin forwardOf) {}
 
   /**
-   * The keyed append: claim, fence, events, backfill, outbox entries, event audit rows, commit, in
-   * one write transaction.
+   * The keyed append: the check of the events' type names against the registry and the
+   * serialization first, before the key is claimed, so a repetition whose names are refused fails
+   * with that refusal also when its key is recorded; then claim, fence, events, backfill, outbox
+   * entries, event audit rows, commit, in one write transaction.
    *
    * @param append the arguments of the append
    * @param mappedOutboxEntries the outbox entries of {@code events}, or {@code null} to derive them

@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.Command;
 import org.streamrune.core.DeciderFactory;
@@ -101,6 +103,61 @@ class StreamRuneEventTypeRegistryTest {
       var named = result.envelopes().getFirst().eventType();
       assertEquals(new EventType("counter.incremented"), named);
       assertEquals(Incremented.class, received.get().resolveEventType(named));
+      assertSame(received.get(), busRegistryOf(app));
+    }
+  }
+
+  /**
+   * Both settings-receiving forms, with the registry given to {@code eventTypeRegistry(...)} or
+   * accumulated by {@code registerEventType}: the store's settings and the bus hold one instance.
+   */
+  @ParameterizedTest(name = "provider={0}, given={1}")
+  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+  void theStoreSettingsAndTheBusShareOneRegistry(boolean provider, boolean given) {
+    var received = new AtomicReference<EventTypeRegistry>();
+    var builder = StreamRune.builder();
+    if (provider) {
+      builder.eventStoreFactoryProvider(
+          settings -> {
+            received.set(settings.typeRegistry());
+            return () -> new InMemoryEventStore(settings.typeRegistry());
+          });
+    } else {
+      builder.eventStoreFactory(
+          (StreamRune.ConfiguredEventStoreFactory)
+              settings -> {
+                received.set(settings.typeRegistry());
+                return new InMemoryEventStore(settings.typeRegistry());
+              });
+    }
+    EventTypeRegistry givenRegistry = incrementedOnly();
+    if (given) {
+      builder.eventTypeRegistry(givenRegistry);
+    } else {
+      builder.registerEventType("Incremented", Incremented.class);
+    }
+    try (var app = withCounter(builder).build()) {
+      app.execute(new Increment("c-1"));
+      assertSame(received.get(), busRegistryOf(app));
+      if (given) {
+        assertSame(givenRegistry, received.get());
+      }
+    }
+  }
+
+  @Test
+  void aFacadeWithoutDecidersBuildsWithoutAnyRegistry() {
+    var received = new AtomicReference<EventTypeRegistry>();
+    try (var app =
+        StreamRune.builder()
+            .eventStoreFactory(
+                (StreamRune.ConfiguredEventStoreFactory)
+                    settings -> {
+                      received.set(settings.typeRegistry());
+                      return new InMemoryEventStore(settings.typeRegistry());
+                    })
+            .build()) {
+      assertTrue(received.get().registeredTypes().isEmpty(), "an empty registry");
       assertSame(received.get(), busRegistryOf(app));
     }
   }

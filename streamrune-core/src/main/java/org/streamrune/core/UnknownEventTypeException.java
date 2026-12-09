@@ -4,15 +4,16 @@ import java.util.Collection;
 import java.util.List;
 
 /**
- * Thrown when a persisted event-type or state-type name has no class registered in the {@link
+ * Thrown when an event-type or state-type name has no class registered in the {@link
  * EventTypeRegistry}.
  *
  * <p>This is an operational/data condition, not a programmer error: it typically means a deployment
  * forgot to register a newly introduced event class, or an event class was renamed while historical
  * events still carry the old name. It surfaces on the read path (aggregate loading, projections,
- * subscriptions) when a stored event or snapshot is first deserialized. Extends {@link
- * EventStoreException} so read-path error handling can catch it together with other store failures
- * — or distinctly, to report the missing registration.
+ * subscriptions) when a stored event or snapshot is first deserialized, and on the write path when
+ * an event store checks the names of an append against its registry, before anything is written.
+ * Extends {@link EventStoreException} so store error handling can catch it together with other
+ * store failures — or distinctly, to report the missing registration.
  */
 public class UnknownEventTypeException extends EventStoreException {
 

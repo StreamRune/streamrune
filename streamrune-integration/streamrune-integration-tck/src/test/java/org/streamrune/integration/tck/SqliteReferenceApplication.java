@@ -33,7 +33,6 @@ import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.SubscriptionHealthContributor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.sqlite.SqliteBackend;
-import org.streamrune.test.TestEventTypes;
 
 /**
  * An application on the SQLite backend wired without a framework, as an integration wires one, for
@@ -118,25 +117,16 @@ final class SqliteReferenceApplication implements Application {
               : ContractBeans.create(beanClass));
     }
 
+    EventTypeRegistry eventTypes =
+        beansOf(EventTypeRegistry.class).stream().findFirst().orElse(TYPES);
     EventStore eventStore =
         stores
             .eventStoreFactory(
                 new EventStoreOptions(
-                    beansOf(EventTypeRegistry.class).stream().findFirst().orElse(TYPES),
-                    List.of(),
-                    List.of(),
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    null))
+                    eventTypes, List.of(), List.of(), null, null, null, null, null, null, null))
             .create();
     var bus =
-        VirtualThreadCommandBus.builder()
-            .eventTypeRegistry(TestEventTypes.simpleNames())
-            .eventStore(eventStore);
+        VirtualThreadCommandBus.builder().eventTypeRegistry(eventTypes).eventStore(eventStore);
     for (DeciderRegistration<?, ?, ?> registration : beansOf(DeciderRegistration.class)) {
       register(bus, registration);
     }

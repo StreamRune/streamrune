@@ -569,6 +569,10 @@ public interface EventStore {
    * command is not re-run on redelivery; like an empty {@link #append} it does not consult the
    * stream's head, and it records {@code expectedVersion} as its final version.
    *
+   * <p>The check of the event type names ({@link #append}'s contract) comes before the key is
+   * looked up: a call whose names the store refuses fails with that refusal, also when its key is
+   * already claimed, and claims nothing.
+   *
    * <p>The atomicity guarantee is the foundation of effectively-once delivery for saga commands:
    * the inbox row and the command's events commit together, so either both are visible or neither
    * is — a crash between claim and append can never leave a stale claimed-but-unapplied key.

@@ -353,7 +353,7 @@ public final class EventAppendSupport {
    * @throws UnregisteredEventClassException if the registry resolves the name of an event to a
    *     class the event is not an instance of, or to none; its {@link
    *     UnregisteredEventClassException#type() type()} is the event's class, and its message names
-   *     the name, the class it resolves to and the event's class
+   *     the name, the class it resolves to (if any) and the event's class
    * @throws NullPointerException if an argument is {@code null}
    */
   public static void requireReadableNames(EventTypeRegistry registry, List<EventEnvelope> events) {
@@ -363,16 +363,26 @@ public final class EventAppendSupport {
       Class<?> resolved = registry.resolveEventType(envelope.eventType());
       Class<?> eventClass = envelope.event().getClass();
       if (resolved == null || !resolved.isInstance(envelope.event())) {
+        String shown = LogSanitizer.sanitizeForLog(envelope.eventType().value());
+        String readBack =
+            resolved == null
+                ? "Event type '"
+                    + shown
+                    + "' resolves to no class in the EventTypeRegistry, so the event appended"
+                    + " under it, "
+                    + eventClass.getName()
+                    + ", could not be read back"
+                : "Event type '"
+                    + shown
+                    + "' resolves to "
+                    + resolved.getName()
+                    + " in the EventTypeRegistry, but the event appended under it is "
+                    + eventClass.getName()
+                    + ": it would be read back as the other class";
         throw new UnregisteredEventClassException(
             eventClass,
-            "Event type '"
-                + LogSanitizer.sanitizeForLog(envelope.eventType().value())
-                + "' resolves to "
-                + nameOf(resolved)
-                + " in the EventTypeRegistry, but the event appended under it is "
-                + eventClass.getName()
-                + ": it would be read back as the other class. Name each event with"
-                + " EventTypeRegistry#eventTypeOf of the store's registry");
+            readBack
+                + ". Name each event with EventTypeRegistry#eventTypeOf of the store's registry");
       }
     }
   }
@@ -411,18 +421,18 @@ public final class EventAppendSupport {
       throw new EventStoreException(
           shown + "does not resolve in it: the snapshot could not be read back on load", e);
     }
+    if (resolved == null) {
+      throw new EventStoreException(
+          shown + "resolves to no class: the snapshot could not be read back on load");
+    }
     if (resolved != stateClass) {
       throw new EventStoreException(
           shown
               + "resolves to "
-              + nameOf(resolved)
+              + resolved.getName()
               + ": the snapshot would be read back as the other class");
     }
     return stateType;
-  }
-
-  private static String nameOf(Class<?> resolvedOrNull) {
-    return resolvedOrNull == null ? "no class" : resolvedOrNull.getName();
   }
 
   /**
