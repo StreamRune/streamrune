@@ -28,6 +28,11 @@ implementation 'org.streamrune:streamrune-spring-boot-starter:1.0.0'
 > [Preview builds](../../README.md#preview-builds). The [CHANGELOG](../../CHANGELOG.md) says what
 > each release contains.
 
+The application declares its deciders as `DeciderRegistration` beans and, with them, one
+`EventTypeRegistry` bean that names every event the deciders return and every snapshot state; an
+application with a `DeciderRegistration` bean and no `EventTypeRegistry` bean does not start. See
+the [Spring integration](../streamrune-spring/README.md#overview) for both.
+
 ## Requirements
 
 - Java 25+

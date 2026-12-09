@@ -213,7 +213,9 @@ class MicronautBeanWiringTest {
   @Test
   void frameworkDefaultsResolveUniquely_withoutDataSource() {
     try (var ctx = ApplicationContext.run()) {
-      assertNotNull(ctx.getBean(EventTypeRegistry.class));
+      assertFalse(
+          ctx.containsBean(EventTypeRegistry.class),
+          "the application declares the EventTypeRegistry: the module declares none of its own");
       assertNotNull(ctx.getBean(QueryBus.class), "QueryBus injection must not be ambiguous");
       assertNotNull(ctx.getBean(BeanValidationInterceptor.class));
       assertFalse(ctx.containsBean(EventStore.class), "no EventStore default without a DataSource");
@@ -380,7 +382,9 @@ class MicronautBeanWiringTest {
     try (var ctx = ApplicationContext.run(Map.of("spec.name", "user-overrides"))) {
       var registry = ctx.getBean(EventTypeRegistry.class);
       assertSame(
-          UserOverrides.REGISTRY, registry, "user-defined EventTypeRegistry must win the default");
+          UserOverrides.REGISTRY,
+          registry,
+          "the application's EventTypeRegistry is the one resolved");
 
       var store = ctx.getBean(EventStore.class);
       assertInstanceOf(InMemoryEventStore.class, store, "user-defined EventStore must be used");
@@ -698,6 +702,12 @@ class MicronautBeanWiringTest {
     static final java.util.concurrent.atomic.AtomicInteger LAST_EXPECTED_SNAPSHOT_VERSION =
         new java.util.concurrent.atomic.AtomicInteger(-1);
 
+    /** The registry an application with a decider declares; the probe decider emits nothing. */
+    @Singleton
+    EventTypeRegistry eventTypeRegistry() {
+      return SimpleEventTypeRegistry.builder().registerState(SnapshotProbeState.class).build();
+    }
+
     @Singleton
     EventStore recordingEventStore() {
       EventStore store = mock(EventStore.class);
@@ -840,6 +850,12 @@ class MicronautBeanWiringTest {
     @Singleton
     EventStore eventStore() {
       return mock(EventStore.class);
+    }
+
+    /** The registry an application with deciders declares. */
+    @Singleton
+    EventTypeRegistry eventTypeRegistry() {
+      return SimpleEventTypeRegistry.builder().build();
     }
 
     @Singleton

@@ -56,6 +56,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.UserId;
+import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
 import org.streamrune.integration.RequestIdentityPolicy;
@@ -86,6 +87,7 @@ import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
 import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
 import org.streamrune.integration.tck.ContractBeans.FirstLeadership;
 import org.streamrune.integration.tck.ContractBeans.IdentifiedCallers;
+import org.streamrune.integration.tck.ContractBeans.NoEventTypeRegistry;
 import org.streamrune.integration.tck.ContractBeans.OpenTelemetryBean;
 import org.streamrune.integration.tck.ContractBeans.OutboxStoreBean;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
@@ -229,6 +231,20 @@ public abstract class IntegrationWiringContract {
     try (Application application =
         start(null, Map.of("streamrune.outbox.enabled", "true"), Set.of(OutboxStoreBean.class))) {
       assertRefused(application, OutboxWiringMessages.noPublisher());
+    }
+  }
+
+  /**
+   * An application that registers a decider and declares no {@code EventTypeRegistry} could not
+   * name the events that decider returns: the start is refused with the message of {@code
+   * EventTypeRegistryWiringMessages.noRegistry}.
+   */
+  @Test
+  public void decidersWithoutAnEventTypeRegistryRefuseStart() {
+    try (Application application =
+        start(
+            null, Map.of(), Set.of(NoEventTypeRegistry.class, ContractCommandRegistration.class))) {
+      assertRefused(application, EventTypeRegistryWiringMessages.noRegistry(1));
     }
   }
 

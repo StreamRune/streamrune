@@ -47,10 +47,53 @@ class StreamRuneProducersTest {
           .build();
 
   @Test
-  void eventTypeRegistryProducesDefaultEmpty() {
+  void virtualThreadCommandBus_refusesADeciderWithoutAnEventTypeRegistry() {
     var producers = new StreamRuneProducers();
-    EventTypeRegistry registry = producers.eventTypeRegistry();
-    assertNotNull(registry);
+    var registrations =
+        List.<DeciderRegistration<?, ?, ?>>of(
+            new DeciderRegistration<>(
+                org.streamrune.core.types.AggregateType.of("pii"),
+                PiiCommand.class,
+                cmd -> org.streamrune.core.types.AggregateId.of(cmd.id()),
+                new PiiDecider()));
+
+    var ex =
+        assertThrows(
+            IllegalStateException.class,
+            () -> busWith(producers, unsatisfied(), registrations).close());
+    assertEquals(
+        org.streamrune.integration.EventTypeRegistryWiringMessages.noRegistry(1), ex.getMessage());
+  }
+
+  @Test
+  void virtualThreadCommandBus_withoutDecidersOrRegistry_isBuilt() {
+    var producers = new StreamRuneProducers();
+    try (VirtualThreadCommandBus bus = busWith(producers, unsatisfied(), List.of())) {
+      assertNotNull(bus);
+    }
+  }
+
+  private static VirtualThreadCommandBus busWith(
+      StreamRuneProducers producers,
+      Instance<EventTypeRegistry> registry,
+      List<DeciderRegistration<?, ?, ?>> registrations) {
+    return producers.virtualThreadCommandBus(
+        mock(EventStore.class),
+        registry,
+        producers.aggregateLocker(
+            TestProperties.defaults(),
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied()),
+        TestProperties.defaults(),
+        unsatisfied(), // no application SnapshotPolicy bean
+        emptyInterceptorInstance(),
+        unsatisfied(), // the never-read interceptor injection point
+        registrations,
+        unsatisfied(),
+        unsatisfied(),
+        unsatisfied(),
+        unsatisfied(),
+        org.streamrune.core.tracing.StreamRuneTracing.NOOP);
   }
 
   @Test
@@ -59,7 +102,7 @@ class StreamRuneProducersTest {
     EventStoreFactory factory =
         producers.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            producers.eventTypeRegistry(),
+            unsatisfied(),
             TestProperties.defaults(),
             List.of(),
             List.of(),
@@ -177,7 +220,7 @@ class StreamRuneProducersTest {
     var withLimit =
         producers.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            producers.eventTypeRegistry(),
+            unsatisfied(),
             TestProperties.of(set),
             List.of(),
             List.of(),
@@ -199,7 +242,7 @@ class StreamRuneProducersTest {
       StreamRuneProducers producers, StreamRuneQuarkusProperties properties) {
     return producers.postgresEventStoreFactory(
         TestBackends.stores(mock(DataSource.class)),
-        producers.eventTypeRegistry(),
+        unsatisfied(),
         properties,
         List.of(),
         List.of(),
@@ -431,7 +474,7 @@ class StreamRuneProducersTest {
     VirtualThreadCommandBus bus =
         producers.virtualThreadCommandBus(
             mock(EventStore.class),
-            TYPES,
+            satisfied(TYPES),
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -461,7 +504,7 @@ class StreamRuneProducersTest {
     VirtualThreadCommandBus bus =
         producers.virtualThreadCommandBus(
             mock(EventStore.class),
-            TYPES,
+            satisfied(TYPES),
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -496,7 +539,7 @@ class StreamRuneProducersTest {
     VirtualThreadCommandBus bus =
         producers.virtualThreadCommandBus(
             mock(EventStore.class),
-            TYPES,
+            satisfied(TYPES),
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -619,7 +662,7 @@ class StreamRuneProducersTest {
     EventStoreFactory factory =
         producers.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            producers.eventTypeRegistry(),
+            unsatisfied(),
             TestProperties.defaults(),
             List.of(),
             List.of(),
@@ -639,7 +682,7 @@ class StreamRuneProducersTest {
     EventStoreFactory factory =
         producers.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class), cryptoEngine),
-            producers.eventTypeRegistry(),
+            unsatisfied(),
             TestProperties.defaults(),
             List.of(),
             List.of(),
@@ -659,7 +702,7 @@ class StreamRuneProducersTest {
     EventStoreFactory factory =
         producers.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            producers.eventTypeRegistry(),
+            unsatisfied(),
             TestProperties.defaults(),
             List.of(),
             List.of(migration),
@@ -787,7 +830,7 @@ class StreamRuneProducersTest {
             () ->
                 producers.postgresEventStoreFactory(
                     stores,
-                    producers.eventTypeRegistry(),
+                    unsatisfied(),
                     TestProperties.defaults(),
                     List.of(),
                     List.of(),
@@ -808,7 +851,7 @@ class StreamRuneProducersTest {
     EventStoreFactory factory =
         producers.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            producers.eventTypeRegistry(),
+            unsatisfied(),
             TestProperties.defaults(),
             List.of(),
             List.of(),
@@ -830,7 +873,7 @@ class StreamRuneProducersTest {
     EventStoreFactory factory =
         producers.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            producers.eventTypeRegistry(),
+            unsatisfied(),
             TestProperties.defaults(),
             List.of(),
             List.of(),
@@ -852,7 +895,7 @@ class StreamRuneProducersTest {
     EventStoreFactory factory =
         producers.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            producers.eventTypeRegistry(),
+            unsatisfied(),
             TestProperties.defaults(),
             List.of(),
             List.of(),
@@ -1775,7 +1818,7 @@ class StreamRuneProducersTest {
             () ->
                 producers.virtualThreadCommandBus(
                     mock(EventStore.class),
-                    TYPES,
+                    satisfied(TYPES),
                     producers.aggregateLocker(
                         TestProperties.defaults(),
                         org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1816,7 +1859,7 @@ class StreamRuneProducersTest {
             () ->
                 producers.virtualThreadCommandBus(
                     mock(EventStore.class),
-                    TYPES,
+                    satisfied(TYPES),
                     producers.aggregateLocker(
                         TestProperties.defaults(),
                         org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1853,7 +1896,7 @@ class StreamRuneProducersTest {
     var bus =
         producers.virtualThreadCommandBus(
             mock(EventStore.class),
-            TYPES,
+            satisfied(TYPES),
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1884,7 +1927,7 @@ class StreamRuneProducersTest {
         () ->
             producers.virtualThreadCommandBus(
                 mock(EventStore.class),
-                TYPES,
+                satisfied(TYPES),
                 producers.aggregateLocker(
                     TestProperties.defaults(),
                     org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1928,7 +1971,7 @@ class StreamRuneProducersTest {
     var bus =
         producers.virtualThreadCommandBus(
             new org.streamrune.test.InMemoryEventStore(TYPES),
-            TYPES,
+            satisfied(TYPES),
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -1983,7 +2026,7 @@ class StreamRuneProducersTest {
     var bus =
         producers.virtualThreadCommandBus(
             new org.streamrune.test.InMemoryEventStore(TYPES).withCommandInbox(inbox),
-            TYPES,
+            satisfied(TYPES),
             producers.aggregateLocker(
                 properties, org.streamrune.core.tracing.StreamRuneTracing.NOOP, unsatisfied()),
             properties,
@@ -2129,7 +2172,7 @@ class StreamRuneProducersTest {
     var commandBus =
         producers.virtualThreadCommandBus(
             eventStore,
-            TYPES,
+            satisfied(TYPES),
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -2278,7 +2321,7 @@ class StreamRuneProducersTest {
     try (VirtualThreadCommandBus bus =
         producers.virtualThreadCommandBus(
             store,
-            TYPES,
+            satisfied(TYPES),
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,

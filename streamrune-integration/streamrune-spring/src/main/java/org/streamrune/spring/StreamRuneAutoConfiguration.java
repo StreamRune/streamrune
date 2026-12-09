@@ -43,6 +43,7 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.integration.AuthenticatedUserResolver;
+import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MicrometerStreamRuneMetrics;
 import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SingleActiveConsumerSetting;
@@ -263,13 +264,6 @@ public class StreamRuneAutoConfiguration {
         authenticatedUserResolver.getIfAvailable(), properties.security().trustUserIdHeader());
   }
 
-  /** Provides a default empty EventTypeRegistry if the application does not define one. */
-  @Bean
-  @ConditionalOnMissingBean
-  public EventTypeRegistry eventTypeRegistry() {
-    return SimpleEventTypeRegistry.builder().build();
-  }
-
   /** Where the SQLite pool check tells the application to raise the pool's maximum. */
   static final String SQLITE_POOL_SIZE_SETTING =
       "spring.datasource.hikari.maximum-pool-size for the default datasource";
@@ -380,7 +374,7 @@ public class StreamRuneAutoConfiguration {
   @ConditionalOnMissingBean(EventStoreFactory.class)
   public EventStoreFactory postgresEventStoreFactory(
       org.streamrune.core.backend.BackendStores stores,
-      EventTypeRegistry typeRegistry,
+      ObjectProvider<EventTypeRegistry> typeRegistryProvider,
       StreamRuneProperties properties,
       ObjectProvider<org.streamrune.core.upcasting.EventUpcaster> upcasterProvider,
       ObjectProvider<org.streamrune.core.SnapshotMigration> snapshotMigrationProvider,
@@ -413,7 +407,9 @@ public class StreamRuneAutoConfiguration {
         org.streamrune.integration.BackendStartup.appendMode(properties.eventStore().appendMode());
     var options =
         new org.streamrune.core.backend.EventStoreOptions(
-            typeRegistry,
+            // The application's registry, the one the command bus names events through; an empty
+            // one for an application without deciders, which declares none.
+            typeRegistryProvider.getIfAvailable(() -> SimpleEventTypeRegistry.builder().build()),
             upcasterProvider.orderedStream().toList(),
             // Mirrors the EventUpcaster collection so a user's standard @Bean SnapshotMigration is
             // threaded into the store's snapshot-upgrade pipeline. Empty list = no migrations.
@@ -592,7 +588,9 @@ public class StreamRuneAutoConfiguration {
    * Creates a default VirtualThreadCommandBus. The {@link org.streamrune.core.StreamRuneMetrics}
    * bean (e.g. the auto-configured {@link MicrometerStreamRuneMetrics}) is wired in when present so
    * command and event metrics are actually recorded. The bus names every event it appends through
-   * the {@link EventTypeRegistry} bean, the registry the event store reads with.
+   * the application's {@link EventTypeRegistry} bean, the registry the event store reads with. An
+   * application that declares a {@link DeciderRegistration} bean declares that registry too; an
+   * application without deciders that declares none gets an empty one.
    *
    * <p><b>Interceptor ordering:</b> auto-registered interceptors carry explicit {@link Order}
    * values (the {@code ORDER_*} constants of {@link CommandInterceptorOrdering}), so the chain is
@@ -633,16 +631,18 @@ public class StreamRuneAutoConfiguration {
    * must track the application's state-class schema, so it belongs next to that code and is
    * released with it, exactly as {@code docs/guide/advanced/snapshot-versioning.md} specifies.
    *
-   * @throws IllegalStateException if multiple CryptoEngine beans exist with none marked
-   *     {@code @Primary} — silently skipping encryption would persist @Encrypted DLQ payloads as
-   *     plaintext; or if a registered command type has an {@code @Encrypted} field with no
-   *     CryptoEngine configured
+   * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
+   *     EventTypeRegistry} bean does, with the message of {@code
+   *     EventTypeRegistryWiringMessages.noRegistry}; if multiple CryptoEngine beans exist with none
+   *     marked {@code @Primary} — silently skipping encryption would persist @Encrypted DLQ
+   *     payloads as plaintext; or if a registered command type has an {@code @Encrypted} field with
+   *     no CryptoEngine configured
    */
   @Bean
   @ConditionalOnMissingBean(VirtualThreadCommandBus.class)
   public VirtualThreadCommandBus virtualThreadCommandBus(
       EventStore eventStore,
-      EventTypeRegistry eventTypeRegistry,
+      ObjectProvider<EventTypeRegistry> eventTypeRegistryProvider,
       org.streamrune.core.AggregateLocker locker,
       StreamRuneProperties properties,
       ObjectProvider<SnapshotPolicy> snapshotPolicyProvider,
@@ -655,6 +655,19 @@ public class StreamRuneAutoConfiguration {
       ObjectProvider<RequestAttributeContextSource> requestContextSourceProvider,
       ObjectProvider<StreamRuneTracing> tracingProvider) {
 
+    List<DeciderRegistration<?, ?, ?>> registrations =
+        registrationProvider.orderedStream().toList();
+    // The application's registry names every event its deciders return; an application with a
+    // decider and no registry could name none, so its start is refused.
+    EventTypeRegistry eventTypeRegistry = eventTypeRegistryProvider.getIfAvailable();
+    if (eventTypeRegistry == null) {
+      if (!registrations.isEmpty()) {
+        throw new IllegalStateException(
+            EventTypeRegistryWiringMessages.noRegistry(registrations.size()));
+      }
+      eventTypeRegistry = SimpleEventTypeRegistry.builder().build();
+    }
+
     // Resolve the CryptoEngine once, up front: it both fails fast on @Encrypted command fields
     // (below) and makes the DLQ publish mapper crypto-aware (below).
     CryptoEngine cryptoEngine = resolveCryptoEngine(cryptoEngineProvider, "a command type");
@@ -663,8 +676,7 @@ public class StreamRuneAutoConfiguration {
     // CryptoEngine is configured — otherwise that PII would be dead-lettered as PLAINTEXT. Mirrors
     // the event/state-type validation already done over EventTypeRegistry.registeredTypes().
     java.util.List<Class<?>> commandTypes =
-        registrationProvider
-            .orderedStream()
+        registrations.stream()
             .map(org.streamrune.runtime.DeciderRegistration::commandType)
             .collect(java.util.stream.Collectors.toList());
     org.streamrune.crypto.CryptoConfigValidator.validate(commandTypes, cryptoEngine);
@@ -731,7 +743,7 @@ public class StreamRuneAutoConfiguration {
 
     commandInboxProvider.ifAvailable(builder::commandInbox);
 
-    registrationProvider.orderedStream().forEach(reg -> registerDecider(builder, reg));
+    registrations.forEach(reg -> registerDecider(builder, reg));
 
     return builder.build();
   }

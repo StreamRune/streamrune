@@ -310,17 +310,24 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
       return new InMemoryEventStore(TYPES);
     }
 
-    /** The registry the in-memory store reads with, which names the events the bus appends. */
-    @Produces
-    @Singleton
-    public EventTypeRegistry eventTypeRegistry() {
-      return TYPES;
-    }
-
     @Produces
     @Singleton
     public OffsetStore offsetStore() {
       return new InMemoryOffsetStore();
+    }
+  }
+
+  /**
+   * The registry the in-memory store reads with, which names the events the bus appends: declared
+   * beside {@link InMemoryStores} unless the start lists {@link ContractBeans.NoEventTypeRegistry}.
+   */
+  @ApplicationScoped
+  public static class InMemoryEventTypes {
+
+    @Produces
+    @Singleton
+    public EventTypeRegistry eventTypeRegistry() {
+      return TYPES;
     }
   }
 
@@ -371,11 +378,17 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
     beans.add(ConfigPropertyValues.class);
     if (dataSource == null) {
       beans.add(InMemoryStores.class);
+      if (!extraBeans.contains(ContractBeans.NoEventTypeRegistry.class)) {
+        beans.add(InMemoryEventTypes.class);
+      }
     }
     List<Class<?>> classes = new ArrayList<>();
     List<RealArcTestContainer.SyntheticBean> supplied = new ArrayList<>();
     boolean dispatchingRoute = false;
     for (Class<?> beanClass : extraBeans) {
+      if (beanClass == ContractBeans.NoEventTypeRegistry.class) {
+        continue;
+      }
       if (beanClass == ContractBeans.DispatchingRoute.class) {
         dispatchingRoute = true;
       } else if (beanClass == ContractBeans.BackendOutboxStore.class) {

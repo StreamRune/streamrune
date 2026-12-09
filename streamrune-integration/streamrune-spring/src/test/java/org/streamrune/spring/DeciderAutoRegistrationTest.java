@@ -84,6 +84,7 @@ class DeciderAutoRegistrationTest {
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(DataSource.class, () -> mock(DataSource.class))
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean("first", DeciderRegistration.class, DeciderAutoRegistrationTest::registration)
         .withBean("second", DeciderRegistration.class, DeciderAutoRegistrationTest::registration)
@@ -133,6 +134,7 @@ class DeciderAutoRegistrationTest {
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withBean(DataSource.class, () -> mock(DataSource.class))
         .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
+        .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean("test", DeciderRegistration.class, DeciderAutoRegistrationTest::registration)
         .withBean(

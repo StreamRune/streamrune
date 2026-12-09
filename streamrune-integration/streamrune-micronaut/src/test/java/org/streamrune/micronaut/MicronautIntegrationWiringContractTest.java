@@ -418,14 +418,19 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     List<Object> singletons = new ArrayList<>();
     if (dataSource == null) {
       singletons.add(new InMemoryEventStore(TYPES));
-      // The registry the in-memory store reads with names the events the bus appends.
-      singletons.add(TYPES);
+      if (!extraBeans.contains(ContractBeans.NoEventTypeRegistry.class)) {
+        // The registry the in-memory store reads with names the events the bus appends.
+        singletons.add(TYPES);
+      }
       singletons.add(new InMemoryOffsetStore());
     } else {
       ApplicationBeans.current = dataSource;
       configuration.put(DATA_SOURCE, "true");
     }
     for (Class<?> beanClass : extraBeans) {
+      if (beanClass == ContractBeans.NoEventTypeRegistry.class) {
+        continue;
+      }
       if (beanClass == UngatedSagaRunner.class) {
         configuration.put(UNGATED_SAGA_RUNNER, "true");
       } else if (beanClass == SagaWithSubscription.class) {

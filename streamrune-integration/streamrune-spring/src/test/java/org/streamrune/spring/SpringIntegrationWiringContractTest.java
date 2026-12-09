@@ -194,13 +194,18 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
     if (dataSource == null) {
       context.registerBean(
           EventStoreFactory.class, () -> InMemoryEventStoreFactory.builder(TYPES).build());
-      // The registry the in-memory store reads with names the events the bus appends.
-      context.registerBean(EventTypeRegistry.class, () -> TYPES);
+      if (!extraBeans.contains(ContractBeans.NoEventTypeRegistry.class)) {
+        // The registry the in-memory store reads with names the events the bus appends.
+        context.registerBean(EventTypeRegistry.class, () -> TYPES);
+      }
       context.registerBean(OffsetStore.class, InMemoryOffsetStore::new);
     } else {
       context.registerBean("dataSource", DataSource.class, () -> dataSource);
     }
     for (Class<?> beanClass : extraBeans) {
+      if (beanClass == ContractBeans.NoEventTypeRegistry.class) {
+        continue;
+      }
       if (beanClass == ContractBeans.DispatchingRoute.class) {
         // The route an application declares: a controller, built and mapped by Spring MVC.
         context.registerBean(DispatchingController.class);

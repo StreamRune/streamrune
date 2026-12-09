@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -60,29 +59,17 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * a Jandex index and boots a real {@code ArcContainerImpl}. Bean lookups below go through real Arc
  * resolution, not Mockito.
  *
- * <p>The two {@code @DefaultBean} beans under test are produced by delegating to the <em>real</em>
- * {@link StreamRuneProducers} methods, so the framework's actual production code runs inside the
- * real container. Config binding is asserted against the real {@link StreamRuneQuarkusProperties}
- * {@code @ConfigMapping} via SmallRye Config — the same interface, defaults, and keys the producers
- * consume at runtime — because raw Arc does not itself wire the SmallRye config extension.
+ * <p>The {@code @DefaultBean} idiom is exercised on the dependency-free default query bus; the
+ * other tests boot the real {@link StreamRuneProducers} inside the container. Config binding is
+ * asserted against the real {@link StreamRuneQuarkusProperties} {@code @ConfigMapping} via SmallRye
+ * Config — the same interface, defaults, and keys the producers consume at runtime — because raw
+ * Arc does not itself wire the SmallRye config extension.
  */
 class QuarkusBeanWiringTest {
 
-  private static final StreamRuneProducers PRODUCERS = new StreamRuneProducers();
-
-  /**
-   * A framework-side producer set: the real {@code @DefaultBean} idiom, delegating to the actual
-   * {@link StreamRuneProducers} so real framework code produces the bean inside the real container.
-   */
+  /** A framework-side producer set: the real {@code @DefaultBean} idiom. */
   @ApplicationScoped
   public static class FrameworkDefaults {
-
-    @Produces
-    @Singleton
-    @DefaultBean
-    public EventTypeRegistry eventTypeRegistry() {
-      return PRODUCERS.eventTypeRegistry();
-    }
 
     @Produces
     @Singleton
@@ -99,28 +86,35 @@ class QuarkusBeanWiringTest {
   @ApplicationScoped
   public static class ApplicationOverride {
 
-    static final EventTypeRegistry APP_REGISTRY = SimpleEventTypeRegistry.builder().build();
+    static final QueryBus APP_QUERY_BUS = new org.streamrune.runtime.SimpleQueryBus();
 
     @Produces
     @Singleton
-    public EventTypeRegistry appEventTypeRegistry() {
-      return APP_REGISTRY;
+    public QueryBus appQueryBus() {
+      return APP_QUERY_BUS;
+    }
+  }
+
+  /**
+   * The application's event type registry, which an application that registers a decider declares:
+   * the integration declares none of its own.
+   */
+  @ApplicationScoped
+  public static class ApplicationEventTypes {
+
+    @Produces
+    @Singleton
+    public EventTypeRegistry eventTypeRegistry() {
+      return SimpleEventTypeRegistry.builder().build();
     }
   }
 
   @Test
   void frameworkDefaultBeansResolveUniquely() throws Exception {
-    try (var arc =
-        RealArcTestContainer.boot(
-            List.of(FrameworkDefaults.class, EventTypeRegistry.class, QueryBus.class))) {
-      var registry = arc.container().instance(EventTypeRegistry.class);
-      assertTrue(
-          registry.isAvailable(),
-          "the framework @DefaultBean EventTypeRegistry must resolve (unambiguously)");
-      assertInstanceOf(EventTypeRegistry.class, registry.get());
-
+    try (var arc = RealArcTestContainer.boot(List.of(FrameworkDefaults.class, QueryBus.class))) {
       var queryBus = arc.container().instance(QueryBus.class);
       assertTrue(queryBus.isAvailable(), "the framework @DefaultBean QueryBus must resolve");
+      assertInstanceOf(QueryBus.class, queryBus.get());
     }
   }
 
@@ -128,21 +122,37 @@ class QuarkusBeanWiringTest {
   void applicationBeanWinsOverFrameworkDefault() throws Exception {
     try (var arc =
         RealArcTestContainer.boot(
-            List.of(
-                FrameworkDefaults.class,
-                ApplicationOverride.class,
-                EventTypeRegistry.class,
-                QueryBus.class))) {
-      var registry = arc.container().instance(EventTypeRegistry.class);
-      assertTrue(registry.isAvailable(), "EventTypeRegistry must resolve without ambiguity");
+            List.of(FrameworkDefaults.class, ApplicationOverride.class, QueryBus.class))) {
+      var queryBus = arc.container().instance(QueryBus.class);
+      assertTrue(queryBus.isAvailable(), "QueryBus must resolve without ambiguity");
       assertSame(
-          ApplicationOverride.APP_REGISTRY,
-          registry.get(),
-          "an application-defined EventTypeRegistry must WIN over the framework @DefaultBean");
-      assertNotSame(
-          PRODUCERS.eventTypeRegistry().getClass(),
-          registry.get(),
-          "the framework default instance must not be the one resolved when an app bean exists");
+          ApplicationOverride.APP_QUERY_BUS,
+          queryBus.get(),
+          "an application-defined QueryBus must WIN over the framework @DefaultBean");
+    }
+  }
+
+  @Test
+  void decidersWithoutAnEventTypeRegistry_failTheBusInTheRealContainer() throws Exception {
+    try (var arc =
+        RealArcTestContainer.boot(
+            List.of(
+                StreamRuneProducers.class,
+                ApplicationInfrastructure.class,
+                ApplicationEventStoreOverride.class,
+                FiveRegistrations.class))) {
+      var failure =
+          assertThrows(
+              RuntimeException.class,
+              () -> arc.container().instance(VirtualThreadCommandBus.class).get());
+      Throwable root = failure;
+      while (root.getCause() != null) {
+        root = root.getCause();
+      }
+      assertInstanceOf(IllegalStateException.class, root);
+      assertEquals(
+          org.streamrune.integration.EventTypeRegistryWiringMessages.noRegistry(5),
+          root.getMessage());
     }
   }
 
@@ -292,6 +302,7 @@ class QuarkusBeanWiringTest {
                 StreamRuneProducers.class,
                 ApplicationInfrastructure.class,
                 ApplicationEventStoreOverride.class,
+                ApplicationEventTypes.class,
                 DuplicateRegistrations.class))) {
       var failure =
           assertThrows(
@@ -316,6 +327,7 @@ class QuarkusBeanWiringTest {
                 StreamRuneProducers.class,
                 ApplicationInfrastructure.class,
                 ApplicationEventStoreOverride.class,
+                ApplicationEventTypes.class,
                 FiveRegistrations.class))) {
       var bus = arc.container().instance(VirtualThreadCommandBus.class);
       assertTrue(bus.isAvailable());

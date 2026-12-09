@@ -137,6 +137,14 @@ class CommandInterceptorOrderingTest {
 
   @org.springframework.context.annotation.Configuration
   static class OrderingProbeDeciderConfig {
+    /** The registry an application with a decider declares. */
+    @org.springframework.context.annotation.Bean
+    org.streamrune.core.EventTypeRegistry eventTypeRegistry() {
+      return org.streamrune.core.SimpleEventTypeRegistry.builder()
+          .registerState(OrderingProbeState.class)
+          .build();
+    }
+
     @org.springframework.context.annotation.Bean
     org.streamrune.runtime.DeciderRegistration<
             OrderingProbeCommand, OrderingProbeState, org.streamrune.core.DomainEvent>

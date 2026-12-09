@@ -5,12 +5,25 @@ Spring Boot 4 auto-configuration for StreamRune. Registers beans, configures `Vi
 ## Overview
 
 Add the dependency, configure via `application.yml`, register each decider as a
-`DeciderRegistration` bean (it names the `AggregateType` the decider's streams carry), and inject `CommandBus` (`org.streamrune.core.CommandBus`). The
-auto-configuration builds a `VirtualThreadCommandBus`, which implements it. There is no injectable
-`StreamRune` bean — the `StreamRune` facade is the programmatic bootstrap API only.
+`DeciderRegistration` bean (it names the `AggregateType` the decider's streams carry), declare an
+`EventTypeRegistry` bean that names every event the deciders return and every snapshot state, and
+inject `CommandBus` (`org.streamrune.core.CommandBus`). The
+auto-configuration builds a `VirtualThreadCommandBus`, which implements it, and the event store, both
+on that one registry: the bus stores each event under the name the registry gives its class, and the
+store reads the name back through it. An application that declares a `DeciderRegistration` bean and
+no `EventTypeRegistry` bean does not start: the message names the missing bean. There is no
+injectable `StreamRune` bean — the `StreamRune` facade is the programmatic bootstrap API only.
 
 ```java
 static final AggregateType ORDER = AggregateType.of("order");
+
+@Bean
+EventTypeRegistry eventTypeRegistry() {
+    return SimpleEventTypeRegistry.builder()
+        .registerSealed(OrderEvent.class)               // every OrderEvent record, by simple name
+        .registerState("OrderState", OrderState.class)  // snapshots
+        .build();
+}
 
 @Bean
 DeciderRegistration<OrderCommand, OrderState, OrderEvent> orderDecider() {

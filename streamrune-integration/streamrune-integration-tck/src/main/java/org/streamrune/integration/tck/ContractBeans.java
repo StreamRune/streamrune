@@ -313,6 +313,14 @@ public final class ContractBeans {
   }
 
   /**
+   * Stands for no bean: an application without a database that lists it declares no {@link
+   * EventTypeRegistry}. Without it, such an application declares the registry its in-memory event
+   * store reads with, beside that store; an application on a database declares a registry only
+   * through {@link ContractEventTypes}.
+   */
+  public static final class NoEventTypeRegistry {}
+
+  /**
    * The application's audit store: the integration audits its commands into it, and it keeps them.
    */
   public static final class RecordingAuditStore implements AuditStore {

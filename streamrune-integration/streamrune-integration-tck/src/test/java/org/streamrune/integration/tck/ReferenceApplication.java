@@ -61,6 +61,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.integration.BackendSelection;
 import org.streamrune.integration.CommandDeadLetterRetentionValidator;
 import org.streamrune.integration.ConfigurationSpelling;
+import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
 import org.streamrune.integration.ProjectionDiscoveryMessages;
@@ -165,7 +166,8 @@ final class ReferenceApplication implements Application {
     INLINE_PROJECTION_NEEDING_THE_BUS_REFUSED,
     APPENDS_WAKE_SUBSCRIPTIONS,
     APPENDS_WAKE_THE_RELAY,
-    APPLICATION_APPEND_SIGNAL_WINS
+    APPLICATION_APPEND_SIGNAL_WINS,
+    EVENT_TYPE_REGISTRY_DECLARED
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -219,8 +221,13 @@ final class ReferenceApplication implements Application {
     this.beans =
         extraBeans.stream()
             .filter(beanClass -> !ContractBeans.injected(beanClass))
+            .filter(beanClass -> beanClass != ContractBeans.NoEventTypeRegistry.class)
             .map(ContractBeans::create)
             .collect(Collectors.toCollection(ArrayList::new));
+    if (dataSource == null && !extraBeans.contains(ContractBeans.NoEventTypeRegistry.class)) {
+      // The registry the application's in-memory store reads with, declared beside that store.
+      beans.add(TYPES);
+    }
     String refusal = null;
     try {
       validate();
@@ -604,12 +611,7 @@ final class ReferenceApplication implements Application {
     if (dataSource == null) {
       return new InMemoryEventStore(TYPES);
     }
-    var store =
-        new InMemoryEventStore(
-            SimpleEventTypeRegistry.builder()
-                .registerEvent(ContractBeans.ContractCommandExecuted.class)
-                .build(),
-            null);
+    var store = new InMemoryEventStore(declaredEventTypes(), null);
     if (!keeps(Rule.STORE_TRACED)) {
       return signalling(withOutbox(store));
     }
@@ -714,7 +716,7 @@ final class ReferenceApplication implements Application {
     var bus =
         VirtualThreadCommandBus.builder()
             .eventStore(eventStore)
-            .eventTypeRegistry(TYPES)
+            .eventTypeRegistry(busEventTypes())
             .tracing(keeps(Rule.ASYNC_CONTINUES_TRACE) ? tracing : withoutPropagation(tracing));
     for (AggregateLocker locker : beansOf(AggregateLocker.class)) {
       // The application's locker replaces the default; the integration traces a framework one.
@@ -742,6 +744,30 @@ final class ReferenceApplication implements Application {
       register(bus, registration);
     }
     return bus;
+  }
+
+  /**
+   * The application's {@code EventTypeRegistry} bean, which the event store the integration builds
+   * reads with; an empty registry when the application declares none.
+   */
+  private EventTypeRegistry declaredEventTypes() {
+    List<EventTypeRegistry> declared = beansOf(EventTypeRegistry.class);
+    return declared.isEmpty() ? SimpleEventTypeRegistry.builder().build() : declared.getFirst();
+  }
+
+  /**
+   * The registry the command bus names events through: the application's, or an empty one when it
+   * registers no decider. An application that registers a decider and declares no registry is
+   * refused, unless the rule is broken.
+   */
+  private EventTypeRegistry busEventTypes() {
+    int deciders = beansOf(DeciderRegistration.class).size();
+    if (keeps(Rule.EVENT_TYPE_REGISTRY_DECLARED)
+        && deciders > 0
+        && beansOf(EventTypeRegistry.class).isEmpty()) {
+      throw new IllegalStateException(EventTypeRegistryWiringMessages.noRegistry(deciders));
+    }
+    return declaredEventTypes();
   }
 
   private static <
