@@ -51,6 +51,7 @@ public final class org.streamrune.postgres.JdbcProjectionRepository implements o
   public static com.fasterxml.jackson.databind.ObjectMapper createObjectMapper(org.streamrune.core.crypto.CryptoEngine)
   public static com.fasterxml.jackson.databind.ObjectMapper createObjectMapper(org.streamrune.core.crypto.CryptoEngine, org.streamrune.core.StreamRuneMetrics)
   public static java.lang.String createIndexSql(org.streamrune.core.projection.ProjectionIndex)
+  public static java.lang.String createTableSql(org.streamrune.core.types.ProjectionName)
   public void checkProjectionName(org.streamrune.core.types.ProjectionName)
   public void declareIndex(org.streamrune.core.projection.ProjectionIndex)
   public void delete(org.streamrune.core.types.ProjectionName, java.lang.String)

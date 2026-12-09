@@ -252,8 +252,9 @@ class JdbcProjectionRepositoryConcurrentTableCreationTest {
       read.get(30, TimeUnit.SECONDS);
     }
 
-    // the first attempt waited on the other session's commit and then lost; the second found it
-    assertThat(counting.creates.get()).isEqualTo(2);
+    // the statement waited on the other session's commit and lost; the next attempt found the table
+    // by the probe
+    assertThat(counting.creates.get()).isEqualTo(1);
   }
 
   @Test
@@ -281,7 +282,7 @@ class JdbcProjectionRepositoryConcurrentTableCreationTest {
     }
 
     // the lost statement was rolled back to its savepoint, and the batch went on and committed
-    assertThat(counting.creates.get()).isEqualTo(2);
+    assertThat(counting.creates.get()).isEqualTo(1);
     assertThat(new JdbcProjectionRepository(dataSource).findById(name, "a", View.class))
         .contains(new View("a"));
   }
