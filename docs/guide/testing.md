@@ -1120,6 +1120,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `ProjectionFixture` | Feeds a projection events in sequence and asserts on its state. |
 | `SagaFixture` | Given events, when an event, then the commands a saga dispatched and its state, over in-memory stores, a recording bus and a `MutableClock`. |
 | `EventStreamFixtures` | Writes the events of an `InMemoryEventStore` to a JSON file, reads it back, and appends it to a fresh store. |
+| `TestEventTypes` | `simpleNames()`: an `EventTypeRegistry` for a command bus that names any class by its simple name and resolves the names it has handed out; `simpleName(type)`: the name alone. Not for a store, whose `@Encrypted` check runs over the types its registry lists when it is built. |
 | `SagaEnvelopes` | The metadata and envelopes of the events a saga's commands, and the commands of a continuation, produce. |
 | `EventPayloadAssertions` | `assertRoundTrips(event)` and `assertUpcastBinds(...)`: an event that writes what it cannot read, or an upcaster that writes a misspelled key, fails the test instead of a read in production. |
 | `AtomicBatchProcessorContract` | The contract suite of a transactional, fencing `AtomicBatchProcessor` (`transactional()`, `fencesCheckpoint()`); extend it to prove a custom processor. |
