@@ -78,6 +78,8 @@ class HybridEventSubscriptionNotificationTest {
       new SubscriptionHealthContributor(events, offsets);
   private final List<Integer> delivered = new CopyOnWriteArrayList<>();
   private final AtomicInteger attempts = new AtomicInteger();
+  private final List<Long> attemptedAt = new CopyOnWriteArrayList<>();
+  private final AtomicReference<HybridEventSubscription> started = new AtomicReference<>();
   private final AtomicReference<Thread> deliveringThread = new AtomicReference<>();
   private HybridEventSubscription subscription;
   private HikariDataSource deadPool;
@@ -142,6 +144,11 @@ class HybridEventSubscriptionNotificationTest {
     assertThat(entry().orElseThrow().errorCount()).isEqualTo(1);
   }
 
+  /**
+   * The event is appended and notified by the page that fails, on the polling thread, so the
+   * notification is pending for the whole backoff whatever the load of the host; the wait is
+   * measured on the polling thread, from the failing attempt to the retry.
+   */
   @Test
   void anEventNotifiedDuringTheBackoffIsDeliveredByTheRetryThatEndsIt() {
     AtomicBoolean failing = new AtomicBoolean(true);
@@ -151,20 +158,19 @@ class HybridEventSubscriptionNotificationTest {
             Duration.ofMillis(400),
             page -> {
               if (failing.getAndSet(false)) {
+                append(2);
+                started.get().onNotificationReceived();
                 throw new IllegalStateException("the downstream refuses once");
               }
             });
-    await().atMost(PATIENCE).until(() -> attempts.get() == 1);
-    long failedAt = System.nanoTime();
-
-    append(2);
-    subscription.onNotificationReceived();
 
     await().atMost(PATIENCE).until(() -> delivered.equals(List.of(1, 2)));
     assertThat(attempts).hasValue(2);
-    assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - failedAt))
-        .as("the retry waits for the backoff, which starts at half the polling interval")
-        .isGreaterThanOrEqualTo(150);
+    assertThat(TimeUnit.NANOSECONDS.toMillis(attemptedAt.get(1) - attemptedAt.get(0)))
+        .as(
+            "the retry waits for the whole backoff, at least half the polling interval, though a"
+                + " notification is pending")
+        .isGreaterThanOrEqualTo(200);
   }
 
   @Test
@@ -280,6 +286,7 @@ class HybridEventSubscriptionNotificationTest {
             .offsetStore(offsets)
             .listener(
                 page -> {
+                  attemptedAt.add(System.nanoTime());
                   attempts.incrementAndGet();
                   deliveringThread.set(Thread.currentThread());
                   listener.onEvents(page);
@@ -288,6 +295,7 @@ class HybridEventSubscriptionNotificationTest {
             .config(new SubscriptionConfig(false, interval, Duration.ZERO))
             .healthContributor(contributor)
             .build();
+    started.set(built);
     built.start();
     return built;
   }
