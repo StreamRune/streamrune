@@ -53,6 +53,7 @@ import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.integration.AuthenticatedUserResolver;
 import org.streamrune.integration.BackendSelection;
+import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MicrometerStreamRuneMetrics;
 import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SseAuthorizer;
@@ -118,14 +119,6 @@ public class StreamRuneProducers {
       "streamRuneSagaDeadLetterRetentionSweeper";
   static final String FRAMEWORK_DEAD_LETTER_RETENTION_SWEEPER =
       "streamRuneDeadLetterRetentionSweeper";
-
-  /** Provides a default empty EventTypeRegistry if the application does not define one. */
-  @Produces
-  @Singleton
-  @DefaultBean
-  public EventTypeRegistry eventTypeRegistry() {
-    return SimpleEventTypeRegistry.builder().build();
-  }
 
   /**
    * The storage backend {@code streamrune.backend} names, through {@link BackendSelection}: {@link
@@ -323,7 +316,7 @@ public class StreamRuneProducers {
   @DefaultBean
   public EventStoreFactory postgresEventStoreFactory(
       BackendStores stores,
-      EventTypeRegistry typeRegistry,
+      Instance<EventTypeRegistry> typeRegistryInstance,
       StreamRuneQuarkusProperties properties,
       @All List<org.streamrune.core.upcasting.EventUpcaster> upcasters,
       @All List<org.streamrune.core.SnapshotMigration> snapshotMigrations,
@@ -355,7 +348,11 @@ public class StreamRuneProducers {
         org.streamrune.integration.BackendStartup.appendMode(properties.eventStore().appendMode());
     var options =
         new EventStoreOptions(
-            typeRegistry,
+            // The application's registry, the one the command bus names events through; an empty
+            // one when the application declares none (the bus refuses the start with a decider).
+            typeRegistryInstance.isUnsatisfied()
+                ? SimpleEventTypeRegistry.builder().build()
+                : typeRegistryInstance.get(),
             upcasters,
             // Mirrors the EventUpcaster collection so a user's standard SnapshotMigration bean is
             // threaded into the store's snapshot-upgrade pipeline. Empty list = no migrations.
@@ -1497,7 +1494,9 @@ public class StreamRuneProducers {
 
   /**
    * Creates a default VirtualThreadCommandBus. The bus names every event it appends through the
-   * {@link EventTypeRegistry} bean, the registry the event store reads with.
+   * application's {@link EventTypeRegistry} bean, the registry the event store reads with. An
+   * application that declares a {@link DeciderRegistration} bean declares that registry too; an
+   * application without deciders that declares none gets an empty one.
    *
    * <p><b>Interceptor chain:</b> the union of the application's {@link CommandInterceptor} beans
    * and the framework's, collected through {@link CommandInterceptorBeans} rather than an {@code
@@ -1549,8 +1548,11 @@ public class StreamRuneProducers {
    * must track the application's state-class schema, so it belongs next to that code and is
    * released with it.
    *
-   * @throws IllegalStateException if multiple CryptoEngine beans exist (none resolvable) or if a
-   *     registered command type has an {@code @Encrypted} field with no CryptoEngine configured
+   * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
+   *     EventTypeRegistry} bean does, with the message of {@code
+   *     EventTypeRegistryWiringMessages.noRegistry}; if multiple CryptoEngine beans exist (none
+   *     resolvable); or if a registered command type has an {@code @Encrypted} field with no
+   *     CryptoEngine configured
    */
   @Produces
   @Singleton
@@ -1558,7 +1560,7 @@ public class StreamRuneProducers {
   @SuppressWarnings("unchecked")
   public VirtualThreadCommandBus virtualThreadCommandBus(
       EventStore eventStore,
-      EventTypeRegistry eventTypeRegistry,
+      Instance<EventTypeRegistry> eventTypeRegistryInstance,
       org.streamrune.core.AggregateLocker locker,
       StreamRuneQuarkusProperties properties,
       Instance<SnapshotPolicy> snapshotPolicyInstance,
@@ -1571,6 +1573,19 @@ public class StreamRuneProducers {
       Instance<org.streamrune.core.DeadLetterQueue> deadLetterQueueInstance,
       Instance<org.streamrune.core.StreamRuneMetrics> metricsInstance,
       StreamRuneTracing tracing) {
+
+    // The application's registry names every event its deciders return; an application with a
+    // decider and no registry could name none, so its start is refused.
+    EventTypeRegistry eventTypeRegistry;
+    if (eventTypeRegistryInstance.isUnsatisfied()) {
+      if (!registrations.isEmpty()) {
+        throw new IllegalStateException(
+            EventTypeRegistryWiringMessages.noRegistry(registrations.size()));
+      }
+      eventTypeRegistry = SimpleEventTypeRegistry.builder().build();
+    } else {
+      eventTypeRegistry = eventTypeRegistryInstance.get();
+    }
 
     // Fail fast when a registered command type carries an @Encrypted field but no
     // CryptoEngine is configured — otherwise that PII would be dead-lettered as PLAINTEXT.

@@ -40,7 +40,6 @@ import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
@@ -594,7 +593,7 @@ public abstract class MultiReadModelStoreScenario {
         StreamId.of(
             AggregateType.of(ContractCommandRegistration.TYPE), AggregateId.of("in-flight")),
         new Version(1),
-        EventType.of(ContractCommandExecuted.class.getSimpleName()),
+        new ContractEventTypes().get().eventTypeOf(ContractCommandExecuted.class),
         new ContractCommandExecuted("in-flight"),
         new EventMetadata(
             IdGenerator.generateEventId(),

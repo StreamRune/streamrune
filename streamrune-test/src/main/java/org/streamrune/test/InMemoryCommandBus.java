@@ -206,8 +206,8 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
 
     // Wrap events as envelopes. Versions are expectedVersion+1..+n and the correlation id is
     // shared by all events of this command, mirroring VirtualThreadCommandBus and what the
-    // store persists. Every event is named before the first append, so an event the registry
-    // has no name for writes nothing.
+    // store persists. Every event is named before the append, so an event the registry has no
+    // name for writes nothing.
     CommandId commandId = IdGenerator.generateCommandId();
     CorrelationId correlationId = correlationId();
     List<EventEnvelope> envelopes = new ArrayList<>();

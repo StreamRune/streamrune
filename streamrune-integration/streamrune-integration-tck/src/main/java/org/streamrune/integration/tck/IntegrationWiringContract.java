@@ -56,6 +56,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.UserId;
+import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
 import org.streamrune.integration.RequestIdentityPolicy;
@@ -86,6 +87,7 @@ import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
 import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
 import org.streamrune.integration.tck.ContractBeans.FirstLeadership;
 import org.streamrune.integration.tck.ContractBeans.IdentifiedCallers;
+import org.streamrune.integration.tck.ContractBeans.NoEventTypeRegistry;
 import org.streamrune.integration.tck.ContractBeans.OpenTelemetryBean;
 import org.streamrune.integration.tck.ContractBeans.OutboxStoreBean;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
@@ -139,11 +141,14 @@ public abstract class IntegrationWiringContract {
    * these beans starts.
    *
    * <p>Without a {@code dataSource} the application has no database: its event store and offset
-   * store are the test kit's in-memory ones, declared as an application declares its own. With one,
-   * it is the application's {@code DataSource}: the integration builds the selected backend's event
-   * store and stores on it, and the container closes it when the application closes, at the point
-   * where it closes an application's connection pool. A subclass on another backend than {@code
-   * postgres} selects it ({@code streamrune.backend}) for each start on a database.
+   * store are the test kit's in-memory ones, declared as an application declares its own, and the
+   * {@code EventTypeRegistry} the event store reads with is declared beside them, unless {@code
+   * extraBeans} lists {@link ContractBeans.NoEventTypeRegistry}, which declares nothing itself.
+   * With one, it is the application's {@code DataSource}: the integration builds the selected
+   * backend's event store and stores on it, and the container closes it when the application
+   * closes, at the point where it closes an application's connection pool. A subclass on another
+   * backend than {@code postgres} selects it ({@code streamrune.backend}) for each start on a
+   * database.
    *
    * @param dataSource the application's {@code DataSource}, or {@code null} for an application
    *     without a database
@@ -229,6 +234,20 @@ public abstract class IntegrationWiringContract {
     try (Application application =
         start(null, Map.of("streamrune.outbox.enabled", "true"), Set.of(OutboxStoreBean.class))) {
       assertRefused(application, OutboxWiringMessages.noPublisher());
+    }
+  }
+
+  /**
+   * An application that registers a decider and declares no {@code EventTypeRegistry} could not
+   * name the events that decider returns: the start is refused with the message of {@code
+   * EventTypeRegistryWiringMessages.noRegistry}.
+   */
+  @Test
+  public void decidersWithoutAnEventTypeRegistryRefuseStart() {
+    try (Application application =
+        start(
+            null, Map.of(), Set.of(NoEventTypeRegistry.class, ContractCommandRegistration.class))) {
+      assertRefused(application, EventTypeRegistryWiringMessages.noRegistry(1));
     }
   }
 

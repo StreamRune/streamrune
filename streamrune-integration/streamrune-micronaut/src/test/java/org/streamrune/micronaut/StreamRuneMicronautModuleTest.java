@@ -65,10 +65,52 @@ class StreamRuneMicronautModuleTest {
   }
 
   @Test
-  void eventTypeRegistryProvidesDefaultEmpty() {
+  void virtualThreadCommandBus_refusesADeciderWithoutAnEventTypeRegistry() {
     var module = new StreamRuneMicronautModule();
-    EventTypeRegistry registry = module.eventTypeRegistry();
-    assertNotNull(registry);
+    var registrations =
+        List.<org.streamrune.runtime.DeciderRegistration<?, ?, ?>>of(
+            new org.streamrune.runtime.DeciderRegistration<>(
+                org.streamrune.core.types.AggregateType.of("pii"),
+                PiiCommand.class,
+                cmd -> org.streamrune.core.types.AggregateId.of(cmd.id()),
+                new PiiDecider()));
+
+    var ex =
+        assertThrows(
+            IllegalStateException.class, () -> busWith(module, null, registrations).close());
+    assertEquals(
+        org.streamrune.integration.EventTypeRegistryWiringMessages.noRegistry(1), ex.getMessage());
+  }
+
+  @Test
+  void virtualThreadCommandBus_withoutDecidersOrRegistry_isBuilt() {
+    var module = new StreamRuneMicronautModule();
+    try (VirtualThreadCommandBus bus = busWith(module, null, List.of())) {
+      assertNotNull(bus);
+    }
+  }
+
+  private static VirtualThreadCommandBus busWith(
+      StreamRuneMicronautModule module,
+      EventTypeRegistry registry,
+      List<org.streamrune.runtime.DeciderRegistration<?, ?, ?>> registrations) {
+    return module.virtualThreadCommandBus(
+        mock(EventStore.class),
+        registry,
+        module.aggregateLocker(
+            StreamRuneMicronautProperties.withDefaults(),
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            null),
+        StreamRuneMicronautProperties.withDefaults(),
+        null, // no application SnapshotPolicy bean
+        List.of(),
+        registrations,
+        List.of(),
+        null,
+        null,
+        null,
+        false,
+        org.streamrune.core.tracing.StreamRuneTracing.NOOP);
   }
 
   @Test
@@ -495,7 +537,7 @@ class StreamRuneMicronautModuleTest {
     EventStoreFactory factory =
         module.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            module.eventTypeRegistry(),
+            null, // no application registry: the store reads with an empty one
             StreamRuneMicronautProperties.withDefaults(),
             List.of(),
             List.of(),
@@ -659,7 +701,7 @@ class StreamRuneMicronautModuleTest {
     EventStoreFactory factory =
         module.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            module.eventTypeRegistry(),
+            null, // no application registry: the store reads with an empty one
             StreamRuneMicronautProperties.withDefaults(),
             List.of(),
             List.of(),
@@ -1371,7 +1413,7 @@ class StreamRuneMicronautModuleTest {
     var factory =
         module.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class), crypto),
-            module.eventTypeRegistry(),
+            null, // no application registry: the store reads with an empty one
             StreamRuneMicronautProperties.withDefaults(),
             List.of(),
             List.of(),
@@ -1392,7 +1434,7 @@ class StreamRuneMicronautModuleTest {
     var factory =
         module.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            module.eventTypeRegistry(),
+            null, // no application registry: the store reads with an empty one
             StreamRuneMicronautProperties.withDefaults(),
             List.of(upcaster),
             List.of(),
@@ -1411,7 +1453,7 @@ class StreamRuneMicronautModuleTest {
     var factory =
         module.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            module.eventTypeRegistry(),
+            null, // no application registry: the store reads with an empty one
             StreamRuneMicronautProperties.withDefaults(),
             List.of(),
             List.of(migration),
@@ -1531,7 +1573,7 @@ class StreamRuneMicronautModuleTest {
             () ->
                 module.postgresEventStoreFactory(
                     stores,
-                    module.eventTypeRegistry(),
+                    null, // no application registry: the store reads with an empty one
                     StreamRuneMicronautProperties.withDefaults(),
                     List.of(),
                     List.of(),
@@ -1551,7 +1593,7 @@ class StreamRuneMicronautModuleTest {
     var factory =
         module.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            module.eventTypeRegistry(),
+            null, // no application registry: the store reads with an empty one
             StreamRuneMicronautProperties.withDefaults(),
             List.of(),
             List.of(),
@@ -1571,7 +1613,7 @@ class StreamRuneMicronautModuleTest {
     var factory =
         module.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            module.eventTypeRegistry(),
+            null, // no application registry: the store reads with an empty one
             StreamRuneMicronautProperties.withDefaults(),
             List.of(),
             List.of(),
@@ -1591,7 +1633,7 @@ class StreamRuneMicronautModuleTest {
     var factory =
         module.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            module.eventTypeRegistry(),
+            null, // no application registry: the store reads with an empty one
             StreamRuneMicronautProperties.withDefaults(),
             List.of(),
             List.of(),
@@ -1711,7 +1753,7 @@ class StreamRuneMicronautModuleTest {
     var factory =
         module.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            module.eventTypeRegistry(),
+            null, // no application registry: the store reads with an empty one
             properties,
             List.of(),
             List.of(),
@@ -1739,7 +1781,7 @@ class StreamRuneMicronautModuleTest {
       StreamRuneMicronautModule module, StreamRuneMicronautProperties properties) {
     return module.postgresEventStoreFactory(
         TestBackends.stores(mock(DataSource.class)),
-        module.eventTypeRegistry(),
+        null, // no application registry: the store reads with an empty one
         properties,
         List.of(),
         List.of(),
@@ -1765,7 +1807,7 @@ class StreamRuneMicronautModuleTest {
             () ->
                 module.postgresEventStoreFactory(
                     TestBackends.stores(mock(DataSource.class)),
-                    module.eventTypeRegistry(),
+                    null, // no application registry: the store reads with an empty one
                     StreamRuneMicronautProperties.withDefaults(),
                     List.of(),
                     List.of(),
@@ -1788,7 +1830,7 @@ class StreamRuneMicronautModuleTest {
     var factory =
         module.postgresEventStoreFactory(
             TestBackends.stores(mock(DataSource.class)),
-            module.eventTypeRegistry(),
+            null, // no application registry: the store reads with an empty one
             StreamRuneMicronautProperties.withDefaults(),
             List.of(),
             List.of(),

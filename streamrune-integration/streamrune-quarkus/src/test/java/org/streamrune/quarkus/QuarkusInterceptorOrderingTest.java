@@ -93,7 +93,7 @@ class QuarkusInterceptorOrderingTest {
     try (VirtualThreadCommandBus bus =
         producers.virtualThreadCommandBus(
             new InMemoryEventStore(TYPES),
-            TYPES,
+            satisfied(TYPES),
             producers.aggregateLocker(
                 TestProperties.defaults(),
                 org.streamrune.core.tracing.StreamRuneTracing.NOOP,
@@ -113,6 +113,15 @@ class QuarkusInterceptorOrderingTest {
           saved.stream().anyMatch(e -> e.outcome() == AuditOutcome.FAILURE),
           "a policy-denied command must be audited as FAILURE — proving audit runs outside authz");
     }
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T> Instance<T> satisfied(T value) {
+    Instance<T> inst = mock(Instance.class);
+    when(inst.isUnsatisfied()).thenReturn(false);
+    when(inst.isResolvable()).thenReturn(true);
+    when(inst.get()).thenReturn(value);
+    return inst;
   }
 
   @SuppressWarnings("unchecked")

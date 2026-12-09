@@ -20,7 +20,9 @@ import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.RequireRole;
+import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.UserAuthority;
 import org.streamrune.core.UserRoleResolver;
 import org.streamrune.core.types.AggregateId;
@@ -62,6 +64,14 @@ class StreamRuneAuthorizationValidatorTest {
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
           .withBean(DataSource.class, () -> mock(DataSource.class))
+          // The registry an application with deciders declares.
+          .withBean(
+              EventTypeRegistry.class,
+              () ->
+                  SimpleEventTypeRegistry.builder()
+                      .registerEvent(TestEvent.class)
+                      .registerState(TestState.class)
+                      .build())
           .withBean(
               EventStoreFactory.class, () -> (EventStoreFactory) () -> mock(EventStore.class));
 

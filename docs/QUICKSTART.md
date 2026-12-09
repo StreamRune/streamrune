@@ -358,8 +358,11 @@ application supplies three things:
   startup the store applies the StreamRune schema to that database (see
   [Step 5](#5-set-up-the-event-store)).
 - **An `EventTypeRegistry` bean** naming every event type, and the aggregate's state type for
-  snapshots. The default is an empty registry: an `OrderPlaced` is written, but the next load of
-  that order fails on the unknown event type, and no snapshot can be saved.
+  snapshots. The command bus stores each event under the name the registry gives its class, and the
+  event store reads that name back through the same bean. An application that declares a
+  `DeciderRegistration` bean and no `EventTypeRegistry` bean does not start, and a command whose
+  decider returns an event class the registry has no name for fails with
+  `UnregisteredEventClassException` before anything is written.
 - **One `DeciderRegistration` bean per aggregate.** The command bus is built from these beans and
   nothing else: no annotation or classpath scan finds a decider. Without the bean the first
   `execute` throws `NoDeciderException`.
@@ -384,7 +387,7 @@ public class OrderConfiguration {
             .registerEvent("OrderPlaced", OrderPlaced.class)
             .registerEvent("OrderConfirmed", OrderConfirmed.class)
             .registerEvent("OrderCancelled", OrderCancelled.class)
-            // Snapshots (streamrune.snapshot-every-n-events) store the state under its simple name.
+            // Snapshots (streamrune.snapshot-every-n-events) store the state under this name.
             .registerState("OrderState", OrderState.class)
             .build();
     }

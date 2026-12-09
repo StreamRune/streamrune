@@ -8,7 +8,23 @@ required: the jar ships a `META-INF/beans.xml` marker **and** a Jandex index
 ## Overview
 
 Configure StreamRune via `application.properties`, inject the buses anywhere, and let
-`StreamRuneLifecycle` manage background runners.
+`StreamRuneLifecycle` manage background runners. Each decider reaches the command bus as a
+`DeciderRegistration` bean, and an application with deciders declares an `EventTypeRegistry` bean
+that names every event they return and every snapshot state: the command bus stores each event
+under the name the registry gives its class, and the event store reads the name back through the
+same bean. An application that declares a `DeciderRegistration` bean and no `EventTypeRegistry`
+bean does not start: the message names the missing bean.
+
+```java
+@Produces
+@Singleton
+EventTypeRegistry eventTypeRegistry() {
+    return SimpleEventTypeRegistry.builder()
+        .registerSealed(OrderEvent.class)               // every OrderEvent record, by simple name
+        .registerState("OrderState", OrderState.class)  // snapshots
+        .build();
+}
+```
 
 ```java
 @Inject

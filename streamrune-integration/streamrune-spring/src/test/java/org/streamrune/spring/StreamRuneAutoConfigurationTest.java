@@ -78,9 +78,8 @@ class StreamRuneAutoConfigurationTest {
           assertThat(ctx).hasSingleBean(StreamRuneProperties.class);
           assertThat(ctx).hasSingleBean(EventStore.class);
           assertThat(ctx).hasSingleBean(EventStoreFactory.class);
-          assertThat(ctx).hasSingleBean(EventTypeRegistry.class);
-          assertThat(ctx.getBean(EventTypeRegistry.class))
-              .isInstanceOf(SimpleEventTypeRegistry.class);
+          // The application declares the registry: the integration declares none of its own.
+          assertThat(ctx).doesNotHaveBean(EventTypeRegistry.class);
         });
   }
 
@@ -867,6 +866,14 @@ class StreamRuneAutoConfigurationTest {
 
   @Configuration
   static class SnapshotProbeDeciderConfig {
+    /** The registry an application with a decider declares; the probe decider emits nothing. */
+    @Bean
+    EventTypeRegistry eventTypeRegistry() {
+      return SimpleEventTypeRegistry.builder()
+          .registerState("SnapshotProbeState", SnapshotProbeState.class)
+          .build();
+    }
+
     @Bean
     org.streamrune.runtime.DeciderRegistration<
             SnapshotProbeCommand, SnapshotProbeState, org.streamrune.core.DomainEvent>
@@ -1101,6 +1108,14 @@ class StreamRuneAutoConfigurationTest {
 
   @Configuration
   static class AnnotatedDeciderConfig {
+    @Bean
+    EventTypeRegistry eventTypeRegistry() {
+      return SimpleEventTypeRegistry.builder()
+          .registerEvent(GuardedEvent.class)
+          .registerState(GuardedState.class)
+          .build();
+    }
+
     @Bean
     org.streamrune.runtime.DeciderRegistration<GuardedCommand, GuardedState, GuardedEvent>
         guardedDeciderRegistration() {

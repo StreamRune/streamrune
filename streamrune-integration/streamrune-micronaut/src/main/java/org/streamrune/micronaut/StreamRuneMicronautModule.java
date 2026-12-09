@@ -39,6 +39,7 @@ import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.integration.AuthenticatedUserResolver;
 import org.streamrune.integration.BackendSelection;
+import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MicrometerStreamRuneMetrics;
 import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.postgres.PostgresBackend;
@@ -133,17 +134,6 @@ public class StreamRuneMicronautModule {
 
   /** Creates a {@link StreamRuneMicronautModule}. */
   public StreamRuneMicronautModule() {}
-
-  /**
-   * Provides a default empty EventTypeRegistry if the application does not define one.
-   *
-   * @return a new empty {@link EventTypeRegistry}
-   */
-  @Singleton
-  @Requires(missingBeans = EventTypeRegistry.class)
-  public EventTypeRegistry eventTypeRegistry() {
-    return SimpleEventTypeRegistry.builder().build();
-  }
 
   /**
    * The storage backend {@code streamrune.backend} names ({@code postgres} by default), resolved
@@ -258,7 +248,9 @@ public class StreamRuneMicronautModule {
    * another backend than the event store's is refused when this bean is created.
    *
    * @param stores the backend's stores
-   * @param typeRegistry the event type registry
+   * @param typeRegistry the application's event type registry, the one the command bus names events
+   *     through; {@code null} when the application declares none: the store then reads with an
+   *     empty registry, and the command bus refuses the start if a decider is registered
    * @param properties the StreamRune configuration properties
    * @param upcasters all registered event upcasters (empty list when none)
    * @param snapshotMigrations all registered snapshot migrations (empty list when none)
@@ -288,7 +280,7 @@ public class StreamRuneMicronautModule {
   // so the bean declares no preDestroy.
   public EventStoreFactory postgresEventStoreFactory(
       BackendStores stores,
-      EventTypeRegistry typeRegistry,
+      @jakarta.annotation.Nullable EventTypeRegistry typeRegistry,
       StreamRuneMicronautProperties properties,
       List<org.streamrune.core.upcasting.EventUpcaster> upcasters,
       List<org.streamrune.core.SnapshotMigration> snapshotMigrations,
@@ -328,7 +320,7 @@ public class StreamRuneMicronautModule {
         org.streamrune.integration.BackendStartup.appendMode(properties.eventStoreAppendMode());
     var options =
         new EventStoreOptions(
-            typeRegistry,
+            typeRegistry != null ? typeRegistry : SimpleEventTypeRegistry.builder().build(),
             upcasters,
             // Collect all SnapshotMigration beans (mirrors the EventUpcaster List injection) so a
             // user's standard SnapshotMigration bean is threaded into the store's snapshot-upgrade
@@ -786,8 +778,10 @@ public class StreamRuneMicronautModule {
 
   /**
    * Creates a default VirtualThreadCommandBus when the application does not define its own. The bus
-   * names every event it appends through the {@link EventTypeRegistry} bean, the registry the event
-   * store reads with.
+   * names every event it appends through the application's {@link EventTypeRegistry} bean, the
+   * registry the event store reads with. An application that declares a {@link DeciderRegistration}
+   * bean declares that registry too; an application without deciders that declares none gets an
+   * empty one.
    *
    * <p><b>Fail-fast on {@code @Encrypted} command fields:</b> command types are validated at wiring
    * time via {@code CryptoConfigValidator}; if a registered command carries an {@code @Encrypted}
@@ -829,6 +823,8 @@ public class StreamRuneMicronautModule {
    * the application's state-class schema, so it belongs next to that code and is released with it.
    *
    * @param eventStore the event store
+   * @param eventTypeRegistry the application's event type registry, {@code null} when it declares
+   *     none
    * @param locker the aggregate locker
    * @param properties the StreamRune configuration properties
    * @param snapshotPolicy optional application-supplied snapshot policy; when absent the default
@@ -845,9 +841,11 @@ public class StreamRuneMicronautModule {
    *     {@code true} builds the bus on a JVM {@code GraalJitGuard} refuses
    * @param tracing the tracing it starts its spans through
    * @return a new {@link VirtualThreadCommandBus}
-   * @throws IllegalStateException if multiple CryptoEngine beans exist, if a registered command
-   *     type has an {@code @Encrypted} field with no CryptoEngine configured, or if {@link
-   *     org.streamrune.runtime.GraalJitGuard} refuses the JVM
+   * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
+   *     EventTypeRegistry} bean does, with the message of {@code
+   *     EventTypeRegistryWiringMessages.noRegistry}; if multiple CryptoEngine beans exist, if a
+   *     registered command type has an {@code @Encrypted} field with no CryptoEngine configured, or
+   *     if {@link org.streamrune.runtime.GraalJitGuard} refuses the JVM
    */
   @Singleton
   @Requires(beans = EventStore.class)
@@ -855,7 +853,7 @@ public class StreamRuneMicronautModule {
   @Bean(preDestroy = "close")
   public VirtualThreadCommandBus virtualThreadCommandBus(
       EventStore eventStore,
-      EventTypeRegistry eventTypeRegistry,
+      @jakarta.annotation.Nullable EventTypeRegistry eventTypeRegistry,
       org.streamrune.core.AggregateLocker locker,
       StreamRuneMicronautProperties properties,
       @jakarta.annotation.Nullable SnapshotPolicy snapshotPolicy,
@@ -868,6 +866,17 @@ public class StreamRuneMicronautModule {
       @Property(name = org.streamrune.runtime.GraalJitGuard.ALLOW_PROPERTY, defaultValue = "false")
           boolean allowGraalJit,
       StreamRuneTracing tracing) {
+
+    // The application's registry names every event its deciders return; an application with a
+    // decider and no registry could name none, so its start is refused.
+    EventTypeRegistry eventTypes = eventTypeRegistry;
+    if (eventTypes == null) {
+      if (!registrations.isEmpty()) {
+        throw new IllegalStateException(
+            EventTypeRegistryWiringMessages.noRegistry(registrations.size()));
+      }
+      eventTypes = SimpleEventTypeRegistry.builder().build();
+    }
 
     // Fail fast when a registered command type carries an @Encrypted field but no
     // CryptoEngine is configured — otherwise that PII would be dead-lettered as PLAINTEXT.
@@ -904,7 +913,7 @@ public class StreamRuneMicronautModule {
     var builder =
         VirtualThreadCommandBus.builder()
             .eventStore(eventStore)
-            .eventTypeRegistry(eventTypeRegistry)
+            .eventTypeRegistry(eventTypes)
             .locker(traced(locker, boundTracing))
             // Adds the command interceptor in its slot, unless the chain holds the application's.
             .tracing(boundTracing)

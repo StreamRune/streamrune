@@ -9,6 +9,26 @@ context lifecycle for startup and shutdown. The module produces a `VirtualThread
 implements `CommandBus`. There is no injectable `StreamRune` bean — the `StreamRune` facade is the
 programmatic bootstrap API only.
 
+Each decider reaches the command bus as a `DeciderRegistration` bean, and an application with
+deciders declares an `EventTypeRegistry` bean that names every event they return and every
+snapshot state: the command bus stores each event under the name the registry gives its class, and
+the event store reads the name back through the same bean. An application that declares a
+`DeciderRegistration` bean and no `EventTypeRegistry` bean does not start: the message names the
+missing bean.
+
+```java
+@Factory
+public class OrderBeans {
+    @Singleton
+    EventTypeRegistry eventTypeRegistry() {
+        return SimpleEventTypeRegistry.builder()
+            .registerSealed(OrderEvent.class)               // every OrderEvent record, by simple name
+            .registerState("OrderState", OrderState.class)  // snapshots
+            .build();
+    }
+}
+```
+
 ```java
 @Singleton
 public class OrderService {

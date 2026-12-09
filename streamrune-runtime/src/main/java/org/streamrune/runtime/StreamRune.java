@@ -640,6 +640,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * #eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)} — {@link #build()} throws
      * otherwise, because the facade cannot inject the registry into a pre-built store — and
      * exclusive with {@link #eventTypeRegistry(EventTypeRegistry)}.
+     *
+     * <p>A state type configures the facade's registry as an event type does: a facade with a
+     * decider and state types only passes {@link #build()}, and its first command whose decider
+     * returns an event is refused with {@code UnregisteredEventClassException} before anything is
+     * written. Register the events with {@link #registerEventType(String, Class)} too.
      */
     public Builder registerStateType(String name, Class<?> stateClass) {
       typeRegistryBuilder.registerState(name, stateClass);
@@ -1041,7 +1046,8 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      *     registerStateType, subscriptionConfig) cannot be honored, if the event type registry is
      *     configured both by eventTypeRegistry(...) and by registerEventType / registerStateType,
      *     if a pre-built store or a plain EventStoreFactory comes without eventTypeRegistry(...),
-     *     if a decider is registered and no event type registry is configured, or if
+     *     if a decider is registered and no event type registry is configured (neither
+     *     eventTypeRegistry(...) nor a registerEventType / registerStateType call), or if
      *     registerProjection(...) was called but no projectionRunner(...) /
      *     projectionRunnerFactory(...) is configured to run it — the builder fails loudly instead
      *     of silently discarding it; or if a registered command type declares

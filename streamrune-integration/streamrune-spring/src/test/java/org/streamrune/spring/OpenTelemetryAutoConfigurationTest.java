@@ -309,16 +309,11 @@ class OpenTelemetryAutoConfigurationTest {
   }
 
   /**
-   * An application's own command bus, with an explicit interceptor list and the tracing bean, and
-   * the registry the bus and the event store share.
+   * An application's own command bus, with an explicit interceptor list and the tracing bean, on
+   * the registry the event store reads with.
    */
   @Configuration
   static class ApplicationBusConfig {
-    @Bean
-    EventTypeRegistry eventTypeRegistry() {
-      return SimpleEventTypeRegistry.builder().registerEvent(Probed.class).build();
-    }
-
     @Bean
     VirtualThreadCommandBus applicationCommandBus(
         EventStore eventStore, EventTypeRegistry typeRegistry, StreamRuneTracing tracing) {
@@ -344,8 +339,17 @@ class OpenTelemetryAutoConfigurationTest {
     }
   }
 
+  /** The application's registry and the in-memory event store that reads with it. */
   @Configuration
   static class InMemoryEventStoreConfig {
+    @Bean
+    EventTypeRegistry eventTypeRegistry() {
+      return SimpleEventTypeRegistry.builder()
+          .registerEvent(Probed.class)
+          .registerState(ProbeState.class)
+          .build();
+    }
+
     @Bean
     EventStoreFactory eventStoreFactory(EventTypeRegistry typeRegistry) {
       return InMemoryEventStoreFactory.builder(typeRegistry).build();

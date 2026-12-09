@@ -731,8 +731,11 @@ among its cases (see the `streamrune-test` README).
 
 ### Envelopes for a saga's reply and for a continuation's
 
-`SagaEnvelopes` builds, without a saga or a bus, what the command bus stores. It names each event
-by its simple name (`TestEventTypes.simpleName(type)`):
+`SagaEnvelopes` builds, without a saga or a bus, the envelope of an event a saga's command or a
+continuation stored. It names each event by its simple name (`TestEventTypes.simpleName(type)`),
+which is what a command bus on `TestEventTypes.simpleNames()` or on a registry that registers the
+event by its simple name stores; a bus whose registry names the event otherwise stores another
+name:
 
 | Call | The event it stands for |
 |---|---|
@@ -749,7 +752,10 @@ hop where the code under test reads the hop, the causation id, or the stored sha
 
 Each envelope sits at global offset 0. A `SagaRunner` skips an event at or below the offset its saga
 applied last, so append the envelope to an event store first (and read it back), or build an
-envelope at a later offset around the metadata.
+envelope at a later offset around the metadata. A store refuses the envelope unless its registry
+reads the simple name back as the event's class: register the event under its simple name there
+(`registerEvent(Class)`), or build the envelope with `new EventEnvelope(...)` and the registry's
+`eventTypeOf(event.getClass())`.
 
 ---
 

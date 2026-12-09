@@ -1514,6 +1514,22 @@ Choose the procedure by the kind of change:
    projections on the first such event, so no writer may emit it while such a replica runs. The
    same order protects sagas: on such a replica a saga's forward command that loads an aggregate
    carrying the type fails with a failure that is not retry-later, and the saga compensates.
+
+   **2b. An event type is renamed: alias first, then swap.** A replica reads only the names its
+   registry knows, and the registry writes each class under its canonical name. A rename therefore
+   ships in two releases. Release A registers the new name as an alias of the class and keeps
+   writing the old one (`registerEvent("OrderPlaced", OrderPlaced.class)` and
+   `registerEventAlias("OrderSubmitted", OrderPlaced.class)`); roll A out completely. Release B
+   swaps them: the new name becomes canonical and the old one an alias, so every replica of A
+   reads what B writes and B still reads the rows stored under the old name. Keep the old name as
+   an alias for as long as rows stored under it exist. An `EventUpcaster` is keyed by a stored name
+   (its `eventType()`), not by the class: a store stamps an appended event with the
+   `currentVersion()` of the upcaster for the name it writes, and reads a row through the upcaster
+   for the name the row carries. An event type with an upcaster therefore needs one under every name
+   its rows carry, the alias included, with the same steps and the same `currentVersion()`, in
+   release A as in release B and in every later schema bump: rows under a name without an upcaster
+   are written and read at version 1, and a row stored above that is refused with
+   `EventSchemaAheadException`.
 3. **The aggregate's state class changes shape: bump `snapshotVersion`.** A snapshot is bound
    strictly too, but a field the state class gained binds as `null` from a snapshot the previous
    release wrote, and that snapshot then stands in for the events it covers. Raise the
@@ -1551,8 +1567,9 @@ Choose the procedure by the kind of change:
    upgraded replicas, their replays on a replica still behind counting no attempt. A saga's
    forward command is not dead-lettered: its saga is left as it is and its event delivered again
    until an upgraded replica completes the step. Keep the window short, and send traffic to the
-   upgraded replicas first where the load balancer allows it. Two kinds of change are the
-   exception: a new event type (procedure 2) and a change to a saga's state class (procedure 3b).
+   upgraded replicas first where the load balancer allows it. Three kinds of change are the
+   exception: a new event type (procedure 2), a renamed one (procedure 2b) and a change to a
+   saga's state class (procedure 3b).
 5. **Stop and switch.** Stop every replica of the previous release, then start the new release
    (a blue/green cutover that stops the old fleet before the new one serves writes, or a scale to
    zero). No replica is ever behind.
