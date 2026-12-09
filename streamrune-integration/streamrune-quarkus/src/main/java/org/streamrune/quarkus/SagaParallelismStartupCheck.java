@@ -14,6 +14,7 @@ import org.eclipse.microprofile.config.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.AggregateLocker;
+import org.streamrune.core.Internal;
 import org.streamrune.integration.SagaConnectionBudget;
 import org.streamrune.runtime.SagaParallelismDefault;
 import org.streamrune.runtime.SagaParallelismSettings;
@@ -39,8 +40,11 @@ import org.streamrune.runtime.SagaRunner;
  * HikariCP pool otherwise; a pool whose size cannot be read is neither refused nor warned about.
  * The per-subscription keys are read from the application's {@code Config} bean. The check runs
  * once.
+ *
+ * @hidden
  */
 @ApplicationScoped
+@Internal
 public class SagaParallelismStartupCheck {
 
   private static final Logger logger = LoggerFactory.getLogger(SagaParallelismStartupCheck.class);

@@ -3,12 +3,16 @@ package org.streamrune.integration;
 import java.util.Optional;
 import java.util.OptionalInt;
 import org.streamrune.core.AggregateLocker;
+import org.streamrune.core.Internal;
 
 /**
  * The connection budget of the saga runners: how many connections of the application's pool their
  * steps can hold at once, the warning for a budget that takes more than half the pool, and the
  * refusal for locks that can take all of it. The three integrations log and throw the same text.
+ *
+ * @hidden
  */
+@Internal
 public final class SagaConnectionBudget {
 
   private SagaConnectionBudget() {}

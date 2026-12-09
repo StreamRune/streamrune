@@ -7,6 +7,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.interceptor.Interceptor;
 import java.util.List;
+import org.streamrune.core.Internal;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.LogSanitizer;
@@ -23,8 +24,11 @@ import org.streamrune.integration.ProjectionRoutes;
  * postgres} ({@code StreamRuneProducers#projectionRepository}) or one the application produces. A
  * refused key, an index that cannot be created, or such an index without a single repository bean
  * fail the start. The Spring and Micronaut integrations declare at the same point of their startup.
+ *
+ * @hidden
  */
 @ApplicationScoped
+@Internal
 public class ProjectionIndexDeclarer {
 
   /** For CDI. */

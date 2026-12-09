@@ -17,10 +17,6 @@ public class org.streamrune.micronaut.ProjectionFactory
   public <init>()
   public org.streamrune.runtime.InlineProjectionInterceptor inlineProjectionInterceptor(io.micronaut.context.ApplicationContext, io.micronaut.context.env.Environment, org.streamrune.core.StreamRuneMetrics, org.streamrune.core.tracing.StreamRuneTracing)
 
-public class org.streamrune.micronaut.ProjectionIndexDeclarer implements io.micronaut.context.event.ApplicationEventListener<io.micronaut.context.event.StartupEvent>, io.micronaut.core.order.Ordered
-  public int getOrder()
-  public void onApplicationEvent(io.micronaut.context.event.StartupEvent)
-
 public class org.streamrune.micronaut.SagaCompensationRetryLifecycle implements io.micronaut.context.event.ApplicationEventListener<io.micronaut.context.event.StartupEvent>, java.lang.AutoCloseable, io.micronaut.core.order.Ordered
   public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.core.saga.SagaStore, org.streamrune.core.subscription.SubscriptionLeadership, org.streamrune.core.StreamRuneMetrics, org.streamrune.runtime.BackgroundRelayHealthContributor, java.time.Duration, java.time.Duration, java.time.Duration, java.time.Duration, boolean)
   public int getOrder()
@@ -29,11 +25,6 @@ public class org.streamrune.micronaut.SagaCompensationRetryLifecycle implements 
 
 public class org.streamrune.micronaut.SagaEventPathRetentionConfigurer implements io.micronaut.context.event.ApplicationEventListener<io.micronaut.context.event.StartupEvent>, io.micronaut.core.order.Ordered
   public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.micronaut.StreamRuneMicronautProperties, org.streamrune.core.subscription.SubscriptionLeadership, io.micronaut.context.env.Environment, io.micronaut.context.BeanProvider<org.streamrune.core.subscription.AppendSignal>)
-  public int getOrder()
-  public void onApplicationEvent(io.micronaut.context.event.StartupEvent)
-
-public class org.streamrune.micronaut.SagaParallelismStartupCheck implements io.micronaut.context.event.ApplicationEventListener<io.micronaut.context.event.StartupEvent>, io.micronaut.core.order.Ordered
-  public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.micronaut.StreamRuneMicronautProperties, io.micronaut.context.env.Environment, javax.sql.DataSource, org.streamrune.core.AggregateLocker)
   public int getOrder()
   public void onApplicationEvent(io.micronaut.context.event.StartupEvent)
 

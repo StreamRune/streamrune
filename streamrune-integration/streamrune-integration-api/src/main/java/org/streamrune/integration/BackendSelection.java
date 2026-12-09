@@ -5,6 +5,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.streamrune.core.Internal;
 import org.streamrune.core.backend.StreamRuneBackend;
 
 /**
@@ -26,7 +27,10 @@ import org.streamrune.core.backend.StreamRuneBackend;
  *
  * <p><b>The loaded backend's name.</b> A loaded or supplied backend must report the name it was
  * selected by, so the default read-model store, named after it, cannot drift from the property.
+ *
+ * @hidden
  */
+@Internal
 public final class BackendSelection {
 
   /** The property that selects the backend, {@value}. */

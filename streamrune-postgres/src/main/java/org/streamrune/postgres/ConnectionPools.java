@@ -4,8 +4,15 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.sql.SQLException;
 import java.util.OptionalInt;
 import javax.sql.DataSource;
+import org.streamrune.core.Internal;
 
-/** Reads what the framework can know of a connection pool. */
+/**
+ * Reads what the framework can know of a connection pool: the pool-size checks of the three
+ * integrations read the maximum size through it.
+ *
+ * @hidden
+ */
+@Internal
 public final class ConnectionPools {
 
   /**

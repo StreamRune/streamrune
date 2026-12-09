@@ -7,6 +7,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.lang.Nullable;
+import org.streamrune.core.Internal;
 import org.streamrune.core.StreamRuneMetrics;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.crypto.CachedCryptoEngine;
@@ -22,11 +23,14 @@ import org.streamrune.crypto.CryptoBackend;
  *
  * <p>With the cache on, the engine is wrapped in a {@link CachedCryptoEngine} with the backend's
  * forget signal, which on SQLite is in-process: one instance has no peer to notify.
+ *
+ * @hidden
  */
 @Configuration
 @ConditionalOnClass(CryptoEngine.class)
 @Import(CryptoBackendConfiguration.class)
 @ConditionalOnProperty(prefix = "streamrune.crypto.sqlite", name = "enabled", havingValue = "true")
+@Internal
 public class SqliteCryptoEngineConfiguration {
 
   /** Creates the configuration. */

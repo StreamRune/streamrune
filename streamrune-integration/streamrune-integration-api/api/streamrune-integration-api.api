@@ -3,14 +3,6 @@
 public interface org.streamrune.integration.AuthenticatedUserResolver
   public abstract java.util.Optional<org.streamrune.core.types.UserId> currentUser()
 
-public final class org.streamrune.integration.BackendSelection
-  public static <T> T resolveCrypto(java.lang.String, java.lang.Class<T>, java.util.function.Function<? super T, java.lang.String>, java.util.function.Supplier<? extends T>)
-  public static final java.lang.String PROPERTY = "streamrune.backend"
-  public static final java.lang.String SQLITE_BACKEND_CLASS = "org.streamrune.sqlite.SqliteBackend"
-  public static final java.lang.String SQLITE_CRYPTO_BACKEND_CLASS = "org.streamrune.crypto.sqlite.SqliteCryptoBackend"
-  public static java.lang.String parse(java.lang.String)
-  public static org.streamrune.core.backend.StreamRuneBackend resolve(java.lang.String, java.util.function.Supplier<org.streamrune.core.backend.StreamRuneBackend>)
-
 public final class org.streamrune.integration.DeadLetterUnkeyedReplaySetting
   public static final java.lang.String PROPERTY = "streamrune.dead-letter.unkeyed-replay"
   public static org.streamrune.core.DeadLetterRetryPolicy$UnkeyedReplay parse(java.lang.String)
@@ -147,11 +139,6 @@ public static enum org.streamrune.integration.RequestIdentityPolicy$Mode
   public static final org.streamrune.integration.RequestIdentityPolicy$Mode TRUSTED_GATEWAY
   public static org.streamrune.integration.RequestIdentityPolicy$Mode valueOf(java.lang.String)
   public static org.streamrune.integration.RequestIdentityPolicy$Mode[] values()
-
-public final class org.streamrune.integration.SagaConnectionBudget
-  public static int connectionsPerStep(org.streamrune.core.AggregateLocker)
-  public static java.util.Optional<java.lang.String> refusal(int, int, java.util.OptionalInt)
-  public static java.util.Optional<java.lang.String> warning(int, int, int, java.util.OptionalInt)
 
 public enum org.streamrune.integration.SagaForwardFenceSetting
   constants AUTO, ON, OFF
