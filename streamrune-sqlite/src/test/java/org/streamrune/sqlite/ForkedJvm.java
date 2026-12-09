@@ -95,6 +95,17 @@ final class ForkedJvm implements AutoCloseable {
         db);
   }
 
+  /**
+   * Starts {@link GuardChild} with {@code mode} on {@code db} in a JVM that denies native access to
+   * the whole class path, StreamRune and the sqlite-jdbc driver alike, as an application deployed
+   * on the class path that starts with {@code --illegal-native-access=deny} and without {@code
+   * --enable-native-access}: the driver is denied before the instance guard is reached.
+   */
+  static ForkedJvm startDenyingAllNativeAccess(String mode, Path db) throws IOException {
+    return start(
+        List.of("--illegal-native-access=deny"), System.getProperty("java.class.path"), mode, db);
+  }
+
   private static ForkedJvm start(List<String> jvmArgs, String classPath, String mode, Path db)
       throws IOException {
     return start(jvmArgs, classPath, GuardChild.class, List.of(mode, db.toString()));

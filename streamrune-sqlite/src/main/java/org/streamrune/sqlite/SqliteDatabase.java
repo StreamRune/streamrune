@@ -138,7 +138,8 @@ public final class SqliteDatabase implements AutoCloseable {
    *     or a required connection setting is wrong (the message names the setting and its expected
    *     value), or the data source hands out connections in manual-commit mode
    * @throws SqliteGuardException if another process holds the guard, or the lock file cannot be
-   *     created, opened or locked
+   *     created, opened or locked, or the JVM denies native access to the guard or to the
+   *     sqlite-jdbc driver (the message names {@code --enable-native-access})
    * @throws EventStoreException if no connection can be borrowed or read
    */
   public static SqliteDatabase open(DataSource dataSource) {
@@ -150,7 +151,12 @@ public final class SqliteDatabase implements AutoCloseable {
     try (Connection connection = dataSource.getConnection()) {
       file = checkSetup(connection);
       busyTimeoutMillis = SqliteSetup.busyTimeoutMillis(SqliteSetup.sqliteConnection(connection));
+    } catch (RuntimeException e) {
+      // A pool may wrap the driver's failure to load its native library in an exception of its own.
+      SqliteDriverNativeAccess.refuseIfDenied(e);
+      throw e;
     } catch (SQLException e) {
+      SqliteDriverNativeAccess.refuseIfDenied(e);
       throw new EventStoreException(
           "Cannot open the SQLite database: " + LogSanitizer.sanitizeFreeText(e.getMessage()), e);
     }

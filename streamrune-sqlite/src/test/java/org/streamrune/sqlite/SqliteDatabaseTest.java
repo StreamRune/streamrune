@@ -411,6 +411,62 @@ class SqliteDatabaseTest {
         .hasCauseInstanceOf(SQLException.class);
   }
 
+  /**
+   * The driver could not load its native library because the JVM denies native access: the borrow
+   * fails with the guard's exception, which names the option, whether the driver's failure arrives
+   * as an {@link SQLException} or wrapped by a pool in an unchecked exception.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void deniedNativeAccessOfTheDriver_failsWithTheGuardsExceptionNamingTheOption(boolean checked) {
+    IllegalCallerException denied =
+        new IllegalCallerException("Illegal native access from: unnamed module");
+    SQLException driver = new SQLException("Error opening connection", denied);
+    DataSource broken =
+        dataSource(
+            (proxy, method, args) -> {
+              if (checked) {
+                throw driver;
+              }
+              throw new IllegalStateException("pool initialization failed", driver);
+            });
+
+    for (var start :
+        List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
+            () -> SqliteDatabase.open(broken), () -> new SqliteBackend().verify(broken))) {
+      assertThatThrownBy(start)
+          .isExactlyInstanceOf(SqliteGuardException.class)
+          .hasMessageContaining("--enable-native-access=ALL-UNNAMED")
+          .hasMessageContaining("sqlite-jdbc")
+          .hasMessageContaining(denied.getMessage())
+          .hasRootCause(denied);
+    }
+  }
+
+  /** An {@link IllegalCallerException} that is not about native access is not taken for one. */
+  @Test
+  void anotherIllegalCallerOfTheDriver_isNotTakenForDeniedNativeAccess() {
+    SQLException driver =
+        new SQLException("Error opening connection", new IllegalCallerException("wrong caller"));
+    DataSource broken =
+        dataSource(
+            (proxy, method, args) -> {
+              throw driver;
+            });
+    IllegalStateException unchecked = new IllegalStateException("pool broken", driver);
+    DataSource brokenPool =
+        dataSource(
+            (proxy, method, args) -> {
+              throw unchecked;
+            });
+
+    assertThatThrownBy(() -> SqliteDatabase.open(broken))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasCause(driver);
+    assertThatThrownBy(() -> SqliteDatabase.open(brokenPool)).isSameAs(unchecked);
+    assertThatThrownBy(() -> new SqliteBackend().verify(brokenPool)).isSameAs(unchecked);
+  }
+
   @Test
   void dataSourceOfAnotherDatabaseIsRejected() {
     Connection notSqlite =

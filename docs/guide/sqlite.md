@@ -780,8 +780,9 @@ holds what the file system has not overwritten: put the database on an encrypted
 sqlite-jdbc driver loads a native library; both are restricted operations. Start the JVM with
 `--enable-native-access=ALL-UNNAMED` (or put `Enable-Native-Access: ALL-UNNAMED` in the manifest of
 an executable JAR). Without it, Java 25 prints a warning about restricted methods on first use, and
-under `--illegal-native-access=deny` the guard refuses to start with a `SqliteGuardException` that
-names the option; nothing falls back to a weaker lock.
+under `--illegal-native-access=deny` the start fails with a `SqliteGuardException` that names the
+option, whether the driver is denied its library first (the usual case, with both on the class path)
+or the guard its `flock`; nothing falls back to a weaker lock.
 
 **Native image: registered, not yet verified end-to-end.** Each integration registers what a native
 image of a SQLite application needs:

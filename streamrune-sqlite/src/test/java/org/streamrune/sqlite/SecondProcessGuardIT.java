@@ -7,6 +7,8 @@ import static org.assertj.core.api.Assumptions.assumeThat;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * The instance guard against a second operating-system process: a JVM forked from the test class
@@ -81,6 +83,30 @@ class SecondProcessGuardIT {
           .startsWith(GuardChild.REFUSED)
           .contains("--enable-native-access=ALL-UNNAMED")
           .contains("flock");
+      assertThat(child.awaitExit()).isZero();
+    }
+    assertThat(ForkedJvm.probe(db)).startsWith(GuardChild.ACQUIRED);
+  }
+
+  /**
+   * An application on the class path that starts with {@code --illegal-native-access=deny}: the
+   * driver's native library is denied before the guard is reached, and the start still fails with
+   * the guard's exception, which names the option.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"probe", "verify"})
+  void deniedNativeAccessOnTheClassPath_failsWithTheGuardsExceptionNamingTheOption(String mode)
+      throws Exception {
+    Path db = dir.resolve("db.sqlite");
+
+    try (ForkedJvm child = ForkedJvm.startDenyingAllNativeAccess(mode, db)) {
+      String verdict =
+          child.awaitLineStartingWith(GuardChild.ACQUIRED, GuardChild.VERIFIED, GuardChild.REFUSED);
+
+      assertThat(verdict)
+          .startsWith(GuardChild.REFUSED)
+          .contains("--enable-native-access=ALL-UNNAMED")
+          .contains("sqlite-jdbc");
       assertThat(child.awaitExit()).isZero();
     }
     assertThat(ForkedJvm.probe(db)).startsWith(GuardChild.ACQUIRED);

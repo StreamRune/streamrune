@@ -520,6 +520,10 @@ Changed
   and writing the FAILURE audit row throws as well, an `Error` included, the export still throws
   the collector's failure (`GdprExportException`, or the collector's `Error`), with the audit
   store's failure added to it as suppressed.
+- **SQLite under `--illegal-native-access=deny`.** When the JVM denies the sqlite-jdbc driver
+  native access, `SqliteDatabase.open` and `SqliteBackend.verify` fail with `SqliteGuardException`
+  naming `--enable-native-access=ALL-UNNAMED`, as for the instance guard, instead of
+  `EventStoreException` "Error opening connection".
 - **Contract suites.** `streamrune-test` adds contract suites for `DeadLetterQueue`,
   `ProjectionDeadLetterStore`, `AuditStore`, `EventAuditStore`, `CommandAuditQuery`,
   `EventAuditQuery`, `ComplianceReportQuery`, the crypto key store and `ForgottenSubjectStore`, and
