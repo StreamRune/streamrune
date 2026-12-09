@@ -509,6 +509,13 @@ Changed
   to `400`. An outbox entry whose payload is not JSON PostgreSQL's `jsonb` stores fails the append
   the same way. A command dead-lettered for another reason whose payload no queue could store is
   recorded metadata-only, with a JSON `null` payload.
+- **One append's bad audit time fails only that append.** With an event audit store on PostgreSQL,
+  an event whose timestamp is too far from 1970 for a count of microseconds fails its append with
+  `EventStoreException` ("Failed to save event audit entries") before anything is written, also in
+  group-commit mode, where it is refused before it joins a batch: the appends that queued with it
+  are stored, as in single-flight mode. A batch that fails before it is sent fails its appends as
+  not stored, never as an outcome that is unknown, and is not counted in
+  `streamrune.events.append.outcome.unknown`.
 - **Contract suites.** `streamrune-test` adds contract suites for `DeadLetterQueue`,
   `ProjectionDeadLetterStore`, `AuditStore`, `EventAuditStore`, `CommandAuditQuery`,
   `EventAuditQuery`, `ComplianceReportQuery`, the crypto key store and `ForgottenSubjectStore`, and

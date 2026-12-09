@@ -203,6 +203,20 @@ public final class PostgresEventAuditStore implements EventAuditStore {
     return bindLongs(ps, i, entries, entry -> epochMicros(entry.occurredAt()));
   }
 
+  /**
+   * Checks that every entry's {@code occurredAt} can be bound by {@link #bindFlight} and {@link
+   * #bindBatch}, so that an append refuses such an entry on its caller's thread, before it is sent
+   * or joins a batch.
+   *
+   * @throws EventStoreException if an entry's {@code occurredAt} is too far from the epoch for a
+   *     count of microseconds; the cause is the {@link ArithmeticException} of the conversion
+   */
+  static void requireBindable(List<EventAuditEntry> entries) {
+    for (EventAuditEntry entry : entries) {
+      epochMicros(entry.occurredAt());
+    }
+  }
+
   private static int bindLongs(
       PreparedStatement ps,
       int index,

@@ -1154,6 +1154,60 @@ class AppendBatcherTest {
     assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().decided()).isNotNull();
   }
 
+  /**
+   * The sender threw before it handed the batch over (binding its values, say): nothing of the
+   * batch was sent, so its appends are not stored and no outcome is unknown.
+   */
+  @Test
+  void aFailureBeforeTheHandOver_failsTheBatchAsNotSent_noOutcomeUnknown() throws Exception {
+    IllegalStateException defect = new IllegalStateException("bind failed");
+    sender.answer =
+        items -> {
+          if (sender.batches.size() == 2) {
+            throw defect;
+          }
+          return sender.storeAll(items);
+        };
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> {
+              sender.handsOver = false;
+              return submitAll("b", 2, 1);
+            });
+    awaitAll(queued);
+
+    for (Future<Outcome> future : queued) {
+      assertEnded(thrown(future), Ended.UNEXPECTED, "XX000").hasCause(defect);
+    }
+    assertThat(counts.unknowns).isEmpty();
+    assertThat(connections.rolledBack()).isEqualTo(1);
+    sender.handsOver = true;
+    assertThat(batcher.submit(plain("next", 0, 1), NO_DEADLINE).get().decided()).isNotNull();
+  }
+
+  /**
+   * The connection was lost before the batch was handed over: nothing of the batch was sent, so it
+   * shares the failure as a known one, neither counted as an unknown outcome nor sent again.
+   */
+  @Test
+  void aLostConnectionBeforeTheHandOver_failsTheBatch_noOutcomeUnknown() throws Exception {
+    SQLException lost = new SQLException("I/O error", "08006");
+    sender.answer = refusing(in -> in.stream().aggregateId().value().startsWith("c"), lost);
+    List<Future<Outcome>> queued =
+        whileABatchIsInFlight(
+            () -> {
+              sender.handsOver = false;
+              return submitAll("c", 3, 1);
+            });
+    awaitAll(queued);
+
+    assertThat(sender.sizes()).containsExactly(1, 3);
+    for (Future<Outcome> future : queued) {
+      assertThat((Throwable) future.get().failure()).isSameAs(lost);
+    }
+    assertThat(counts.unknowns).isEmpty();
+  }
+
   @Test
   void aFailedRollback_abortsTheConnection_andLeavesAutoCommitAlone() throws Exception {
     connections.failRollback = true;
@@ -1724,8 +1778,11 @@ class AppendBatcherTest {
     volatile CountDownLatch gate = new CountDownLatch(0);
     volatile Answer answer = this::storeAll;
 
+    /** Whether the answer comes after the hand-over, as a sent batch's does. */
+    volatile boolean handsOver = true;
+
     @Override
-    public Sent send(Connection conn, List<Input> items) throws SQLException {
+    public Sent send(Connection conn, List<Input> items, Runnable handOver) throws SQLException {
       assertThat(conn.getAutoCommit()).isFalse();
       batches.add(List.copyOf(items));
       entered.release();
@@ -1734,6 +1791,9 @@ class AppendBatcherTest {
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         throw new IllegalStateException(e);
+      }
+      if (handsOver) {
+        handOver.run();
       }
       return answer.answer(items);
     }

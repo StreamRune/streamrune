@@ -1735,7 +1735,7 @@ Capacity implications an operator **must** plan for:
 | A statement over the bound (`57014`), or the operator's `lock_timeout` (`55P03`) | `EventStoreException` | No |
 | The stream's version differs, or a concurrent append stored it first | `OptimisticLockException` (the command bus retries) | No |
 | A saga that has left its forward phase | `SagaForwardFencedException` | No |
-| Its session ended by the server (`25P04`, a shutdown), or a lost connection | `EventStoreException` | Unknown: repeat it with the same expected version or key. In group-commit mode, unknown for every append of its batch |
+| Its session ended by the server (`25P04`, a shutdown), or a lost connection | `EventStoreException` | Unknown: repeat it with the same expected version or key. In group-commit mode, unknown for every append of its batch once the batch was sent; a connection lost before that stored nothing |
 | Group commit: the store is closed, or its batcher stopped after a failure of its own | `EventStoreException` `The event store is closed` / `The append batcher of this event store stopped …`, caused by SQLState `55000` | No |
 | Group commit: a `RuntimeException` or `Error` of the batcher's own before the append's batch was sent | `EventStoreException` `A batch of appends failed before it was sent; …`, caused by SQLState `XX000`, whose cause is that failure | No |
 | Group commit: the same while the batch was sent or its outcome read | `EventStoreException` `A batch of appends failed after it was sent; its outcome is unknown …`, caused by SQLState `XX000` | Unknown, as above; counted in `streamrune.events.append.outcome.unknown` |
