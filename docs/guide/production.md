@@ -13,7 +13,7 @@ The runtime enforces it: `PostgresEventStoreFactory.create()` — the entry poin
 
 **One pool: your application's.** The event store and every other StreamRune store borrow their connections from the application's `DataSource` exactly as it is given — the Spring Boot HikariCP pool, the Quarkus Agroal pool, the Micronaut pool, or the one you pass to `PostgresEventStoreFactory` yourself. StreamRune builds no pool of its own around it and changes none of its settings (auto-commit, prepared-statement threshold, timeouts), so the size you configure below is the whole budget for commands, projections, the outbox relay, saga sweepers and leadership renewals alike. Appends use at most `streamrune.event-store.max-concurrent-appends` of its connections at a time (default `4`) and the `NOTIFY` after them one more, per event store; an append whose idempotency key is already claimed also reads the recorded result, on a connection outside that limit and after it has given its own back. The pool should have that number plus one, plus what everything else needs, the replays of repeated commands included. A smaller pool works, with fewer appends in flight. In [group-commit mode](#group-commit-opt-in) the limit does not apply: the store's batcher holds one connection at a time, borrowed for each batch on its own thread, so the appends of an event store need two connections (the batcher's and the `NOTIFY`'s) plus those replays. The only connections opened outside that pool are the dedicated `LISTEN` connections described under [Subscription resilience configuration](#subscription-resilience-configuration), the single-connection `LISTEN` pool of the crypto-shredding forget signal (`PostgresCryptoForgetSignal`) when you use it, and `PgAdvisoryLocker.withDedicatedPool(...)` when you opt into it. A subscription opens its own `LISTEN` connection only when the pool is a `HikariDataSource`; on any other pool — Agroal on Quarkus, or a proxy around a HikariCP pool — each push subscription keeps one of the pool's own connections for its `LISTEN` for as long as it runs, so add one connection per subscription to the pool size. Hand the factory a pooling `DataSource`: a plain `PGSimpleDataSource` works but opens a new physical connection for every operation.
 
-**The event store bounds its own statements.** `streamrune.event-store.statement-timeout` (default `30s`; `PostgresEventStoreFactory.statementTimeout(...)` without an integration) cancels any event-store statement that runs longer — a load, a read, a snapshot write, or an append queued on the global-offset counter (see [Write capacity](#write-capacity-one-global-write-lane)) — and the operation fails with an `EventStoreException` caused by SQLState `57014`. An append transaction carries the bound as `SET LOCAL statement_timeout`, which also covers the outbox, inbox and audit rows written in the same transaction and ends with it, and the transaction as a whole is bounded one second above it (`SET LOCAL transaction_timeout`, SQLState `25P04`): a client that goes silent in the middle of an append loses its session there, and the server releases the counter, the key and the saga's fence lock. The same bound limits the time an append waits in the application before it is sent (see [Write capacity](#write-capacity-one-global-write-lane)); every other statement carries it as its JDBC query timeout. A load reads a stream in pages of 500 events, and the driver applies the query timeout to the first page only: the later pages of a longer stream are fetched under your session's own `statement_timeout`. Neither is a session setting, so the connection goes back to your pool exactly as it was borrowed and your own `statement_timeout` (a role setting, `connection-init-sql`, `new-connection-sql`) still governs everything else, including the other StreamRune stores. `0` leaves event-store statements to that session setting too, and sets neither a transaction bound nor a limit on an append's waits. An enabled bound replaces a session `statement_timeout` or `transaction_timeout`, also a shorter one, for the append's transaction.
+**The event store bounds its own statements.** `streamrune.event-store.statement-timeout` (default `30s`; `PostgresEventStoreFactory.statementTimeout(...)` without an integration) cancels any event-store statement that runs longer — a load, a read, a snapshot write, or an append queued on the global write lane (see [Write capacity](#write-capacity-one-global-write-lane)) — and the operation fails with an `EventStoreException` caused by SQLState `57014`. An append transaction carries the bound as `SET LOCAL statement_timeout`, which also covers the outbox, inbox and audit rows written in the same transaction and ends with it, and the transaction as a whole is bounded one second above it (`SET LOCAL transaction_timeout`, SQLState `25P04`): a client that goes silent in the middle of an append loses its session there, and the server releases the lane, the key and the saga's fence lock. The same bound limits the time an append waits in the application before it is sent (see [Write capacity](#write-capacity-one-global-write-lane)); every other statement carries it as its JDBC query timeout. A load reads a stream in pages of 500 events, and the driver applies the query timeout to the first page only: the later pages of a longer stream are fetched under your session's own `statement_timeout`. Neither is a session setting, so the connection goes back to your pool exactly as it was borrowed and your own `statement_timeout` (a role setting, `connection-init-sql`, `new-connection-sql`) still governs everything else, including the other StreamRune stores. `0` leaves event-store statements to that session setting too, and sets neither a transaction bound nor a limit on an append's waits. An enabled bound replaces a session `statement_timeout` or `transaction_timeout`, also a shorter one, for the append's transaction.
 
 **Projection read models are bounded by your session setting, not by this property.** `JdbcProjectionRepository` (the repository of the read-model store `PostgresEventStoreFactory.createReadModelStore()` and the Spring, Quarkus and Micronaut default stores build) sets no timeout of its own. A projection batch runs your projection's writes inside the transaction that holds the projection's checkpoint-row lock, and their cost depends on your read model, not on the event store; the same repository serves your application's queries, `findAll` over a whole view included. A bound sized for an event-store statement would cancel legitimate work there, and a cancelled batch is retried and cancelled again, stalling the projection. Size the session `statement_timeout` (role, database or pool setting) for the largest projection batch and view query you run; it is what bounds them.
 
@@ -65,7 +65,9 @@ On Quarkus the same budget is `quarkus.datasource.jdbc.max-size` / `min-size` (A
 
 > **`PgAdvisoryLocker`'s dedicated lock pool: budget for cross-aggregate nested dispatches too.** The command bus is reentrant for a same-thread, same-aggregate nested dispatch (an INLINE process-manager projection dispatching a follow-up command against the aggregate it is already processing costs no extra lock connection), but a nested dispatch against a **different** aggregate from inside `after()` is a genuinely independent acquisition: it checks out a second lock connection while the outer one is still held for the whole outer command, so that in-flight command needs three connections concurrently (two lock, one event-store) instead of the two `PgAdvisoryLocker`'s javadoc otherwise budgets for. Size `withDedicatedPool(...)` accordingly if any INLINE projection dispatches cross-aggregate commands, or register those process managers `CONTINUOUS`/`SCHEDULED` instead, where there is no held outer lock to nest under. See `PgAdvisoryLocker`'s class javadoc for the full connection-budgeting math.
 
-Grant minimal database privileges: `SELECT`, `INSERT`, `UPDATE`, `DELETE` on StreamRune tables, plus `USAGE` on their sequences (`audit_log.id`, `event_audit_log.id` and `outbox_events.seq` are `BIGSERIAL`, and drawing from a sequence needs `USAGE`), plus, when the tables live in a schema other than `public`, `USAGE` on that schema (`GRANT USAGE ON SCHEMA streamrune TO app_user`; without it every statement fails with `permission denied for schema`), plus `EXECUTE` on the function `streamrune_raise(text, text, text)` (PostgreSQL grants it to `PUBLIC` by default, so a separate `GRANT EXECUTE` is needed only where that default was revoked; schema validation reports a role that cannot execute it). The read-model tables (`<name>_view`) need the same grants, and a role without `CREATE` on the schema cannot create them: the repository looks for each table first and runs `CREATE TABLE` only when it is missing, so create them with the migration role before the deploy (`JdbcProjectionRepository.createTableSql(ProjectionName)` returns the statement, `createIndexSql` the one of each declared index) and grant them to the role, or grant it `CREATE` on the schema. Every later deploy that adds a projection or a declared index repeats the create-then-grant step; `ALTER DEFAULT PRIVILEGES FOR ROLE <migration role> IN SCHEMA <schema> GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO <role>` makes the grant automatic for tables the migration role creates later. `DELETE` is required — the retention sweepers and the discard/delete/purge paths issue `DELETE FROM` against the command inbox, outbox, saga dead-letters, command dead-letter queue, saga state (`SagaStore.delete`), projection dead-letters, projection read-model rows, and the crypto key and tombstone tables. The GDPR snapshot purger clears snapshot rows with an `INSERT ... ON CONFLICT DO UPDATE`, so it needs `INSERT` and `UPDATE` on `snapshot_store`.
+Grant minimal database privileges: `SELECT`, `INSERT`, `UPDATE`, `DELETE` on StreamRune tables, plus `USAGE` on their sequences (`audit_log.id`, `event_audit_log.id` and `outbox_events.seq` are `BIGSERIAL`, and drawing from a sequence needs `USAGE`), plus, when the tables live in a schema other than `public`, `USAGE` on that schema (`GRANT USAGE ON SCHEMA streamrune TO app_user`; without it every statement fails with `permission denied for schema`), plus `EXECUTE` on the functions `streamrune_raise(text, text, text)` and `streamrune_take_offsets(integer)` (PostgreSQL grants it to `PUBLIC` by default, so a separate `GRANT EXECUTE` is needed only where that default was revoked; schema validation reports a role that cannot execute them). The read-model tables (`<name>_view`) need the same grants, and a role without `CREATE` on the schema cannot create them: the repository looks for each table first and runs `CREATE TABLE` only when it is missing, so create them with the migration role before the deploy (`JdbcProjectionRepository.createTableSql(ProjectionName)` returns the statement, `createIndexSql` the one of each declared index) and grant them to the role, or grant it `CREATE` on the schema. Every later deploy that adds a projection or a declared index repeats the create-then-grant step; `ALTER DEFAULT PRIVILEGES FOR ROLE <migration role> IN SCHEMA <schema> GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO <role>` makes the grant automatic for tables the migration role creates later. `DELETE` is required — the retention sweepers and the discard/delete/purge paths issue `DELETE FROM` against the command inbox, outbox, saga dead-letters, command dead-letter queue, saga state (`SagaStore.delete`), projection dead-letters, projection read-model rows, and the crypto key and tombstone tables. The GDPR snapshot purger clears snapshot rows with an `INSERT ... ON CONFLICT DO UPDATE`, so it needs `INSERT` and `UPDATE` on `snapshot_store`.
+
+The global write lane needs `SELECT` and `UPDATE` on `global_offset_lock`, since every append locks its row with `SELECT ... FOR UPDATE` and PostgreSQL checks both privileges for it, and `EXECUTE` on the function `streamrune_take_offsets(integer)`, which takes the lock (granted to `PUBLIC` by default, like `streamrune_raise`). Schema validation reports a role that lacks either; without the validation a missing table privilege fails every append only once it reaches the lock, after its head check. A migration job that applies the event-store series itself, outside `initializeSchema()`, runs `VACUUM (FREEZE) global_offset_lock` once after the baseline, as the owner of the table, as `initializeSchema()` does (see [Write capacity](#write-capacity-one-global-write-lane)).
 
 > **These DML-only grants assume the schema is migrated out-of-band.** With the default `streamrune.event-store.schema.auto-initialize=true` (see the Flyway section below), `PostgresEventStoreFactory.create()` runs Flyway itself at startup and additionally needs `CREATE` on the schema plus `ALTER`/`CREATE INDEX` on its own tables — a role granted only `SELECT`/`INSERT`/`UPDATE`/`DELETE` fails startup the first time a migration is pending. For a DDL-less runtime role, set `streamrune.event-store.schema.auto-initialize=false` and apply `classpath:db/streamrune-migration` (recorded on its own `flyway_schema_history_streamrune` table; plus `classpath:db/crypto-migration` / `flyway_schema_history_crypto` if using a crypto backend) with a separate, DDL-capable migration role before the deploy. The default read-model store has a series of its own: unless `streamrune.read-model.schema.auto-initialize` is set, it follows the event-store switch, so with the switch off nothing creates `readmodel_checkpoint`. Apply `classpath:db/readmodel-migration` (recorded on `flyway_schema_history_readmodel`, on the read-model `DataSource` if that is a separate database) with the migration role as well, and set `streamrune.read-model.schema.auto-initialize=false` explicitly.
 
@@ -145,7 +147,7 @@ StreamRune ships its schema as **one baseline migration per Flyway location**, e
 
 | Series | Location | Migration | History table | Creates |
 |---|---|---|---|---|
-| Event store (`streamrune-postgres`) | `classpath:db/streamrune-migration` | `V001__streamrune_baseline.sql` | `flyway_schema_history_streamrune` | `event_stream`, `global_offset_sequence` (seeded with its single counter row), `snapshot_store`, `subscription_checkpoint`, `subscription_leases`, `projection_dead_letters`, `command_inbox`, `dead_letter_queue`, `audit_log`, `event_audit_log`, `outbox_events`, `saga_state`, `saga_dead_letters`, and the function `streamrune_raise(text, text, text)` |
+| Event store (`streamrune-postgres`) | `classpath:db/streamrune-migration` | `V001__streamrune_baseline.sql` | `flyway_schema_history_streamrune` | `event_stream`, `global_offset_lock` (with its single row), `snapshot_store`, `subscription_checkpoint`, `subscription_leases`, `projection_dead_letters`, `command_inbox`, `dead_letter_queue`, `audit_log`, `event_audit_log`, `outbox_events`, `saga_state`, `saga_dead_letters`, and the functions `streamrune_raise(text, text, text)` and `streamrune_take_offsets(integer)` |
 | Read models (`streamrune-postgres`) | `classpath:db/readmodel-migration` | `V001__readmodel_baseline.sql` | `flyway_schema_history_readmodel` | `readmodel_checkpoint` — the checkpoints of projections committed with their read models, applied by `PostgresReadModelStore.create(...)` (the integrations' default store, under `streamrune.read-model.schema.auto-initialize`) on the read-model `DataSource`; the `<name>_view` tables are created on first use, which needs `CREATE` on the schema; a role without it needs them created ahead of time with `JdbcProjectionRepository.createTableSql` |
 | Crypto (`streamrune-postgres-crypto`) | `classpath:db/crypto-migration` | `V001__crypto_baseline.sql` | `flyway_schema_history_crypto` | `encryption_keys`, `forgotten_subjects`, `erased_key_generations` — each only when absent (`CREATE TABLE IF NOT EXISTS`) |
 
@@ -218,7 +220,7 @@ flyway:
 >
 > - a current schema that cannot be determined (the `search_path` names no existing schema);
 > - a missing required table or a missing required column. The check covers every table the
->   event-store baseline creates — `event_stream`, `global_offset_sequence`, `snapshot_store`,
+>   event-store baseline creates — `event_stream`, `global_offset_lock`, `snapshot_store`,
 >   `subscription_checkpoint`, `subscription_leases`, `projection_dead_letters`, `command_inbox`,
 >   `dead_letter_queue`, `audit_log`, `event_audit_log`, `outbox_events`, `saga_state` and
 >   `saga_dead_letters` — so a schema missing any feature table, or a role that cannot see the
@@ -226,10 +228,16 @@ flyway:
 > - the function `streamrune_raise(text, text, text)` missing from the current schema, not a
 >   `VOLATILE` function returning `boolean`, or not executable by the connected role (every append
 >   names it, and PostgreSQL checks `EXECUTE` when the statement starts);
-> - a `global_offset_sequence` without its `CHECK (next_value >= 0)`;
-> - a `global_offset_sequence` without its counter row, or a counter whose `next_value` is behind
->   `max(event_stream.global_offset)` (every append would collide) — the message carries the
->   statement that re-seeds it;
+> - the function `streamrune_take_offsets(integer)` missing from the current schema, not a
+>   `VOLATILE` function returning `bigint` declared with `SET enable_seqscan = off`, or not
+>   executable by the connected role;
+> - a `global_offset_lock` without its row, or a role without `SELECT` and `UPDATE` on it (every
+>   append locks the row) — the message carries the statement that fixes it;
+> - a checkpoint in `subscription_checkpoint`, or in a `readmodel_checkpoint` in the same schema,
+>   above `max(event_stream.global_offset)`: `event_stream` lost its newest rows (deleted, or
+>   restored from a backup older than the checkpoints), the next appends would take those offsets
+>   again, and the projection behind the checkpoint would never read them. The message names the
+>   checkpoints and the remedy: restore the missing events, or reset the checkpoints;
 > - a `flyway_schema_history_streamrune` version *behind* `SchemaValidator.EXPECTED_VERSION`.
 >
 > Only two things validate as `WARNING` — logged, and tolerated: the recorded version being *ahead*
@@ -1585,24 +1593,56 @@ rollout: register the same upcasters on every event store of the application.
 
 ### Write capacity: one global write lane
 
-Every append — to *any* aggregate or stream — reserves its global offsets from the single row of
-`global_offset_sequence` and holds that row's lock until the append transaction commits or rolls
-back (see the `PostgresEventStore` class javadoc). The whole append is one multi-statement batch that
-ends with its own `COMMIT`, so no client round trip happens while the lock is held. That lock is
-what makes the global offsets **gap-free and commit-ordered**: a rolled-back append releases its
-reservation instead of leaving a hole, so a committed offset N means every offset below N is
-committed. The readers depend on it — a projection or subscription checkpoint is a single offset,
-and `readGlobalStream` never skips a committed event and never waits on an unrelated transaction
-elsewhere in the database. The price is that every append's commit path (reserve → events → outbox →
+Every append — to *any* aggregate or stream — takes the global write lane: the function
+`streamrune_take_offsets` locks the one row of `global_offset_lock` (`SELECT ... FOR UPDATE`), reads
+`max(event_stream.global_offset)` on a snapshot taken after the lock was granted, and hands the
+append the block of offsets right after it. The append holds the lock until its transaction commits
+or rolls back (see the `PostgresEventStore` class javadoc). The whole append is one multi-statement
+batch that ends with its own `COMMIT`, so no client round trip happens while the lock is held. That
+lock is what makes the global offsets **gap-free and commit-ordered**: the next holder sees every
+row of the one before, and a rolled-back append leaves no row, so the next holder takes the same
+block instead of leaving a hole; a committed offset N means every offset below N is committed. The
+readers depend on it — a projection or subscription checkpoint is a single offset, and
+`readGlobalStream` never skips a committed event and never waits on an unrelated transaction
+elsewhere in the database. The price is that every append's commit path (lane → events → outbox →
 audit → commit) is globally serialized: **one write lane per event store**.
+
+A row lock writes the locker into the row in place: the lane leaves no row version behind, so a
+snapshot that another session of the database holds open (a `pg_dump`, a long report, a client idle
+in a transaction, a standby with `hot_standby_feedback`) does not slow appends; see
+[Long snapshots](#long-snapshots) for what it does slow. The lock row is never updated, so its
+`xmin` only ages, and the first anti-wraparound vacuum of the table would have to freeze it with a
+cleanup lock on its page, which the appends queued on the row keep pinned: under a lane that never
+idles that vacuum waits. `initializeSchema()` therefore freezes the row once, right after the
+baseline created it (`VACUUM (FREEZE) global_offset_lock`, outside the migration's transaction).
+
+Rules that keep the offsets dense:
+
+- **Never delete from the top of `event_stream`**, and never restore it alone from an older backup.
+  The next appends would take the deleted offsets again, and a checkpoint that had passed them
+  would never deliver the new events. Schema validation refuses to start while a checkpoint is
+  above `max(event_stream.global_offset)`; a deletion at runtime, or a rewind that new appends have
+  passed by the next start, is not detected.
+- **A row written by hand takes the lane like an append**: call `streamrune_take_offsets(n)` once,
+  in a CTE, under READ COMMITTED, and insert exactly `n` rows numbered from its result:
+  `WITH c AS (SELECT streamrune_take_offsets(1) AS last) INSERT INTO event_stream (global_offset,
+  …) SELECT c.last, … FROM c`. The function refuses a count below 1 and any other isolation level
+  (SQLState `SR415`). A call per row commits gaps; a row inserted without the function collides
+  with the next append (`23505` on `event_stream_pkey`, an `EventStoreException` that names both
+  causes and that the caller may send again).
+- **A transaction that holds the lane stalls every append**: an open hand-written insert, an
+  operator's `SELECT … FROM global_offset_lock FOR UPDATE`, or a prepared transaction that took it.
+  The appends wait to their bound and fail with `57014`. Set `idle_in_transaction_session_timeout`
+  for every role that may write by hand, and never prepare (2PC) a transaction that took the
+  lane.
 
 What an append does in the lane, and what it does before it:
 
 | Where | What |
 |---|---|
 | Before it takes a permit | Check the outbox entries, serialize the events (`@Encrypted` fields included), build the audit entries |
-| In the database, without the counter | Set the transaction's isolation and bounds; keyed: take the key's lock and claim the key; fenced: take the saga's fence lock and read its row; check the stream's head |
-| Holding the counter | Write the events, the outbox entries and the audit entries, all in the one statement that took it; `COMMIT` with its WAL flush |
+| In the database, without the lane | Set the transaction's isolation and bounds; keyed: take the key's lock and claim the key; fenced: take the saga's fence lock and read its row; check the stream's head |
+| Holding the lane | Read `max(global_offset)` through `event_stream_pkey`; write the events, the outbox entries and the audit entries, all in the one statement that took it; `COMMIT` with its WAL flush |
 
 A client that stalls in the middle of the batch can hold what its transaction took for at most the
 statement timeout plus one second (`transaction_timeout`, SQLState `25P04`).
@@ -1624,12 +1664,12 @@ Capacity implications an operator **must** plan for:
   about your deployment.
 - **Adding app instances or threads does not raise the append ceiling.** Horizontal scale-out raises
   read/projection throughput and per-aggregate command concurrency, but every instance's appends
-  still queue behind the same counter-row lock. Provision for the serial append rate, not `N ×`
+  still queue behind the same lane. Provision for the serial append rate, not `N ×`
   per-instance throughput.
 - **At most `streamrune.event-store.max-concurrent-appends` appends of one event store are in the
   database at a time** (default `4`; `maxConcurrentAppends` on the factory). The others wait for a
   permit in the order they came, without a connection, so a burst does not take the pool. Keep it
-  small: once the counter row is busy, more appends in the database only queue on it, each with a
+  small: once the lane is busy, more appends in the database only queue on it, each with a
   connection. The default keeps the row busy while an append's round trip is shorter than about
   three times the time the lock is held; with a distant database the limit sets the rate instead,
   and a higher one is faster. Size
@@ -1644,7 +1684,7 @@ Capacity implications an operator **must** plan for:
   more appends wait for held locks, the fewer permits are left for the rest. A saga whose fence lock
   is taken again and again without a pause slows its own forward commands; a saga takes it a handful
   of times in its life. One wait for the key does happen in the database, under a permit but without
-  the counter: the claim waits for a transaction that is no append and has an uncommitted write of
+  the lane: the claim waits for a transaction that is no append and has an uncommitted write of
   the same inbox row, which in StreamRune is the retention's delete of an expired row, until that
   commits or the statement timeout ends the append.
 - **One append must stay below 1 GB.** The server takes a `Bind` message of at most 1 GB, and the
@@ -1657,7 +1697,7 @@ Capacity implications an operator **must** plan for:
   alone fails as above.
 - **Contention surfaces as command failures, not just latency.** Size `lock_timeout` /
   `statement_timeout` with the serial append path in mind: under sustained write load appends queue
-  on the counter row and for permits, and once one exceeds `lock_timeout` in the database or the
+  on the lane and for permits, and once one exceeds `lock_timeout` in the database or the
   event store's own bound (`streamrune.event-store.statement-timeout`, `30s` by default) it fails
   with an `EventStoreException`. What a caller sees is listed below. Set these timeouts deliberately
   so append contention degrades predictably (bounded, observable command failures) rather than as
@@ -1696,9 +1736,9 @@ retry-later: the saga is not undone and the event is delivered again. So is one 
 closed group-commit store, its stopped batcher or a failure of the batcher's own, each caused by an
 `SQLException` as the table shows; only an `IllegalArgumentException` under the batcher's failure,
 which proves the command wrong, ends the retries. So is one that meets a
-missing counter row (`SR414`, an `EventStoreException` caused by the server's error): every append
-fails until an operator seeds the row again, and the saga goes on then. The SQLite store reports
-its missing counter row the same way, caused by an `SQLException` with SQLState `SR414`. The store
+missing row of `global_offset_lock` (`SR414`, an `EventStoreException` caused by the server's
+error): every append fails until an operator inserts the row again, and the saga goes on then. The
+SQLite store reports its missing counter row the same way, caused by an `SQLException` with SQLState `SR414`. The store
 never repeats an
 append whose outcome is unknown; a repetition with the same expected version is refused if it was
 stored, and one with its key is answered from the recorded result.
@@ -1707,7 +1747,7 @@ stored, and one with its key is answered from the recorded result.
 
 - **`socketTimeout`** of the driver, when set, must be above the statement timeout plus one second
   (more than 31 s at the default; `?socketTimeout=60`, for example). A shorter one cuts the client
-  off while the server still waits for the counter and then commits, so the append's outcome is
+  off while the server still waits for the lane and then commits, so the append's outcome is
   unknown. Do set one: an append on a dead connection holds its permit until the driver gives up,
   and as many hung flights as there are permits (four by default) stop the store's appends until
   then. Without `socketTimeout` that may be never: the driver's `tcpKeepAlive` is off by default,
@@ -1722,12 +1762,12 @@ stored, and one with its key is answered from the recorded result.
   seconds above that (`socketTimeout=32` at the default).
 - **`log_min_error_statement`.** In single-flight mode the store learns of a refusal through a server error (`SR409` to
   `SR414`: a version conflict, a claimed key, an ended saga, a held key or fence lock, a missing
-  counter row). At PostgreSQL's default setting the server logs the whole text of the failed
+  lane row). At PostgreSQL's default setting the server logs the whole text of the failed
   statement with each of them, which fills a log under contention. The text contains placeholders,
   not data. `ALTER ROLE <app> SET log_min_error_statement = 'fatal'` (a
   superuser, or a role granted `SET` on the parameter) keeps the statement texts of that role's
   errors out of the log; the one-line errors stay. A [group-commit](#group-commit-opt-in) batch
-  decides its appends in result rows, so its refusals log nothing; only a missing counter row
+  decides its appends in result rows, so its refusals log nothing; only a missing lane row
   (`SR414`) and the errors that abort a batch reach the log there. One refusal is PostgreSQL's own error: when two
   appends to one stream pass the version check together, the later one fails with `23505`, and at
   the default `log_error_verbosity` the server logs its `DETAIL` line,
@@ -1739,7 +1779,7 @@ stored, and one with its key is answered from the recorded result.
   `SR409`. The price is paid by whoever reads the log: every error of that role loses its detail
   there, a deadlock report's lines that name the waiting processes among them.
 - **`log_parameter_max_length`** (privacy). The statement that writes the events is also the one that
-  waits for the counter, and its parameters are the payloads, the metadata with the user id, and the
+  waits for the lane, and its parameters are the payloads, the metadata with the user id, and the
   outbox and audit entries. So where the server logs slow statements (`log_min_duration_statement`,
   `log_min_duration_sample`), it logs the data of every append that waited past the threshold: at
   the default `-1` each such line carries all parameters in full. `log_statement = 'all'` logs those
@@ -1761,7 +1801,7 @@ stored, and one with its key is answered from the recorded result.
   it. Check it again when you run another driver version.
 - **A driver or proxy that describes the statement first** (`prepareThreshold=-1`, a tool that asks
   for the statement's metadata) works, at the price of a round trip before the batch, which holds
-  no counter. The session's `default_transaction_isolation` must then be `read committed`, the
+  no lane. The session's `default_transaction_isolation` must then be `read committed`, the
   server's default: with another one such an append fails with SQLState `25001` and stores nothing.
 - **A transaction pooler** needs prepared-statement tracking or `prepareThreshold=0`, as for every
   other statement (see the note on prepared statements above).
@@ -1770,7 +1810,7 @@ stored, and one with its key is answered from the recorded result.
 throughput than one lane delivers, that is an architectural constraint of the gap-free design, not a
 tuning knob: split the workload by bounded context or tenant across separate event stores — separate
 databases, or separate schemas selected by the DataSource's `currentSchema` (the baseline creates
-every object unqualified in the connection's current schema, counter included), each with its own
+every object unqualified in the connection's current schema, the lane included), each with its own
 lane. There is no global order across partitions; follow a cross-partition flow through the
 events' correlation and causation ids rather than a merged offset. Within one lane,
 [group commit](#group-commit-opt-in) shares one flush among the appends that arrive together.
@@ -1778,7 +1818,7 @@ events' correlation and causation ids rather than a merged offset. Within one la
 ### Group commit (opt-in)
 
 Single flight, the default, commits every append on its own: one transaction and one flush of the
-write-ahead log while the append holds the counter row. Its rate is about one append per flush plus
+write-ahead log while the append holds the lane. Its rate is about one append per flush plus
 the rest of the append's time in the lane, however many clients append. Group commit is a second
 append mode of the PostgreSQL event store in which the appends that arrive together share one
 commit. It changes how appends reach the database, not what an append promises: each append is
@@ -1790,8 +1830,8 @@ batch.
 **How it works.** Each event store has one batcher, a platform daemon thread named
 `streamrune-append-batcher-<n>`. An append joins the store's queue and waits. The batcher takes the
 appends that queued while its previous batch ran, at most 128 appends or 4,096 events, and sends
-them as one multi-statement batch that ends with its own `COMMIT`: one transaction, one update of
-the counter row and one flush for the whole batch. There is no timer: an append that finds the
+them as one multi-statement batch that ends with its own `COMMIT`: one transaction, one hold of
+the lane and one flush for the whole batch. There is no timer: an append that finds the
 batcher idle is sent at once, alone, so an idle store does not wait.
 
 - A batch takes one append per stream and per idempotency key; a second one waits for the next batch
@@ -1971,16 +2011,38 @@ lets the pool's connections carry several appends at once, so one hung connectio
 store. Where appends seldom arrive together, or single flight's rate at your flush is enough, it
 gives what you need. Group commit is a choice an application makes after it measured its own disk
 and load and checked that its commands carry idempotency keys where an unknown outcome matters. Each
-application instance batches its own appends; instances still share the counter row, one batch at a
+application instance batches its own appends; instances still share the lane, one batch at a
 time.
 
 The five meters of the mode are in [Metrics](#metrics): `streamrune.events.append.batch.size`,
 `streamrune.events.append.batch.deferred`, `streamrune.events.append.batch.redecided`,
 `streamrune.events.append.batch.split` and `streamrune.events.append.outcome.unknown`.
 
+### Long snapshots
+
+A session that keeps a snapshot or a transaction open for long — a `pg_dump`, a long report, a
+client idle in a transaction after a write, a standby with `hot_standby_feedback`, a long `CREATE
+INDEX` — keeps every row version that it could still see. The global write lane writes none (see
+[Write capacity](#write-capacity-one-global-write-lane)), so appends keep their rate. These rows do
+gain a version with each write, and slow down while the snapshot lasts; none of them refuses a
+command, and all of them recover within seconds once the snapshot ends:
+
+- **The checkpoint row of each projection** (`subscription_checkpoint`, `readmodel_checkpoint`):
+  one version per batch, so that projection lags.
+- **Outbox status changes** (`outbox_events`): a claim, a delivery or a failure changes `status`,
+  which partial indexes read, so `idx_outbox_pending` and the primary key gain entries that the
+  relay's claim walks.
+- **Snapshots of hot aggregates** (`snapshot_store`): one version per snapshot save, read on every
+  load of the aggregate.
+
+What to watch: `age(backend_xmin)` and `xact_start` in `pg_stat_activity`, and `n_dead_tup` of
+those tables. Set `idle_in_transaction_session_timeout` for every role other than StreamRune's, run
+dumps and reports on a standby without `hot_standby_feedback`, and end long transactions on the
+primary.
+
 ### Async command admission control
 
-The global counter serialization above is a **deliberate design trade-off**, not a bug — it is what
+The global write lane above is a **deliberate design trade-off**, not a bug — it is what
 makes the commit-ordered global stream possible, and no in-process admission control changes it or
 substitutes for it. What the framework does bound is the intake of `VirtualThreadCommandBus.executeAsync`: spawning one
 virtual thread per call with no limit would let a submission rate that outpaced the serial append
@@ -2233,9 +2295,12 @@ relative to one another.
 **Restore every StreamRune table — and the crypto key store — to one point in time.** The pairs below
 carry invariants that a restore from mixed points breaks:
 
-- `event_stream` and `global_offset_sequence`: a counter behind `max(event_stream.global_offset)`
-  makes every append collide. `SchemaValidator` refuses to start on a missing or behind counter row
-  and prints the statement that re-seeds it.
+- `event_stream` and the checkpoints (`subscription_checkpoint`, `readmodel_checkpoint`): an append
+  takes the offsets after `max(event_stream.global_offset)`, so an `event_stream` restored to an
+  earlier point than a checkpoint hands its offsets out again, and the projection behind the
+  checkpoint skips the new events. `SchemaValidator` refuses to start while a checkpoint in the same
+  schema is above the highest offset, and names it; a read-model database restored apart is not
+  checked.
 - `event_stream` and `command_inbox`: an inbox row names the stream versions its command appended,
   and a client retry is answered from those events instead of re-running the command. With an inbox
   restored ahead of the events, a retry fails with `EventStoreException` while those versions do not
@@ -2288,7 +2353,7 @@ plaintext data; the Vault and AWS KMS backends keep key material out of the data
    outbox claims and in-flight commands that describe the database as it was before the restore.
 2. Restore to one point, and re-apply the post-restore-point erasures (above).
 3. **Start one replica first.** `PostgresEventStoreFactory.create()` validates the schema, the
-   counter row included, before anything runs; then scale out.
+   checkpoints against the highest offset included, before anything runs; then scale out.
 4. **Expect the outbox to deliver again.** Every outbox row that was `PENDING` or `IN_PROGRESS` at the
    restore point is delivered again — including rows the live system had already delivered after that
    point — and restored `IN_PROGRESS` claims go back to `PENDING` once their claim lease expires.
@@ -2328,7 +2393,7 @@ targets — this guide publishes no numbers for you:
 ## Security checklist
 
 - **Connection security:** always use TLS: `jdbc:postgresql://host:5432/db?sslmode=require`.
-- **Least privilege:** dedicated PostgreSQL user with `GRANT USAGE ON SCHEMA streamrune TO app_user` (needed in any schema but `public`), `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA streamrune TO app_user` and `GRANT USAGE ON ALL SEQUENCES IN SCHEMA streamrune TO app_user` (the `BIGSERIAL` columns of `audit_log`, `event_audit_log` and `outbox_events` draw from sequences). The table and sequence grants cover only objects that exist when they run, so apply them after the schema is migrated and after the migration role has created the `<name>_view` tables of the read models (`JdbcProjectionRepository.createTableSql(ProjectionName)`; a runtime role without `CREATE` on the schema cannot create them, and the repository fails with a message that says so). `DELETE` is not optional — the retention sweepers (inbox, outbox, saga dead-letters, command DLQ), saga dead-letter discard and saga deletion, projection dead-letter and projection read-model cleanup, the GDPR snapshot purge (`snapshot_store`), and crypto key deletion (`encryption_keys`, `forgotten_subjects`) all issue `DELETE FROM`. If you must further restrict it, revoke `DELETE` only on the append-only `event_stream` and `audit_log` tables (see below), never globally. **These DML-only grants are insufficient under the default configuration**: `streamrune.event-store.schema.auto-initialize=true` (the default) runs Flyway at startup, which additionally needs `CREATE` on the schema and `ALTER`/`CREATE INDEX` on its tables. Either grant those too, or set `streamrune.event-store.schema.auto-initialize=false` and apply `classpath:db/streamrune-migration` (and `classpath:db/crypto-migration` if applicable) out-of-band with a separate, DDL-capable role — see the Flyway section above. Apply `classpath:db/readmodel-migration` (`flyway_schema_history_readmodel`) the same way, and set `streamrune.read-model.schema.auto-initialize=false`; the read-model store would otherwise follow the event-store switch. Grant on new tables again after each deploy that adds a projection (the grants above cover only existing tables), or use `ALTER DEFAULT PRIVILEGES`.
+- **Least privilege:** dedicated PostgreSQL user with `GRANT USAGE ON SCHEMA streamrune TO app_user` (needed in any schema but `public`), `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA streamrune TO app_user` and `GRANT USAGE ON ALL SEQUENCES IN SCHEMA streamrune TO app_user` (the `BIGSERIAL` columns of `audit_log`, `event_audit_log` and `outbox_events` draw from sequences). The table grant includes the `SELECT` and `UPDATE` on `global_offset_lock` that every append needs; `EXECUTE` on `streamrune_raise` and `streamrune_take_offsets` comes from `PUBLIC` unless that default was revoked. The table and sequence grants cover only objects that exist when they run, so apply them after the schema is migrated and after the migration role has created the `<name>_view` tables of the read models (`JdbcProjectionRepository.createTableSql(ProjectionName)`; a runtime role without `CREATE` on the schema cannot create them, and the repository fails with a message that says so). `DELETE` is not optional — the retention sweepers (inbox, outbox, saga dead-letters, command DLQ), saga dead-letter discard and saga deletion, projection dead-letter and projection read-model cleanup, the GDPR snapshot purge (`snapshot_store`), and crypto key deletion (`encryption_keys`, `forgotten_subjects`) all issue `DELETE FROM`. If you must further restrict it, revoke `DELETE` only on the append-only `event_stream` and `audit_log` tables (see below), never globally. **These DML-only grants are insufficient under the default configuration**: `streamrune.event-store.schema.auto-initialize=true` (the default) runs Flyway at startup, which additionally needs `CREATE` on the schema and `ALTER`/`CREATE INDEX` on its tables. Either grant those too, or set `streamrune.event-store.schema.auto-initialize=false` and apply `classpath:db/streamrune-migration` (and `classpath:db/crypto-migration` if applicable) out-of-band with a separate, DDL-capable role, which then runs `VACUUM (FREEZE) global_offset_lock` once — see the Flyway section above. Apply `classpath:db/readmodel-migration` (`flyway_schema_history_readmodel`) the same way, and set `streamrune.read-model.schema.auto-initialize=false`; the read-model store would otherwise follow the event-store switch. Grant on new tables again after each deploy that adds a projection (the grants above cover only existing tables), or use `ALTER DEFAULT PRIVILEGES`.
 - **Key management for crypto:** store encryption keys in AWS KMS, HashiCorp Vault, or equivalent. Never commit keys to source control. With Vault, give the engine's token the policy listed in the [Vault module README](../../streamrune-crypto/streamrune-vault-crypto/README.md#vault-token-policy): a forget sets `deletion_allowed` on the subject's transit key and then deletes it, so the token needs `update` on `<mount>/keys/+/config` and `delete` on `<mount>/keys/+`.
 - **Ingress idempotency:** any mutating endpoint a client may retry should execute its command under a server-owned, scoped `IdempotencyKey` — see [Command idempotency](advanced/idempotency.md).
 - **Client-supplied aggregate ids:** build them with `AggregateId.of` in every id extractor. It refuses an id longer than 255 characters or one containing a control character (C0, DEL, C1) with `IllegalArgumentException` before any interceptor runs, so the id never reaches the `aggregate_id` columns beside the registered `aggregate_type` (`event_stream`, `audit_log`, `dead_letter_queue`); map that exception to `400`. The 255 matches the `VARCHAR(255)` `aggregate_id` columns, so a longer id is a client error rather than a failed SQL insert. It is counted in UTF-16 code units (`String.length()`), so a character outside the Basic Multilingual Plane, such as an emoji, counts as two; every id `of` accepts fits the columns. A stream id built from an id longer than 255 characters is refused too, before any interceptor runs. If your extractor adds a prefix to the client's value, bound the client's value at its own ingress so the result stays within 255; two aggregate types that share an id value need no prefix. Bind request fields as `String`, not as `AggregateId`, because Jackson builds the record through its lenient decode constructor. Use that constructor yourself only for ids derived from stored data, such as a saga's state — see [Getting started](getting-started.md).

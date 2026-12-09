@@ -44,10 +44,11 @@ The schema ships with the module as one Flyway baseline, `V001__streamrune_basel
 `classpath:db/streamrune-migration`. It is recorded in its own history table,
 `flyway_schema_history_streamrune`, so it never shares a version namespace with the application's
 own migrations, and every object is created unqualified in the connection's current schema. The
-baseline creates `event_stream`, `global_offset_sequence`, `snapshot_store`, `subscription_checkpoint`,
+baseline creates `event_stream`, `global_offset_lock`, `snapshot_store`, `subscription_checkpoint`,
 `subscription_leases`, `projection_dead_letters`, `command_inbox`, `dead_letter_queue`,
-`audit_log`, `event_audit_log`, `outbox_events`, `saga_state` and `saga_dead_letters`, and the function
-`streamrune_raise(text, text, text)`, through which the append reports a failed check. Read the
+`audit_log`, `event_audit_log`, `outbox_events`, `saga_state` and `saga_dead_letters`, and the functions
+`streamrune_raise(text, text, text)`, through which the append reports a failed check, and
+`streamrune_take_offsets(integer)`, through which it takes the global write lane. Read the
 file itself for the column definitions.
 
 `PostgresEventStoreFactory.create()` applies it by default (`autoInitializeSchema(true)`); it
@@ -70,9 +71,12 @@ image that probe sees only the classes registered for reflection, so its outcome
 the rest of the image.
 
 `create()` then validates the schema with `SchemaValidator` (`validateSchema(true)` by default):
-a missing required table or column, a missing `global_offset_sequence` row or `CHECK (next_value >=
-0)`, a `streamrune_raise` function that is missing, not a `VOLATILE` function returning `boolean` or
-not executable by the connected role (`EXECUTE`), or a `flyway_schema_history_streamrune` version
+a missing required table or column, a missing `global_offset_lock` row or one the connected role
+cannot lock (`SELECT` and `UPDATE`), a `streamrune_raise` function that is missing, not a `VOLATILE`
+function returning `boolean` or not executable by the connected role (`EXECUTE`), a
+`streamrune_take_offsets` function that is missing, not a `VOLATILE` function returning `bigint`
+with `SET enable_seqscan = off` or not executable, a checkpoint above the highest stored offset, or
+a `flyway_schema_history_streamrune` version
 behind the one this build ships fails with `SchemaValidationException`; a missing history table only
 logs a warning. To manage the schema yourself, call `autoInitializeSchema(false)` and apply the same
 migration location with your own tooling.
@@ -176,7 +180,7 @@ up to 271 characters; every other event holds the caller's own, which the reques
 | `HybridEventSubscription` | Combines polling + notifications |
 | `PostgresDeadLetterQueue` | Dead letter queue for failed commands |
 | `LeaseBasedLeadership` | Single-active-consumer leadership: a database-clocked lease with a fencing epoch |
-| `SchemaValidator` | Checks required tables, columns, the offset counter (row, `CHECK`, position), the `streamrune_raise` function and the schema history version |
+| `SchemaValidator` | Checks required tables, columns, the global write lane (row, privileges, `streamrune_take_offsets`), the `streamrune_raise` function, checkpoints against the highest offset and the schema history version |
 | `PostgresServerVersion` | The supported server floor (PostgreSQL 17) and its startup check, `requireSupported(dataSource)`; `UnsupportedServerVersionException` is what an older server gets |
 
 ## Requirements
@@ -204,13 +208,15 @@ up to 271 characters; every other event holds the caller's own, which the reques
 
 ## Known Limitations
 
-- **One write lane** — every append reserves its global offsets from the single-row
-  `global_offset_sequence` counter and holds that row lock until it commits, so appends to unrelated
-  streams serialize. No client round trip happens while the lock is held. This is the price of
-  gap-free, commit-ordered global offsets: write throughput does not grow with application instances
-  (see the `PostgresEventStore` class javadoc). Group commit shares one commit among the appends
-  that arrive together, so the lane bounds batches instead. Reads and projections never touch the
-  counter.
+- **One write lane** — every append locks the one row of `global_offset_lock`, takes the offsets
+  after `max(event_stream.global_offset)` and holds that row lock until it commits, so appends to
+  unrelated streams serialize. No client round trip happens while the lock is held, and the lock
+  writes no row version, so a long snapshot elsewhere in the database does not slow it. This is the
+  price of gap-free, commit-ordered global offsets: write throughput does not grow with application
+  instances (see the `PostgresEventStore` class javadoc). Group commit shares one commit among the
+  appends that arrive together, so the lane bounds batches instead. Reads and projections never
+  touch the lane. Never delete the newest rows of `event_stream`: their offsets would be handed out
+  again.
 - **Single writable primary** — no multi-master replication; use primary/standby failover (e.g. Patroni) for HA.
 - **NOTIFY is best-effort** — it is sent after the append returned its connection, at most once every 20 ms per event store, and carries only the newest committed global offset; events are always read from `event_stream`. A lost notification is recovered by the subscriptions' polling fallback.
 - **No embedded mode** — requires a running PostgreSQL instance. Use `InMemoryEventStore` for development without Docker.

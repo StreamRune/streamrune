@@ -200,21 +200,36 @@ an entry at its full key. On PostgreSQL a `command_inbox` row keeps the number o
 appended (`event_count`, in place of `global_offsets`), `PostgresCommandInbox.find` reads their
 offsets from `event_stream`, and the class has no public `tryClaim` or `backfillOffsets`. The
 PostgreSQL event-store baseline creates the function `streamrune_raise(text, text, text)`, through
-which an append reports a failed check, and gives `global_offset_sequence.next_value` a
-`CHECK (next_value >= 0)`. `SchemaValidator` refuses a schema without the `CHECK`, and one whose
-function is missing, not a `VOLATILE` function returning `boolean`, or not executable by the
-connected role; a runtime role needs `EXECUTE` on it where the default grant to `PUBLIC` was
-revoked.
+which an append reports a failed check. `SchemaValidator` refuses a schema whose function is
+missing, not a `VOLATILE` function returning `boolean`, or not executable by the connected role; a
+runtime role needs `EXECUTE` on it where the default grant to `PUBLIC` was revoked.
 
 Unreleased changes to the PostgreSQL append:
 
 - **One flight.** An append, plain or keyed, is one multi-statement batch that ends with its own
-  `COMMIT`. The global-offset counter is taken after every check, and no client round trip happens
+  `COMMIT`. The global write lane is taken after every check, and no client round trip happens
   while it is held. The outbox and audit entries are written in the statement that writes the events. In a
   local measurement (PostgreSQL 17 in Docker, a simulated round trip of about 0.35 ms, outbox and
   audit on) one store commits about 3,100 to 3,400 single-event appends per second with 8 to 128
   clients, against 450 to 480 with one round trip per statement; the disk's flush and the round trip
   move the number. The SQLite backend keeps its write lock and is unchanged.
+- **Global write lane.** An append takes its offsets under a row lock: the baseline creates
+  `global_offset_lock`, one row that every append locks (`SELECT ... FOR UPDATE`) and none updates,
+  and the function `streamrune_take_offsets(integer)`, which takes the lock, reads
+  `max(event_stream.global_offset)` through `event_stream_pkey` after the grant and returns the last
+  offset of the append's block; both append modes call it once per flight, in the statement that
+  writes the events. The lane leaves no row version behind, so a snapshot another session holds
+  open does not slow appends. Offsets stay dense and commit-ordered, also with both modes on one
+  database. `initializeSchema()` freezes the lock row once after the baseline created it. A role
+  needs `SELECT` and `UPDATE` on `global_offset_lock` and `EXECUTE` on the function. A row written by
+  hand calls the function once, in a CTE, under READ COMMITTED; it refuses a count below 1 and any
+  other isolation level (SQLState `SR415`). A collision on `event_stream_pkey`, which only a row
+  written outside the function can cause, is an `EventStoreException` that names its causes; the
+  same append sent again takes the offsets after that row. `SchemaValidator` refuses a schema whose
+  lock row is missing, whose role cannot lock it, whose function is missing, not `VOLATILE`
+  returning `bigint` with `SET enable_seqscan = off`, or not executable, and one whose
+  `subscription_checkpoint` (or a `readmodel_checkpoint` in the same schema) is above the highest
+  stored offset.
 - **Limit of concurrent appends.** `streamrune.event-store.max-concurrent-appends` (default `4`, at
   least `1`; on Spring, Quarkus and Micronaut, `maxConcurrentAppends` on `EventStoreOptions`, the
   factory and the builder) caps the appends of one event store in the database. Further appends wait
@@ -243,7 +258,7 @@ Unreleased changes to the PostgreSQL append:
 - **Server log.** A refused append is a server error (`SR409` to `SR414`), which PostgreSQL logs
   with its statement text. `ALTER ROLE <app> SET log_min_error_statement = 'fatal'` keeps the text
   out of the log; with `preferQueryMode=simple`, where the text holds the values, it is required.
-  The statement that waits for the counter carries the events' data as its parameters, so a server
+  The statement that waits for the lane carries the events' data as its parameters, so a server
   that logs slow statements or runs `auto_explain` logs them too: set `log_parameter_max_length = 0`
   and `auto_explain.log_parameter_max_length = 0` for the role, and leave
   `log_parameter_max_length_on_error` at `0`. Two appends to one stream that pass the version check
@@ -955,9 +970,14 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
 
 ### Known limitations
 
-- **One global write lane per event store.** Every append reserves its offsets from a single counter
-  row and holds that lock until commit, so appends to unrelated streams serialize and the global
-  append rate does not grow with application instances. The measured rates above are one
+- **One global write lane per event store.** Every append locks the one row of
+  `global_offset_lock` and holds that lock until commit, so appends to unrelated streams serialize
+  and the global append rate does not grow with application instances. Offsets follow
+  `max(event_stream.global_offset)`: deleting the newest events, or restoring `event_stream` alone
+  from an older backup, hands their offsets out again; startup validation refuses a checkpoint above
+  the highest offset, but a deletion at runtime is not detected. Other rows written under a long
+  snapshot (projection checkpoints, outbox status, snapshots of hot aggregates) still slow down
+  while it lasts. The measured rates above are one
   environment's, not a capacity envelope. Scale by partitioning into separate event stores; there is
   no global order across partitions.
 - **SQLite serves one instance.** The SQLite backend has no subscription leadership, no statement
