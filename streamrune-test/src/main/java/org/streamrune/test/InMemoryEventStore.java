@@ -57,6 +57,8 @@ import org.streamrune.crypto.CryptoShreddingModule;
 import org.streamrune.crypto.EncryptedTypeGuard;
 import org.streamrune.runtime.GuardedTracing;
 import org.streamrune.runtime.jdbc.EventAppendSupport;
+import org.streamrune.runtime.jdbc.StorableJson;
+import org.streamrune.runtime.jdbc.StorableJson.CheckedEvent;
 
 /**
  * In-memory implementation of {@link EventStore} for testing and development.
@@ -128,10 +130,11 @@ import org.streamrune.runtime.jdbc.EventAppendSupport;
  * <p>Failures surface where Postgres raises them: an envelope whose name the registry does not read
  * back as the class of its event ({@link UnknownEventTypeException} for a name the registry does
  * not know, {@link org.streamrune.core.UnregisteredEventClassException} for a name of another
- * class), a state class the registry has no name for, and a payload Jackson cannot serialize (or a
- * {@code @Encrypted} field with no resolvable subject) fail at append or snapshot save; a stored
- * type a later registry does not resolve, a shape-incompatible event type, and a crypto-shredded
- * field surface at read.
+ * class), a state class the registry has no name for, a value no backend can store or the store
+ * cannot read back ({@link org.streamrune.core.UnstorableValueException}, by the rules the JDBC
+ * stores apply), and a payload Jackson cannot serialize (or a {@code @Encrypted} field with no
+ * resolvable subject) fail at append or snapshot save; a stored type a later registry does not
+ * resolve, a shape-incompatible event type, and a crypto-shredded field surface at read.
  *
  * <p><b>Tracing.</b> A store given a tracing ({@link #withTracing(StreamRuneTracing)}) starts the
  * event-store spans {@code PostgresEventStore} starts, with the same names, attributes and nesting:
@@ -209,6 +212,11 @@ public final class InMemoryEventStore implements EventStore {
   private final ObjectMapper objectMapper;
 
   /**
+   * The rules every stored value meets, as the JDBC stores apply them, over {@link #objectMapper}.
+   */
+  private final StorableJson storable;
+
+  /**
    * The mapper {@link #bindStoredForm} binds a fixture payload with: the payload is clear text, so
    * it binds without decrypting. {@code objectMapper} itself for a store built over a mapper.
    */
@@ -283,6 +291,7 @@ public final class InMemoryEventStore implements EventStore {
       EventTypeRegistry typeRegistry,
       InMemoryEventStore shared) {
     this.objectMapper = objectMapper;
+    this.storable = new StorableJson(objectMapper);
     this.clearMapper = clearMapper;
     this.typeRegistry = typeRegistry;
     if (shared == null) {
@@ -959,29 +968,35 @@ public final class InMemoryEventStore implements EventStore {
 
   /**
    * Prepares events for storage: checks that the registry reads every event's name back as its
-   * class ({@link EventAppendSupport#requireReadableNames}, before the first event is serialized),
+   * class ({@link EventAppendSupport#requireReadableNames}) and that every event meets the rules of
+   * a stored value ({@link StorableJson#checkEvents}), both before the first event is encrypted,
    * then SERIALIZES each payload and metadata to JSON (the same store-the-ciphertext model as
    * {@code PostgresEventStore}) and stamps the current schema version — deserialization,
-   * decryption, and upcasting are deferred to the read paths. A refused name or a Jackson
-   * serialization failure (an unmappable payload, or a {@code @Encrypted} field with no resolvable
-   * subject) is raised here, before any state changes, so a failure on the third event leaves
-   * nothing appended. Returned templates carry placeholder offset/version, stamped in {@link
-   * #appendLocked}.
+   * decryption, and upcasting are deferred to the read paths. A refused name, a refused value
+   * ({@link org.streamrune.core.UnstorableValueException}) or a Jackson serialization failure (an
+   * unmappable payload, or a {@code @Encrypted} field with no resolvable subject) is raised here,
+   * before any state changes, so a failure on the third event leaves nothing appended. Returned
+   * templates carry placeholder offset/version, stamped in {@link #appendLocked}.
    */
   private List<StoredEvent> prepareForAppend(StreamId streamId, List<EventEnvelope> events) {
     EventAppendSupport.requireReadableNames(typeRegistry, events);
+    String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
     List<StoredEvent> templates = new ArrayList<>(events.size());
-    for (var envelope : events) {
+    List<CheckedEvent> checked;
+    try {
+      checked = storable.checkEvents(shownStream, events);
+    } catch (JsonProcessingException e) {
+      throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
+    }
+    for (CheckedEvent event : checked) {
+      EventEnvelope envelope = event.envelope();
       String payloadJson;
       String metadataJson;
       try {
-        payloadJson = objectMapper.writeValueAsString(envelope.event());
-        metadataJson = objectMapper.writeValueAsString(envelope.metadata());
+        payloadJson = storable.payloadJson(event, shownStream);
+        metadataJson = storable.metadataJson(event, shownStream);
       } catch (JsonProcessingException e) {
-        throw new EventStoreException(
-            "Failed to serialize event for stream: "
-                + LogSanitizer.sanitizeForLog(streamId.value()),
-            e);
+        throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
       }
       int schemaVersion = upcasterChain.currentVersion(envelope.eventType());
       templates.add(
@@ -1139,9 +1154,10 @@ public final class InMemoryEventStore implements EventStore {
     // exactly like PostgresEventStore.saveSnapshot. Deserialization — including @Encrypted
     // decryption and retired-type resolution — is deferred to load().
     String stateType = EventAppendSupport.snapshotStateType(typeRegistry, state);
+    String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
     String stateJson;
     try {
-      stateJson = objectMapper.writeValueAsString(state);
+      stateJson = storable.snapshotJson(state, shownStream);
     } catch (JsonProcessingException e) {
       throw new EventStoreException(
           "Failed to serialize snapshot for stream: "

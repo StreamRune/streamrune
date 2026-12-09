@@ -76,6 +76,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.StorableJson;
 
 /**
  * Command bus implementation that processes each command on a virtual thread with locking, retry on
@@ -133,11 +134,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
 
   /**
    * Payload persisted for a dead-letter entry whose command could not be serialized (e.g. the
-   * crypto module's fail-fast {@code CryptoOperationException}). The literal JSON {@code null} is a
-   * valid JSON value, so it survives {@code PostgresDeadLetterQueue}'s {@code ?::jsonb} cast (no
-   * silent drop) and carries no {@code @Encrypted} PII — unlike the former {@code
-   * command.toString()} fallback. The command type and error metadata are still recorded on the
-   * entry.
+   * crypto module's fail-fast {@code CryptoOperationException}), or serialized to JSON a store
+   * cannot hold or the queue's reader cannot read back (a U+0000 in a text field, a number {@code
+   * jsonb} refuses: {@link StorableJson}). The literal JSON {@code null} is a valid JSON value, so
+   * it survives {@code PostgresDeadLetterQueue}'s {@code ?::jsonb} cast (no silent drop) and
+   * carries no {@code @Encrypted} PII, which a {@code command.toString()} fallback would re-emit.
+   * The command type and error metadata are still recorded on the entry.
    */
   private static final String METADATA_ONLY_PAYLOAD = "null";
 
@@ -169,6 +171,13 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           Class<?>, DeciderRegistration<?, ? extends AggregateState, ? extends DomainEvent>>
       registry;
   private final ObjectMapper objectMapper;
+
+  /**
+   * The rules of a stored value over {@link #objectMapper}, which the command payload of a
+   * dead-letter entry meets; {@code null} without a mapper (and so without a dead-letter queue).
+   */
+  private final StorableJson storablePayloads;
+
   private final DeadLetterQueue deadLetterQueue;
   private final StreamRuneMetrics metrics;
   private final List<CommandInterceptor> interceptors;
@@ -227,6 +236,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     // registered assignable type must win deterministically. Map.copyOf would discard it.
     this.registry = Collections.unmodifiableMap(new LinkedHashMap<>(builder.registry));
     this.objectMapper = builder.objectMapper;
+    this.storablePayloads =
+        builder.objectMapper == null ? null : new StorableJson(builder.objectMapper);
     this.deadLetterQueue = builder.deadLetterQueue;
     this.metrics =
         GuardedMetrics.of(
@@ -2117,6 +2128,19 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           command.getClass().getSimpleName(),
           e.getClass().getName(),
           e);
+    }
+    String refusal = storablePayloads.refusal(commandPayload);
+    if (refusal != null) {
+      // A payload the queue's store cannot hold (a U+0000 in a text field, a number jsonb refuses)
+      // would fail the entry's insert, and the entry, the command's only recovery channel, would
+      // not exist. The same metadata-only entry is recorded instead, on every backend alike.
+      commandPayload = METADATA_ONLY_PAYLOAD;
+      LOG.warn(
+          "The payload of command {} ({}) cannot be stored in the dead letter queue: {}; recording"
+              + " a metadata-only entry with a JSON-null payload",
+          LogSanitizer.sanitizeForLog(commandId.value()),
+          command.getClass().getSimpleName(),
+          refusal);
     }
     // Capture the bound request context so a replay can rebind the original correlation/user/trace.
     // Without it the replay runs anonymous: events lose correlation and fail-closed authorization

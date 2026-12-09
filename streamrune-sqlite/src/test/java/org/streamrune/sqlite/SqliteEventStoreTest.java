@@ -41,6 +41,7 @@ import org.streamrune.core.IdGenerator;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -629,16 +630,26 @@ class SqliteEventStoreTest {
     assertThat(store.readGlobalStream(GlobalOffset.initial(), 0)).isEmpty();
   }
 
-  /** SQLite stores JSON as text, so a NUL character, which Postgres' jsonb refuses, round-trips. */
+  /**
+   * SQLite stores JSON as text and could hold a NUL character, but the store refuses it as
+   * PostgreSQL does, so an event in the log can be copied into any read model and both backends
+   * accept the same appends.
+   */
   @Test
-  void aNulCharacterInAPayloadRoundTrips() throws Exception {
+  void aNulCharacterIsRefusedAsOnPostgres() throws Exception {
     EventStore store = factory(migrated("nul.db")).create();
-    store.append(A, List.of(event(A, "a\u0000b")), Version.initial());
-    store.saveSnapshot(A, new Version(1), new ContractState("c\u0000d"));
 
-    assertThat(((ContractEvent) store.readStream(A, Version.initial(), 1).getFirst().event()))
-        .isEqualTo(new ContractEvent("a\u0000b"));
-    assertThat(store.load(A).snapshotState()).isEqualTo(new ContractState("c\u0000d"));
+    assertThatThrownBy(() -> store.append(A, List.of(event(A, "a\u0000b")), Version.initial()))
+        .isInstanceOf(UnstorableValueException.class)
+        .hasMessage(
+            "The event payload for stream 'order:A' cannot be stored: the string at /value holds"
+                + " U+0000, which PostgreSQL's jsonb cannot store. Nothing was stored");
+    store.append(A, List.of(event(A, "ab")), Version.initial());
+    assertThatThrownBy(() -> store.saveSnapshot(A, new Version(1), new ContractState("c\u0000d")))
+        .isInstanceOf(UnstorableValueException.class);
+
+    assertThat(store.readStream(A, Version.initial(), 10)).hasSize(1);
+    assertThat(store.load(A).snapshotState()).isNull();
   }
 
   /** A stream whose rows were deleted by hand loads what is left, in version order. */

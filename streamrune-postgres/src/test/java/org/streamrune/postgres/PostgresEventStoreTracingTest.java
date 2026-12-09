@@ -502,7 +502,7 @@ class PostgresEventStoreTracingTest {
     var tracing = new RecordingTracing();
     PostgresEventStore store = store(tracing);
 
-    // A NUL character cannot be stored in jsonb: refused after the events were serialized.
+    // A NUL character cannot be stored in jsonb: refused while the events are serialized.
     assertThatThrownBy(
             () -> store.append(STREAM, List.of(event(new Switched("\u0000"))), Version.initial()))
         .isInstanceOf(RuntimeException.class);

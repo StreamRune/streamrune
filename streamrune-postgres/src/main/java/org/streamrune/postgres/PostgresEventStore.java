@@ -54,6 +54,8 @@ import org.streamrune.runtime.jdbc.EventAppendSupport.SnapshotPayload;
 import org.streamrune.runtime.jdbc.EventReadPath;
 import org.streamrune.runtime.jdbc.EventReadPath.RawEventRow;
 import org.streamrune.runtime.jdbc.EventReadPath.StoredSnapshot;
+import org.streamrune.runtime.jdbc.StorableJson;
+import org.streamrune.runtime.jdbc.StorableJson.CheckedEvent;
 import org.streamrune.runtime.jdbc.StoreObjectMappers;
 import org.streamrune.runtime.jdbc.StoredValues;
 import org.streamrune.runtime.jdbc.StreamKeys;
@@ -175,10 +177,10 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * permanent hole — unlike a sequence-backed default, which is consumed before the {@code UNIQUE
  * (aggregate_type, aggregate_id, version)} check can fail the append.
  *
- * <p>The mechanics an append shares with the other JDBC event store (its spans, the per-event and
- * snapshot serialization, the argument rules, the strict head check and the mapping of a failed
- * append to its exception) live in {@link EventAppendSupport}; the transaction, the statements, the
- * NUL check of {@code jsonb} and the classification of PostgreSQL's errors stay here.
+ * <p>The mechanics an append shares with the other JDBC event store (its spans, the rules of a
+ * stored value, the per-event and snapshot serialization, the argument rules, the strict head check
+ * and the mapping of a failed append to its exception) live in {@link EventAppendSupport}; the
+ * transaction, the statements and the classification of PostgreSQL's errors stay here.
  *
  * <p>Because the counter's row lock is held until commit and released (and the reservation undone)
  * on rollback, a committed offset N implies every offset below N is already committed — the global
@@ -857,9 +859,11 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
   }
 
   /**
-   * Everything an append does before it waits for a permit and borrows a connection: the check of
-   * the outbox entries, the check of the events' type names against the registry ({@link
-   * EventAppendSupport#requireReadableNames}), the serialization of the events (Jackson, including
+   * Everything an append does before it waits for a permit and borrows a connection: the checks of
+   * the outbox entries (their streams, and the values a backend stores: {@link
+   * StorableJson#requireStorable(List)}), the check of the events' type names against the registry
+   * ({@link EventAppendSupport#requireReadableNames}), the check of every event against the rules
+   * of a stored value ({@link StorableJson}), the serialization of the events (Jackson, including
    * any {@code @Encrypted} field KMS/Vault calls) and the audit entries. So a slow crypto round
    * trip never holds what another append could use, and the store refuses what it can refuse
    * without the database. It runs on the caller's thread, also in group-commit mode, before the
@@ -880,11 +884,16 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     // The flight writes the entries without this check (PostgresOutboxStore.requireStrictStreams).
     if (!outboxEntries.isEmpty()) {
       outboxStore.requireStrictStreams(outboxEntries);
+      StorableJson.requireStorable(outboxEntries);
     }
     List<EventRow> rows;
     try {
       rows =
-          support.serialize(events, traced, () -> serializeRows(streamId, events, expectedVersion));
+          support.serialize(
+              streamId,
+              events,
+              traced,
+              checked -> serializeRows(streamId, checked, expectedVersion));
     } catch (JsonProcessingException e) {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
@@ -1148,7 +1157,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    * {@code events} is empty.
    */
   private List<EventRow> serializeRows(
-      StreamId streamId, List<EventEnvelope> events, Version expectedVersion)
+      StreamId streamId, List<CheckedEvent> events, Version expectedVersion)
       throws JsonProcessingException {
     if (events.isEmpty()) {
       return List.of();
@@ -1157,16 +1166,11 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
 
     List<EventRow> rows = new ArrayList<>(events.size());
     long version = expectedVersion.value();
-    for (EventEnvelope envelope : events) {
+    for (CheckedEvent event : events) {
       version++;
       // The schema version is asked before the event is serialized.
-      int schemaVersion = upcasterChain.currentVersion(envelope.eventType());
-      rows.add(
-          support.serializeRow(
-              envelope,
-              version,
-              () -> schemaVersion,
-              (json, what) -> requireNoNulCharacter(json, what, shownStream)));
+      int schemaVersion = upcasterChain.currentVersion(event.envelope().eventType());
+      rows.add(support.serializeRow(event, shownStream, version, () -> schemaVersion));
     }
     return rows;
   }
@@ -1319,9 +1323,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     // Validate and serialize (Jackson, including any @Encrypted field KMS/Vault calls) BEFORE
     // acquiring a pooled connection, so a slow crypto round trip never holds a connection the pool
     // could otherwise hand to another caller.
-    SnapshotPayload snapshot =
-        support.serializeSnapshot(
-            state, shownStream, (json, what) -> requireNoNulCharacter(json, what, shownStream));
+    SnapshotPayload snapshot = support.serializeSnapshot(state, shownStream);
 
     int written;
     try {
@@ -1460,50 +1462,6 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     }
     // Deserialize (and decrypt, if any field is @Encrypted) AFTER the connection is released.
     return readPath.readEvents(rawRows, "STREAM", started);
-  }
-
-  /**
-   * Rejects serialized JSON containing the Unicode NUL character. PostgreSQL {@code jsonb} cannot
-   * store the NUL character in strings — without this check the INSERT fails with an opaque {@code
-   * unsupported Unicode escape sequence} SQL error, naming neither the offending data nor the
-   * limitation. Failing fast here gives the caller an actionable error instead.
-   *
-   * @param json the serialized JSON (Jackson escapes NUL as the six characters backslash-u0000)
-   * @param what what the JSON represents, for the error message
-   * @param shownStream the stream being written, for the error message
-   * @throws EventStoreException if the JSON contains a NUL character
-   */
-  private static void requireNoNulCharacter(String json, String what, String shownStream) {
-    if (containsNulEscape(json)) {
-      throw new EventStoreException(
-          "Serialized "
-              + what
-              + " for stream '"
-              + shownStream
-              + "' contains the Unicode NUL character (\\u0000), which PostgreSQL jsonb cannot"
-              + " store — remove NUL characters from the data before persisting");
-    }
-  }
-
-  /**
-   * Returns whether the JSON text contains the escape sequence backslash-u0000 (a real NUL
-   * character). The six literal characters backslash-u0000 inside a string value are serialized by
-   * Jackson as {@code \\u0000} (escaped backslash) and are data, not a NUL — distinguished by
-   * counting the consecutive backslashes before {@code u0000}: an odd count is a NUL escape.
-   */
-  private static boolean containsNulEscape(String json) {
-    int idx = json.indexOf("\\u0000");
-    while (idx >= 0) {
-      int backslashes = 0;
-      for (int i = idx; i >= 0 && json.charAt(i) == '\\'; i--) {
-        backslashes++;
-      }
-      if (backslashes % 2 == 1) {
-        return true;
-      }
-      idx = json.indexOf("\\u0000", idx + 1);
-    }
-    return false;
   }
 
   /** Builder for PostgresEventStore. */

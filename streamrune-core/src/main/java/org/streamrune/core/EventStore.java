@@ -249,6 +249,19 @@ public interface EventStore {
    *       alias of the event's class is stored under that alias. The names a command bus writes
    *       come from {@link EventTypeRegistry#eventTypeOf}, so a bus and a store that share one
    *       registry never meet the refusal.
+   *   <li><b>Values a backend cannot store.</b> The shipped stores refuse, with {@link
+   *       UnstorableValueException} (an {@link IllegalArgumentException}: the caller's input), an
+   *       append whose payloads or metadata hold a value one backend cannot store or the store
+   *       cannot read back: a string or a property name holding U+0000; a number PostgreSQL's
+   *       {@code numeric} cannot hold (a written exponent beyond &plusmn;1073741823, even on a
+   *       zero, more than 131072 digits before the decimal point or 16383 after); a number with
+   *       more digits as it is read back than the store's {@code ObjectMapper} reads (PostgreSQL
+   *       returns {@code 1E+1000} as 1001 digits, beyond Jackson's default of 1000); a string, a
+   *       property name or a nesting beyond the mapper's other read limits. The plaintext of an
+   *       {@code @Encrypted} field is held to the same rules. Every event is checked before the
+   *       first is encrypted and before anything is written, like the names above, and the same on
+   *       every backend, so SQLite stores no event PostgreSQL would refuse. The six characters
+   *       {@code \\u0000} are text and are stored.
    * </ul>
    *
    * @param streamId the stream to append to
@@ -259,6 +272,8 @@ public interface EventStore {
    *     {@code null}, checked in that order, with the message {@code "<name> is required"} (for
    *     example {@code "expectedVersion is required"}): a {@code null} {@code expectedVersion} is
    *     refused for an empty {@code events} list as for a non-empty one, before anything is written
+   * @throws UnstorableValueException if an event holds a value a backend cannot store or the store
+   *     cannot read back (see Values a backend cannot store, above); nothing is written
    */
   AppendResult append(StreamId streamId, List<EventEnvelope> events, Version expectedVersion);
 
@@ -455,6 +470,8 @@ public interface EventStore {
    *     class
    * @throws EventStoreException if the state's type name does not resolve in the store's registry
    *     as its own class
+   * @throws UnstorableValueException if the state holds a value a backend cannot store or the store
+   *     cannot read back, by the rules of an append ({@link #append}); nothing is written
    */
   boolean saveSnapshot(
       StreamId streamId,

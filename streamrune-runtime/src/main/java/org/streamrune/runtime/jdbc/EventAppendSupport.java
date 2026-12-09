@@ -24,6 +24,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.Internal;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEntry;
@@ -41,14 +42,16 @@ import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.crypto.EncryptedTypeGuard;
+import org.streamrune.runtime.jdbc.StorableJson.CheckedEvent;
 
 /**
  * The append side of an event store, shared by the backends: the argument rules of an append, a
- * keyed append and a snapshot save; the check of the names an append's events carry; the
- * serialization of event rows and snapshot states and the name a snapshot is stored under; the
- * outbox entries an append derives and their trace links; the audit entries it writes; the head
- * check; the replay of a lost inbox claim; the mapping of a failed append to the exception it
- * reports; and the spans of an append, its serialization and a snapshot save.
+ * keyed append and a snapshot save; the check of the names an append's events carry; the rules
+ * every stored value meets ({@link StorableJson}); the serialization of event rows and snapshot
+ * states and the name a snapshot is stored under; the outbox entries an append derives and their
+ * trace links; the audit entries it writes; the head check; the replay of a lost inbox claim; the
+ * mapping of a failed append to the exception it reports; and the spans of an append, its
+ * serialization and a snapshot save.
  *
  * <p><b>What stays in the store.</b> The transaction: borrowing the connection, the statements and
  * their order, the commit, the rollback and the close. The store also keeps its own "untraced
@@ -75,7 +78,7 @@ public final class EventAppendSupport {
 
   private static final String STREAM_ID_REQUIRED = "streamId is required";
 
-  private final ObjectMapper objectMapper;
+  private final StorableJson storable;
   private final EventTypeRegistry typeRegistry;
   private final StreamRuneTracing tracing;
   private final Logger log;
@@ -121,33 +124,18 @@ public final class EventAppendSupport {
     }
   }
 
-  /** A backend's check of serialized JSON before it is stored; it throws to refuse the JSON. */
-  @FunctionalInterface
-  public interface JsonGuard {
-
-    /** A guard that accepts every JSON text, for a backend that stores any. */
-    JsonGuard NONE = (json, what) -> {};
-
-    /**
-     * Checks {@code json}; throws to refuse it.
-     *
-     * @param json the serialized JSON
-     * @param what what the JSON represents, for the error message
-     */
-    void check(String json, String what);
-  }
-
   /** The store's serialization of an append's rows, which {@link #serialize} runs. */
   @FunctionalInterface
   public interface RowsSerializer {
 
     /**
-     * Serializes the rows.
+     * Serializes the rows, one per checked event ({@link #serializeRow}).
      *
+     * @param checked the events of the append, checked, in order
      * @return the rows, in event order
      * @throws JsonProcessingException if an event or its metadata cannot be serialized
      */
-    List<EventRow> serialize() throws JsonProcessingException;
+    List<EventRow> serialize(List<CheckedEvent> checked) throws JsonProcessingException;
   }
 
   /**
@@ -164,7 +152,8 @@ public final class EventAppendSupport {
       EventTypeRegistry typeRegistry,
       StreamRuneTracing guardedTracing,
       Logger log) {
-    this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper is required");
+    this.storable =
+        new StorableJson(Objects.requireNonNull(objectMapper, "objectMapper is required"));
     this.typeRegistry = Objects.requireNonNull(typeRegistry, "typeRegistry is required");
     this.tracing = Objects.requireNonNull(guardedTracing, "guardedTracing is required");
     this.log = Objects.requireNonNull(log, "log is required");
@@ -230,14 +219,16 @@ public final class EventAppendSupport {
   }
 
   /**
-   * Checks the names of an append's events ({@link #requireReadableNames}), then runs the store's
-   * serialization of its rows, both inside the span {@value
+   * Checks the names of an append's events ({@link #requireReadableNames}), then checks every event
+   * against the rules of a stored value ({@link StorableJson#checkEvents}), then runs the store's
+   * serialization of its rows, all inside the span {@value
    * TraceAttributes#EVENT_STORE_APPEND_SERIALIZE}, carrying the event count, when {@code traced}:
    * the append then runs inside its own span. Serialization runs before the store borrows a
-   * connection, so a slow encryption of an {@code @Encrypted} field never holds one. Every name is
-   * checked before the first event is serialized, because serializing an {@code @Encrypted} field
-   * can create the subject's key, a write of its own.
+   * connection, so a slow encryption of an {@code @Encrypted} field never holds one. Every name and
+   * every value is checked before the first event is encrypted, because encrypting an
+   * {@code @Encrypted} field can create the subject's key, a write of its own.
    *
+   * @param streamId the stream appended to
    * @param events the events of the append, in order
    * @param traced whether the append runs inside its span
    * @param rows the store's serialization
@@ -246,13 +237,16 @@ public final class EventAppendSupport {
    *     an event
    * @throws UnregisteredEventClassException if the registry resolves the name of an event to a
    *     class the event is not an instance of
-   * @throws JsonProcessingException if {@code rows} throws it
+   * @throws UnstorableValueException if a payload or a metadata holds a value no backend stores or
+   *     the store cannot read back
+   * @throws JsonProcessingException if an event or its metadata cannot be serialized, or {@code
+   *     rows} throws it
    */
-  public List<EventRow> serialize(List<EventEnvelope> events, boolean traced, RowsSerializer rows)
+  public List<EventRow> serialize(
+      StreamId streamId, List<EventEnvelope> events, boolean traced, RowsSerializer rows)
       throws JsonProcessingException {
     if (!traced) {
-      requireReadableNames(typeRegistry, events);
-      return rows.serialize();
+      return checkedRows(streamId, events, rows);
     }
     TraceScope scope =
         tracing.start(
@@ -261,8 +255,7 @@ public final class EventAppendSupport {
             SpanKind.INTERNAL,
             SpanAttributes.builder().put(TraceAttributes.EVENT_COUNT, events.size()).build());
     try {
-      requireReadableNames(typeRegistry, events);
-      List<EventRow> serialized = rows.serialize();
+      List<EventRow> serialized = checkedRows(streamId, events, rows);
       scope.recordSuccess();
       return serialized;
     } catch (Throwable t) {
@@ -272,6 +265,14 @@ public final class EventAppendSupport {
     } finally {
       scope.close();
     }
+  }
+
+  private List<EventRow> checkedRows(
+      StreamId streamId, List<EventEnvelope> events, RowsSerializer rows)
+      throws JsonProcessingException {
+    requireReadableNames(typeRegistry, events);
+    return rows.serialize(
+        storable.checkEvents(LogSanitizer.sanitizeForLog(streamId.value()), events));
   }
 
   /**
@@ -312,27 +313,26 @@ public final class EventAppendSupport {
   // ── Serialization ─────────────────────────────────────────────────────────────────────────────
 
   /**
-   * Serializes one event into its row, in this order: the payload, the metadata, {@code guard} on
-   * the payload ({@code "event payload"}), {@code guard} on the metadata ({@code "event
-   * metadata"}), then {@code schemaVersion}. A failure to serialize the metadata therefore wins
-   * over a guard that would refuse the payload. A store that computes the schema version before it
-   * serializes passes a supplier of the value it computed; a store that computes it after passes
-   * the computation itself. Each keeps its own loop over the events.
+   * Serializes one checked event into its row, in this order: the payload, the metadata, then
+   * {@code schemaVersion}. A payload without an {@code @Encrypted} field is the text the check
+   * wrote; one with such a field is written again here, encrypting ({@link
+   * StorableJson#payloadJson}). A store that computes the schema version before it serializes
+   * passes a supplier of the value it computed; a store that computes it after passes the
+   * computation itself. Each keeps its own loop over the events.
    *
-   * @param envelope the event
+   * @param event the checked event
+   * @param shownStream the stream, already sanitized for a message
    * @param version the stream version the event is stored at
    * @param schemaVersion the event type's current schema version
-   * @param guard the backend's check of the serialized JSON
    * @return the row
    * @throws JsonProcessingException if the payload or the metadata cannot be serialized
    */
   public EventRow serializeRow(
-      EventEnvelope envelope, long version, IntSupplier schemaVersion, JsonGuard guard)
+      CheckedEvent event, String shownStream, long version, IntSupplier schemaVersion)
       throws JsonProcessingException {
-    String payloadJson = objectMapper.writeValueAsString(envelope.event());
-    String metadataJson = objectMapper.writeValueAsString(envelope.metadata());
-    guard.check(payloadJson, "event payload");
-    guard.check(metadataJson, "event metadata");
+    EventEnvelope envelope = event.envelope();
+    String payloadJson = storable.payloadJson(event, shownStream);
+    String metadataJson = storable.metadataJson(event, shownStream);
     int currentSchemaVersion = schemaVersion.getAsInt();
     return new EventRow(
         version, envelope.eventType().value(), payloadJson, metadataJson, currentSchemaVersion);
@@ -437,27 +437,25 @@ public final class EventAppendSupport {
 
   /**
    * Validates and serializes a snapshot state: names it through the registry ({@link
-   * #snapshotStateType}), then serializes the state and {@code guard} checks it ({@code "snapshot
-   * state"}).
+   * #snapshotStateType}), then checks and serializes the state ({@link StorableJson#snapshotJson}).
    *
    * @param state the state to save
    * @param shownStream the stream, already sanitized for a message
-   * @param guard the backend's check of the serialized JSON
    * @return the state type and the serialized state
    * @throws UnregisteredEventClassException if the registry has no name for the state's class
+   * @throws UnstorableValueException if the state holds a value no backend stores or the store
+   *     cannot read back
    * @throws EventStoreException if the name does not resolve, resolves to another class, or the
    *     state cannot be serialized
    */
-  public SnapshotPayload serializeSnapshot(
-      AggregateState state, String shownStream, JsonGuard guard) {
+  public SnapshotPayload serializeSnapshot(AggregateState state, String shownStream) {
     String stateType = snapshotStateType(typeRegistry, state);
     String stateJson;
     try {
-      stateJson = objectMapper.writeValueAsString(state);
+      stateJson = storable.snapshotJson(state, shownStream);
     } catch (JsonProcessingException e) {
       throw new EventStoreException("Failed to serialize snapshot for stream: " + shownStream, e);
     }
-    guard.check(stateJson, "snapshot state");
     return new SnapshotPayload(stateType, stateJson);
   }
 

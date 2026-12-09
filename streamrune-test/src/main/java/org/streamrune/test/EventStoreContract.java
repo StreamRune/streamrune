@@ -14,6 +14,7 @@ import static org.streamrune.test.StorageOutageAssertions.assertStoreFailure;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -56,6 +57,7 @@ import org.streamrune.core.SnapshotMigration;
 import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.UnstorableValueException;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
@@ -156,6 +158,15 @@ import org.streamrune.core.upcasting.EventUpcaster;
  *       that renamed a class and keeps the former name as an alias reads the events stored under
  *       either name as that class; two classes with one simple name, registered under different
  *       names, each read back as its own class.
+ *   <li><b>Values a backend cannot store.</b> An append whose payloads or metadata hold a string
+ *       with U+0000, a number PostgreSQL's {@code numeric} cannot hold, or a number with more
+ *       digits as it is read back than the store's mapper reads ({@code 1E+1000} under Jackson's
+ *       defaults; {@code 1E+999} is stored and read back), is refused with {@link
+ *       UnstorableValueException}, an {@link IllegalArgumentException}, before anything is written:
+ *       no event is stored, the global head stays, a keyed append claims no key, and no
+ *       {@code @Encrypted} field of the append creates a subject key, also when the refused value
+ *       is the plaintext of such a field. A snapshot save of such a state is refused and the
+ *       earlier snapshot kept. The six characters {@code \\u0000} are text and are stored.
  *   <li><b>Null arguments.</b> {@code append}, {@code load}, {@code readStream}, {@code
  *       readGlobalStream} and {@code saveSnapshot} refuse a {@code null} stream, event list,
  *       version or offset with {@link NullPointerException}, and {@code saveSnapshot} a {@code
@@ -3805,6 +3816,202 @@ public abstract class EventStoreContract {
     assertTrue(loaded.events().isEmpty(), "only the events after the snapshot");
     assertNull(discarded.snapshotState(), "a registry without the name discards the snapshot");
     assertEquals(List.of(1L, 2L), versions(discarded.events()));
+  }
+
+  // ── Values a backend cannot store ──────────────────────────────────────────────────────────
+
+  /** An event with an amount. */
+  private record AmountEvent(BigDecimal amount) implements DomainEvent {
+    @JsonCreator
+    AmountEvent(@JsonProperty("amount") BigDecimal amount) {
+      this.amount = amount;
+    }
+  }
+
+  private static final EventType AMOUNT_EVENT = new EventType("ContractAmountEvent");
+
+  /** The default setup with {@link AmountEvent} registered too. */
+  private static Setup amountTypes() {
+    return Setup.defaults()
+        .withRegistry(contractTypes().registerEvent(AMOUNT_EVENT, AmountEvent.class).build());
+  }
+
+  private static EventEnvelope amount(StreamId streamId, long version, String amount) {
+    return named(streamId, version, AMOUNT_EVENT, new AmountEvent(new BigDecimal(amount)));
+  }
+
+  /**
+   * Asserts that {@code append} is refused as the caller's invalid input, an {@link
+   * UnstorableValueException}, and that it stored nothing on {@link #A} and kept the global head.
+   */
+  private void assertRefusedStoringNothing(Runnable append) {
+    store.append(B, events(B, 1, 1), Version.initial());
+    GlobalOffset head = headOrNull();
+
+    UnstorableValueException refused = assertThrows(UnstorableValueException.class, append::run);
+
+    assertTrue(refused instanceof IllegalArgumentException, "invalid input: " + refused);
+    assertTrue(stored(A).isEmpty(), "nothing is stored");
+    assertEquals(head, headOrNull(), "the global head stays");
+  }
+
+  @Test
+  public void aNulInAnEventIsRefusedAsInvalidInputAndStoresNothing() {
+    assertRefusedStoringNothing(
+        () ->
+            store.append(
+                A,
+                List.of(named(A, 1, EVENT_TYPE, new ContractEvent("a\u0000b"))),
+                Version.initial()));
+  }
+
+  @Test
+  public void aNulInTheMetadataOfAnEventIsRefusedAndStoresNothing() {
+    EventEnvelope event = event(A, 1);
+    EventMetadata metadata = event.metadata();
+    EventEnvelope withNul =
+        new EventEnvelope(
+            event.globalOffset(),
+            A,
+            event.version(),
+            EVENT_TYPE,
+            event.event(),
+            new EventMetadata(
+                metadata.eventId(),
+                metadata.commandId(),
+                metadata.traceId(),
+                metadata.correlationId(),
+                metadata.causationId(),
+                metadata.userId(),
+                metadata.timestamp(),
+                Map.of("tenant", "t\u0000")));
+
+    assertRefusedStoringNothing(() -> store.append(A, List.of(withNul), Version.initial()));
+  }
+
+  @Test
+  public void aRefusedValueRefusesTheWholeAppend() {
+    assertRefusedStoringNothing(
+        () ->
+            store.append(
+                A,
+                List.of(
+                    named(A, 1, EVENT_TYPE, new ContractEvent("good")),
+                    named(A, 2, EVENT_TYPE, new ContractEvent("\u0000"))),
+                Version.initial()));
+  }
+
+  /**
+   * Every value of an append is checked before its first event is encrypted: encrypting an
+   * {@code @Encrypted} field creates the subject's key, a write of its own.
+   */
+  @Test
+  public void aRefusedValueCreatesNoSubjectKeyForAnEarlierEventOfTheAppend() {
+    var crypto = new InMemoryCryptoEngine();
+    store = newStore(secretTypes(crypto));
+
+    assertRefusedStoringNothing(
+        () ->
+            store.append(
+                A,
+                List.of(
+                    secret(A, "top-secret"), named(A, 2, EVENT_TYPE, new ContractEvent("\u0000"))),
+                Version.initial()));
+
+    assertFalse(crypto.isKeyAvailable(SubjectId.of(SUBJECT)), "no subject key is created");
+  }
+
+  /** The plaintext of an {@code @Encrypted} field is held to the same rules as any text. */
+  @Test
+  public void aNulInAnEncryptedFieldIsRefusedAndCreatesNoSubjectKey() {
+    var crypto = new InMemoryCryptoEngine();
+    store = newStore(secretTypes(crypto));
+
+    assertRefusedStoringNothing(
+        () -> store.append(A, List.of(secret(A, "a\u0000b")), Version.initial()));
+
+    assertFalse(crypto.isKeyAvailable(SubjectId.of(SUBJECT)), "no subject key is created");
+  }
+
+  @Test
+  public void aKeyedAppendWithARefusedValueClaimsNoKey() {
+    assumeTrue(supportsIdempotentAppend(), "the store has no idempotent append");
+    IdempotencyKey key = IdempotencyKey.of("k");
+
+    assertRefusedStoringNothing(
+        () ->
+            store.appendWithKey(
+                A,
+                List.of(named(A, 1, EVENT_TYPE, new ContractEvent("\u0000"))),
+                Version.initial(),
+                key,
+                COMMAND_TYPE));
+    IdempotentAppendResult retried =
+        store.appendWithKey(A, events(A, 1, 1), Version.initial(), key, COMMAND_TYPE);
+
+    assertFalse(retried.alreadyApplied(), "the refused append claimed no key");
+    assertEquals(List.of("order-A@1"), values(stored(A)));
+  }
+
+  /**
+   * A number PostgreSQL's {@code numeric} cannot hold: more digits than it stores, or an exponent
+   * beyond its range, even on a zero.
+   */
+  @Test
+  public void aNumberNumericCannotHoldIsRefusedAndStoresNothing() {
+    store = newStore(amountTypes());
+    assertRefusedStoringNothing(
+        () -> store.append(A, List.of(amount(A, 1, "1E+200000")), Version.initial()));
+
+    store = newStore(amountTypes());
+    assertRefusedStoringNothing(
+        () -> store.append(A, List.of(amount(A, 1, "0E+1073741824")), Version.initial()));
+  }
+
+  /**
+   * PostgreSQL reads a number back in plain notation, a one and 999 zeros for {@code 1E+999}, and
+   * the store's mapper reads numbers of at most 1000 digits (Jackson's default): {@code 1E+999} is
+   * stored and read back on every read, {@code 1E+1000} is refused, on every backend.
+   */
+  @Test
+  public void aNumberIsStoredOnlyWhenTheStoreReadsItBack() {
+    store = newStore(amountTypes());
+    BigDecimal widest = new BigDecimal("1E+999");
+    store.append(A, List.of(amount(A, 1, "1E+999"), amount(A, 2, "1E-999")), Version.initial());
+
+    for (List<EventEnvelope> read : List.of(store.load(A).events(), stored(A), global())) {
+      assertEquals(2, read.size());
+      assertEquals(0, widest.compareTo(((AmountEvent) read.getFirst().event()).amount()));
+      assertEquals(
+          0, new BigDecimal("1E-999").compareTo(((AmountEvent) read.get(1).event()).amount()));
+    }
+
+    store = newStore(amountTypes());
+    assertRefusedStoringNothing(
+        () -> store.append(A, List.of(amount(A, 1, "1E+1000")), Version.initial()));
+  }
+
+  @Test
+  public void theSixCharactersOfAnEscapeAreStoredAsText() {
+    store.append(
+        A,
+        List.of(named(A, 1, EVENT_TYPE, new ContractEvent("literal \\u0000 text"))),
+        Version.initial());
+
+    assertEquals(List.of("literal \\u0000 text"), values(stored(A)));
+  }
+
+  @Test
+  public void aSnapshotWithARefusedValueIsRefusedAndTheEarlierOneKept() {
+    assumeTrue(supportsSnapshots(), "the store keeps no snapshots");
+    store.append(A, events(A, 1, 2), Version.initial());
+    store.saveSnapshot(A, new Version(1), new ContractState("at-1"));
+
+    assertThrows(
+        UnstorableValueException.class,
+        () -> store.saveSnapshot(A, new Version(2), new ContractState("a\u0000b")));
+
+    assertEquals(new ContractState("at-1"), store.load(A).snapshotState());
   }
 
   // ── Snapshot state type ────────────────────────────────────────────────────────────────────
