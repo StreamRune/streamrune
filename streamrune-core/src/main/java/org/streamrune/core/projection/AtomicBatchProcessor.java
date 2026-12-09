@@ -153,13 +153,12 @@ public interface AtomicBatchProcessor {
    * org.streamrune.core.subscription.SubscriptionLeadership}, whatever its delivery mode. See
    * {@link #transactional()} for how the two capabilities relate.
    *
-   * <p>This is what makes the fence fail <b>closed</b>. Before it existed, pairing a real
-   * leadership with a processor that ignores the epoch was accepted silently: the takeover stamp
-   * was a no-op that reported success, a non-transactional processor dropped the epoch on the
-   * floor, and a superseded leader's batch was applied to the read model before anything could
-   * reject it. The leadership-aware runners now refuse to build that pairing, so an unfenced
-   * multi-replica projection is a configuration error surfaced at startup rather than a silent
-   * double-apply in production.
+   * <p>This is what makes the fence fail <b>closed</b>. A real leadership paired with a processor
+   * that ignores the epoch would make the takeover stamp a no-op that reports success, let a
+   * non-transactional processor drop the epoch, and apply a superseded leader's batch to the read
+   * model before anything could reject it. The leadership-aware runners refuse to build that
+   * pairing, so an unfenced multi-replica projection is a configuration error surfaced at startup
+   * rather than a silent double-apply in production.
    *
    * <p>Defaults to {@code false}: a processor that has not deliberately implemented the fence does
    * not have one. The framework's {@code JdbcProjectionRepository} overrides it, under the same

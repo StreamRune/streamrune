@@ -43,7 +43,7 @@ public interface ProjectionErrorClassifier {
    *       (short-circuit). The subject was crypto-shredded by a GDPR erasure; no retry can ever
    *       succeed. It typically surfaces buried — {@code JdbcProjectionRepository} wraps the
    *       Jackson {@code JsonMappingException} carrying it into an {@code EventStoreException} —
-   *       which is exactly why the old first-frame-ESE rule retried it forever.
+   *       which is why a rule that judges only the outermost frame would retry it forever.
    *   <li>{@link org.streamrune.core.EventSchemaAheadException} anywhere ⇒ <b>TRANSIENT</b>
    *       (short-circuit). A stored event is at a {@code schema_version} above this reader's
    *       upcaster chain — a replica on the previous release during a rolling deployment. It reads
@@ -52,11 +52,12 @@ public interface ProjectionErrorClassifier {
    *       org.streamrune.core.UnknownEventTypeException} / {@link
    *       org.streamrune.core.crypto.CryptoMappingException} ⇒ flag <b>deterministic</b>, keep
    *       walking. The first is the store's typed frame for a stored payload that deterministically
-   *       cannot be bound (it extends {@code EventStoreException}, so the old rule mis-binned it
-   *       TRANSIENT); the second is a registry lookup that re-fails identically; the third is the
-   *       crypto layer's deterministic verdict, raised both by {@code CryptoShreddingModule} (a
-   *       mapping refusal) and by every shipped {@code CryptoEngine} (a verdict on the blob itself
-   *       — see {@link org.streamrune.core.crypto.CryptoMappingException}).
+   *       cannot be bound (it extends {@code EventStoreException}, so a rule that stops at the
+   *       first {@code EventStoreException} frame would bin it TRANSIENT); the second is a registry
+   *       lookup that re-fails identically; the third is the crypto layer's deterministic verdict,
+   *       raised both by {@code CryptoShreddingModule} (a mapping refusal) and by every shipped
+   *       {@code CryptoEngine} (a verdict on the blob itself — see {@link
+   *       org.streamrune.core.crypto.CryptoMappingException}).
    *   <li>a bare {@link org.streamrune.core.crypto.CryptoOperationException} (i.e. NOT its {@code
    *       CryptoMappingException} subtype) or a {@link java.sql.SQLException} ⇒ <b>TRANSIENT</b>
    *       (short-circuit). Engine/JDBC evidence outranks every deterministic marker: it reports a

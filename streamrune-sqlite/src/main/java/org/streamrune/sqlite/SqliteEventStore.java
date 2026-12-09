@@ -62,20 +62,20 @@ import org.streamrune.runtime.jdbc.StreamKeys;
  * the semantics of {@code PostgresEventStore}. Built by {@link SqliteEventStoreFactory}.
  *
  * <p><b>Global offsets: a counter row, gap-free and commit-ordered.</b> An append runs in one write
- * transaction, which the driver opens with {@code BEGIN IMMEDIATE} (the required {@code
- * transaction_mode=IMMEDIATE}), so it holds SQLite's single write lock from its first statement to
- * its commit. Inside it the append reserves its {@code n} offsets from the one-row counter, {@code
- * UPDATE global_offset_counter SET next_value = next_value + n WHERE id = 1 RETURNING next_value},
- * checks the stream's head, inserts its events at the offsets {@code returned - n + 1 .. returned}
- * with each offset bound explicitly, and commits. Every write of the database is serialized by the
- * write lock, so appends commit in the order of their offsets: a committed offset {@code N} implies
- * every offset below {@code N} is committed, the global stream has no holes, and a reader that
- * pages by checkpoint needs no visibility gate. A rolled-back append (a version conflict, any
- * failure, a crash before its commit) rolls back its reservation with it, so the next append takes
- * the same offsets. {@code AUTOINCREMENT} is not used: SQLite consumes such an id even when the
- * insert does not happen. The column {@code global_offset} is the table's row id, which SQLite
- * would number itself for an insert that leaves it out; the trigger {@code
- * event_stream_offset_from_counter} refuses an event row above the counter.
+ * transaction, which the store opens with an explicit {@code BEGIN IMMEDIATE} on an autocommit
+ * connection, so it holds SQLite's single write lock from its first statement to its commit. Inside
+ * it the append reserves its {@code n} offsets from the one-row counter, {@code UPDATE
+ * global_offset_counter SET next_value = next_value + n WHERE id = 1 RETURNING next_value}, checks
+ * the stream's head, inserts its events at the offsets {@code returned - n + 1 .. returned} with
+ * each offset bound explicitly, and commits. Every write of the database is serialized by the write
+ * lock, so appends commit in the order of their offsets: a committed offset {@code N} implies every
+ * offset below {@code N} is committed, the global stream has no holes, and a reader that pages by
+ * checkpoint needs no visibility gate. A rolled-back append (a version conflict, any failure, a
+ * crash before its commit) rolls back its reservation with it, so the next append takes the same
+ * offsets. {@code AUTOINCREMENT} is not used: SQLite consumes such an id even when the insert does
+ * not happen. The column {@code global_offset} is the table's row id, which SQLite would number
+ * itself for an insert that leaves it out; the trigger {@code event_stream_offset_from_counter}
+ * refuses an event row above the counter.
  *
  * <p><b>Durability.</b> With the required {@code journal_mode=WAL} and {@code synchronous=FULL} a
  * committed append is on disk when its commit returns and survives a crash or a power loss; an

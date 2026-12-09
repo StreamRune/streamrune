@@ -191,7 +191,7 @@ public final class OutboxPoller implements AutoCloseable {
    * after allowing for relay-vs-store clock skew (the horizon is measured on the relay/producer
    * clock, the reclaim cutoff on the store clock) and the scheduling latency between a claim being
    * stamped and its first {@link OutboxPublisher#publish}. It is deliberately NOT sized to cover
-   * multi-entry batch accumulation — that head-room is now provided <em>structurally</em> by the
+   * multi-entry batch accumulation — that head-room is provided <em>structurally</em> by the
    * publish deadline, which {@link #publishDeadlineFor} caps at {@code lease - maxInFlightHorizon}:
    * any entry a batch is allowed to START before the deadline still has at least the publisher's
    * in-flight horizon of lease remaining, enough for its worst-case in-flight duration to resolve
@@ -1252,8 +1252,8 @@ public final class OutboxPoller implements AutoCloseable {
           unattemptedEntries.size());
     } else {
       // Loud, actionable WARN: the batch could not be fully published within the lease-bounded
-      // deadline. The deadline is now min(fraction*lease, lease - maxInFlightHorizon),
-      // so with a Kafka-class in-flight horizon it can be tighter than the old
+      // deadline. The deadline is min(fraction*lease, lease - maxInFlightHorizon),
+      // so with a Kafka-class in-flight horizon it can be tighter than the
       // fraction alone — report the ACTUAL budget rather than a fixed percentage. Recurrence means
       // the lease is too small for batchSize × worst-case per-entry publish time — raise the lease
       // or lower batchSize (see docs/guide/advanced/outbox.md "Sizing the claim lease").

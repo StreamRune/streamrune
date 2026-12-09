@@ -1354,7 +1354,7 @@ start rather than leak.
   destroyed generation, and the subject's pre-erasure events fail with `CryptoMappingException`
   instead of reading as `[REDACTED]`), lose the tombstone too (a retried command re-mints without
   any `reinstate`), or lose the delete itself (the key file comes back and pre-erasure PII decrypts
-  again) — and nothing re-runs a forget that reported success. A power loss mid-erasure now leaves
+  again) — and nothing re-runs a forget that reported success. A power loss mid-erasure leaves
   only the residue a crash leaves (the crashed-erasure notes above), which re-running the forget
   completes; a failed fsync fails the erasure loudly before the next step runs. Directory fsync
   needs a POSIX filesystem: on Windows/NTFS a directory cannot be opened to force it, so it is

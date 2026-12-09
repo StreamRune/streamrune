@@ -100,7 +100,8 @@ public final class SqliteOutboxStore implements OutboxStore {
           + " last_error, created_at, processed_at, next_retry_at, skipped_at, skipped_by,"
           + " skip_reason, trace_id, span_id, seq";
 
-  // The claim, one statement per mode (claimPendingSql); ?1 is now, ?2 the limit, ?3 claimed_by.
+  // The claim, one statement per mode (claimPendingSql); ?1 is the current time, ?2 the limit, ?3
+  // claimed_by.
   // heads: the lowest seq of each non-null stream over the statuses a head can have (SQLite has no
   // DISTINCT ON; min(seq) per stream, joined back for the row). eligible: the free rows and the
   // claimable heads, in seq order, at most ?2. The UPDATE moves exactly those rows; it re-checks

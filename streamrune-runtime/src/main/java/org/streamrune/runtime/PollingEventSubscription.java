@@ -485,7 +485,7 @@ public final class PollingEventSubscription
    * progress is never given back) and the resilient loop's backoff-retry resumes from there. The
    * lifecycle is re-checked between pages, so {@code pause()} / {@code close()} bound the cycle at
    * one more page instead of waiting out an unbounded catch-up — the same "one extra batch may be
-   * delivered after pause() returns" contract as before.
+   * delivered after pause() returns" contract.
    *
    * <p><b>Wake-ups that arrive during a drain.</b> A {@link #triggerImmediatePoll()} that finds the
    * lock held records its request and returns. After every drain the cycle releases the lock and,

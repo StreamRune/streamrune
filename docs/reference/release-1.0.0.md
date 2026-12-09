@@ -1634,15 +1634,17 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   `SagaFixture`) is not checked. See the production guide's
   [Supported JVMs](../guide/production.md#supported-jvms).
 - Never add `classpath:db/streamrune-migration`, `classpath:db/crypto-migration` or
-  `classpath:db/readmodel-migration` to your own `flyway.locations`; apply them out of band with `baseline-on-migrate=true`, `baseline-version=0`
-  when the runtime role has DML-only grants (`streamrune.event-store.schema.auto-initialize=false` and
+  `classpath:db/readmodel-migration` to your own `flyway.locations`; apply them out of band with
+  `baseline-on-migrate=true`, `baseline-version=0` when the runtime role has DML-only grants
+  (`streamrune.event-store.schema.auto-initialize=false` and
   `streamrune.read-model.schema.auto-initialize=false`).
 - Least privilege: `SELECT`, `INSERT`, `UPDATE`, `DELETE` on StreamRune tables, `USAGE` on their
   sequences (and on the schema, unless it is `public`), the read-model `<name>_view` tables created
   ahead of time by the migration role (`JdbcProjectionRepository.createTableSql`) and `EXECUTE` on
-  `streamrune_raise(text, text, text)` (PostgreSQL grants it to `PUBLIC` by default); `DELETE` is required by the retention sweepers, the discard/purge paths and crypto
-  key deletion. Revoke `DELETE` only on `event_stream` and `audit_log` if immutability must be
-  enforced by the database.
+  `streamrune_raise(text, text, text)` (PostgreSQL grants it to `PUBLIC` by default); `DELETE` is
+  required by the retention sweepers, the discard/purge paths and crypto key deletion.
+  Revoke `DELETE` only on `event_stream` and `audit_log` if immutability must be enforced by the
+  database.
 - Duration properties: a window or interval that can be switched off treats zero and negative as
   "off" (retention windows); a wait treats zero as "do not wait" and rejects negative
   (`streamrune.lock-timeout`); a period with no meaningful "off" rejects both (lease TTL, sweep

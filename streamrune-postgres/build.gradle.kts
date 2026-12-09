@@ -53,9 +53,9 @@ dependencies {
     implementation(libs.slf4j.api)
     api(libs.flyway.core)
     runtimeOnly(libs.flyway.postgresql)
-    // Streamrune-runtime is now api(...) above, which already reaches the test classpath
-    // (testImplementation extends implementation extends api) — the separate testImplementation(...)
-    // declaration this module carried is redundant now and was removed.
+    // Streamrune-runtime is api(...) above, which already reaches the test classpath
+    // (testImplementation extends implementation extends api), so no separate
+    // testImplementation(...) declaration is needed.
     testImplementation(project(":streamrune-test"))
     // Prove initializeSchema() auto-provisions the crypto schema (db/crypto-migration)
     // when the configured CryptoEngine needs it, so durable GDPR erasure works out of the box. Uses

@@ -56,7 +56,7 @@ import org.streamrune.core.types.SagaType;
  *
  * <p>The two admission gates in that list — {@code CircuitBreakerOpenException} and {@code
  * SagaCommandVetoedException} — are the same event in two spellings (an interceptor's {@code
- * before()} refusing, by throwing and by returning {@code false}), and they are now treated alike.
+ * before()} refusing, by throwing and by returning {@code false}), and they are treated alike.
  * Neither decides anything about the business, so neither may trigger an undo.
  *
  * <p><b>A refusal of the dispatch's own bindings is never a reason to compensate.</b> The command

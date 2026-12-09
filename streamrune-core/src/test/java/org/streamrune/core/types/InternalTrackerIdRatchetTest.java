@@ -231,29 +231,38 @@ class InternalTrackerIdRatchetTest {
    */
   private static final Pattern REVIEW_ID =
       Pattern.compile(
-          "\\bFIX [0-9]+\\b|\\bMinor-[0-9]+\\b|\\(Fix [0-9]+\\)|(?://|#|\\*)\\s*Fix [0-9]+:");
+          "\\bFIX [0-9]+\\b|\\bDefect [0-9]+\\b|\\bMinor-[0-9]+\\b|\\(Fix [0-9]+\\)|(?://|#|\\*)\\s*Fix [0-9]+:");
 
   /**
    * Narration of an earlier behaviour of the code, in any letter case: the words that describe a
    * change instead of the current state ({@code previously}, {@code used to}, {@code no longer},
-   * {@code now also}, {@code until now}, {@code historically}, "this wave" (the unit of the work
-   * that changed the code), "before this" followed by fix, change or release, and "before this" or
-   * "exactly as before" closing a clause). Rejected outside test sources ({@link #isTestSource})
-   * and outside code samples (a fenced block of a guide, a {@code <pre>} block of a javadoc), which
-   * quote code as it is written; read on into the next line ({@link #ruleBrokenBy}). Write the
-   * state as it is: "cannot" or "is not" for a state that ends at run time, "the recorded result"
-   * for a result recorded earlier, "the clock that computes" for a purpose. Left alone: {@code used
-   * to} after a form of "be", directly or with one word between ("is used to look up", "is not used
-   * to gate", "is also used to compute", "was successfully used to rehydrate"), the passive of
-   * "use"; "this wave of" ("replicas that join this wave of appends"), a state at run time; "before
-   * this" without the comma ("before this call returns"); and "exactly as before" followed by an
-   * article or a determiner ("exactly as before the reinstate"), a state at run time.
+   * {@code now also}, {@code until now}, {@code historically}, "is now" or "are now" or "was now",
+   * "now" followed by a verb that states a changed behaviour ("now refuses", "now takes", "now
+   * reads", "now fails", "now reports"), "the old", "the previous", "the earlier" or "the former"
+   * followed by code, rule, implementation or behaviour, "this fix", "as before" before a
+   * punctuation mark, "this wave" (the unit of the work that changed the code), "before this"
+   * followed by fix, change, release or rule, and "before this" or "exactly as before" closing a
+   * clause). Rejected outside test sources ({@link #isTestSource}) and outside code samples (a
+   * fenced block of a guide, a {@code <pre>} block of a javadoc), which quote code as it is
+   * written; read on into the next line ({@link #ruleBrokenBy}). Write the state as it is: "cannot"
+   * or "is not" for a state that ends at run time, "the recorded result" for a result recorded
+   * earlier, "the clock that computes" for a purpose. Left alone: {@code used to} after a form of
+   * "be", directly or with one word between ("is used to look up", "is not used to gate", "is also
+   * used to compute", "was successfully used to rehydrate"), the passive of "use"; "this wave of"
+   * ("replicas that join this wave of appends"), a state at run time; "before this" without the
+   * comma ("before this call returns"); and "exactly as before" followed by an article or a
+   * determiner ("exactly as before the reinstate"), a state at run time.
    */
   private static final Pattern HISTORY_NARRATION =
       Pattern.compile(
           "(?i)\\b(?:previously|historically|until now|now also|no longer"
               + "|this wave(?! of\\b)"
-              + "|before this (?:fix|change|release)"
+              + "|before this (?:fix|change|release|rule)|this fix\\b|\\bas before(?=[;,.])"
+              + "|\\b(?:is|are|was|were) now\\b"
+              + "|\\bnow (?:refus|fail|reject|honou?r|mirror|re-read|report|appl|us|keep|treat|skip"
+              + "|requir|detect|stop|cost|record|return|throw)(?:e[sd]?|s)?\\b"
+              + "|\\bnow (?:takes|reads|applies)\\b"
+              + "|\\bthe (?:old|previous|earlier|former) (?:code|rule|implementation|behaviou?r)\\b"
               + "|(?<!\\b(?:is|are|was|were|be|been|being)(?: [a-z]{1,20})? )used to)\\b"
               + "|\\bbefore this,"
               + "|\\bexactly as before\\b"
@@ -595,7 +604,17 @@ class InternalTrackerIdRatchetTest {
             "befo" + "re this fix the lock leaked",
             "before this ch" + "ange it was global",
             "before this wa" + "ve the sweep was manual",
-            "before this re" + "lease the key was optional")) {
+            "before this re" + "lease the key was optional",
+            "before this ru" + "le a blip compensated",
+            "It no" + "w honors the same marker",
+            "that head-room i" + "s now provided structurally",
+            "a load no" + "w reads the counter first",
+            "A terminal entry no" + "w takes the swap path",
+            "the ol" + "d rule mis-binned it",
+            "the previ" + "ous implementation blocked",
+            "the earl" + "ier behaviour understated it",
+            "the guard thi" + "s fix closes",
+            "runs without a context, as befo" + "re;")) {
       assertTrue(HISTORY_NARRATION.matcher(narration).find(), "the rule must reject: " + narration);
     }
     for (String roadmap :
@@ -751,6 +770,11 @@ class InternalTrackerIdRatchetTest {
             "wait ... and retry",
             "./gradlew build",
             "before this call returns",
+            "an entry marked for retry 5 s from now is not pending",
+            "settled by now is unconfirmed",
+            "Instant.now() returns the clock",
+            "the old version of the class",
+            "the previous offset",
             "rebuilds stay working, exactly as before the reinstate",
             "the runner processes exactly as before the gate opens",
             "as before the restore",

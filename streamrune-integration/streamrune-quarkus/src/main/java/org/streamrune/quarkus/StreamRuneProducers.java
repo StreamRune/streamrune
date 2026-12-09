@@ -494,7 +494,7 @@ public class StreamRuneProducers {
    * the backend's name takes its place, and this bean is then never created; a store of any other
    * name is added beside it ({@link #readModelStores}). {@code @DefaultBean} only keeps an
    * unqualified {@code ReadModelStore} injection point of the application resolving to the
-   * application's store, as before.
+   * application's store.
    *
    * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
    *     encryption would persist {@code @Encrypted} read-model fields as PLAINTEXT — or the

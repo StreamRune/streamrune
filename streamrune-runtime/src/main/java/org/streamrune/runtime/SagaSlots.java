@@ -189,7 +189,7 @@ final class SagaSlots {
     }
   }
 
-  /** The limit an acquire made now reads. */
+  /** The limit an acquire reads at the moment it runs. */
   int currentLimit() {
     return Math.max(1, limit.getAsInt());
   }

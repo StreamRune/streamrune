@@ -509,8 +509,8 @@ The framework's own readers of the caller cover every row, under either server t
 
 A binding that is there is never replaced: on the filter's thread, inside a saga's dispatch or a
 replay, the bound context is used. A dispatch with no request current (a background thread, a
-scheduled job, a thread you start yourself without Micronaut's propagation) runs without a context,
-as before; nothing invents an identity.
+scheduled job, a thread you start yourself without Micronaut's propagation) runs without a context;
+nothing invents an identity.
 
 The converse holds as well: a task Micronaut propagates the request to — an `@ExecuteOn` or
 `@Async` method, a task on a Micronaut executor, a Micronaut-instrumented Reactor pipeline — runs

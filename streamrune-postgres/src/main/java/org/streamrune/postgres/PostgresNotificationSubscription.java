@@ -882,7 +882,7 @@ public final class PostgresNotificationSubscription implements EventSubscription
       return false;
     }
     readPoison.set(poison);
-    // Stop the LISTEN loop. isRunning() now reports false, which is what the owning
+    // Stop the LISTEN loop. isRunning() reports false, which is what the owning
     // ContinuousProjectionRunner polls for; it then reads readPoisonError() and HALTs the
     // projection with a terminal ERROR and health DOWN instead of leaving it frozen and UP.
     running.set(false);

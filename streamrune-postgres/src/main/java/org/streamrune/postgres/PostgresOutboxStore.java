@@ -642,7 +642,7 @@ public final class PostgresOutboxStore implements OutboxStore {
         // already set this stream IN_PROGRESS in the window opened by resetFailedToPending. The
         // 23505 aborts the WHOLE claim statement (so this claim of N aggregates loses all
         // N), but that is functionally safe — at-least-once delivery means the next poll re-claims
-        // whatever is now eligible. NORMAL operation never reaches this index (agg_head is a
+        // whatever is eligible. NORMAL operation never reaches this index (agg_head is a
         // DISTINCT ON = one head per aggregate, and the claimed CTE re-checks status='PENDING' so a
         // single winner emerges), so this fires only on the rare reset-race and must NOT become an
         // ERROR/WARN log storm. Log at DEBUG and return empty so the poller simply polls again.

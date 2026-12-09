@@ -151,7 +151,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * #createObjectMapper(CryptoEngine, StreamRuneMetrics)} so a {@code @Encrypted} read-model field
    * is encrypted at rest and falls within GDPR forget scope. This convenience constructor stays for
    * single-node tests and applications that deliberately do not encrypt read models; its
-   * crypto-blindness is now as visible as the saga store's (whose factory names the same choice).
+   * crypto-blindness is as visible as the saga store's (whose factory names the same choice).
    */
   public JdbcProjectionRepository(DataSource dataSource) {
     this(dataSource, createObjectMapper(null, StreamRuneMetrics.NOOP));
@@ -1651,7 +1651,7 @@ public final class JdbcProjectionRepository implements ProjectionRepository, Ato
    * is BELOW the stored one". The second case is never benign: the caller then runs under an epoch
    * the epoch fence rejects on every commit, and the runners classify that rejection as a benign
    * leadership/CAS signal, so the projection freezes permanently at INFO level while reporting
-   * itself LIVE and healthy. On 0 rows this now re-reads the stored epoch and, when it is strictly
+   * itself LIVE and healthy. On 0 rows this re-reads the stored epoch and, when it is strictly
    * greater, throws {@link ProjectionEpochRegressionException}. The re-read is a separate
    * statement, so it can observe an epoch newer than the one that actually beat us — harmless,
    * because ANY stored epoch above ours means our epoch is not authoritative and the caller must

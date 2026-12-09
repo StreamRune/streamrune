@@ -853,14 +853,14 @@ public final class SagaDeadLetterReplayer {
     String now = after.map(r -> r.status().name()).orElse("deleted");
     boolean terminal = after.map(r -> r.status().isTerminal()).orElse(false);
     if ((compensated == StepOutcome.COMPENSATED || compensated == StepOutcome.FAILED) && terminal) {
-      LOG.info("compensateFaulted: saga {} was compensated; the row is now {}.", id, now);
+      LOG.info("compensateFaulted: saga {} was compensated; the row is {}.", id, now);
       reportEntriesThatArrivedDuring(
           sagaId, "compensateFaulted", "was compensated", "compensation");
       return CompensateOutcome.TERMINAL;
     }
     LOG.warn(
         "compensateFaulted: saga {} was claimed for compensation, but the episode did not reach its"
-            + " terminal write (outcome {}); the row is now {}. A COMPENSATING episode is"
+            + " terminal write (outcome {}); the row is {}. A COMPENSATING episode is"
             + " re-driven under the same keys by the compensation-retry sweeper, the timeout runner"
             + " and its correlated events.",
         id,
@@ -954,7 +954,7 @@ public final class SagaDeadLetterReplayer {
           clearShieldIfDrained(sagaId);
         }
         LOG.info(
-            "resumeFaulted: saga {} resumed its faulted compensation episode; the row is now {}.",
+            "resumeFaulted: saga {} resumed its faulted compensation episode; the row is {}.",
             id,
             after.map(r -> r.status().name()).orElse("deleted"));
         reportEntriesThatArrivedDuring(sagaId, "resumeFaulted", "resumed", "resume");

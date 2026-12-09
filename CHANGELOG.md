@@ -320,12 +320,9 @@ Unreleased changes to how the integrations open their stores (Changed):
 - **A store the event store cannot write in its append fails the start.** The event store writes
   the outbox, the command inbox and the event audit store in the transaction of its append, so an
   `OutboxStore` paired with an `OutboxEventMapper`, a `CommandInbox` or an `EventAuditStore` bean
-  that is not the backend's own type now fails when the framework's event store factory is built,
-  with an `IllegalArgumentException` ending in `build it from this backend's BackendStores`. Before,
-  such an outbox store disabled emission with a `WARN` on Spring and Quarkus and failed with a
-  message of Micronaut's own there, such an inbox failed with the message of
-  `CommandInboxWiringValidator`, and such an audit store was silently left out. The three
-  integrations now refuse it the same way, and `CommandInboxWiringValidator` is removed from
+  that is not the backend's own type fails when the framework's event store factory is built,
+  with an `IllegalArgumentException` ending in `build it from this backend's BackendStores`. The
+  three integrations refuse it the same way, and `CommandInboxWiringValidator` is removed from
   `streamrune-integration-api`.
 - **The beans the event store takes are found by their interfaces.** The command bus and the event
   store take the same `CommandInbox` bean, so an application's `CommandInbox` bean of the backend's
@@ -355,13 +352,13 @@ Unreleased changes to how the integrations open their stores (Changed):
   now asks for "an OutboxStore" (it named "a PostgresOutboxStore"), and on Spring and Quarkus it
   also fires for an outbox store of another type without a mapper, which was silent.
 - **Crypto engine resolution.** Every framework store bean takes the `CryptoEngine` through the
-  `BackendStores` bean. Several `CryptoEngine` beans with none marked primary now fail once, when the
+  `BackendStores` bean. Several `CryptoEngine` beans with none marked primary fail once, when the
   bundle opens, with one message naming the event store, the saga store and the default read-model
   store, in place of one message per store; the failure can surface through whichever store bean is
   created first, and on Quarkus through `StreamRuneConfigValidator`'s lookups at startup. On
   Micronaut, two engines fail the start also when the application supplies its own event store
   factory and command bus, because the retention sweepers open the bundle. An application
-  `CryptoEngine` bean that injects a framework store is now a circular dependency.
+  `CryptoEngine` bean that injects a framework store is a circular dependency.
 
 Unreleased changes for the SQLite backend:
 
@@ -477,7 +474,7 @@ Changed
   checks do, instead of querying `event_stream` itself, so the detail is the same on every backend.
   The detail `eventStore.lastEventTimestamp` is gone, on PostgreSQL too, and without an `EventStore`
   bean the check reports no `eventStore.*` detail. The constructor that took the relay contributor
-  third now takes the `EventStore` third and the relay contributor fourth.
+  third takes the `EventStore` third and the relay contributor fourth.
 - **Backend-neutral messages.** The WARN of all three integrations when a cached crypto engine has
   no forget signal asks for "a DataSource on the selected backend's database"; the Quarkus failure
   to build the key-store engine names the backend ("Failed to build the postgres key-store
@@ -540,7 +537,7 @@ Unreleased changes to crypto erasure on PostgreSQL (Changed):
   `forget(subjectId, keyCreatedAt)`, binding `key_created_at` to NULL when there is no evidence of
   the erased key's creation. On the shipped schema (the column is nullable with no default) the
   stored row is the same. A hand-made `forgotten_subjects` table without that column,
-  used with `validateSchema(false)`, now fails the erasure; the shipped crypto baseline and the DDL
+  used with `validateSchema(false)`, fails the erasure; the shipped crypto baseline and the DDL
   of the `streamrune-postgres-crypto` README have it.
 
 Unreleased fixes to the Quarkus integration (Fixed):
@@ -567,14 +564,12 @@ Unreleased fixes to the Quarkus integration (Fixed):
 Unreleased changes to the PostgreSQL event store (Changed):
 
 - **A null snapshot version is refused up front.** On PostgreSQL, `saveSnapshot` with a null
-  version now fails with `NullPointerException("version is required")` before any serialization or
+  version fails with `NullPointerException("version is required")` before any serialization or
   connection, as on SQLite, also when the state would have been refused later (an unregistered or
-  mismatched state class, an invalid type name, a serialization failure: it was an
-  `EventStoreException` then).
+  mismatched state class, an invalid type name, a serialization failure).
 - **A negative `global_offset` reads as a corrupt row.** On PostgreSQL, an otherwise readable
-  `event_stream` row with a negative `global_offset` (only reachable by hand-written SQL) now reads
-  as `EventDeserializationException`, after event-type resolution, as on SQLite (it was a raw
-  `IllegalArgumentException`).
+  `event_stream` row with a negative `global_offset` (only reachable by hand-written SQL) reads
+  as `EventDeserializationException`, after event-type resolution, as on SQLite.
 
 Unreleased fixes to the SQLite backend (Fixed):
 
@@ -598,8 +593,7 @@ Unreleased fixes to the SQLite backend (Fixed):
   connection of the pool do not stop the store writes. The pool must allow at least two
   connections, and HikariCP's `leakDetectionThreshold` reports the held connection once. A store
   write made from inside a projection batch's updater on the batch's own file, without joining the
-  batch, is refused at once with the failure that names the thread's own batch, instead of after
-  `busy_timeout`. A broken write connection is returned and replaced on the next write;
+  batch, is refused at once with the failure that names the thread's own batch. A broken write connection is returned and replaced on the next write;
   `SqliteDatabase.close()` returns the write connection, waiting at most `busy_timeout` for a write
   in flight, which returns it when it ends. A store built on a closed handle borrows a connection
   for each write and returns it. The products of `SqliteCryptoBackend`, built on a handle it closes
@@ -1017,6 +1011,24 @@ interface it decorates to the interface's default. See [API stability](README.md
   newer: the framework declares 1.16.3, the floor it is built against, and an application runs the
   version its framework manages (1.18 with Spring Boot 4.2, 1.17 with Quarkus 3.40). OpenTelemetry API 1.47 or
   newer (optional for Spring and Micronaut; Quarkus brings it).
+- **A framework's BOM decides the library versions above.** The versions named in this list are the
+  ones the framework is built and tested with; an application whose build imports a BOM (Spring
+  Boot's `spring-boot-dependencies`, through `io.spring.dependency-management` or
+  `spring-boot-starter-parent`) runs the BOM's versions of the libraries it manages instead. Spring
+  Boot 4.2.0 manages Flyway 12.11.0 (`streamrune-postgres`, `streamrune-sqlite`), HikariCP 7.1.0
+  (`streamrune-postgres`), PostgreSQL JDBC 42.7.14 (`streamrune-postgres`,
+  `streamrune-postgres-crypto`), `sqlite-jdbc` 3.53.4.0 with SQLite 3.53 (`streamrune-sqlite`),
+  Jackson 2.21.8 (`streamrune-runtime`, `-postgres`, `-sqlite`, `-crypto-api`, `-vault-crypto`),
+  Caffeine 3.3.1 (`streamrune-runtime`, `-crypto-api`), Micrometer 1.18.0
+  (`streamrune-integration-api`, `-postgres`) and Kafka clients 4.4.0 (`streamrune-kafka-outbox`),
+  so a Spring Boot application runs those, not the versions the modules are built with. StreamRune
+  calls only the basic API of each (Flyway's `configure()...migrate()`, a HikariCP pool, a JDBC
+  connection, `KafkaProducer.send`), and its own tests do not run with the Spring Boot BOM: the
+  Kafka clients 4.x line is not exercised by them. An application that needs the framework's version
+  pins it, with `ext["flyway.version"] = "13.13.0"` (Gradle, `io.spring.dependency-management`) or
+  `<flyway.version>13.13.0</flyway.version>` (Maven, `spring-boot-starter-parent`) and the property
+  of each other library (`hikaricp.version`, `sqlite-jdbc.version`, `kafka.version`,
+  `caffeine.version`, `jackson-2-bom.version`).
 - Outbox brokers: Kafka clients 3.9 (`streamrune-kafka-outbox`), RabbitMQ `amqp-client` 5.25
   (`streamrune-rabbitmq-outbox`), each an `api` dependency (Maven `compile` scope): the publisher's
   builder takes the application's `KafkaProducer` or `Channel`. Crypto backends: AWS SDK v2 KMS 2.57.3 (`streamrune-aws-kms-crypto`);
