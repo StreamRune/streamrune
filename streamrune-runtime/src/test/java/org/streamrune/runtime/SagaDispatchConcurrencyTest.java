@@ -37,7 +37,6 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
@@ -219,7 +218,7 @@ class SagaDispatchConcurrencyTest {
                 GlobalOffset.initial(),
                 orderStream,
                 Version.initial(),
-                EventType.fromClass(OrderPlaced.class),
+                TestEventTypes.simpleName(OrderPlaced.class),
                 new OrderPlaced(orderId),
                 new EventMetadata(
                     EventId.of("evt-" + orderId),

@@ -22,7 +22,6 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -30,6 +29,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Two runners of different saga types read the same events. An event that carries an origin of one
@@ -197,7 +197,7 @@ class SagaTwoTypesRoutingTest {
         GlobalOffset.of(offset),
         STREAM,
         Version.initial(),
-        EventType.fromClass(event.getClass()),
+        TestEventTypes.simpleName(event.getClass()),
         event,
         new EventMetadata(
             IdGenerator.generateEventId(),

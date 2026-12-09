@@ -44,7 +44,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -751,7 +750,7 @@ class SagaBindingRefusalTest {
                   GlobalOffset.initial(),
                   orderStream,
                   Version.initial(),
-                  EventType.fromClass(OrderPlaced.class),
+                  TestEventTypes.simpleName(OrderPlaced.class),
                   new OrderPlaced(orderId),
                   new EventMetadata(
                       EventId.of("evt-order-" + orderId),

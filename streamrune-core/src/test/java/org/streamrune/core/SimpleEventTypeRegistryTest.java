@@ -66,7 +66,8 @@ class SimpleEventTypeRegistryTest {
   void registersEventClassUnderItsSimpleName() {
     var registry = SimpleEventTypeRegistry.builder().registerEvent(OrderCreated.class).build();
     assertEquals(
-        OrderCreated.class, registry.resolveEventType(EventType.fromClass(OrderCreated.class)));
+        OrderCreated.class,
+        registry.resolveEventType(EventType.of(OrderCreated.class.getSimpleName())));
     assertEquals(OrderCreated.class, registry.resolveEventType(new EventType("OrderCreated")));
   }
 
@@ -76,7 +77,7 @@ class SimpleEventTypeRegistryTest {
     assertThrows(
         IllegalStateException.class,
         () -> builder.registerEvent(Elsewhere.OrderCreated.class),
-        "two classes sharing a simple name must collide when registered via fromClass");
+        "two classes sharing a simple name must collide when registered by class");
   }
 
   /** Simulates a same-simple-name event class from another package. */

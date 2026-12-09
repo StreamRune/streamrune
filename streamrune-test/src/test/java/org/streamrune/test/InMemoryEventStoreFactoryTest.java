@@ -11,7 +11,6 @@ import org.streamrune.core.DomainEvent;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 
@@ -36,7 +35,7 @@ class InMemoryEventStoreFactoryTest {
         STREAM,
         List.of(
             EventStoreFixture.event(
-                STREAM, new Version(1), EventType.fromClass(Noted.class), event)),
+                STREAM, new Version(1), TestEventTypes.simpleName(Noted.class), event)),
         Version.initial());
 
     var read = store.load(STREAM).events().getFirst().event();

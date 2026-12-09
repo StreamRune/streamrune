@@ -30,7 +30,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -207,7 +206,7 @@ class SagaContinuationRoutingTest {
                   GlobalOffset.initial(),
                   streamId,
                   Version.initial(),
-                  EventType.fromClass(Opened.class),
+                  TestEventTypes.simpleName(Opened.class),
                   new Opened(orderId),
                   new EventMetadata(
                       EventId.of("evt-" + UUID.randomUUID()),

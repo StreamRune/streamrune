@@ -264,7 +264,7 @@ public class PostgresEventStoreBenchmark {
       events.add(
           envelope(
               stream,
-              EventType.fromClass(OrderPlaced.class),
+              EventType.of(OrderPlaced.class.getSimpleName()),
               new OrderPlaced(stream.aggregateId().value(), "customer-" + i, 1_000L + i, "EUR")));
     }
     return events;

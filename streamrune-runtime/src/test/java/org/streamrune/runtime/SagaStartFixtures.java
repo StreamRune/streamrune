@@ -32,6 +32,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Start-path saga fixtures shared by the executor's genesis / idempotency / durability tests a
@@ -326,7 +327,7 @@ final class SagaStartFixtures {
                     GlobalOffset.initial(),
                     streamId,
                     Version.initial(),
-                    EventType.fromClass(event.getClass()),
+                    TestEventTypes.simpleName(event.getClass()),
                     event,
                     new EventMetadata(
                         EventId.of("evt-" + UUID.randomUUID()),

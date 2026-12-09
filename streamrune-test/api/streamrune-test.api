@@ -655,6 +655,7 @@ public static final class org.streamrune.test.InMemoryCommandBus$Builder
   public <C extends org.streamrune.core.Command, S extends org.streamrune.core.AggregateState, E extends org.streamrune.core.DomainEvent> org.streamrune.test.InMemoryCommandBus$Builder register(org.streamrune.test.InMemoryCommandBus$DeciderRegistration<C, S, E>)
   public org.streamrune.test.InMemoryCommandBus build()
   public org.streamrune.test.InMemoryCommandBus$Builder eventStore(org.streamrune.core.EventStore)
+  public org.streamrune.test.InMemoryCommandBus$Builder eventTypeRegistry(org.streamrune.core.EventTypeRegistry)
 
 public static final record org.streamrune.test.InMemoryCommandBus$DeciderRegistration<C extends org.streamrune.core.Command, S extends org.streamrune.core.AggregateState, E extends org.streamrune.core.DomainEvent>
   public <init>(org.streamrune.core.types.AggregateType, java.lang.Class<C>, java.util.function.Function<C, org.streamrune.core.types.AggregateId>, org.streamrune.core.Decider<C, S, E>)

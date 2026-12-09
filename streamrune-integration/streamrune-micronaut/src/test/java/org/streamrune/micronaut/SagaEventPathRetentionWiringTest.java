@@ -37,7 +37,6 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -53,6 +52,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Default saga event-path retention wiring (Micronaut). {@code streamrune.inbox.retention-max-age}
@@ -550,7 +550,7 @@ class SagaEventPathRetentionWiringTest {
         GlobalOffset.of(offset),
         StreamId.of(AggregateType.of("nudge"), AggregateId.of("n-1")),
         Version.initial(),
-        EventType.fromClass(Nudged.class),
+        TestEventTypes.simpleName(Nudged.class),
         new Nudged("x"),
         metadata);
   }

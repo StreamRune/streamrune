@@ -148,7 +148,7 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
               Released.class,
               Refunded.class)
           .stream()
-          .collect(Collectors.toMap(type -> EventType.fromClass(type).value(), type -> type));
+          .collect(Collectors.toMap(type -> TestEventTypes.simpleName(type).value(), type -> type));
 
   /** Resolves the saga's trigger events and the events its commands store. */
   static final EventTypeRegistry REGISTRY =
@@ -646,7 +646,7 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
                     GlobalOffset.initial(),
                     streamId,
                     Version.initial(),
-                    EventType.fromClass(event.getClass()),
+                    TestEventTypes.simpleName(event.getClass()),
                     event,
                     new EventMetadata(
                         EventId.of("evt-" + UUID.randomUUID()),

@@ -43,7 +43,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
@@ -364,7 +363,7 @@ class SagaCompensationCausationTest {
                       GlobalOffset.initial(),
                       streamId,
                       Version.initial(),
-                      EventType.fromClass(event.getClass()),
+                      TestEventTypes.simpleName(event.getClass()),
                       event,
                       new EventMetadata(
                           EventId.of("evt-" + triggerIds.incrementAndGet()),

@@ -14,7 +14,7 @@ import com.fasterxml.jackson.annotation.JsonValue;
  * {@code event_type VARCHAR(255)} columns count it, so a name that is accepted here is stored by
  * every event store. The refusal states the length and the maximum and does not echo the name.
  *
- * @param value the event type name (typically simple class name or fully-qualified name)
+ * @param value the event type name, as an {@code EventTypeRegistry} gives it for an event class
  */
 public record EventType(@JsonValue String value) {
 
@@ -43,18 +43,6 @@ public record EventType(@JsonValue String value) {
    */
   public static EventType of(String name) {
     return new EventType(name);
-  }
-
-  /**
-   * Creates an EventType from a Class using its simple name. Note: for inner classes with
-   * potentially ambiguous simple names, use the {@link #of(String)} factory with an explicit name
-   * instead.
-   *
-   * @param clazz the class to derive the event type name from
-   * @return an EventType with the simple class name
-   */
-  public static EventType fromClass(Class<?> clazz) {
-    return new EventType(clazz.getSimpleName());
   }
 
   @Override

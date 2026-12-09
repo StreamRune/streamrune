@@ -504,7 +504,8 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
                     PaymentRefunded.class,
                     CustomerPinged.class)
                 .collect(
-                    java.util.stream.Collectors.toMap(EventType::fromClass, Function.identity()));
+                    java.util.stream.Collectors.toMap(
+                        TestEventTypes::simpleName, Function.identity()));
 
         @Override
         public Class<?> resolveEventType(EventType eventType) {
@@ -814,7 +815,7 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
             GlobalOffset.initial(),
             stream,
             new Version(1),
-            EventType.fromClass(event.getClass()),
+            TestEventTypes.simpleName(event.getClass()),
             event,
             new EventMetadata(
                 EventId.of("evt-" + UUID.randomUUID()),

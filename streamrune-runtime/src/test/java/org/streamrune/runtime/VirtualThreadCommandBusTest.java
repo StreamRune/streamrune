@@ -32,7 +32,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.SagaType;
@@ -1637,7 +1636,7 @@ class VirtualThreadCommandBusTest {
         GlobalOffset.of(3),
         StreamId.of(COUNTER, AggregateId.of("counter-request")),
         Version.initial(),
-        EventType.fromClass(CounterEvent.Incremented.class),
+        TestEventTypes.simpleName(CounterEvent.Incremented.class),
         new CounterEvent.Incremented(),
         new EventMetadata(
             EventId.of("evt-request-1"),

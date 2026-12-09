@@ -41,7 +41,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
@@ -190,7 +189,7 @@ class DeadLetterReplayProvenanceTest {
         GlobalOffset.of(3),
         StreamId.of(PAYMENT, AggregateId.of("pay-requested")),
         Version.initial(),
-        EventType.fromClass(Paid.class),
+        TestEventTypes.simpleName(Paid.class),
         new Paid("pay-requested"),
         new EventMetadata(
             EventId.of("evt-request-1"),

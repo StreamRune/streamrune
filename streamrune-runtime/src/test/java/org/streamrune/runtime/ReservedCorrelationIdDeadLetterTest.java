@@ -34,7 +34,6 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdConstraints;
 import org.streamrune.core.types.IdempotencyKey;
@@ -233,7 +232,7 @@ class ReservedCorrelationIdDeadLetterTest {
             GlobalOffset.of(3),
             StreamId.of(AggregateType.of("order"), AggregateId.of("o-2")),
             Version.initial(),
-            EventType.fromClass(Charged.class),
+            TestEventTypes.simpleName(Charged.class),
             new Charged("pay-0"),
             new EventMetadata(
                 EventId.of("evt-request-1"),

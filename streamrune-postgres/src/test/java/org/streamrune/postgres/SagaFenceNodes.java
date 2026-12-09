@@ -144,7 +144,7 @@ final class SagaFenceNodes {
 
   private static final Map<String, Class<?>> EVENT_TYPES =
       List.of(Opened.class, Reserved.class, Shipped.class, Released.class, Refunded.class).stream()
-          .collect(Collectors.toMap(type -> EventType.fromClass(type).value(), type -> type));
+          .collect(Collectors.toMap(type -> TestEventTypes.simpleName(type).value(), type -> type));
 
   static final EventTypeRegistry REGISTRY =
       new EventTypeRegistry() {
@@ -573,7 +573,7 @@ final class SagaFenceNodes {
                     GlobalOffset.initial(),
                     streamId,
                     Version.initial(),
-                    EventType.fromClass(event.getClass()),
+                    TestEventTypes.simpleName(event.getClass()),
                     event,
                     new EventMetadata(
                         EventId.of("evt-" + UUID.randomUUID()),

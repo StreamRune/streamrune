@@ -28,7 +28,6 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -332,7 +331,8 @@ public final class SagaFixture<S extends SagaState> {
 
   /**
    * An event as a request stored it: no saga origin, no causation id, generated event, command and
-   * correlation ids, the fixture clock's instant; at the initial offset, which a step replaces.
+   * correlation ids, the fixture clock's instant; at the initial offset, which a step replaces. The
+   * event is named by its simple name ({@link TestEventTypes#simpleName(Class)}).
    *
    * @param streamId the stream the event belongs to
    * @param event the payload
@@ -343,7 +343,7 @@ public final class SagaFixture<S extends SagaState> {
         GlobalOffset.initial(),
         streamId,
         Version.initial(),
-        EventType.fromClass(event.getClass()),
+        TestEventTypes.simpleName(event.getClass()),
         event,
         new EventMetadata(
             IdGenerator.generateEventId(),

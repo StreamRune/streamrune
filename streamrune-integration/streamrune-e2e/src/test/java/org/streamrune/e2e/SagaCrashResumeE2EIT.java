@@ -190,10 +190,10 @@ class SagaCrashResumeE2EIT extends E2ETestBase {
       new EventTypeRegistry() {
         @Override
         public Class<?> resolveEventType(EventType eventType) {
-          if (EventType.fromClass(OrderPlaced.class).equals(eventType)) {
+          if (TestEventTypes.simpleName(OrderPlaced.class).equals(eventType)) {
             return OrderPlaced.class;
           }
-          if (EventType.fromClass(OrderCancelled.class).equals(eventType)) {
+          if (TestEventTypes.simpleName(OrderCancelled.class).equals(eventType)) {
             return OrderCancelled.class;
           }
           throw new IllegalArgumentException("Unknown event type: " + eventType);
@@ -266,7 +266,7 @@ class SagaCrashResumeE2EIT extends E2ETestBase {
             GlobalOffset.initial(),
             streamId,
             new Version(1),
-            EventType.fromClass(OrderPlaced.class),
+            TestEventTypes.simpleName(OrderPlaced.class),
             new OrderPlaced(orderId),
             new EventMetadata(
                 eventId,
@@ -384,7 +384,7 @@ class SagaCrashResumeE2EIT extends E2ETestBase {
     assertThat(
             count(
                 "SELECT COUNT(*) FROM event_stream WHERE event_type = ?",
-                EventType.fromClass(OrderCancelled.class).value()))
+                TestEventTypes.simpleName(OrderCancelled.class).value()))
         .as("compensation executed exactly once — OrderCancelled appended once")
         .isEqualTo(1L);
 

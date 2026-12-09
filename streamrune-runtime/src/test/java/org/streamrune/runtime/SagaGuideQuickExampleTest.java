@@ -23,11 +23,11 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.SagaFixture;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The saga of the saga guide's quick example, and its builder form, behave as the guide says — in
@@ -199,7 +199,7 @@ class SagaGuideQuickExampleTest {
         GlobalOffset.initial(),
         StreamId.of(ORDER, AggregateId.of(streamOrderId)),
         Version.initial(),
-        EventType.fromClass(event.getClass()),
+        TestEventTypes.simpleName(event.getClass()),
         event,
         new EventMetadata(
             IdGenerator.generateEventId(),

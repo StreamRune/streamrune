@@ -22,7 +22,6 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.subscription.SubscriptionLifecycle;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
@@ -31,6 +30,7 @@ import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.InMemoryProjectionDeadLetterStore;
 import org.streamrune.test.ScriptedSubscriptionLeadership;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The role a projection runner reports in its health entry is the role it plays under its own
@@ -60,7 +60,7 @@ class ProjectionRunnerLeaseRoleTest {
         ORDER_1,
         List.of(
             EventStoreFixture.event(
-                ORDER_1, new Version(1), EventType.fromClass(Placed.class), new Placed("1"))),
+                ORDER_1, new Version(1), TestEventTypes.simpleName(Placed.class), new Placed("1"))),
         Version.initial());
   }
 

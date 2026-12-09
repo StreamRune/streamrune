@@ -49,7 +49,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.ProjectionName;
@@ -227,7 +226,7 @@ class ListenerContinuationTest {
               GlobalOffset.initial(),
               stream,
               Version.initial(),
-              EventType.fromClass(PaymentInitiated.class),
+              TestEventTypes.simpleName(PaymentInitiated.class),
               new PaymentInitiated("pay-1"),
               new EventMetadata(
                   EventId.of("evt-request-1"),

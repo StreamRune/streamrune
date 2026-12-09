@@ -32,7 +32,6 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
@@ -370,7 +369,7 @@ class SagaForwardFenceBuilderTest {
         GlobalOffset.of(offset),
         streamId,
         Version.initial(),
-        EventType.fromClass(Opened.class),
+        TestEventTypes.simpleName(Opened.class),
         new Opened(orderId),
         new EventMetadata(
             EventId.of("evt-" + UUID.randomUUID()),

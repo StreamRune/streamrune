@@ -40,7 +40,6 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CorrelationId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdConstraints;
 import org.streamrune.core.types.StreamId;
@@ -490,7 +489,7 @@ public abstract class CommandBusProvenanceContract {
             GlobalOffset.of(7),
             StreamId.of(AGGREGATE_TYPE, AggregateId.of("appended-by-hand")),
             Version.initial(),
-            EventType.fromClass(Marked.class),
+            TYPES.eventTypeOf(Marked.class),
             new Marked("appended-by-hand", 1),
             new EventMetadata(
                 IdGenerator.generateEventId(),

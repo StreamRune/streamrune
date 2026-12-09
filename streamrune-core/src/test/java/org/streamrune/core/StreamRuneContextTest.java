@@ -890,7 +890,7 @@ class StreamRuneContextTest {
         GlobalOffset.of(7),
         PAYMENT_STREAM,
         Version.initial(),
-        EventType.fromClass(PaymentInitiated.class),
+        EventType.of(PaymentInitiated.class.getSimpleName()),
         event,
         metadata);
   }

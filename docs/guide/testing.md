@@ -635,7 +635,10 @@ page past an `int` offset, the field rule, `@Encrypted` components, and `declare
 
 A listener that reacts to an event with a command — a process manager — is tested against a real
 bus: `InMemoryCommandBus` runs the decider and stores the events as `VirtualThreadCommandBus` does,
-and makes the same check of the bound context first.
+and makes the same check of the bound context first. It names an event by its simple name
+(`TestEventTypes.simpleNames()`); when the store's registry names an event otherwise, give the bus
+that registry with `eventTypeRegistry(...)`. An event the bus's registry has no name for fails the
+command with `UnregisteredEventClassException` before the store is called.
 
 ```java
 import org.streamrune.core.StreamRuneContext;
@@ -728,7 +731,8 @@ among its cases (see the `streamrune-test` README).
 
 ### Envelopes for a saga's reply and for a continuation's
 
-`SagaEnvelopes` builds, without a saga or a bus, what the command bus stores:
+`SagaEnvelopes` builds, without a saga or a bus, what the command bus stores. It names each event
+by its simple name (`TestEventTypes.simpleName(type)`):
 
 | Call | The event it stands for |
 |---|---|
@@ -1099,7 +1103,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `InMemoryEventStore` | An `EventStore` with the semantics of `PostgresEventStore`: optimistic locking, one global order, snapshots, JSON payloads read back through an `EventTypeRegistry`, upcasting and crypto-shredding. |
 | `InMemoryEventStoreFactory` | An `EventStoreFactory` that creates `InMemoryEventStore`s over a given `EventTypeRegistry` and optional `CryptoEngine`, for wiring that asks for a factory. |
 
-| `InMemoryCommandBus` | A `CommandBus` without locks, retries or interceptors that runs each decider's `guard` before `decide`. |
+| `InMemoryCommandBus` | A `CommandBus` without locks, retries or interceptors that runs each decider's `guard` before `decide`; it names events through `eventTypeRegistry(...)`, by their simple name without one. |
 | `InMemoryQueryBus` | A `QueryBus` that dispatches by the exact query class. |
 | `InMemoryEventSubscription` | An `EventSubscription` with the at-most-once notification semantics of PostgreSQL `LISTEN`/`NOTIFY`, to test push-driven wiring without Docker. |
 | `InMemoryOffsetStore` | An `OffsetStore` with the monotonic guard of the PostgreSQL one. |

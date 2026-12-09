@@ -215,7 +215,7 @@ class SagaForwardSchemaAheadTest {
     return new EventUpcaster() {
       @Override
       public EventType eventType() {
-        return EventType.fromClass(StockReserved.class);
+        return TestEventTypes.simpleName(StockReserved.class);
       }
 
       @Override
@@ -380,7 +380,7 @@ class SagaForwardSchemaAheadTest {
                   GlobalOffset.initial(),
                   orderStream,
                   Version.initial(),
-                  EventType.fromClass(OrderPlaced.class),
+                  TestEventTypes.simpleName(OrderPlaced.class),
                   new OrderPlaced(orderId, itemId),
                   new EventMetadata(
                       EventId.of("evt-order-" + orderId),

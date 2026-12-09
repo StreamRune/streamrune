@@ -666,7 +666,7 @@ class DeadLetterRetryReaderBehindTest {
     return new EventUpcaster() {
       @Override
       public EventType eventType() {
-        return EventType.fromClass(StockReserved.class);
+        return TestEventTypes.simpleName(StockReserved.class);
       }
 
       @Override

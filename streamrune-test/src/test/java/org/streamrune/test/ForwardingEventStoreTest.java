@@ -14,7 +14,6 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
@@ -32,7 +31,10 @@ class ForwardingEventStoreTest {
 
   private static EventEnvelope placed() {
     return EventStoreFixture.event(
-        ORDER, new Version(1), EventType.fromClass(OrderPlaced.class), new OrderPlaced("order-1"));
+        ORDER,
+        new Version(1),
+        TestEventTypes.simpleName(OrderPlaced.class),
+        new OrderPlaced("order-1"));
   }
 
   @Test

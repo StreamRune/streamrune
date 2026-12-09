@@ -355,7 +355,7 @@ class PostgresSagaCompensationUnderForwardStepSignalTest {
                     GlobalOffset.initial(),
                     streamId,
                     Version.initial(),
-                    EventType.fromClass(event.getClass()),
+                    TestEventTypes.simpleName(event.getClass()),
                     event,
                     new EventMetadata(
                         EventId.of("evt-" + UUID.randomUUID()),

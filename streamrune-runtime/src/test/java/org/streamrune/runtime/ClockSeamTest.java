@@ -28,7 +28,6 @@ import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
@@ -73,7 +72,7 @@ class ClockSeamTest {
             EventStoreFixture.event(
                 ORDER_1,
                 new Version(1),
-                EventType.fromClass(OrderPlaced.class),
+                TestEventTypes.simpleName(OrderPlaced.class),
                 new OrderPlaced("1"))),
         Version.initial());
     return store;

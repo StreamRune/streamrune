@@ -414,7 +414,7 @@ class PostgresNullSagaDeadLetterReplayTest {
                     GlobalOffset.initial(),
                     streamId,
                     Version.initial(),
-                    EventType.fromClass(Trigger.class),
+                    TestEventTypes.simpleName(Trigger.class),
                     event,
                     new EventMetadata(
                         EventId.of("evt-" + UUID.randomUUID()),

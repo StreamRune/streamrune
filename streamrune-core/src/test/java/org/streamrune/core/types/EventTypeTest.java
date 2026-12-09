@@ -13,11 +13,6 @@ class EventTypeTest {
   }
 
   @Test
-  void fromClassUsesSimpleName() {
-    assertEquals("EventTypeTest", EventType.fromClass(EventTypeTest.class).value());
-  }
-
-  @Test
   void rejectsNull() {
     assertThrows(IllegalArgumentException.class, () -> new EventType(null));
   }

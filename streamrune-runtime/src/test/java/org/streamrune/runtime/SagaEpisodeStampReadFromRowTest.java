@@ -49,7 +49,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -537,7 +536,7 @@ class SagaEpisodeStampReadFromRowTest {
                       GlobalOffset.initial(),
                       streamId,
                       Version.initial(),
-                      EventType.fromClass(event.getClass()),
+                      TestEventTypes.simpleName(event.getClass()),
                       event,
                       new EventMetadata(
                           EventId.of("evt-" + triggerIds.incrementAndGet()),

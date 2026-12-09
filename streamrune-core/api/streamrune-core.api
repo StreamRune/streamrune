@@ -1837,7 +1837,6 @@ public final record org.streamrune.core.types.EventType
   public java.lang.String toString()
   public java.lang.String value()
   public static final int MAX_LENGTH = 255
-  public static org.streamrune.core.types.EventType fromClass(java.lang.Class<?>)
   public static org.streamrune.core.types.EventType of(java.lang.String)
 
 public final record org.streamrune.core.types.GlobalOffset

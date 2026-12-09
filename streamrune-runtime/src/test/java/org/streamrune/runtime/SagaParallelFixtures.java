@@ -41,7 +41,6 @@ import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.ProjectionName;
@@ -207,7 +206,7 @@ final class SagaParallelFixtures {
         GlobalOffset.of(offset),
         StreamId.of(SOURCE, AggregateId.of("source")),
         Version.initial(),
-        EventType.fromClass(event.getClass()),
+        TestEventTypes.simpleName(event.getClass()),
         event,
         metadata());
   }
@@ -479,7 +478,7 @@ final class SagaParallelFixtures {
                 GlobalOffset.initial(),
                 stream,
                 Version.initial(),
-                EventType.fromClass(event.getClass()),
+                TestEventTypes.simpleName(event.getClass()),
                 event,
                 metadata());
         long offset =

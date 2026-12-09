@@ -795,6 +795,13 @@ Unreleased changes to event type names (Changed):
   event's class is accepted. A snapshot is stored under `stateTypeOf` of its state class, and a
   state class the registry has no name for is refused with `UnregisteredEventClassException`.
   `EventStoreContract` checks both for every store.
+- **The test kit's bus names events through a registry.** `InMemoryCommandBus.Builder` takes an
+  optional `eventTypeRegistry(registry)` and names every event through it, by its simple name
+  (`TestEventTypes.simpleNames()`) without one; an event the registry has no name for fails the
+  command with `UnregisteredEventClassException` before the store is called. `SagaEnvelopes` and
+  `SagaFixture` name an event by its simple name (`TestEventTypes.simpleName(type)`).
+- **`EventType` has no factory from a class.** A stored event name comes from the
+  `EventTypeRegistry` (`eventTypeOf`), or explicitly from `EventType.of(name)`.
 
 ### Modules
 
