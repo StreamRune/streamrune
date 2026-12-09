@@ -94,7 +94,7 @@ class SecondProcessGuardIT {
    * the guard's exception, which names the option.
    */
   @ParameterizedTest
-  @ValueSource(strings = {"probe", "verify"})
+  @ValueSource(strings = {"probe", "verify", "probe-after-a-failed-load"})
   void deniedNativeAccessOnTheClassPath_failsWithTheGuardsExceptionNamingTheOption(String mode)
       throws Exception {
     Path db = dir.resolve("db.sqlite");
@@ -103,10 +103,14 @@ class SecondProcessGuardIT {
       String verdict =
           child.awaitLineStartingWith(GuardChild.ACQUIRED, GuardChild.VERIFIED, GuardChild.REFUSED);
 
+      // The driver, not the guard, is denied: its message, not the guard's.
       assertThat(verdict)
           .startsWith(GuardChild.REFUSED)
           .contains("--enable-native-access=ALL-UNNAMED")
-          .contains("sqlite-jdbc");
+          .contains(
+              mode.equals("probe-after-a-failed-load")
+                  ? "did not load in this JVM"
+                  : "cannot load its native library");
       assertThat(child.awaitExit()).isZero();
     }
     assertThat(ForkedJvm.probe(db)).startsWith(GuardChild.ACQUIRED);

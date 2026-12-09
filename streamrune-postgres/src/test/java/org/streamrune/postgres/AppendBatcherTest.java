@@ -1143,7 +1143,7 @@ class AppendBatcherTest {
     List<Throwable> thrown = new ArrayList<>();
     for (Future<Outcome> future : queued) {
       thrown.add(thrown(future));
-      // The sender threw once the batch was handed to it: the batch may have committed.
+      // The sender threw once the batch was handed to the database: it may have committed.
       assertEnded(thrown.getLast(), Ended.UNKNOWN, "XX000").hasCause(defect);
     }
     await().untilAsserted(() -> assertThat(counts.unknowns).containsExactly(2));
@@ -1187,7 +1187,8 @@ class AppendBatcherTest {
 
   /**
    * The connection was lost before the batch was handed over: nothing of the batch was sent, so it
-   * shares the failure as a known one, neither counted as an unknown outcome nor sent again.
+   * shares the failure as a known one, neither counted as an unknown outcome nor sent again; a
+   * follower shares it too.
    */
   @Test
   void aLostConnectionBeforeTheHandOver_failsTheBatch_noOutcomeUnknown() throws Exception {
@@ -1197,11 +1198,13 @@ class AppendBatcherTest {
         whileABatchIsInFlight(
             () -> {
               sender.handsOver = false;
-              return submitAll("c", 3, 1);
+              List<Future<Outcome>> appends = new ArrayList<>(submitAll("c", 3, 1));
+              appends.add(batcher.submit(plain("c0", 0, 2), NO_DEADLINE));
+              return appends;
             });
     awaitAll(queued);
 
-    assertThat(sender.sizes()).containsExactly(1, 3);
+    assertThat(sender.sizes()).as("the follower is not sent").containsExactly(1, 3);
     for (Future<Outcome> future : queued) {
       assertThat((Throwable) future.get().failure()).isSameAs(lost);
     }

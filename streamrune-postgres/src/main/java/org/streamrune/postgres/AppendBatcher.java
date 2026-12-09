@@ -57,8 +57,8 @@ import org.streamrune.runtime.jdbc.Connections;
  *   <li>its leader stored: a version conflict whose head is the leader's expected version plus the
  *       leader's events;
  *   <li>its leader in a version conflict: that conflict, with the same head;
- *   <li>a failure that ends its leader's batch (below), or of its borrow: that failure, as every
- *       append of the batch gets it;
+ *   <li>a failure that ends its leader's batch (below), of its borrow, or of its connection before
+ *       the batch was handed to the database: that failure, as every append of the batch gets it;
  *   <li>any other decision, a refusal of its leader alone, or an unknown outcome: the follower,
  *       never sent, goes back to the head of the queue, its leader's followers in arrival order,
  *       and the first of them whose caller stays leads the next batch. Once the store is closed, it
@@ -183,14 +183,17 @@ final class AppendBatcher {
             + " event store again"),
 
     /**
-     * Taking the append's batch threw, or a part of the batch sent before the append's own; the
-     * append was never sent. The cause is what it threw.
+     * Taking the append's batch threw, or the sender threw before it handed the batch to the
+     * database (the argument checks, binding the values, the connection's {@code commit()} check),
+     * or a part of the batch sent before the append's own threw; the append was never sent. The
+     * cause is what it threw.
      */
     UNEXPECTED("A batch of appends failed before it was sent; the append is not stored"),
 
     /**
-     * Sending the append's batch, or reading or settling its outcome, threw: the batch may have
-     * committed, so the append may be stored. The cause, when there is one, is what it threw.
+     * Sending the append's batch once it was handed to the database, or reading or settling its
+     * outcome, threw: the batch may have committed, so the append may be stored. The cause, when
+     * there is one, is what it threw.
      */
     UNKNOWN(
         "A batch of appends failed after it was sent; its outcome is unknown, so the append may be"

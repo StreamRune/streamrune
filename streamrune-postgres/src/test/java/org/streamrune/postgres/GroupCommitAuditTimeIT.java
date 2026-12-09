@@ -23,6 +23,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
@@ -147,6 +149,33 @@ class GroupCommitAuditTimeIT {
     assertThat(stored("good")).isEqualTo(1);
     assertThat(stored("bad")).isZero();
     assertThat(count("SELECT count(*) FROM event_audit_log")).isEqualTo(2);
+  }
+
+  /**
+   * The earliest audit time a {@code TIMESTAMPTZ} holds is stored; one microsecond earlier, which a
+   * count of microseconds still holds, is refused on the caller's thread as well, in both modes.
+   */
+  @ParameterizedTest
+  @EnumSource(AppendMode.class)
+  void anAuditTimeBeforeTheEarliestTimestamptz_failsAlone(AppendMode mode) throws Exception {
+    PostgresEventStore store = store(mode);
+    Instant earliest = Instant.parse("-4713-11-24T00:00:00Z");
+
+    AppendResult stored = append(store, stream("earliest"), earliest);
+    Throwable before =
+        catchThrowable(() -> append(store, stream("before"), earliest.minusNanos(1_000)));
+
+    assertThat(stored.globalOffsets()).hasSize(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM event_audit_log WHERE occurred_at ="
+                    + " '4714-11-24 00:00:00+00 BC'"))
+        .isEqualTo(1);
+    assertThat(before)
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasMessage("Failed to save event audit entries")
+        .hasCauseExactlyInstanceOf(IllegalArgumentException.class);
+    assertThat(stored("before")).isZero();
   }
 
   /** The failure of a single-flight append: the audit entries could not be saved. */

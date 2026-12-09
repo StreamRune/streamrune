@@ -150,7 +150,7 @@ class HybridEventSubscriptionNotificationTest {
    * measured on the polling thread, from the failing attempt to the retry.
    */
   @Test
-  void anEventNotifiedDuringTheBackoffIsDeliveredByTheRetryThatEndsIt() {
+  void anEventNotifiedByTheFailingPageIsDeliveredByTheRetryThatEndsTheBackoff() {
     AtomicBoolean failing = new AtomicBoolean(true);
     append(1);
     subscription =

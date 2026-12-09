@@ -72,6 +72,15 @@ public final class PostgresEventAuditStore implements EventAuditStore {
           + GroupCommitFlight.stored("u.item")
           + " ORDER BY u.ord)";
 
+  private static final String FAILED = "Failed to save event audit entries";
+
+  /**
+   * The earliest {@code TIMESTAMPTZ}, 4714-11-24 00:00:00 BC UTC ({@code -4713-11-24T00:00:00Z}),
+   * in epoch microseconds. The latest one is beyond every count of microseconds a {@code long}
+   * holds.
+   */
+  static final long EARLIEST_MICROS = -210_866_803_200_000_000L;
+
   private final DataSource dataSource;
 
   public PostgresEventAuditStore(DataSource dataSource) {
@@ -209,7 +218,9 @@ public final class PostgresEventAuditStore implements EventAuditStore {
    * or joins a batch.
    *
    * @throws EventStoreException if an entry's {@code occurredAt} is too far from the epoch for a
-   *     count of microseconds; the cause is the {@link ArithmeticException} of the conversion
+   *     count of microseconds (the cause is the {@link ArithmeticException} of the conversion), or
+   *     before 4714-11-24 BC, the earliest a {@code TIMESTAMPTZ} holds (the cause is an {@link
+   *     IllegalArgumentException})
    */
   static void requireBindable(List<EventAuditEntry> entries) {
     for (EventAuditEntry entry : entries) {
@@ -231,15 +242,25 @@ public final class PostgresEventAuditStore implements EventAuditStore {
   /**
    * {@code instant} in the microseconds a {@code TIMESTAMPTZ} keeps, rounded half up.
    *
-   * @throws EventStoreException if it is too far from the epoch
+   * @throws EventStoreException if it is too far from the epoch, or earlier than {@link
+   *     #EARLIEST_MICROS}
    */
   private static long epochMicros(Instant instant) {
+    long micros;
     try {
-      return Math.addExact(
-          Math.multiplyExact(instant.getEpochSecond(), 1_000_000L),
-          (instant.getNano() + 500) / 1_000);
+      micros =
+          Math.addExact(
+              Math.multiplyExact(instant.getEpochSecond(), 1_000_000L),
+              (instant.getNano() + 500) / 1_000);
     } catch (ArithmeticException e) {
-      throw new EventStoreException("Failed to save event audit entries", e);
+      throw new EventStoreException(FAILED, e);
     }
+    if (micros < EARLIEST_MICROS) {
+      throw new EventStoreException(
+          FAILED,
+          new IllegalArgumentException(
+              "occurredAt is before 4714-11-24 BC, the earliest a TIMESTAMPTZ holds"));
+    }
+    return micros;
   }
 }

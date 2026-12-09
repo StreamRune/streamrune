@@ -122,8 +122,9 @@ public final class SqliteBackend implements StreamRuneBackend {
    * @throws IllegalStateException if the database is not SQLite (the message names the {@code
    *     sqlite} backend and the database's product and version), or a check of {@link
    *     SqliteDatabase#open(DataSource)} refuses it
-   * @throws SqliteGuardException if the JVM denies the sqlite-jdbc driver native access (the
-   *     message names {@code --enable-native-access})
+   * @throws SqliteGuardException if the JVM denies the sqlite-jdbc driver native access, or the
+   *     driver's library did not load in this JVM on an earlier connection (the message names
+   *     {@code --enable-native-access})
    * @throws EventStoreException if no connection can be borrowed or read
    */
   @Override
@@ -150,6 +151,10 @@ public final class SqliteBackend implements StreamRuneBackend {
       SqliteDatabase.checkSetup(connection);
     } catch (RuntimeException e) {
       // A pool may wrap the driver's failure to load its native library in an exception of its own.
+      SqliteDriverNativeAccess.refuseIfDenied(e);
+      throw e;
+    } catch (UnsatisfiedLinkError e) {
+      // The driver's library did not load in this JVM, on an earlier connection.
       SqliteDriverNativeAccess.refuseIfDenied(e);
       throw e;
     } catch (SQLException e) {
