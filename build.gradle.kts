@@ -663,6 +663,20 @@ subprojects {
         options.compilerArgs.add("-parameters")
     }
 
+    // A module with a module-info.java requires transitively every module its exported signatures
+    // name, so that an application module that requires it alone compiles against those
+    // signatures. javac's `exports` lint reports an exported signature whose type the requiring
+    // module would not read; -Werror makes the report fail the compilation of the module's main
+    // sources. The lint `requires-transitive-automatic` is off: a module of this build or a
+    // library without a module-info.java (streamrune-runtime, the AWS SDK) is an automatic module,
+    // and requiring it transitively is the intended reading, not a mistake.
+    if (file("src/main/java/module-info.java").exists()) {
+        tasks.named<JavaCompile>("compileJava") {
+            options.compilerArgs.addAll(
+                listOf("-Xlint:exports", "-Xlint:-requires-transitive-automatic", "-Werror"))
+        }
+    }
+
     // NOTE: no --enable-preview. The codebase uses only finalized Java 25 features
     // (ScopedValue, virtual threads). Compiling a published library with preview
     // enabled would flag every class file as preview, making the artifacts loadable
@@ -1176,16 +1190,12 @@ subprojects {
     if (project.path !in umbrellaPaths) {
         // ── Every published jar carries a stable JPMS module name ────────────────
         //
-        // Four modules ship a real module-info.java; the other twelve shipped a 25-byte manifest
-        // with no `Automatic-Module-Name` at all, so their module name was DERIVED FROM THE JAR
-        // FILE NAME (streamrune.runtime, streamrune.postgres, …). That is a published API the
-        // moment 1.0 ships, and it silently changes whenever an artifactId is renamed or a build
-        // repackages the jar — breaking every consumer's `requires`. It also made the half-modular
-        // surface incoherent: a consumer that saw module-info in core/crypto-api and wrote a
-        // `module com.acme { … }` got "Module streamrune.runtime is an automatic module and cannot
-        // be used with jlink", and the modules carrying the entry-point API a user actually needs
-        // (StreamRune, PostgresEventStoreFactory, the three integrations) were exactly the ones
-        // without a declared name.
+        // Four modules ship a real module-info.java; the other fourteen carry the
+        // `Automatic-Module-Name` of the map below. Without it, a jar's module name is derived
+        // from its file name (streamrune.runtime, streamrune.postgres, …): it changes whenever an
+        // artifactId is renamed or a build repackages the jar, and every consumer's `requires`
+        // breaks with it. The modules carrying the entry-point API an application needs
+        // (StreamRune, PostgresEventStoreFactory, the three integrations) are among the fourteen.
         //
         // A mechanical `project.name` transform ("streamrune-" prefix stripped, '-' -> '.') is
         // deliberately not used. It disagrees with both the explicit module names and the real

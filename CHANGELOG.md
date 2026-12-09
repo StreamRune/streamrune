@@ -1072,8 +1072,12 @@ the calling thread (the class javadoc of each says why); `ForwardingCommandBus` 
 - **Native image**: sealed hierarchies must be registered at the sealed type in
   `reachability-metadata.json`; Micronaut needs `-H:+SharedArenaSupport`.
 - **JPMS**: `streamrune-core`, `streamrune-test`, `streamrune-crypto-api` and
-  `streamrune-aws-kms-crypto` are explicit modules; the other twelve are automatic modules with
-  declared names.
+  `streamrune-aws-kms-crypto` are explicit modules; the other fourteen are automatic modules with
+  declared names. Each explicit module requires transitively the modules its exported signatures
+  name, so an application module that requires it alone reads them: `org.streamrune.crypto` brings
+  `org.streamrune.core`, Jackson's `databind` and `core` and SLF4J; `org.streamrune.test` brings
+  `org.streamrune.core`, `org.streamrune.runtime`, `org.streamrune.crypto`, JUnit's
+  `org.junit.jupiter.api` and Jackson's `databind` and `core`.
 
 ### License
 
