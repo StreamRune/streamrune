@@ -1,11 +1,8 @@
 package org.streamrune.postgres;
 
-import java.util.ArrayList;
-import java.util.List;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
-import org.flywaydb.core.api.MigrationVersion;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.types.LogSanitizer;
@@ -71,22 +68,9 @@ final class SeriesMigration {
         historyTable);
   }
 
-  /**
-   * Applies the series, through {@link #migrateConverging}.
-   *
-   * @return the versions of the migrations this call applied, in the order applied; empty when the
-   *     series was already up to date
-   */
-  List<MigrationVersion> migrate() {
-    List<MigrationVersion> applied = new ArrayList<>();
-    migrateConverging(
-        historyTable,
-        () ->
-            flyway.migrate().getSuccessfulMigrations().stream()
-                // A repeatable migration has no version.
-                .filter(done -> done.version != null && !done.version.isBlank())
-                .forEach(done -> applied.add(MigrationVersion.fromVersion(done.version))));
-    return applied;
+  /** Applies the series, through {@link #migrateConverging}. */
+  void migrate() {
+    migrateConverging(historyTable, flyway::migrate);
   }
 
   /**

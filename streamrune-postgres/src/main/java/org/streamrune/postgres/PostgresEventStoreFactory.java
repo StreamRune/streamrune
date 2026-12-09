@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
-import org.flywaydb.core.api.MigrationVersion;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStoreFactory;
@@ -74,10 +73,7 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
 
   private static final Logger log = LoggerFactory.getLogger(PostgresEventStoreFactory.class);
 
-  /** The event-store series' baseline, {@code V001}, which creates {@code global_offset_lock}. */
-  private static final MigrationVersion BASELINE = MigrationVersion.fromVersion("1");
-
-  /** Freezes the one row of the global write lane ({@link #freezeTheLane(boolean)}). */
+  /** Freezes the one row of the global write lane ({@link #freezeTheLane()}). */
   static final String FREEZE_THE_LANE = "VACUUM (FREEZE) global_offset_lock";
 
   /**
@@ -88,7 +84,7 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       "SELECT age(c.relfrozenxid) < age(l.xmin) FROM pg_class c, global_offset_lock l"
           + " WHERE c.oid = 'global_offset_lock'::regclass";
 
-  /** How long a later start's {@code VACUUM} of the lane's row may wait for the row's page. */
+  /** How long a start's {@code VACUUM} of the lane's row may wait for the row's page. */
   static final long FREEZE_BOUND_MILLIS = 2_000;
 
   /**
@@ -227,8 +223,8 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       crypto =
           SeriesMigration.prepare(ShippedMigrationSeries.CRYPTO, dataSource, CRYPTO_HISTORY_TABLE);
     }
-    List<MigrationVersion> applied = eventStore.migrate();
-    freezeTheLane(applied.contains(BASELINE));
+    eventStore.migrate();
+    freezeTheLane();
     if (crypto != null) {
       crypto.migrate();
     }
@@ -247,16 +243,14 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
    * <p>{@code VACUUM} succeeds without freezing anything when the role does not own the table (it
    * only warns) or when another session of the database holds a snapshot older than the row, so the
    * row is checked before and after: it is frozen once the table's {@code relfrozenxid} has passed
-   * the row's {@code xmin}. A row the start did not freeze is tried again by every later start;
-   * that one may meet appends queued on the row, so its {@code VACUUM} is bounded by {@value
-   * #FREEZE_BOUND_MILLIS} ms. A row still unfrozen, and any failure, is logged at WARN with the
-   * statement to run, and never fails the start: the lane works with an unfrozen row. {@code
-   * VACUUM} runs outside a transaction, so the connection is put in autocommit for it; its settings
-   * are restored afterwards.
-   *
-   * @param created whether this start created the table, which nothing can be queued on yet
+   * the row's {@code xmin}. A row the start did not freeze is tried again by every later start. Any
+   * start may meet appends of other instances queued on the row, so the {@code VACUUM} is bounded
+   * by {@value #FREEZE_BOUND_MILLIS} ms. A row still unfrozen, and any failure, the bound included,
+   * is logged at WARN with the statement to run, and never fails the start: the lane works with an
+   * unfrozen row. {@code VACUUM} runs outside a transaction, so the connection is put in autocommit
+   * for it; its settings are restored afterwards.
    */
-  private void freezeTheLane(boolean created) {
+  private void freezeTheLane() {
     try (Connection conn = dataSource.getConnection()) {
       if (laneFrozen(conn)) {
         return;
@@ -264,23 +258,19 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       boolean autoCommit = conn.getAutoCommit();
       conn.setAutoCommit(true);
       try (var st = conn.createStatement()) {
-        String sessionBound = null;
-        if (!created) {
-          try (var rs = st.executeQuery("SELECT current_setting('statement_timeout')")) {
-            rs.next();
-            sessionBound = rs.getString(1);
-          }
-          st.execute("SET statement_timeout = " + FREEZE_BOUND_MILLIS);
+        String sessionBound;
+        try (var rs = st.executeQuery("SELECT current_setting('statement_timeout')")) {
+          rs.next();
+          sessionBound = rs.getString(1);
         }
+        st.execute("SET statement_timeout = " + FREEZE_BOUND_MILLIS);
         try {
           st.execute(FREEZE_THE_LANE);
         } finally {
-          if (sessionBound != null) {
-            try (var restore =
-                conn.prepareStatement("SELECT set_config('statement_timeout', ?, false)")) {
-              restore.setString(1, sessionBound);
-              restore.execute();
-            }
+          try (var restore =
+              conn.prepareStatement("SELECT set_config('statement_timeout', ?, false)")) {
+            restore.setString(1, sessionBound);
+            restore.execute();
           }
         }
       } finally {

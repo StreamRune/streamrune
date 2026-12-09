@@ -1617,7 +1617,8 @@ idles that vacuum waits. `initializeSchema()` therefore freezes the row once, ri
 baseline created it (`VACUUM (FREEZE) global_offset_lock`, outside the migration's transaction),
 and checks that the row is frozen: a `VACUUM` run by a role that does not own the table, or while
 another session holds an older snapshot, freezes nothing. Then a WARN names the statement, and
-every later start tries again, its `VACUUM` bounded by two seconds.
+every later start tries again. Each start's `VACUUM` is bounded by two seconds, since appends of
+other instances may already be queued on the row.
 
 Rules that keep the offsets dense:
 
@@ -1744,8 +1745,9 @@ which proves the command wrong, ends the retries. So is one that meets a
 missing row of `global_offset_lock` (`SR414`, an `EventStoreException` caused by the server's
 error): every append fails until an operator inserts the row again, and the saga goes on then. The
 SQLite store reports its missing counter row the same way, caused by an `SQLException` with
-SQLState `SR414`. The store never repeats an append whose outcome is unknown; a repetition with the same expected version is refused if it was
-stored, and one with its key is answered from the recorded result.
+SQLState `SR414`. The store never repeats an append whose outcome is unknown; a repetition with the
+same expected version is refused if it was stored, and one with its key is answered from the
+recorded result.
 
 **Driver and server settings for the append.**
 

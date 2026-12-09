@@ -116,8 +116,9 @@ license.
   append reports a failed check (`VOLATILE`; the runtime role needs `EXECUTE` on it), and the
   function `streamrune_take_offsets(integer)`, through which an append takes the global write lane
   (`VOLATILE`, `SET enable_seqscan = off`; the runtime role needs `EXECUTE` on it and `SELECT` and
-  `UPDATE` on `global_offset_lock`). The factory freezes the lock row once after the baseline
-  created it. A `command_inbox` row holds its command's `event_count`, not its offsets. The crypto
+  `UPDATE` on `global_offset_lock`). The factory freezes the lock row after the baseline created
+  it and checks that it is frozen; a start that could not freeze it logs a WARN, and the next
+  start tries again. A `command_inbox` row holds its command's `event_count`, not its offsets. The crypto
   series `classpath:db/crypto-migration/V001__crypto_baseline.sql` (in
   `streamrune-postgres-crypto`, history table `flyway_schema_history_crypto`) creates
   `encryption_keys`, `forgotten_subjects` and `erased_key_generations`, each only when absent. Every

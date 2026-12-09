@@ -120,7 +120,6 @@ class UnreadableEventSubscriptionIT {
       st.execute(
           "TRUNCATE saga_dead_letters, saga_state, command_inbox, event_stream,"
               + " subscription_checkpoint, subscription_leases");
-      st.execute("UPDATE global_offset_sequence SET next_value = 0 WHERE id = 1");
     }
     writer = PostgresEventStore.builder().dataSource(direct).typeRegistry(WITH_REFUNDED).build();
     toClose.add(writer);
