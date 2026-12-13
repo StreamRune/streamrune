@@ -31,6 +31,7 @@ public final class org.streamrune.integration.MicrometerStreamRuneMetrics implem
   public void recordDeadLetterReaderBehind(java.lang.String)
   public void recordDeadLetterStaleReplayBlocked(java.lang.String)
   public void recordDeadLetterSwept(long)
+  public void recordDeadLetterUnknownCommandType(java.lang.String)
   public void recordDecryptRetried(java.lang.String)
   public void recordDlqAwaitingOperator(long)
   public void recordDlqBacklog(long)

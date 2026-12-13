@@ -203,7 +203,7 @@ class SagaAfterDispatchPoisonTest {
                 assertThat(line)
                     .contains("saga-a")
                     .contains("RefundPayment")
-                    .contains("event type name"));
+                    .contains("was refused for a type name or a registration"));
 
     w.clock.advance(Duration.ofSeconds(31));
     broken.sweeper().sweepOnce();

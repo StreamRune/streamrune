@@ -206,6 +206,7 @@ public static final class org.streamrune.runtime.DeadLetterRetryRunner$Builder
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder batchSize(int)
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder clock(java.time.Clock)
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder commandBus(org.streamrune.core.CommandBus)
+  public org.streamrune.runtime.DeadLetterRetryRunner$Builder commandTypeRegistry(org.streamrune.core.CommandTypeRegistry)
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder deadLetterQueue(org.streamrune.core.DeadLetterQueue)
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder inboxRetentionMaxAge(java.time.Duration)
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder leadership(org.streamrune.core.subscription.SubscriptionLeadership)
@@ -213,10 +214,9 @@ public static final class org.streamrune.runtime.DeadLetterRetryRunner$Builder
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder objectMapper(com.fasterxml.jackson.databind.ObjectMapper)
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder policy(org.streamrune.core.DeadLetterRetryPolicy)
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder pollInterval(java.time.Duration)
-  public org.streamrune.runtime.DeadLetterRetryRunner$Builder registerCommand(java.lang.Class<?>)
 
 public static enum org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome
-  constants REPLAYED, FAILED, ADMISSION_REFUSED, READER_BEHIND, STALE_REPLAY_BLOCKED, NOT_DEDUPLICATED, NOT_FOUND
+  constants REPLAYED, FAILED, ADMISSION_REFUSED, READER_BEHIND, UNKNOWN_COMMAND_TYPE, STALE_REPLAY_BLOCKED, NOT_DEDUPLICATED, NOT_FOUND
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome ADMISSION_REFUSED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome FAILED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome NOT_DEDUPLICATED
@@ -224,6 +224,7 @@ public static enum org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome READER_BEHIND
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome REPLAYED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome STALE_REPLAY_BLOCKED
+  public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome UNKNOWN_COMMAND_TYPE
   public static org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome valueOf(java.lang.String)
   public static org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome[] values()
 
@@ -236,6 +237,13 @@ public final record org.streamrune.runtime.DeciderRegistration<C extends org.str
   public java.util.function.Function<C, org.streamrune.core.types.AggregateId> idExtractor()
   public org.streamrune.core.Decider<C, S, E> decider()
   public org.streamrune.core.types.AggregateType aggregateType()
+
+public final class org.streamrune.runtime.DerivedCommandTypes implements org.streamrune.core.CommandTypeRegistry
+  public boolean answersTo(java.lang.Class<?>, java.lang.String)
+  public java.lang.String commandTypeOf(java.lang.Class<?>)
+  public java.util.Collection<java.lang.Class<?>> registeredTypes()
+  public java.util.Optional<java.lang.Class<?>> resolveCommandType(java.lang.String)
+  public static org.streamrune.runtime.DerivedCommandTypes from(java.util.Collection<? extends org.streamrune.runtime.DeciderRegistration<?, ?, ?>>, org.streamrune.core.CommandNames)
 
 public final class org.streamrune.runtime.HealthTrackingEventListener implements org.streamrune.core.subscription.EventListener
   public <init>(org.streamrune.core.subscription.EventListener, org.streamrune.runtime.SubscriptionHealthContributor, org.streamrune.core.types.SubscriptionName)
@@ -778,6 +786,7 @@ public final class org.streamrune.runtime.StreamRune implements org.streamrune.c
   public boolean supportsIdempotentExecution()
   public java.lang.Object sagaFenceStorageIdentity()
   public org.streamrune.core.CommandBus commandBus()
+  public org.streamrune.core.CommandTypeRegistry commandTypes()
   public static org.streamrune.runtime.StreamRune$Builder builder()
   public void close()
   public void startProjections()
@@ -789,6 +798,8 @@ public static final class org.streamrune.runtime.StreamRune$Builder
   public org.streamrune.runtime.StreamRune$Builder asyncTaskWrapper(java.util.function.UnaryOperator<java.lang.Runnable>)
   public org.streamrune.runtime.StreamRune$Builder clock(java.time.Clock)
   public org.streamrune.runtime.StreamRune$Builder commandInbox(org.streamrune.core.CommandInbox)
+  public org.streamrune.runtime.StreamRune$Builder commandNames(org.streamrune.core.CommandNames)
+  public org.streamrune.runtime.StreamRune$Builder commandTypeRegistry(org.streamrune.core.CommandTypeRegistry)
   public org.streamrune.runtime.StreamRune$Builder cryptoEngine(org.streamrune.core.crypto.CryptoEngine)
   public org.streamrune.runtime.StreamRune$Builder deadLetterQueue(org.streamrune.core.DeadLetterQueue)
   public org.streamrune.runtime.StreamRune$Builder eventStore(org.streamrune.core.EventStore)
@@ -929,7 +940,10 @@ public final class org.streamrune.runtime.VirtualThreadCommandBus implements org
   public boolean supportsIdempotentExecution()
   public java.lang.Object sagaFenceStorageIdentity()
   public java.util.List<org.streamrune.core.CommandInterceptor> interceptors()
+  public java.util.Optional<org.streamrune.core.CommandNames> commandNames()
+  public java.util.Optional<org.streamrune.core.CommandTypeRegistry> commandTypeRegistry()
   public java.util.Set<java.lang.Class<?>> registeredCommandTypes()
+  public org.streamrune.core.CommandTypeRegistry commandTypes()
   public static final java.util.function.Predicate<java.lang.Throwable> DEFAULT_DLQ_ELIGIBLE
   public static org.streamrune.runtime.VirtualThreadCommandBus$Builder builder()
   public void close()
@@ -941,6 +955,8 @@ public static final class org.streamrune.runtime.VirtualThreadCommandBus$Builder
   public org.streamrune.runtime.VirtualThreadCommandBus$Builder asyncTaskWrapper(java.util.function.UnaryOperator<java.lang.Runnable>)
   public org.streamrune.runtime.VirtualThreadCommandBus$Builder clock(java.time.Clock)
   public org.streamrune.runtime.VirtualThreadCommandBus$Builder commandInbox(org.streamrune.core.CommandInbox)
+  public org.streamrune.runtime.VirtualThreadCommandBus$Builder commandNames(org.streamrune.core.CommandNames)
+  public org.streamrune.runtime.VirtualThreadCommandBus$Builder commandTypeRegistry(org.streamrune.core.CommandTypeRegistry)
   public org.streamrune.runtime.VirtualThreadCommandBus$Builder deadLetterQueue(org.streamrune.core.DeadLetterQueue)
   public org.streamrune.runtime.VirtualThreadCommandBus$Builder deadLetterRetryPolicy(org.streamrune.core.DeadLetterRetryPolicy)
   public org.streamrune.runtime.VirtualThreadCommandBus$Builder dlqEligible(java.util.function.Predicate<java.lang.Throwable>)

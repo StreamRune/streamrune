@@ -108,7 +108,7 @@ public abstract class org.streamrune.test.CommandInboxContract
   protected org.streamrune.test.CommandInboxContract$Inboxed inboxed
   protected org.streamrune.test.CommandInboxContract$Inboxed reopen(org.streamrune.test.CommandInboxContract$Inboxed)
   protected org.streamrune.test.CommandInboxContract$Inboxed storeWithFailingStorage(org.streamrune.test.StorageFailure)
-  protected static final java.lang.String COMMAND_TYPE = "com.example.inbox.CreateProduct"
+  protected static final java.lang.String COMMAND_TYPE = "CreateProduct"
   protected static final java.time.Instant AGED
   protected static final org.streamrune.core.types.AggregateType PRODUCT
   protected static final org.streamrune.core.types.StreamId STREAM
@@ -156,6 +156,59 @@ public static final record org.streamrune.test.CommandInboxContract$Inboxed
   public final java.lang.String toString()
   public org.streamrune.core.CommandInbox inbox()
   public org.streamrune.core.EventStore store()
+
+public abstract class org.streamrune.test.CommandNamesContract
+  protected abstract org.streamrune.test.CommandNamesContract$Stores openStores()
+  protected static final org.streamrune.core.types.AggregateType ORDER
+  public <init>()
+  public static final org.streamrune.core.EventTypeRegistry EVENT_TYPES
+
+public static final record org.streamrune.test.CommandNamesContract$CancelOrder implements org.streamrune.test.CommandNamesContract$OrderCommand
+  public <init>(java.lang.String)
+  public final boolean equals(java.lang.Object)
+  public final int hashCode()
+  public final java.lang.String toString()
+  public java.lang.String orderId()
+
+public static final record org.streamrune.test.CommandNamesContract$Dispatch implements org.streamrune.test.CommandNamesContract$OrderCommand
+  public <init>(java.lang.String)
+  public final boolean equals(java.lang.Object)
+  public final int hashCode()
+  public final java.lang.String toString()
+  public java.lang.String orderId()
+
+public static interface org.streamrune.test.CommandNamesContract$OrderCommand extends org.streamrune.core.Command
+  public abstract java.lang.String orderId()
+
+public static final record org.streamrune.test.CommandNamesContract$OrderShipped implements org.streamrune.core.DomainEvent
+  public <init>(java.lang.String)
+  public final boolean equals(java.lang.Object)
+  public final int hashCode()
+  public final java.lang.String toString()
+  public java.lang.String orderId()
+
+public static final record org.streamrune.test.CommandNamesContract$OrderState implements org.streamrune.core.AggregateState
+  public <init>(int)
+  public final boolean equals(java.lang.Object)
+  public final int hashCode()
+  public final java.lang.String toString()
+  public int events()
+
+public static final record org.streamrune.test.CommandNamesContract$ShipOrder implements org.streamrune.test.CommandNamesContract$OrderCommand
+  public <init>(java.lang.String)
+  public final boolean equals(java.lang.Object)
+  public final int hashCode()
+  public final java.lang.String toString()
+  public java.lang.String orderId()
+
+public static final record org.streamrune.test.CommandNamesContract$Stores
+  public <init>(org.streamrune.core.EventStore, org.streamrune.core.CommandInbox, org.streamrune.core.DeadLetterQueue)
+  public final boolean equals(java.lang.Object)
+  public final int hashCode()
+  public final java.lang.String toString()
+  public org.streamrune.core.CommandInbox inbox()
+  public org.streamrune.core.DeadLetterQueue deadLetters()
+  public org.streamrune.core.EventStore events()
 
 public abstract class org.streamrune.test.ComplianceReportQueryContract
   protected abstract org.streamrune.core.audit.AuditStore writer()
@@ -227,8 +280,8 @@ public abstract class org.streamrune.test.EventStoreContract
   protected org.streamrune.core.EventStore storeWithFailingStorage(org.streamrune.test.StorageFailure)
   protected org.streamrune.core.EventStore$IdempotentAppendResult appendWithKey(org.streamrune.core.types.StreamId, long, int, org.streamrune.core.types.IdempotencyKey, java.lang.String)
   protected org.streamrune.core.outbox.OutboxStore outboxOf(org.streamrune.core.EventStore)
-  protected static final java.lang.String COMMAND_TYPE = "com.example.contract.PlaceOrder"
-  protected static final java.lang.String OTHER_COMMAND_TYPE = "com.example.contract.CancelOrder"
+  protected static final java.lang.String COMMAND_TYPE = "PlaceOrder"
+  protected static final java.lang.String OTHER_COMMAND_TYPE = "CancelOrder"
   protected static final org.streamrune.core.types.AggregateType ORDER
   protected static final org.streamrune.core.types.StreamId A
   protected static final org.streamrune.core.types.StreamId A_OTHER_TYPE
@@ -541,6 +594,7 @@ public class org.streamrune.test.ForwardingDeadLetterQueue implements org.stream
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> read(int)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> readRetryable(int, int, boolean, java.time.Instant)
   public java.util.Optional<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> find(org.streamrune.core.types.CommandId)
+  public java.util.Set<java.lang.String> storedCommandTypes()
   public long countAwaitingOperator(int, boolean, java.time.Instant)
   public long countPending()
   public void discard(org.streamrune.core.types.CommandId)
@@ -659,12 +713,14 @@ public class org.streamrune.test.ForwardingSagaStore implements org.streamrune.c
 public final class org.streamrune.test.InMemoryCommandBus implements org.streamrune.core.CommandBus, java.lang.AutoCloseable
   public <C extends org.streamrune.core.Command, S extends org.streamrune.core.AggregateState, E extends org.streamrune.core.DomainEvent> org.streamrune.test.InMemoryCommandBus register(org.streamrune.test.InMemoryCommandBus$DeciderRegistration<C, S, E>)
   public <C extends org.streamrune.core.Command> org.streamrune.core.CommandBus$CommandResult execute(C)
+  public org.streamrune.core.CommandTypeRegistry commandTypes()
   public static org.streamrune.test.InMemoryCommandBus$Builder builder()
   public void close()
 
 public static final class org.streamrune.test.InMemoryCommandBus$Builder
   public <C extends org.streamrune.core.Command, S extends org.streamrune.core.AggregateState, E extends org.streamrune.core.DomainEvent> org.streamrune.test.InMemoryCommandBus$Builder register(org.streamrune.test.InMemoryCommandBus$DeciderRegistration<C, S, E>)
   public org.streamrune.test.InMemoryCommandBus build()
+  public org.streamrune.test.InMemoryCommandBus$Builder commandNames(org.streamrune.core.CommandNames)
   public org.streamrune.test.InMemoryCommandBus$Builder eventStore(org.streamrune.core.EventStore)
   public org.streamrune.test.InMemoryCommandBus$Builder eventTypeRegistry(org.streamrune.core.EventTypeRegistry)
 
@@ -700,6 +756,7 @@ public final class org.streamrune.test.InMemoryDeadLetterQueue implements org.st
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> findByIdempotencyKey(org.streamrune.core.types.IdempotencyKey)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> read(int)
   public java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> readRetryable(int, int, boolean, java.time.Instant)
+  public java.util.Set<java.lang.String> storedCommandTypes()
   public long countAwaitingOperator(int, boolean, java.time.Instant)
   public long countPending()
   public void discard(org.streamrune.core.types.CommandId)
@@ -1114,6 +1171,7 @@ public class org.streamrune.test.RecordingStreamRuneMetrics implements org.strea
   public void recordDeadLetterReaderBehind(java.lang.String)
   public void recordDeadLetterStaleReplayBlocked(java.lang.String)
   public void recordDeadLetterSwept(long)
+  public void recordDeadLetterUnknownCommandType(java.lang.String)
   public void recordDecryptRetried(java.lang.String)
   public void recordDlqAwaitingOperator(long)
   public void recordDlqBacklog(long)
@@ -1453,6 +1511,13 @@ public enum org.streamrune.test.StorageFailure
   public static final org.streamrune.test.StorageFailure UNCHECKED
   public static org.streamrune.test.StorageFailure valueOf(java.lang.String)
   public static org.streamrune.test.StorageFailure[] values()
+
+public final class org.streamrune.test.StoredNamesAssertion
+  public java.lang.String render()
+  public org.streamrune.test.StoredNamesAssertion commands(org.streamrune.core.CommandTypeRegistry)
+  public org.streamrune.test.StoredNamesAssertion events(org.streamrune.core.EventTypeRegistry)
+  public static org.streamrune.test.StoredNamesAssertion of(java.nio.file.Path)
+  public void assertMatches()
 
 public final class org.streamrune.test.TestEventTypes
   public static org.streamrune.core.EventTypeRegistry simpleNames()

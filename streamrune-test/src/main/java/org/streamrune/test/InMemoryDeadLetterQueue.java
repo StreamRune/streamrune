@@ -8,7 +8,9 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
@@ -127,6 +129,13 @@ public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
   @Override
   public long countPending() {
     return entries.size();
+  }
+
+  @Override
+  public Set<String> storedCommandTypes() {
+    return entries.stream()
+        .map(DeadLetterEntry::commandType)
+        .collect(Collectors.toUnmodifiableSet());
   }
 
   @Override

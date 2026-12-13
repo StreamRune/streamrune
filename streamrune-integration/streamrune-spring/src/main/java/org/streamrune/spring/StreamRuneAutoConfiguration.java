@@ -1521,18 +1521,9 @@ public class StreamRuneAutoConfiguration {
    * #resolveCryptoEngine} — so the two mappers stay crypto-aware in lockstep and payloads
    * round-trip).
    *
-   * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command class by its
-   * fully-qualified class name (see {@code VirtualThreadCommandBus.publishToDeadLetterQueue}), and
-   * the registry is keyed by that name. It is seeded here from the same {@link DeciderRegistration}
-   * beans the auto-configured {@link #virtualThreadCommandBus} already consumes, so every command
-   * type registered with the bus is also resolvable by the runner — without this, the registry
-   * would be empty and every retry would be permanently unresolvable. {@link
-   * org.streamrune.runtime.DeadLetterRetryRunner.Builder#registerCommand(Class)} is available for
-   * command types published to the DLQ without a decider registration bean. A registration whose
-   * command type is a sealed root (the usual {@code OrderCommand.class}) makes every permitted
-   * command resolvable, since {@code registerCommand} expands a sealed hierarchy and the bus
-   * persists the concrete class; one registered by a non-sealed supertype cannot be expanded, so
-   * its concrete commands replay only from a runner the application builds and registers them on.
+   * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command type through
+   * the command bus's registry ({@link VirtualThreadCommandBus#commandTypes()}), the registry the
+   * bus names every command with when it dead-letters it.
    *
    * @throws IllegalStateException if multiple CryptoEngine beans exist with none marked
    *     {@code @Primary} — silently skipping encryption would persist @Encrypted DLQ payloads as
@@ -1576,12 +1567,6 @@ public class StreamRuneAutoConfiguration {
             // refused (STALE_REPLAY_BLOCKED) instead of replayed past its dedup row.
             .inboxRetentionMaxAge(properties.inbox().retentionMaxAge())
             .pollInterval(properties.deadLetter().retryInterval());
-
-    registrationProvider
-        .orderedStream()
-        // registerCommand keys by fully-qualified class name, so replay resolves by FQN and
-        // two commands sharing a simple name across bounded contexts can never collide in the map.
-        .forEach(reg -> builder.registerCommand(reg.commandType()));
 
     // Thread the single-active-consumer leadership bean (LeaseBasedLeadership when a
     // DataSource is present and the knob is on) into the DLQ retry runner so only the leader

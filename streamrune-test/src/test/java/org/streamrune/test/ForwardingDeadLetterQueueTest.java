@@ -33,7 +33,7 @@ class ForwardingDeadLetterQueueTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_theThrowingDefaultsIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        DeadLetterQueue.class, ForwardingDeadLetterQueue.class, 10);
+        DeadLetterQueue.class, ForwardingDeadLetterQueue.class, 11);
   }
 
   @Test

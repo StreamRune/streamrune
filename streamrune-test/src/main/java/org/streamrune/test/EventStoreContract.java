@@ -51,6 +51,7 @@ import org.streamrune.core.EventStore.AppendResult;
 import org.streamrune.core.EventStore.IdempotentAppendResult;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.IdempotencyKeyConflictException;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.SnapshotMigration;
@@ -541,8 +542,8 @@ public abstract class EventStoreContract {
   protected static final StreamId A_OTHER_TYPE =
       StreamId.of(AggregateType.of("contract_invoice"), AggregateId.of("order-A"));
 
-  protected static final String COMMAND_TYPE = "com.example.contract.PlaceOrder";
-  protected static final String OTHER_COMMAND_TYPE = "com.example.contract.CancelOrder";
+  protected static final String COMMAND_TYPE = "PlaceOrder";
+  protected static final String OTHER_COMMAND_TYPE = "CancelOrder";
 
   protected EventStore store;
 
@@ -2244,9 +2245,18 @@ public abstract class EventStoreContract {
     IdempotencyKey key = IdempotencyKey.of("key-other-command");
     appendWithKey(A, 0, 1, key, COMMAND_TYPE);
 
-    assertThrows(
-        IllegalArgumentException.class, () -> appendWithKey(A, 1, 1, key, OTHER_COMMAND_TYPE));
+    var conflict =
+        assertThrows(
+            IdempotencyKeyConflictException.class,
+            () -> appendWithKey(A, 1, 1, key, OTHER_COMMAND_TYPE));
 
+    // The store compares the names exactly and stamps nothing: the command bus, which knows the
+    // aliases of a name, re-examines the conflict.
+    assertEquals(IdempotencyKeyConflictException.RecordedName.UNSTAMPED, conflict.recordedName());
+    assertEquals(COMMAND_TYPE, conflict.recordedCommandType());
+    assertEquals(OTHER_COMMAND_TYPE, conflict.presentedCommandType());
+    assertEquals(A, conflict.recordedStreamId());
+    assertTrue(conflict.sameStream());
     assertEquals(1, stored(A).size());
   }
 
@@ -2256,8 +2266,12 @@ public abstract class EventStoreContract {
     IdempotencyKey key = IdempotencyKey.of("key-other-stream");
     appendWithKey(A, 0, 1, key, COMMAND_TYPE);
 
-    assertThrows(IllegalArgumentException.class, () -> appendWithKey(B, 0, 1, key, COMMAND_TYPE));
+    var conflict =
+        assertThrows(
+            IdempotencyKeyConflictException.class, () -> appendWithKey(B, 0, 1, key, COMMAND_TYPE));
 
+    assertEquals(B, conflict.presentedStreamId());
+    assertTrue(!conflict.sameStream());
     assertTrue(stored(B).isEmpty());
   }
 

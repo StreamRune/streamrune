@@ -738,7 +738,8 @@ public final class EventAppendSupport {
    * appended and never will be (the key stays claimed), carrying another stream's metadata back to
    * the caller. The command bus's sequential pre-check refuses these same inputs, so this
    * concurrent path reaches the same verdict through the same shared guard ({@link
-   * CommandInbox.InboxResult#requireBoundTo}). The refusal is an {@link IllegalArgumentException},
+   * CommandInbox.InboxResult#requireBoundTo}). The refusal is an {@link
+   * org.streamrune.core.IdempotencyKeyConflictException}, an {@link IllegalArgumentException} and
    * not an {@link EventStoreException}, on purpose: the bus classifies it as deterministic (its
    * default dead-letter eligibility excludes it), so a colliding key is neither retried nor
    * dead-lettered against a conflict that can never resolve.
@@ -749,7 +750,8 @@ public final class EventAppendSupport {
    * @param streamId the stream the presenting command targets
    * @return the recorded result
    * @throws EventStoreException if no row is recorded under the key
-   * @throws IllegalArgumentException if the row was recorded for another command or stream
+   * @throws org.streamrune.core.IdempotencyKeyConflictException if the row was recorded for another
+   *     command type or stream
    */
   public static IdempotentAppendResult replayLostClaim(
       CommandInbox inbox, IdempotencyKey key, String commandType, StreamId streamId) {

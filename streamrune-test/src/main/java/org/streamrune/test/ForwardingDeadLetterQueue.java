@@ -18,10 +18,10 @@ import org.streamrune.core.types.IdempotencyKey;
  *
  * <p>Every method of the interface is overridden and forwarded to the same method of the delegate,
  * the default methods included, so {@code find}, {@code findByIdempotencyKey}, {@code
- * updateAttempts}, {@code readRetryable}, {@code countPending}, {@code countAwaitingOperator} and
- * {@code deleteOlderThan} reach the delegate's implementation, never the throwing defaults. A
- * subclass may override a method to observe, block or fail it; {@code super} applies the schedule,
- * {@link #delegate} does not.
+ * updateAttempts}, {@code readRetryable}, {@code countPending}, {@code storedCommandTypes}, {@code
+ * countAwaitingOperator} and {@code deleteOlderThan} reach the delegate's implementation, never the
+ * throwing defaults. A subclass may override a method to observe, block or fail it; {@code super}
+ * applies the schedule, {@link #delegate} does not.
  */
 public class ForwardingDeadLetterQueue implements DeadLetterQueue {
 
@@ -98,6 +98,11 @@ public class ForwardingDeadLetterQueue implements DeadLetterQueue {
   @Override
   public long countPending() {
     return schedule.call("countPending", delegate::countPending);
+  }
+
+  @Override
+  public Set<String> storedCommandTypes() {
+    return schedule.call("storedCommandTypes", delegate::storedCommandTypes);
   }
 
   @Override

@@ -6,8 +6,10 @@ import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
 import java.sql.*;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -364,6 +366,22 @@ public final class PostgresDeadLetterQueue implements DeadLetterQueue {
       return rs.next() ? rs.getLong(1) : 0L;
     } catch (SQLException e) {
       throw new EventStoreException("Failed to count dead letter queue entries", e);
+    }
+  }
+
+  /** The distinct stored command types, read from {@code dead_letter_queue}. */
+  @Override
+  public Set<String> storedCommandTypes() {
+    try (var conn = Connections.borrow(dataSource);
+        var ps = conn.prepareStatement("SELECT DISTINCT command_type FROM dead_letter_queue");
+        var rs = ps.executeQuery()) {
+      Set<String> types = new HashSet<>();
+      while (rs.next()) {
+        types.add(rs.getString(1));
+      }
+      return types;
+    } catch (SQLException e) {
+      throw new EventStoreException("Failed to read the stored dead letter command types", e);
     }
   }
 

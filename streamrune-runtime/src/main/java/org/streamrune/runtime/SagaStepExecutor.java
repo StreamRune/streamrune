@@ -979,20 +979,25 @@ final class SagaStepExecutor<S extends SagaState> {
    */
   static final String QUARANTINE_LOG =
       "Saga {} of type {}: forward command {} (index {}) of the event at offset {} was refused for"
-          + " an event type name: an event class has no registered name, or a name is not known to"
-          + " the registry that reads it. {} command(s) of the step ran before it in this delivery."
-          + " Nothing is compensated: the event is quarantined as a saga dead-letter entry and the"
-          + " saga is FAULTED; the other sagas go on. Register the class or the name, deploy, then"
-          + " run SagaDeadLetterReplayer.replayAll for the saga: the step runs again under the same"
+          + " a type name or a registration: an event or command class has no registered name, a"
+          + " command class has no decider, or a stored name is not known to the registry that"
+          + " reads it. {} command(s) of the step ran before it in this delivery. Nothing is"
+          + " compensated: the event is quarantined as a saga dead-letter entry and the saga is"
+          + " FAULTED; the other sagas go on. Register the class or the name (a renamed command"
+          + " keeps its stored name as a pin or an alias), deploy, then run"
+          + " SagaDeadLetterReplayer.replayAll for the saga: the step runs again under the same"
           + " keys and the commands already stored answer from the command inbox.";
 
   /**
    * A forward command failed with a naming or registration refusal ({@link
    * SagaCommandDispatch#namingRefusal}): the registry the command bus names events with has no name
    * for an event class a decider returned or cannot name it, the event store's registry does not
-   * know the name the bus gave, or a stored event of the command's aggregate carries a name this
-   * release does not resolve. Each is a mistake of the running release, refused before the
-   * command's events and inbox row were written, and a replay after the fix completes the command.
+   * know the name the bus gave, a stored event of the command's aggregate carries a name this
+   * release does not resolve, the command's class has no command name or no decider, or its
+   * idempotency key is recorded on its stream under a command name this release does not know (a
+   * command class renamed without its stored name kept). Each is a mistake of the running release,
+   * refused before the command's events and inbox row were written, and a replay after the fix
+   * completes the command.
    *
    * <p>The event is quarantined through the runner's poison path ({@link
    * SagaPoisonException#afterDispatch}, as {@link #routeFencedStep} does for a row it cannot

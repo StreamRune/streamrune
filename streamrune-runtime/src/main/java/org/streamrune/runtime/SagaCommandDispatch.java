@@ -15,11 +15,14 @@ import org.streamrune.core.CommandBusOverloadedException;
 import org.streamrune.core.CommandFailureClassification;
 import org.streamrune.core.DomainException;
 import org.streamrune.core.EventSchemaAheadException;
+import org.streamrune.core.IdempotencyKeyConflictException;
 import org.streamrune.core.LockException;
+import org.streamrune.core.NoDeciderException;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.ReservedCorrelationIdException;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.UnregisteredCommandClassException;
 import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
@@ -344,26 +347,56 @@ final class SagaCommandDispatch {
 
   /**
    * The naming or registration refusal in {@code failure}'s cause chain (bounded), the outermost
-   * one, or {@code null} when there is none: an {@link UnregisteredEventClassException} (the bus
-   * has no name for an event class a decider returned, its registry cannot name the class — the bus
-   * raises the registry's {@code UnsupportedOperationException} as this exception — or the store's
-   * registry reads the name back as another class) or an {@link UnknownEventTypeException} (a
-   * stored name of the command's aggregate that this release does not resolve, or a name the
-   * store's registry does not know on the append). Each is a deterministic mistake of the running
-   * release's registration or wiring, never an answer about the business, and each is raised before
-   * the command's events and inbox row are written: a redelivery meets it again, and a replay after
-   * the fix completes the command.
+   * one, or {@code null} when there is none:
+   *
+   * <ul>
+   *   <li>an {@link UnregisteredEventClassException}: the bus has no name for an event class a
+   *       decider returned, its registry cannot name the class (the bus raises the registry's
+   *       {@code UnsupportedOperationException} as this exception), or the store's registry reads
+   *       the name back as another class;
+   *   <li>an {@link UnknownEventTypeException}: a stored name of the command's aggregate that this
+   *       release does not resolve, or a name the store's registry does not know on the append;
+   *   <li>an {@link UnregisteredCommandClassException}: the bus's command type registry has no name
+   *       for the command's class;
+   *   <li>a {@link NoDeciderException}: no decider is registered for the command's class;
+   *   <li>an {@link IdempotencyKeyConflictException} on the command's own stream whose recorded
+   *       command type no class of this release answers to ({@link
+   *       IdempotencyKeyConflictException.RecordedName#UNKNOWN}, stamped by the bus): the command
+   *       class was renamed without keeping its stored name as a pin or an alias. A conflict on
+   *       another stream, or whose recorded name is another registered class's ({@code KNOWN}: the
+   *       saga's {@code handle} changed), or that no bus stamped, is not one.
+   * </ul>
+   *
+   * <p>Each is a deterministic mistake of the running release's registration or wiring, never an
+   * answer about the business, and each is raised before the command's events and inbox row are
+   * written: a redelivery meets it again, and a replay after the fix completes the command.
    *
    * @param failure the exception a saga command dispatch threw (never null)
    */
   static Throwable namingRefusal(Throwable failure) {
     Throwable c = failure;
     for (int depth = 0; c != null && depth < MAX_CAUSE_DEPTH; depth++, c = c.getCause()) {
-      if (c instanceof UnregisteredEventClassException || c instanceof UnknownEventTypeException) {
+      if (isNamingRefusal(c)) {
         return c;
       }
     }
     return null;
+  }
+
+  /**
+   * Whether {@code c} itself is a naming or registration refusal ({@link #namingRefusal}). {@link
+   * NoDeciderException} and a same-stream {@link IdempotencyKeyConflictException} stamped {@link
+   * IdempotencyKeyConflictException.RecordedName#UNKNOWN} are {@code IllegalArgumentException}s, so
+   * this test runs before the permanent-evidence test sees them.
+   */
+  private static boolean isNamingRefusal(Throwable c) {
+    return c instanceof UnregisteredEventClassException
+        || c instanceof UnknownEventTypeException
+        || c instanceof UnregisteredCommandClassException
+        || c instanceof NoDeciderException
+        || (c instanceof IdempotencyKeyConflictException conflict
+            && conflict.sameStream()
+            && conflict.recordedName() == IdempotencyKeyConflictException.RecordedName.UNKNOWN);
   }
 
   /**
@@ -512,7 +545,7 @@ final class SagaCommandDispatch {
     boolean sawRetryLater = false;
     Throwable c = failure;
     for (int depth = 0; c != null && depth < MAX_CAUSE_DEPTH; depth++, c = c.getCause()) {
-      if (c instanceof UnregisteredEventClassException || c instanceof UnknownEventTypeException) {
+      if (isNamingRefusal(c)) {
         return ForwardVerdict.QUARANTINE; // a naming mistake outranks every other marker
       }
       if (c instanceof SubjectForgottenException
@@ -807,12 +840,14 @@ final class SagaCommandDispatch {
           failure);
     } else if (namingRefusal(failure) != null) {
       log.error(
-          "Saga {} compensation command {} (index {}) was refused for an event type name: an"
-              + " event class has no registered name, or a name is not known to the registry that"
-              + " reads it. The episode stays COMPENSATING and is re-driven; a refusal that"
-              + " persists is faulted for an operator once the compensation-retry give-up horizon"
-              + " has passed. Register the class or the name, deploy, then run"
-              + " SagaDeadLetterReplayer.resumeFaulted for a faulted episode.",
+          "Saga {} compensation command {} (index {}) was refused for a type name or a"
+              + " registration: an event or command class has no registered name, a command class"
+              + " has no decider, or a stored name is not known to the registry that reads it. The"
+              + " episode stays COMPENSATING and is re-driven; a refusal that persists is faulted"
+              + " for an operator once the compensation-retry give-up horizon has passed. Register"
+              + " the class or the name (a renamed command keeps its stored name as a pin or an"
+              + " alias), deploy, then run SagaDeadLetterReplayer.resumeFaulted for a faulted"
+              + " episode.",
           LogSanitizer.sanitizeForLog(origin.sagaId().value()),
           commandName,
           index,

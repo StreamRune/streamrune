@@ -10,8 +10,11 @@ import org.streamrune.core.AggregateHistory;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
+import org.streamrune.core.CommandNames;
+import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.Decider;
 import org.streamrune.core.DeciderRegistrations;
+import org.streamrune.core.DerivedCommandNaming;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
@@ -59,6 +62,12 @@ import org.streamrune.core.types.Version;
  * an event by its simple name ({@link TestEventTypes#simpleNames()}). An event whose class the
  * registry has no name for fails the command with {@link
  * org.streamrune.core.UnregisteredEventClassException} before the event store is called.
+ *
+ * <p>Every command is named as {@code VirtualThreadCommandBus} names it, through the registry it
+ * derives from its registrations and the {@link Builder#commandNames CommandNames} it is given
+ * ({@link #commandTypes()}): a command whose class has no name is refused with {@link
+ * org.streamrune.core.UnregisteredCommandClassException} before its state is loaded. This bus
+ * records no name: it has no command inbox and no dead letter queue.
  *
  * <p>This bus has no dead letter queue, so a failed command propagates to its caller and nothing
  * else happens — for a command dispatched while a {@link StreamRuneContext#CAUSE} is bound (a
@@ -110,11 +119,32 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
   private final Map<Class<?>, Function<?, AggregateId>> idExtractors = new HashMap<>();
   private final Map<Class<?>, AggregateType> aggregateTypes = new HashMap<>();
   private final List<DeciderRegistrations.Registration> accepted = new ArrayList<>();
+  // Registration order, the order the derivation walks the roots in.
+  private final List<Class<?>> registeredTypes = new ArrayList<>();
+  private final CommandNames commandNames;
+  private CommandTypeRegistry commandTypes;
   private boolean closed;
 
-  private InMemoryCommandBus(EventStore eventStore, EventTypeRegistry eventTypeRegistry) {
+  private InMemoryCommandBus(
+      EventStore eventStore, EventTypeRegistry eventTypeRegistry, CommandNames commandNames) {
     this.eventStore = eventStore;
     this.eventTypeRegistry = eventTypeRegistry;
+    this.commandNames = commandNames;
+    this.commandTypes = derive(List.of(), CommandNames.builder().build());
+  }
+
+  private static CommandTypeRegistry derive(List<Class<?>> roots, CommandNames names) {
+    return DerivedCommandNaming.derive(roots, names).registry();
+  }
+
+  /**
+   * Returns the registry this bus names every command through, derived from its registrations and
+   * its {@link Builder#commandNames CommandNames} as {@code VirtualThreadCommandBus} derives it.
+   *
+   * @return the registry in use
+   */
+  public CommandTypeRegistry commandTypes() {
+    return commandTypes;
   }
 
   /** Creates a new builder for {@link InMemoryCommandBus}. */
@@ -133,16 +163,26 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
    * @param <E> event type
    * @return this bus for chaining
    * @throws IllegalArgumentException if the registration breaks the rule
+   * @throws IllegalStateException if the command names derived with the registration refuse it
    */
   public <C extends Command, S extends AggregateState, E extends DomainEvent>
       InMemoryCommandBus register(DeciderRegistration<C, S, E> registration) {
     var rule = ruleOf(registration);
     DeciderRegistrations.requireCompatible(accepted, rule);
+    var roots = new ArrayList<>(registeredTypes);
+    roots.add(registration.commandType());
+    commandTypes = derive(roots, commandNames);
+    add(registration, rule);
+    return this;
+  }
+
+  private void add(
+      DeciderRegistration<?, ?, ?> registration, DeciderRegistrations.Registration rule) {
     accepted.add(rule);
+    registeredTypes.add(registration.commandType());
     deciders.put(registration.commandType(), registration.decider());
     idExtractors.put(registration.commandType(), registration.idExtractor());
     aggregateTypes.put(registration.commandType(), registration.aggregateType());
-    return this;
   }
 
   private static DeciderRegistrations.Registration ruleOf(DeciderRegistration<?, ?, ?> r) {
@@ -165,6 +205,8 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
     if (decider == null) {
       throw new NoDeciderException(commandType, new ArrayList<>(deciders.keySet()));
     }
+    // Named before anything is loaded, as the production bus names it at dispatch.
+    commandTypes.commandTypeOf(commandType);
 
     Function<C, AggregateId> idExtractor = (Function<C, AggregateId>) idExtractors.get(commandType);
 
@@ -348,6 +390,7 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
 
     private EventStore eventStore;
     private EventTypeRegistry eventTypeRegistry;
+    private CommandNames commandNames;
     private final List<DeciderRegistration<?, ?, ?>> registrations = new ArrayList<>();
     private final List<DeciderRegistrations.Registration> accepted = new ArrayList<>();
 
@@ -374,6 +417,19 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
     }
 
     /**
+     * Sets the command names the application chooses itself, applied as {@code
+     * VirtualThreadCommandBus.Builder#commandNames} applies them. Optional; without it every
+     * command is named by its simple name.
+     *
+     * @param commandNames the command names; {@code null} clears them
+     * @return this builder
+     */
+    public Builder commandNames(CommandNames commandNames) {
+      this.commandNames = commandNames;
+      return this;
+    }
+
+    /**
      * Registers a decider. The registration rule runs here, at the offending call, exactly as on
      * the production bus: a command type routes to exactly one decider, overlapping command roots
      * declare one aggregate type, and one decider instance belongs to one aggregate type.
@@ -394,19 +450,27 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
       return this;
     }
 
-    /** Builds the {@link InMemoryCommandBus}. */
+    /**
+     * Builds the {@link InMemoryCommandBus}.
+     *
+     * @throws IllegalStateException if the command names derived from the registrations and the
+     *     {@link #commandNames} refuse them (see {@code DerivedCommandTypes})
+     */
     @SuppressWarnings("unchecked")
     public InMemoryCommandBus build() {
       if (eventStore == null) {
         throw new IllegalArgumentException("eventStore is required");
       }
+      CommandNames names = commandNames != null ? commandNames : CommandNames.builder().build();
       InMemoryCommandBus bus =
           new InMemoryCommandBus(
               eventStore,
-              eventTypeRegistry == null ? TestEventTypes.simpleNames() : eventTypeRegistry);
+              eventTypeRegistry == null ? TestEventTypes.simpleNames() : eventTypeRegistry,
+              names);
       for (DeciderRegistration<?, ?, ?> reg : registrations) {
-        bus.register((DeciderRegistration) reg);
+        bus.add(reg, ruleOf(reg));
       }
+      bus.commandTypes = derive(List.copyOf(bus.registeredTypes), names);
       return bus;
     }
   }
