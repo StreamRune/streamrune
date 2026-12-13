@@ -21,8 +21,9 @@ import org.streamrune.core.EventEnvelope;
  * {@link OutboxOrderingViolationException}. Normally that is {@code event.streamId()}, the stream
  * the event was appended to. Name another stream ({@code StreamId.of(ORDER, new
  * AggregateId(payment.orderId()))} on a payment event) only when the consumer's order depends on
- * that aggregate; that cross-stream order holds because every append holds the global-offset
- * counter lock through commit.
+ * that aggregate; that cross-stream order holds because every append holds the global write lane
+ * through commit (on PostgreSQL the row lock of {@code global_offset_lock}, which {@code
+ * streamrune_take_offsets} takes; on SQLite the write lock).
  */
 @FunctionalInterface
 public interface OutboxEventMapper {

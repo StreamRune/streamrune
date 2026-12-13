@@ -123,7 +123,8 @@ guide](../docs/guide/production.md#write-capacity-one-global-write-lane) has the
 failures and the driver and server settings (`socketTimeout`, `preferQueryMode`,
 `log_min_error_statement`). Where the server logs slow statements or runs `auto_explain`, set
 `log_parameter_max_length = 0` and `auto_explain.log_parameter_max_length = 0` for the application's
-role, or the log holds the payloads of appends that waited for the counter; leave
+role, or the log holds the payloads of appends that waited for the global write lane (the row lock
+of `global_offset_lock` that `streamrune_take_offsets` takes); leave
 `log_parameter_max_length_on_error` at `0`. One append must stay below 1 GB.
 
 `appendMode(AppendMode.GROUP_COMMIT)` (`streamrune.event-store.append-mode=group-commit` with an

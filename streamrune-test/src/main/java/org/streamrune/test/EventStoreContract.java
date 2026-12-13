@@ -264,18 +264,18 @@ public abstract class EventStoreContract {
    * A new store over empty storage, built with {@code setup}; the suite calls it once before each
    * test with {@link Setup#defaults()} and may call it again with another setup.
    *
-   * <p>Empty storage means no stored events, snapshots, purge records or command-inbox rows, and a
-   * global offset counter that hands out {@code 1} to the first event appended, as a freshly
-   * created database does. The store must use {@code setup.registry()} on write as on read: refuse
-   * an append whose event names it would not resolve back to the events' classes, store a snapshot
-   * under {@link org.streamrune.core.EventTypeRegistry#stateTypeOf} of its state's class, and
-   * resolve stored types through it; it must protect {@code @Encrypted} fields with {@code
-   * setup.crypto()} when it is not {@code null}, and refuse a registry that holds an
-   * {@code @Encrypted} type when it is {@code null} (an {@link IllegalStateException}, thrown by
-   * this method: see {@code EncryptedTypeGuard}), upcast events read back through {@code
-   * setup.upcasters()} and migrate snapshots loaded back through {@code setup.migrations()},
-   * exactly as the store's production configuration would. When {@link #supportsIdempotentAppend()}
-   * it has a command inbox, so {@code appendWithKey} records its keys.
+   * <p>Empty storage means no stored events, snapshots, purge records or command-inbox rows: the
+   * first event appended gets the global offset {@code 1}, as in a freshly created database. The
+   * store must use {@code setup.registry()} on write as on read: refuse an append whose event names
+   * it would not resolve back to the events' classes, store a snapshot under {@link
+   * org.streamrune.core.EventTypeRegistry#stateTypeOf} of its state's class, and resolve stored
+   * types through it; it must protect {@code @Encrypted} fields with {@code setup.crypto()} when it
+   * is not {@code null}, and refuse a registry that holds an {@code @Encrypted} type when it is
+   * {@code null} (an {@link IllegalStateException}, thrown by this method: see {@code
+   * EncryptedTypeGuard}), upcast events read back through {@code setup.upcasters()} and migrate
+   * snapshots loaded back through {@code setup.migrations()}, exactly as the store's production
+   * configuration would. When {@link #supportsIdempotentAppend()} it has a command inbox, so {@code
+   * appendWithKey} records its keys.
    */
   protected abstract EventStore newStore(Setup setup);
 
