@@ -1120,7 +1120,7 @@ Every outcome is logged and counted by `streamrune.saga.compensate_faulted`. **C
 
 After a `REPLAYED` (or `RESUMED`) outcome, confirm the saga progressed as expected (`SagaStore.load`, downstream projections/read models). If an entry should be abandoned instead of replayed (e.g. the business process was cancelled out-of-band, or its event cannot be read), call **`SagaDeadLetterReplayer.discard(sagaId, eventOffset)`** — no replay attempt required. Discard through the replayer, not `SagaDeadLetterStore.discard` directly: the replayer also clears the saga's shield once its backlog is empty, whereas a bare store delete leaves the shield set and the saga's live correlated events held. Discarding the last entry of a `FAULTED` saga leaves it with nothing to drain, so the replayer then logs a `WARNING` naming its remedy — [Compensate a stranded forward fault](#compensate-a-stranded-forward-fault) for a forward fault, [Resume a give-up fault](#resume-a-give-up-fault) for a fault inside a compensation episode.
 
-**A long-faulted saga comes back already past its deadline.** `FAULTED` time is not subtracted from `timeout()`, which is absolute from the saga's start: a saga that a replay moves back to `RUNNING` after `created_at + timeout()` is compensated by `SagaTimeoutRunner` on its next poll. Replay within the window, or expect that compensation.
+**A replayed saga gets its whole deadline again.** `FAULTED` time does not count toward `timeout()`: the write that moves a saga from `FAULTED` back to `STARTED` or `RUNNING` restarts its deadline (`deadline_from`), so a saga replayed long after its fault is not compensated by the next `SagaTimeoutRunner` poll. To compensate a long-faulted saga instead of completing it, discard its entries and [compensate the stranded forward fault](#compensate-a-stranded-forward-fault).
 
 ### Retention and GDPR
 
@@ -1421,9 +1421,11 @@ A replica reads only what its own code understands, and three rules decide what 
   chain stops below the stored version refuses the event with `EventSchemaAheadException`. This
   refusal is retry-later: it never quarantines anything.
 - **The stored event type must be registered with the reader.** A type the reader's
-  `EventTypeRegistry` does not know fails with `UnknownEventTypeException`. It is deterministic read
-  poison on purpose: nothing stored tells "a newer release wrote it" apart from "this application
-  forgot to register it", and a missing registration must fail loudly.
+  `EventTypeRegistry` does not know fails with `UnknownEventTypeException`. It is deterministic on
+  purpose: nothing stored tells "a newer release wrote it" apart from "this application forgot to
+  register it", and a missing registration must fail loudly. A projection halts on it; a saga's
+  forward command that meets it is quarantined (`FAULTED`, its event a saga dead-letter entry) and
+  completes after the fix with `SagaDeadLetterReplayer.replayAll`, nothing compensated.
 - **The stored payload must bind strictly to the reader's event class.** A property the class does
   not declare fails with `EventDeserializationException`, also deterministic read poison. A property
   the class declares but the payload lacks binds as `null` (or the primitive default).
@@ -1441,7 +1443,7 @@ replica still on the previous release is behind. What those replicas do in the w
 | What the old replica does | Schema-version bump (`EventSchemaAheadException`) | New event type (`UnknownEventTypeException`) | Shape change without a bump |
 |---|---|---|---|
 | A command that loads an aggregate carrying a newer event, other than a saga's | fails, is dead-lettered (the caller gets `CommandDeadLetteredException`), does **not** count toward the circuit breaker | fails, is dead-lettered, does not count toward the breaker | an added or renamed field fails with `EventDeserializationException`, is dead-lettered and does not count toward the breaker; a removed field binds as `null` and the command decides on it with no failure |
-| A saga's forward command that loads such an aggregate (a saga's commands are never dead-lettered) | fails and compensates nothing: the saga is left as it is, the event is delivered again, and the step completes on an upgraded replica | fails, and the saga **compensates**: a type the reader does not register is not retry-later | an added or renamed field fails with `EventDeserializationException` and the saga **compensates**; a removed field binds as `null` and the command decides on it with no failure |
+| A saga's forward command that loads such an aggregate (a saga's commands are never dead-lettered) | fails and compensates nothing: the saga is left as it is, the event is delivered again, and the step completes on an upgraded replica | fails, and the saga is **quarantined**: `FAULTED`, its event a saga dead-letter entry, nothing compensated; `SagaDeadLetterReplayer.replayAll` completes the step once the type is registered | an added or renamed field fails with `EventDeserializationException` and the saga **compensates**; a removed field binds as `null` and the command decides on it with no failure |
 | A projection it leads | stops at the first newer event and retries it (lag, no quarantine), health `DEGRADED` with the failed reads as errors, until the replica is upgraded; its lease then passes to an upgraded replica | halts after the read-poison bound (5 consecutive failures by default) with health `DOWN`, until the replica is upgraded | halts after the read-poison bound with health `DOWN` (an added or renamed field, `EventDeserializationException`); a removed field reads as `null` with no failure at all |
 | A subscription you build yourself that it leads (a saga's, a process manager's) | stops at the first newer event and retries it (lag, no quarantine), health `DEGRADED` with the failed reads as errors, until the replica is upgraded; its lease then passes to an upgraded replica | stops at the page that holds the event and retries its read with backoff, health `DEGRADED` with the failed reads as errors, until the replica is upgraded; its lease then passes to an upgraded replica | as for a new event type (an added or renamed field, `EventDeserializationException`); a removed field reads as `null` with no failure at all |
 | Every other command | runs normally | runs normally | runs normally |
@@ -1532,7 +1534,8 @@ Choose the procedure by the kind of change:
    roll A out completely. Release B emits it. A replica that has not registered the type halts its
    projections on the first such event, so no writer may emit it while such a replica runs. The
    same order protects sagas: on such a replica a saga's forward command that loads an aggregate
-   carrying the type fails with a failure that is not retry-later, and the saga compensates.
+   carrying the type fails with `UnknownEventTypeException`, and the saga is quarantined
+   (`FAULTED`) until the type is registered and `SagaDeadLetterReplayer.replayAll` runs.
 
    **2b. An event type is renamed: alias first, then swap.** A replica reads only the names its
    registry knows, and the registry writes each class under its canonical name. A rename therefore

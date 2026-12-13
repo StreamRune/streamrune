@@ -252,7 +252,7 @@ license.
   row to the next poll, which reads it in its own page — and at INFO otherwise. A saga's forward
   command that fails with it is retry-later: the saga is left as it is and the event delivered again
   until a replica that reads it completes the step, instead of compensating a flow in which nothing
-  failed; `UnknownEventTypeException` stays deterministic there. A compensation command that fails
+  failed; `UnknownEventTypeException` quarantines the saga there. A compensation command that fails
   with it attempted nothing either: the episode stays `COMPENSATING`, the outcome is `RETRY_REFUSED`
   (as for a refused admission), and `SagaCompensationRetrySweeper` does not count the re-drive
   toward its give-up horizon, so a rollout longer than `compensation-retry-give-up-after` faults no

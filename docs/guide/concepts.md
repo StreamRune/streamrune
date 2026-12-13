@@ -685,5 +685,6 @@ external identifiers should be passed in through the command, not fetched inside
 | [advanced/idempotency.md](advanced/idempotency.md) | Effectively-once command execution with an idempotency key |
 | [advanced/query-cache.md](advanced/query-cache.md) | Caching read-side queries with `@Cacheable` |
 | [advanced/gdpr-erasure.md](advanced/gdpr-erasure.md) | Crypto-shredding and GDPR subject erasure |
+| [advanced/type-names.md](advanced/type-names.md) | What is stored under an event, command or saga name, and what each component does with a name the running release cannot match |
 | [../QUICKSTART.md](../QUICKSTART.md) | Five-minute copy-paste bootstrap |
 | [streamrune-ecommerce-demo](https://github.com/StreamRune/streamrune-ecommerce-demo) (separate repository) | Full CQRS/ES demo with Spring, Quarkus, and Micronaut |

@@ -104,4 +104,9 @@ tasks.named<Test>("docLintTest") {
         )
         .withPropertyName("healthDocs")
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    // TypeNamesDocLintTest reads the type-names guide page against the classifiers.
+    inputs
+        .file(rootDir.resolve("docs/guide/advanced/type-names.md"))
+        .withPropertyName("typeNamesDocs")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
