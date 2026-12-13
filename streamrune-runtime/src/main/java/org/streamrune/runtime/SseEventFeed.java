@@ -66,10 +66,10 @@ import org.streamrune.core.types.Version;
  *
  * <p>What the argument needs from the event store is the contract of {@link
  * EventStore#lastGlobalOffset()}: an event that becomes readable after that method returned has a
- * greater offset than the one returned. The PostgreSQL store reports the highest committed offset:
- * an append takes its offsets under the global write lane (the row lock of {@code
- * global_offset_lock}) and holds it until it commits, so offsets are committed in the order they
- * are assigned; the in-memory store reports the head of the completed appends.
+ * greater offset than the one returned. The PostgreSQL and SQLite stores report the highest
+ * committed offset: an append takes its offsets under the store's global write lane (on SQLite, the
+ * write lock) and holds it until it commits, so offsets are committed in the order they are
+ * assigned; the in-memory store reports the head of the completed appends.
  *
  * <p><b>Every interleaving.</b> With L the look for subscribers that opens a poll, C the capture, K
  * the check and M the move of an idle poll:
