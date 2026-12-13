@@ -1,5 +1,6 @@
 package org.streamrune.micronaut;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -32,8 +33,9 @@ import org.streamrune.test.InMemoryOffsetStore;
 /**
  * The integration on a classpath without any OpenTelemetry jar, an application that does not use
  * OpenTelemetry: the context starts, its tracing is {@link StreamRuneTracing#NOOP}, and a command
- * runs untraced. Runs under the {@code openTelemetryAbsentTest} Gradle task, which removes the jars
- * from the test runtime classpath; the normal {@code test} task leaves this class out.
+ * runs untraced, and the request filter is a class whose declared members can be read. Runs under
+ * the {@code openTelemetryAbsentTest} Gradle task, which removes the jars from the test runtime
+ * classpath; the normal {@code test} task leaves this class out.
  */
 class OpenTelemetryAbsentTest {
 
@@ -90,6 +92,21 @@ class OpenTelemetryAbsentTest {
           bus.interceptors().stream().noneMatch(TracingCommandInterceptor.class::isInstance));
       assertNotNull(bus.execute(new Probe("absent-1")));
     }
+  }
+
+  /**
+   * The request filter names no OpenTelemetry type in a declared member, the synthetic methods of
+   * lambdas included: reading them resolves every parameter and return type, which a container that
+   * introspects its beans does.
+   */
+  @Test
+  void theRequestFilterCanBeIntrospected() {
+    assertDoesNotThrow(
+        () -> {
+          StreamRuneContextFilter.class.getDeclaredMethods();
+          StreamRuneContextFilter.class.getDeclaredFields();
+          StreamRuneContextFilter.class.getDeclaredConstructors();
+        });
   }
 
   record Probe(String id) implements Command {}
