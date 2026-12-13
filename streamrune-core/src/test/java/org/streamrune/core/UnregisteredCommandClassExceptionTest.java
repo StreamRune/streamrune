@@ -28,6 +28,27 @@ class UnregisteredCommandClassExceptionTest {
     assertTrue(e.getMessage().contains("registerCommand"), e.getMessage());
   }
 
+  sealed interface Flag permits Toggle {}
+
+  enum Toggle implements Flag {
+    ON {
+      @Override
+      public String toString() {
+        return "on";
+      }
+    },
+    OFF
+  }
+
+  @Test
+  void theConstantOfAnEnumWithClassBodiesIsToldToRemoveTheBodies() {
+    var e = UnregisteredCommandClassException.forCommand(Toggle.ON.getClass());
+    assertSame(Toggle.ON.getClass(), e.type());
+    assertTrue(e.getMessage().contains(Toggle.class.getName()), e.getMessage());
+    assertTrue(e.getMessage().contains("Remove the constant bodies"), e.getMessage());
+    assertFalse(e.getMessage().contains("CommandNames.name("), e.getMessage());
+  }
+
   @Test
   void itIsAnIllegalStateNotAnIllegalArgument() {
     var e = UnregisteredCommandClassException.forCommand(ShipOrder.class);

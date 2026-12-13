@@ -143,9 +143,10 @@ public static final record org.streamrune.core.CommandInterceptor$CommandContext
 
 public final class org.streamrune.core.CommandNames
   public java.util.Map<java.lang.Class<?>, java.lang.String> names()
-  public java.util.Map<java.lang.Class<?>, java.util.function.Function<java.lang.Class<?>, java.lang.String>> namings()
   public java.util.Map<java.lang.String, java.lang.Class<?>> aliases()
+  public java.util.Optional<java.lang.Class<?>> namingRootOf(java.lang.Class<?>)
   public java.util.Optional<java.lang.String> nameOf(java.lang.Class<?>)
+  public java.util.Set<java.lang.Class<?>> namingRoots()
   public static org.streamrune.core.CommandNames$Builder builder()
 
 public static final class org.streamrune.core.CommandNames$Builder

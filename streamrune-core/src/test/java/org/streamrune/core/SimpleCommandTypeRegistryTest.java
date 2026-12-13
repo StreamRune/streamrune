@@ -57,6 +57,27 @@ class SimpleCommandTypeRegistryTest {
 
   record PlainCommand(String id) {}
 
+  static sealed class Charge permits Charge.Partial {
+    static final class Partial extends Charge {}
+  }
+
+  sealed interface Flag permits Toggle {}
+
+  enum Toggle implements Flag {
+    ON {
+      @Override
+      public String toString() {
+        return "on";
+      }
+    },
+    OFF
+  }
+
+  enum Level {
+    LOW,
+    HIGH
+  }
+
   record OtherCommand(String id) {}
 
   abstract static class AbstractCommand {}
@@ -233,9 +254,12 @@ class SimpleCommandTypeRegistryTest {
             + ". Give the explicit name to the class that has never been stored under 'Cancel'"
             + " (normally the one you are adding), e.g. CommandNames.name(\"BillingCancelCancel\", "
             + BillingCancel.Cancel.class.getCanonicalName()
-            + ".class), or registerCommand(\"BillingCancelCancel\", "
+            + ".class), or registerSealed("
+            + BillingCancel.class.getCanonicalName()
+            + ".class, leaf -> leaf == "
             + BillingCancel.Cancel.class.getCanonicalName()
-            + ".class) on an explicit registry. Giving it to the other hands the stored inbox rows"
+            + ".class ? \"BillingCancelCancel\" : leaf.getSimpleName()) on an explicit registry."
+            + " Giving it to the other hands the stored inbox rows"
             + " and dead-letter entries named 'Cancel' to the newcomer, and no alias can take them"
             + " back.",
         e.getMessage());
@@ -250,6 +274,83 @@ class SimpleCommandTypeRegistryTest {
     assertTrue(
         e.getMessage().contains("CommandNames.name(\"SqlDate\", java.sql.Date.class)"),
         e.getMessage());
+  }
+
+  @Test
+  void theSuggestedFixForASealedLeafIsANamingFunctionAndItWorks() {
+    var e =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                SimpleCommandTypeRegistry.builder()
+                    .registerSealed(OrdersCancel.class)
+                    .registerSealed(BillingCancel.class));
+    assertTrue(
+        e.getMessage()
+            .contains(
+                "registerSealed("
+                    + BillingCancel.class.getCanonicalName()
+                    + ".class, leaf -> leaf == "
+                    + BillingCancel.Cancel.class.getCanonicalName()
+                    + ".class ? \"BillingCancelCancel\" : leaf.getSimpleName())"),
+        e.getMessage());
+    assertFalse(e.getMessage().contains("registerCommand("), e.getMessage());
+
+    var registry =
+        SimpleCommandTypeRegistry.builder()
+            .registerSealed(OrdersCancel.class)
+            .registerSealed(
+                BillingCancel.class,
+                leaf ->
+                    leaf == BillingCancel.Cancel.class
+                        ? "BillingCancelCancel"
+                        : leaf.getSimpleName())
+            .build();
+    assertEquals("Cancel", registry.commandTypeOf(OrdersCancel.Cancel.class));
+    assertEquals("BillingCancelCancel", registry.commandTypeOf(BillingCancel.Cancel.class));
+  }
+
+  @Test
+  void theSuggestedFixForALeafOfANamingFunctionIsToChangeThatFunction() {
+    var e =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                SimpleCommandTypeRegistry.builder()
+                    .registerSealed(OrdersCancel.class, leaf -> "Cancel")
+                    .registerSealed(BillingCancel.class, leaf -> "Cancel"));
+    assertTrue(
+        e.getMessage()
+            .contains(
+                "a naming function for registerSealed("
+                    + BillingCancel.class.getCanonicalName()
+                    + ".class, naming) that returns \"BillingCancelCancel\" for "
+                    + BillingCancel.Cancel.class.getCanonicalName()
+                    + ".class"),
+        e.getMessage());
+  }
+
+  @Test
+  void theSuggestedFixForAClassRegisteredOnItsOwnIsAnExplicitNameAndItWorks() {
+    var e =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                SimpleCommandTypeRegistry.builder()
+                    .registerSealed(OrdersCancel.class)
+                    .registerCommand(BillingCancel.Cancel.class));
+    var fix =
+        "registerCommand(\"BillingCancelCancel\", "
+            + BillingCancel.Cancel.class.getCanonicalName()
+            + ".class)";
+    assertTrue(e.getMessage().contains(fix), e.getMessage());
+
+    var registry =
+        SimpleCommandTypeRegistry.builder()
+            .registerSealed(OrdersCancel.class)
+            .registerCommand("BillingCancelCancel", BillingCancel.Cancel.class)
+            .build();
+    assertEquals("BillingCancelCancel", registry.commandTypeOf(BillingCancel.Cancel.class));
   }
 
   @Test
@@ -396,6 +497,42 @@ class SimpleCommandTypeRegistryTest {
   }
 
   @Test
+  void aConcreteSealedClassIsNamedAndWalkedThrough() {
+    var registry = SimpleCommandTypeRegistry.builder().registerSealed(Charge.class).build();
+    assertEquals("Charge", registry.commandTypeOf(Charge.class));
+    assertEquals("Partial", registry.commandTypeOf(Charge.Partial.class));
+    assertEquals(
+        "FullCharge",
+        SimpleCommandTypeRegistry.builder()
+            .registerCommand("FullCharge", Charge.class)
+            .build()
+            .commandTypeOf(Charge.class));
+  }
+
+  @Test
+  void anEnumWhoseConstantsHaveClassBodiesIsRefusedWithAFixThatWorks() {
+    Class<?> constantClass = Toggle.ON.getClass();
+    var builder = SimpleCommandTypeRegistry.builder();
+    for (var refusal :
+        List.<org.junit.jupiter.api.function.Executable>of(
+            () -> builder.registerSealed(Flag.class),
+            () -> builder.registerCommand(Toggle.class),
+            () -> builder.registerCommand("Toggle", Toggle.class),
+            () -> builder.registerCommand("On", constantClass),
+            () -> builder.registerCommandAlias("On", constantClass))) {
+      var e = assertThrows(IllegalArgumentException.class, refusal);
+      assertTrue(e.getMessage().contains(Toggle.class.getName()), e.getMessage());
+      assertTrue(e.getMessage().contains("Remove the constant bodies"), e.getMessage());
+    }
+    assertEquals(
+        "Level",
+        SimpleCommandTypeRegistry.builder()
+            .registerCommand(Level.class)
+            .build()
+            .commandTypeOf(Level.HIGH.getClass()));
+  }
+
+  @Test
   void registerCommandRefusesATypeNoCommandIsAnInstanceOfExactly() {
     var builder = SimpleCommandTypeRegistry.builder();
     assertThrows(
@@ -464,10 +601,10 @@ class SimpleCommandTypeRegistryTest {
         "Place\u0000Order",
         "Place\u001bOrder",
         "Place\u009fOrder",
-        "Place​Order",
-        "Place‮Order",
-        "Place﻿Order",
-        "Place­Order",
+        "Place\u200bOrder",
+        "Place\u202eOrder",
+        "Place\ufeffOrder",
+        "Place\u00adOrder",
         "Place Order",
         "Place\tOrder",
         "Place\nOrder",
@@ -488,7 +625,52 @@ class SimpleCommandTypeRegistryTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"1Place", ".Place", "-Place", ":Place", "​Place", "\u0000Place"})
+  @ValueSource(
+      ints = {
+        0x3164, 0xFFA0, 0x115F, 0xFE0F, 0xFE00, 0xE0100, 0x034F, 0x17B4, 0x180B, 0x1D173, 0x1BCA0,
+        0x061C, 0x2060
+      })
+  void refusesAnInvisibleDefaultIgnorableCodePointAnywhere(int codePoint) {
+    assertTrue(CommandNameRules.isDefaultIgnorable(codePoint));
+    var invisible = Character.toString(codePoint);
+    var builder = SimpleCommandTypeRegistry.builder();
+    var inside =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> builder.registerCommand("Place" + invisible + "Order", PlainCommand.class));
+    assertTrue(inside.getMessage().contains("U+%04X".formatted(codePoint)), inside.getMessage());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> builder.registerCommand("Place" + invisible, PlainCommand.class));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> builder.registerCommand(invisible + "Place", PlainCommand.class));
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0x3164, 0xFFA0, 0x115F, 0xFE0F, 0xE0100, 0x034F, 0x17B4, 0x180B})
+  void theInvisibleRuleRefusesLettersAndMarksTheIdentifierRulesAdmit(int codePoint) {
+    assertTrue(Character.isJavaIdentifierPart(codePoint));
+    assertFalse(Character.isIdentifierIgnorable(codePoint));
+    assertTrue(CommandNameRules.isDefaultIgnorable(codePoint));
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {'A', 'z', '_', '$', 0x00C4, 0x6CE8, 0x0915, 0x093F, 0x0301, 0x1D400})
+  void visibleLettersAndMarksAreNotDefaultIgnorable(int codePoint) {
+    assertFalse(CommandNameRules.isDefaultIgnorable(codePoint));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"Cancel\uD800", "\uDC00Cancel", "Can\uDC00cel"})
+  void refusesALoneSurrogate(String name) {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SimpleCommandTypeRegistry.builder().registerCommand(name, PlainCommand.class));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"1Place", ".Place", "-Place", ":Place", "\u200bPlace", "\u0000Place"})
   void refusesAFirstCharacterThatCannotStartAJavaIdentifier(String name) {
     var e =
         assertThrows(
@@ -504,8 +686,8 @@ class SimpleCommandTypeRegistryTest {
             IllegalArgumentException.class,
             () ->
                 SimpleCommandTypeRegistry.builder()
-                    .registerCommand("Place‮Order\n", PlainCommand.class));
-    assertFalse(e.getMessage().contains("‮"), e.getMessage());
+                    .registerCommand("Place\u202eOrder\n", PlainCommand.class));
+    assertFalse(e.getMessage().contains("\u202e"), e.getMessage());
     assertFalse(e.getMessage().contains("\n"), e.getMessage());
   }
 

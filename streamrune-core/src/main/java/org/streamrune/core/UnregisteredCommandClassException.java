@@ -55,7 +55,8 @@ public class UnregisteredCommandClassException extends IllegalStateException {
   /**
    * The refusal of a registry that has no canonical name for {@code commandClass}, as {@link
    * CommandTypeRegistry#commandTypeOf} throws it. The message names the class and the line that
-   * fixes it.
+   * fixes it; for the constant of an enum whose constants have class bodies, which no line can
+   * name, it says to remove the bodies and name the enum.
    *
    * @param commandClass the command class without a canonical name
    * @return the refusal
@@ -63,6 +64,14 @@ public class UnregisteredCommandClassException extends IllegalStateException {
    */
   public static UnregisteredCommandClassException forCommand(Class<?> commandClass) {
     Objects.requireNonNull(commandClass, "commandClass is required");
+    Class<?> enumType = CommandNameRules.constantBodyEnumOf(commandClass);
+    if (enumType != null) {
+      return new UnregisteredCommandClassException(
+          commandClass,
+          "No command name is registered for %s, so it cannot be dispatched: "
+                  .formatted(commandClass.getName())
+              + CommandNameRules.constantBodyEnumMessage(enumType));
+    }
     String name = CommandNameRules.simpleNameOrPlaceholder(commandClass);
     String literal = CommandNameRules.classLiteral(commandClass);
     return new UnregisteredCommandClassException(
