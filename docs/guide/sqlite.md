@@ -651,8 +651,12 @@ VirtualThreadCommandBus commandBus = VirtualThreadCommandBus.builder()
 
 // 5. A projection over the default store checkpoints in that store.
 SubscriptionConfig polling = SubscriptionConfig.pollingOnly(Duration.ofSeconds(5));   // the safety net
+// The health of the projection and the saga's subscription; a health endpoint reads health().
+SubscriptionHealthContributor health =
+    new SubscriptionHealthContributor(eventStore, stores.offsetStore());
 MultiProjectionRunner projections = MultiProjectionRunner.builder()
     .eventStore(eventStore)
+    .healthContributor(health)
     .subscriptionConfig(polling)
     .appendSignal(stores.appendSignal())                     // an append wakes the runner
     .leadership(stores.leadership(Duration.ofSeconds(30)))   // NOOP on SQLite
@@ -672,6 +676,7 @@ PollingEventSubscription sagas = PollingEventSubscription.builder()
     .eventStore(eventStore)
     .offsetStore(stores.offsetStore())
     .sagaRunner(sagaRunner)   // the runner's listener and its lease (ungated: SQLite has no leadership)
+    .healthContributor(health)   // its entry in health(), from start() until close()
     .config(polling)
     .appendSignal(stores.appendSignal())
     .fetchSize(50)
@@ -695,6 +700,13 @@ What the wiring has to get right:
   `UnsupportedOperationException`.
 - **The append signal.** `stores.appendSignal()` goes to every subscription and runner over the
   bundle's event store. Without it a subscription reads new events at its polling interval only.
+- **One health contributor, given to each.** A runner and a subscription built without
+  `healthContributor(...)` have no health entry. `health.health()` lists both with their lag, their
+  failed pages and failed reads (`errorCount`) and their status, and
+  `SubscriptionHealthContributor.overallStatus(...)` folds them into one: `DOWN` when an entry is
+  `DOWN`, otherwise `DEGRADED` when one is, otherwise `UP`. The integrations' health checks turn
+  `DOWN` on `DOWN` alone; `DEGRADED` is a detail to alert on, not a reason to take the process out
+  of service.
 - **The outbox claim lease.** `OutboxOptions` takes the lease and the ordering mode explicitly;
   `OutboxOptions.DEFAULT_CLAIM_LEASE` (4 minutes) is the value the integrations use.
 - **The projection's checkpoint target.** Register a projection that writes to the default store

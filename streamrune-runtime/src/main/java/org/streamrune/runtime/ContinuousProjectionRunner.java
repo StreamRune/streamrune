@@ -114,6 +114,14 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   private final AtomicReference<String> lastError = new AtomicReference<>();
   // Tells a commit rejection the re-read resolves from one that repeats at an unchanged checkpoint.
   private final CommitRejectionTracker commitRejections = new CommitRejectionTracker();
+  // The page reads that failed in a row during the catch-up in progress (the read of the
+  // checkpoint and of the page after it, transient and poison alike); 0 outside a catch-up, except
+  // after a read-poison halt, whose DOWN entry keeps the count. The runner's own health view
+  // reports it (ReadFailureAware), as the live view reports the live subscription's.
+  private final AtomicInteger catchUpReadFailures = new AtomicInteger();
+  // The live subscription of the run in progress, when it counts its failed reads but exposes no
+  // lifecycle state: the runner's own view stays registered while it is live and reports them.
+  private volatile ReadFailureAware liveReadsOfOwnView;
 
   /** Where the runner stands in its run()/stop lifecycle. */
   private enum Phase {
@@ -346,6 +354,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       // SubscriptionHealthContributor.register logs and continues when
       // metrics.registerSubscriptionLagGauge throws a RuntimeException; this placement also covers
       // an Error from it or any future registration side effect.
+      catchUpReadFailures.set(0);
       registerStandbyHealthView(projectionName);
       // Outer leadership loop: only the single-active-consumer leader for this name reads,
       // processes, and advances the offset. A non-leader sits in STANDBY, retrying acquisition at
@@ -391,7 +400,16 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // takes over with a pre-existing backlog reports it before its first page, not only once
         // it eventually goes live.
         runnerMetrics.sampleDeadLetterBacklog();
-        catchUp(projectionName, projection, mode);
+        try {
+          catchUp(projectionName, projection, mode);
+        } finally {
+          // A run of failed reads belongs to the catch-up that made it: whatever ends the catch-up
+          // (a read that finds the head, a lost lease, a stop) ends the count. A read-poison halt
+          // keeps it on the projection's DOWN entry, as a live subscription's halt does.
+          if (state.get() != ProjectionState.ERROR) {
+            catchUpReadFailures.set(0);
+          }
+        }
         if (!isRunning()) {
           continue; // stopped during catch-up
         }
@@ -774,7 +792,6 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
 
   private void catchUp(
       ProjectionName projectionName, Projection projection, ProjectionDeliveryMode mode) {
-    int consecutiveReadFailures = 0;
     int consecutiveReadPoisonFailures = 0;
     int consecutiveProcessingFailures = 0;
     int consecutiveSaveFailures = 0;
@@ -791,7 +808,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       try {
         GlobalOffset lastOffset = pair.checkpoints().getLastOffset(projectionName);
         events = eventStore.readGlobalStream(lastOffset, fetchSize);
-        consecutiveReadFailures = 0;
+        catchUpReadFailures.set(0);
         consecutiveReadPoisonFailures = 0;
       } catch (RuntimeException e) {
         if (!isRunning()) {
@@ -799,6 +816,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           // failure worth an ERROR, and no input to the read-poison bound.
           return;
         }
+        // Counted in the health entry too (RunnerHealthView): a projection that cannot read its
+        // next page has stopped advancing, as one whose batches fail has.
+        int consecutiveReadFailures = catchUpReadFailures.incrementAndGet();
         // Read failure. Distinguish a deterministic read/deserialization POISON (an unregistered
         // event type or a corrupt/schema-incompatible payload) from a genuine
         // TRANSIENT infra blip. A poison read fails identically forever; the transient backoff loop
@@ -831,7 +851,6 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           // with capped backoff, so a DB outage never permanently kills the projection.
           consecutiveReadPoisonFailures = 0;
         }
-        consecutiveReadFailures++;
         var backoff =
             ResilientPollLoop.backoffDelay(
                 readRetryInitialBackoff, readRetryMaxBackoff, consecutiveReadFailures);
@@ -1428,6 +1447,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     // view in place, so the projection stays visible either way. Swapped back to the
     // standby view on a non-error return. No-op when no contributor is wired.
     registerHealth(projectionName, subscription);
+    liveReadsOfOwnView =
+        !(subscription instanceof SubscriptionLifecycle)
+                && subscription instanceof ReadFailureAware reads
+            ? reads
+            : null;
     try {
       subscription.start();
       // Wait until closed, watching for the underlying subscription dying. Without this check a
@@ -1492,6 +1516,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
             subscription.close();
             return null;
           });
+      liveReadsOfOwnView = null;
       if (state.get() != ProjectionState.ERROR) {
         // On a NON-error return — a deliberate stop (running cleared, state still LIVE)
         // or a leadership-loss return (drops back to STANDBY, which is healthy) — swap the health
@@ -1661,13 +1686,18 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * <p>The view reports the role this runner plays under its lease ({@link RunnerLeaseRole}):
    * {@code STANDBY} while another replica leads, {@code LEADING} once this one holds the lease and
    * catches up. Its errors are holes in the shared read model, so they survive a standby ({@link
-   * StandbyKeepsErrors}).
+   * StandbyKeepsErrors}). The reads of the event stream that failed in a row during a catch-up
+   * count as errors while they last ({@link ReadFailureAware}), as the live subscription's do in
+   * {@link LiveHealthView}: a replica that cannot read the next page while it catches up reads
+   * {@code DEGRADED}, not {@code UP}. While this view stays registered through live mode (a
+   * factory-built subscription that is no {@link SubscriptionLifecycle}), it adds the live
+   * subscription's failed reads when that subscription is {@link ReadFailureAware}.
    *
    * <p>The runner — not the health contributor — owns the lifecycle, so the mutating operations
    * throw.
    */
   private final class RunnerHealthView
-      implements SubscriptionLifecycle, LeaseRoleAware, StandbyKeepsErrors {
+      implements SubscriptionLifecycle, LeaseRoleAware, ReadFailureAware, StandbyKeepsErrors {
 
     private final ProjectionName projectionName;
 
@@ -1678,6 +1708,12 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     @Override
     public LeaseRole leaseRole() {
       return RunnerLeaseRole.of(leadership, projectionName);
+    }
+
+    @Override
+    public int consecutiveReadFailures() {
+      ReadFailureAware live = liveReadsOfOwnView;
+      return catchUpReadFailures.get() + (live == null ? 0 : live.consecutiveReadFailures());
     }
 
     @Override
@@ -2273,6 +2309,16 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * starts where that store says — with no row there, at {@code 0}, re-delivering what catch-up
    * committed, which the first-offset overlap guard refuses and the run halts as diverged; with a
    * row ahead, past events the projection never processed, which nothing reports.
+   *
+   * <p>The projection's health entry shows what the subscription exposes: its lifecycle state when
+   * it is a {@link SubscriptionLifecycle} (and then its push path when it is {@link
+   * PushHealthAware}), and its failed reads of the event stream when it is {@link
+   * ReadFailureAware}. A subscription that is neither, such as {@code
+   * PostgresNotificationSubscription}, leaves the entry on the runner's own state, and its failed
+   * live reads count nowhere: the entry reads {@code UP} while they fail. Give the subscription no
+   * health contributor of its own: the runner registers the projection's entry and records its
+   * batches, and a subscription that registers itself as well replaces that entry and records the
+   * runner's batches a second time.
    */
   @FunctionalInterface
   public interface SubscriptionFactory {

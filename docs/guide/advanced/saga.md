@@ -182,6 +182,7 @@ SagaDeadLetterStore sagaDeadLetterStore = new PostgresSagaDeadLetterStore(dataSo
 CommandBus commandBus = /* your VirtualThreadCommandBus */;
 OffsetStore offsetStore = /* your offset store */;
 SubscriptionLeadership leadership = /* the application's SubscriptionLeadership bean, or NOOP */;
+SubscriptionHealthContributor healthContributor = /* the integration's SubscriptionHealthContributor bean */;
 
 SagaRunner<OrderSaga.State> runner = SagaRunner.<OrderSaga.State>builder()
     .orchestrator(new OrderSaga())
@@ -196,12 +197,15 @@ PollingEventSubscription subscription = PollingEventSubscription.builder()
     .eventStore(eventStore)
     .offsetStore(offsetStore)
     .sagaRunner(runner)                         // delivers to the runner, under the runner's lease
+    .healthContributor(healthContributor)       // its entry in the health check (see below)
     .config(SubscriptionConfig.DEFAULT)
     .fetchSize(100)
     .build();
 
 subscription.start();
 ```
+
+`healthContributor(...)` lists the subscription in the health check as `subscription.order-saga-subscription`, from `start()` until `close()`: `DEGRADED`, with a rising `errorCount`, while its pages fail or it cannot read the event stream. The integrations do not find a subscription the application builds itself, so without this call it has no health entry and no lag gauge.
 
 `sagaDeadLetterStore(...)` is a required builder field — `build()` throws `NullPointerException` if it is omitted, because every orchestrator-logic exception must have somewhere to be quarantined (see [Failure model](#failure-model-poison-events-and-faulted)).
 
@@ -610,6 +614,7 @@ PollingEventSubscription subscription = PollingEventSubscription.builder()
     .subscriptionName(SubscriptionName.of("order-saga-subscription"))
     /* … */
     .sagaRunner(runner)              // not .listener(runner.asEventListener())
+    .healthContributor(healthContributor)   // the leader's entry counts its failed pages and reads
     .build();
 ```
 

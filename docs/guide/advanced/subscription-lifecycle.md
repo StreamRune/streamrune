@@ -73,6 +73,7 @@ PollingEventSubscription sub = PollingEventSubscription.builder()
     .eventStore(eventStore)
     .offsetStore(offsetStore)
     .listener(events -> process(events))
+    .healthContributor(healthContributor)   // the integration's SubscriptionHealthContributor bean
     .config(SubscriptionConfig.DEFAULT)
     .fetchSize(100)
     .build();
@@ -97,6 +98,7 @@ PollingEventSubscription sub = PollingEventSubscription.builder()
     .eventStore(eventStore)
     .offsetStore(offsetStore)
     .listener(runner.asEventListener())
+    .healthContributor(healthContributor)   // listed in the health check, paused or not
     .config(config)
     .fetchSize(50)
     .build();

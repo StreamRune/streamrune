@@ -110,8 +110,13 @@ jars. In brief:
   `PollingEventSubscription` or `HybridEventSubscription` running at its checkpoint and retrying,
   and its health entry reads `DEGRADED` with every failed read counted in `errorCount` until a read
   succeeds (`ReadFailureAware`, `consecutiveReadFailures()`); the first failed read at a checkpoint
-  logs a `WARN` naming it. A saga runner that leads keeps claiming its deadlines meanwhile, and a
-  deployment that makes the event readable lets the subscription go on by itself. A LISTEN/NOTIFY
+  logs a `WARN` naming it. A projection's health entry counts its failed reads the same way: those
+  of a `ContinuousProjectionRunner`'s catch-up, those of its live subscription when that
+  subscription counts them (`ReadFailureAware`: the polling subscription the runner builds, a
+  `HybridEventSubscription`, or a factory-built one that implements `ReadFailureAware`), and those
+  of every drain of a `ScheduledProjectionRunner`. A saga runner that leads keeps claiming its
+  deadlines meanwhile, and a deployment that makes the event readable lets the subscription go on
+  by itself. A LISTEN/NOTIFY
   notification only wakes the polling thread, which alone reads and delivers, so a page that failed
   is delivered again after its backoff, not on every notification; `PostgresNotificationSubscription`
   waits out the same backoff after a failed poll. The production guide describes how to skip an
@@ -1111,7 +1116,9 @@ interface it decorates to the interface's default. See [API stability](README.md
   makes the event readable; nothing skips or dead-letters it automatically. To skip it, deploy the
   subscription with `fetchSize(1)` and move its checkpoint to the event's offset
   (`OffsetStore.saveOffset`), as the production guide describes under "Subscription resilience
-  configuration". A `PostgresNotificationSubscription` has no health entry of its own.
+  configuration". A `PostgresNotificationSubscription` has no health entry of its own and counts no
+  failed read: the entry of a projection runner whose factory builds one reads `UP` while its live
+  reads fail.
 - **Projection dead-letter replay is an at-least-once, out-of-order patch** behind the checkpoint
   and requires an idempotent `process`. The replay's commit and the entry's discard are two steps.
 - **Nothing compares a projection processor's `DataSource` with the offset store's at startup.** The

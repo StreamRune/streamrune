@@ -413,13 +413,18 @@ class OrderSagaSubscription implements SmartLifecycle {
   private final EventStore eventStore;
   private final OffsetStore offsetStore;
   private final SagaRunner<OrderState> runner;
+  private final SubscriptionHealthContributor health;
   private PollingEventSubscription subscription;
 
   OrderSagaSubscription(
-      EventStore eventStore, OffsetStore offsetStore, SagaRunner<OrderState> runner) {
+      EventStore eventStore,
+      OffsetStore offsetStore,
+      SagaRunner<OrderState> runner,
+      SubscriptionHealthContributor health) {
     this.eventStore = eventStore;
     this.offsetStore = offsetStore;
     this.runner = runner;
+    this.health = health;
   }
 
   @Override
@@ -431,6 +436,7 @@ class OrderSagaSubscription implements SmartLifecycle {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .sagaRunner(runner)
+            .healthContributor(health) // subscription.order-saga in /actuator/health
             .build();
     subscription.start();
   }
