@@ -521,11 +521,12 @@ Changed
   `EventStoreException` ("Failed to save event audit entries") before anything is written, also in
   group-commit mode, where it is refused before it joins a batch: the other appends get their own
   outcome, as in single-flight mode. The same holds for an audit time before 4714-11-24 BC, the
-  earliest a `TIMESTAMPTZ` holds. On PostgreSQL and on SQLite such a time, and an outbox entry
-  without a stream on a `STRICT_PER_AGGREGATE` channel, are refused before any `@Encrypted` field
-  of the append is encrypted, so the refused append creates no subject key. A batch that fails before it is handed to the database is not
-  counted in `streamrune.events.append.outcome.unknown`: a failure of the batcher's own there fails
-  its appends as not stored (`A batch of appends failed before it was sent`), and a connection lost
+  earliest a `TIMESTAMPTZ` holds. On PostgreSQL and on SQLite an audit time too far from 1970 for a
+  count of microseconds, and an outbox entry without a stream on a `STRICT_PER_AGGREGATE` channel,
+  are refused before any `@Encrypted` field of the append is encrypted, so the refused append
+  creates no subject key. A batch that fails before it is handed to the database is not counted
+  in `streamrune.events.append.outcome.unknown`: a failure of the batcher's own there fails its
+  appends as not stored (`A batch of appends failed before it was sent`), and a connection lost
   there fails them, followers included, with that connection's failure, which is not sent again.
 - **A failed data export keeps its failure.** When a collector of `ExportSubjectDataService` fails
   and writing the FAILURE audit row throws as well, an `Error` included, the export still throws
