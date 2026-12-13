@@ -22,7 +22,7 @@ interface EventStore {
 
 **`AggregateHistory`** — returned on `load`; contains the last snapshot state (if any), the events applied since that snapshot, the current version, and the version at which the last snapshot was taken.
 
-**`Decider<C, S, E>`** — pure domain logic with three type parameters: `C` the command type (extends `Command`), `S` the aggregate state (extends `AggregateState`), `E` the event type (extends `DomainEvent`). `initialState()` seeds a fresh aggregate, `decide(command, state)` returns the `List<E>` of events to append (an empty list for a valid no-op, never `null`), and `evolve(state, event)` returns the next state. State is never mutated in place; `evolve` returns a new instance. An optional `guard(command, state)` hook runs before `decide` for authorization checks.
+**`Decider<C, S, E>`** — pure domain logic with three type parameters: `C` the command type (extends `Command`), `S` the aggregate state (extends `AggregateState`), `E` the event type (extends `DomainEvent`). `initialState()` seeds a fresh aggregate, `decide(command, state)` returns the `List<E>` of events to append, or throws a `DomainException` to reject a command the state does not allow (an empty list means the command succeeded with nothing to record; never `null`), and `evolve(state, event)` returns the next state. State is never mutated in place; `evolve` returns a new instance. An optional `guard(command, state)` hook runs before `decide` for authorization checks.
 
 **`EventUpcaster`** — schema migration for event payloads. Exactly one upcaster owns all version steps of one event type (building the event store rejects a second one for the same type). When an event is loaded at a stored schema version below the upcaster's `currentVersion()`, the store calls `upcast(eventData, fromVersion)` once per step — each call transforms the payload map from `fromVersion` to `fromVersion + 1` — and the result is bound to the event class. Upcasting never drops an event. Event types without an upcaster are schema version 1.
 
@@ -56,7 +56,8 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
         return switch (command) {
             case PlaceOrder c when state.product() == null ->
                 List.of(new OrderPlaced(c.orderId(), c.product(), c.qty()));
-            case PlaceOrder c -> List.of(); // already placed: a valid no-op
+            case PlaceOrder c ->
+                throw new DomainException("Order " + c.orderId() + " already exists");
         };
     }
 

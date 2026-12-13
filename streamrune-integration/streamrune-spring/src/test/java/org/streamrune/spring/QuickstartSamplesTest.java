@@ -23,6 +23,7 @@ import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
+import org.streamrune.core.DomainException;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
@@ -108,16 +109,33 @@ class QuickstartSamplesTest {
     @Override
     public List<OrderEvent> decide(OrderCommand command, OrderState state) {
       return switch (command) {
-        case PlaceOrder cmd when !state.placed() ->
-            List.of(new OrderPlaced(cmd.orderId(), cmd.productId(), cmd.quantity()));
-
-        case ConfirmOrder cmd when state.placed() && !state.confirmed() ->
-            List.of(new OrderConfirmed(cmd.orderId()));
-
-        case CancelOrder cmd when state.placed() && !state.cancelled() ->
-            List.of(new OrderCancelled(cmd.orderId(), cmd.reason()));
-
-        default -> List.of(); // valid no-op
+        case PlaceOrder cmd -> {
+          if (state.placed()) {
+            throw new DomainException("Order " + cmd.orderId() + " already exists");
+          }
+          yield List.of(new OrderPlaced(cmd.orderId(), cmd.productId(), cmd.quantity()));
+        }
+        case ConfirmOrder cmd -> {
+          if (!state.placed()) {
+            throw new DomainException("Order " + cmd.orderId() + " does not exist");
+          }
+          if (state.cancelled()) {
+            throw new DomainException("Order " + cmd.orderId() + " is cancelled");
+          }
+          if (state.confirmed()) {
+            throw new DomainException("Order " + cmd.orderId() + " is already confirmed");
+          }
+          yield List.of(new OrderConfirmed(cmd.orderId()));
+        }
+        case CancelOrder cmd -> {
+          if (!state.placed()) {
+            throw new DomainException("Order " + cmd.orderId() + " does not exist");
+          }
+          if (state.cancelled()) {
+            throw new DomainException("Order " + cmd.orderId() + " is already cancelled");
+          }
+          yield List.of(new OrderCancelled(cmd.orderId(), cmd.reason()));
+        }
       };
     }
 
@@ -188,8 +206,25 @@ class QuickstartSamplesTest {
             List.<DomainEvent>copyOf(
                 streamRune.execute(new CancelOrder("order-42", "changed my mind")).events()))
         .containsExactly(new OrderCancelled("order-42", "changed my mind"));
-    // A second PlaceOrder for an order that exists is the decider's valid no-op.
-    assertThat(streamRune.execute(new PlaceOrder("order-42", "product-9", 1)).events()).isEmpty();
+    // A command the state does not allow is rejected, and nothing is appended.
+    assertThatThrownBy(() -> streamRune.execute(new PlaceOrder("order-42", "product-9", 1)))
+        .isInstanceOf(DomainException.class)
+        .hasMessage("Order order-42 already exists");
+    assertThatThrownBy(() -> streamRune.execute(new ConfirmOrder("order-42")))
+        .isInstanceOf(DomainException.class)
+        .hasMessage("Order order-42 is cancelled");
+    assertThatThrownBy(() -> streamRune.execute(new CancelOrder("order-42", "again")))
+        .isInstanceOf(DomainException.class)
+        .hasMessage("Order order-42 is already cancelled");
+    // A command for an order that was never placed reaches the decider with the initial state.
+    assertThatThrownBy(() -> streamRune.execute(new ConfirmOrder("order-43")))
+        .isInstanceOf(DomainException.class)
+        .hasMessage("Order order-43 does not exist");
+    assertThatThrownBy(() -> streamRune.execute(new CancelOrder("order-43", "never placed")))
+        .isInstanceOf(DomainException.class)
+        .hasMessage("Order order-43 does not exist");
+    assertThat(eventStore.load(StreamId.of(ORDER, AggregateId.of("order-42"))).events()).hasSize(3);
+    assertThat(eventStore.load(StreamId.of(ORDER, AggregateId.of("order-43"))).events()).isEmpty();
 
     streamRune.close();
   }
@@ -387,9 +422,10 @@ class QuickstartSamplesTest {
 
     @Override
     public List<CustomerRegistered> decide(RegisterCustomer command, CustomerState state) {
-      return state.customerId() == null
-          ? List.of(new CustomerRegistered(command.customerId(), command.email()))
-          : List.of();
+      if (state.customerId() != null) {
+        throw new DomainException("Customer " + command.customerId() + " is already registered");
+      }
+      return List.of(new CustomerRegistered(command.customerId(), command.email()));
     }
 
     @Override

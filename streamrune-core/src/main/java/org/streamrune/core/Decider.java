@@ -20,9 +20,12 @@ public interface Decider<C extends Command, S extends AggregateState, E extends 
   /**
    * Evaluates a command against the current state, producing zero or more events.
    *
+   * <p>Throw a {@link DomainException} to reject a command the state does not allow: the caller
+   * receives it and nothing is persisted.
+   *
    * <p>Must never return {@code null}: return an empty list when the command is valid but produces
-   * no events. The runtime treats an empty list as a successful no-op and persists nothing; a
-   * {@code null} return is a contract violation.
+   * no events. The runtime treats an empty list as a successful no-op and persists nothing, so an
+   * empty list is not a way to reject a command; a {@code null} return is a contract violation.
    */
   List<E> decide(C command, S state);
 

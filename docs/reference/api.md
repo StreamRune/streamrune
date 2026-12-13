@@ -101,8 +101,9 @@ sequenceDiagram
 ```
 
 - `initialState()`: called by the command bus for a brand-new stream (no events, no snapshot).
-- `decide()`: evaluates the command; throw a domain exception to reject; return an empty list for a
-  no-op command.
+- `decide()`: evaluates the command; throw a `DomainException` to reject a command the state does
+  not allow; return an empty list only for a valid command that has nothing to record (the bus
+  reports it as a success).
 - `evolve()`: called once per event to fold state; called for both snapshot replay and new events.
   Must be deterministic and side-effect-free.
 

@@ -205,6 +205,8 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
       }
 
       case OrderCommand.ConfirmOrder c -> {
+        if (state.orderId() == null)
+          throw new DomainException("Order " + c.orderId() + " does not exist");
         if (state.status() != OrderStatus.NEW)
           throw new DomainException(
               "Cannot confirm an order with status " + state.status());
@@ -212,6 +214,8 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
       }
 
       case OrderCommand.CancelOrder c -> {
+        if (state.orderId() == null)
+          throw new DomainException("Order " + c.orderId() + " does not exist");
         if (state.status() == OrderStatus.CANCELLED)
           throw new DomainException("Order is already cancelled");
         yield List.of(new OrderEvent.OrderCancelled(c.orderId(), c.reason()));
@@ -234,10 +238,18 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
 `decide` and `evolve` have no dependencies — no constructor injection required. The
 business rules live here, and here alone.
 
-`CreateOrder` first checks that the order does not exist yet. The bus runs `decide` for any
-command whose id it can extract, whether or not that stream already has events, so without the
-check a second `CreateOrder` for the same id would append another `OrderCreated`, and `evolve`
-would reset a confirmed order to `NEW`.
+`CreateOrder` first checks that the order does not exist yet, and `ConfirmOrder` and `CancelOrder`
+check that it does. The bus runs `decide` for any command whose id it can extract, whether or not
+that stream already has events, so without these checks a second `CreateOrder` for the same id
+would append another `OrderCreated` and `evolve` would reset a confirmed order to `NEW`, and a
+`ConfirmOrder` for an id nobody created would append an `OrderConfirmed` to an empty stream.
+
+Every command the state does not allow is rejected by throwing `DomainException`: the caller of
+`execute(...)` gets the exception, nothing is appended, and the command is never dead-lettered or
+counted by the circuit breaker. Do not answer an invalid command with an empty list. An empty list
+means the command succeeded and had nothing to record, so a `default -> List.of()` branch reports
+every invalid command as a success. The switch above has no `default`: it covers every command the
+sealed `OrderCommand` permits, so a new command without a case of its own does not compile.
 
 ---
 
