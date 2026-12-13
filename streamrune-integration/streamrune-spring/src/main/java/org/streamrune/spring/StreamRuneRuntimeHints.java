@@ -289,9 +289,10 @@ public class StreamRuneRuntimeHints implements RuntimeHintsRegistrar {
    * <p>Call this from an application {@link RuntimeHintsRegistrar} wired via
    * {@code @ImportRuntimeHints}. Registering a type that is never serialised is harmless — it only
    * adds a little reflection metadata to the image. List the sealed types StreamRune walks as well
-   * — a sealed command root given to {@code DeadLetterRetryRunner.Builder#registerCommand}, and
-   * every nested sealed level below it — or the image cannot list their permitted subclasses and
-   * the walk refuses them (see {@link #registerDomainPackages}).
+   * — a sealed event root given to {@code SimpleEventTypeRegistry.Builder#registerSealed}, a sealed
+   * command root given to {@code DeadLetterRetryRunner.Builder#registerCommand}, and every nested
+   * sealed level below them — or the image cannot list their permitted subclasses and the walk
+   * refuses them (see {@link #registerDomainPackages}).
    *
    * @param hints the registry to add reflection hints to
    * @param types the application types to register; may be empty
@@ -316,12 +317,13 @@ public class StreamRuneRuntimeHints implements RuntimeHintsRegistrar {
    * <p><b>Sealed types.</b> A GraalVM native image answers {@link Class#getPermittedSubclasses()}
    * only for a sealed type that is itself registered for reflection; for any other it reports the
    * type sealed with NO permitted subclasses (registering the subclasses does not help). StreamRune
-   * walks sealed hierarchies — {@code DeadLetterRetryRunner.Builder#registerCommand(OrderCommand
-   * .class)} registers every command the root permits, and the authorization and {@code Encrypted}
-   * startup checks inspect every permitted subtype — and refuses a sealed type it cannot list. So
-   * the scan registers each sealed interface and sealed abstract class it finds, nested sealed
-   * levels included, as a plain type registration; other interfaces and abstract classes are
-   * skipped.
+   * walks sealed hierarchies — the event type registry's {@code registerSealed(OrderEvent.class)}
+   * names every event the root permits, the dead-letter runner's {@code
+   * registerCommand(OrderCommand.class)} registers every command the root permits, and the
+   * authorization and {@code Encrypted} startup checks inspect every permitted subtype — and
+   * refuses a sealed type it cannot list. So the scan registers each sealed interface and sealed
+   * abstract class it finds, nested sealed levels included, as a plain type registration; other
+   * interfaces and abstract classes are skipped.
    *
    * @param hints the registry to add reflection hints to
    * @param classLoader the class loader that resolves scanned class names

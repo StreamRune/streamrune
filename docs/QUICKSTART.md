@@ -82,15 +82,17 @@ public record OrderCancelled(String orderId, String reason) implements OrderEven
 
 Commands implement the `org.streamrune.core.Command` marker interface — it is required on every
 command type. A `Decider` is a pure function with three explicit methods: `initialState()` seeds a
-fresh aggregate, `decide(command, state)` returns the events to append (an empty `List` for a valid
-no-op — never `null`), and `evolve(state, event)` folds each event into the next state. There is no
-`CommandResult` return type here; deciders return `List<E>` and the runtime builds the result.
+fresh aggregate, `decide(command, state)` returns the events to append or throws a
+`DomainException` to reject the command, and `evolve(state, event)` folds each event into the next
+state. `decide` never returns `null`. There is no `CommandResult` return type here; deciders return
+`List<E>` and the runtime builds the result.
 
 ```java
 import java.util.List;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.Command;
 import org.streamrune.core.Decider;
+import org.streamrune.core.DomainException;
 
 // Commands
 public sealed interface OrderCommand extends Command
@@ -119,16 +121,33 @@ public final class OrderDecider implements Decider<OrderCommand, OrderState, Ord
     @Override
     public List<OrderEvent> decide(OrderCommand command, OrderState state) {
         return switch (command) {
-            case PlaceOrder cmd when !state.placed() ->
-                List.of(new OrderPlaced(cmd.orderId(), cmd.productId(), cmd.quantity()));
-
-            case ConfirmOrder cmd when state.placed() && !state.confirmed() ->
-                List.of(new OrderConfirmed(cmd.orderId()));
-
-            case CancelOrder cmd when state.placed() && !state.cancelled() ->
-                List.of(new OrderCancelled(cmd.orderId(), cmd.reason()));
-
-            default -> List.of();   // valid no-op
+            case PlaceOrder cmd -> {
+                if (state.placed()) {
+                    throw new DomainException("Order " + cmd.orderId() + " already exists");
+                }
+                yield List.of(new OrderPlaced(cmd.orderId(), cmd.productId(), cmd.quantity()));
+            }
+            case ConfirmOrder cmd -> {
+                if (!state.placed()) {
+                    throw new DomainException("Order " + cmd.orderId() + " does not exist");
+                }
+                if (state.cancelled()) {
+                    throw new DomainException("Order " + cmd.orderId() + " is cancelled");
+                }
+                if (state.confirmed()) {
+                    throw new DomainException("Order " + cmd.orderId() + " is already confirmed");
+                }
+                yield List.of(new OrderConfirmed(cmd.orderId()));
+            }
+            case CancelOrder cmd -> {
+                if (!state.placed()) {
+                    throw new DomainException("Order " + cmd.orderId() + " does not exist");
+                }
+                if (state.cancelled()) {
+                    throw new DomainException("Order " + cmd.orderId() + " is already cancelled");
+                }
+                yield List.of(new OrderCancelled(cmd.orderId(), cmd.reason()));
+            }
         };
     }
 
@@ -142,6 +161,18 @@ public final class OrderDecider implements Decider<OrderCommand, OrderState, Ord
     }
 }
 ```
+
+Every command the state does not allow is rejected by throwing `DomainException`, never answered
+with an empty list. The bus runs `decide` for any command whose id it can extract, whether or not
+the stream has events, so `ConfirmOrder` for an order that was never placed reaches the decider
+with `initialState()`; without the check it would append an `OrderConfirmed` to an empty stream. A
+`DomainException` reaches the caller of `execute(...)` (map it to a `409` or `422`), nothing is
+appended, the command is never dead-lettered, and the circuit breaker does not count it.
+An empty list means the opposite: the command succeeded and had nothing to record. Return one only
+when your domain defines a repeat as success (an idempotent "ensure"-style command); a `default ->
+List.of()` branch would report every invalid command as a success. The switch has no `default` at
+all: it covers every command the sealed `OrderCommand` permits, so a command added to it without a
+case of its own does not compile.
 
 ---
 
@@ -237,7 +268,6 @@ CommandBus.CommandResult result = streamRune.execute(
     new PlaceOrder("order-42", "product-7", 3)
 );
 StreamId stream = result.streamId();       // where the events landed: order:order-42
-boolean  noop   = result.events().isEmpty();
 
 // Reload the aggregate's event history from the store.
 AggregateHistory history = eventStore.load(StreamId.of(ORDER, AggregateId.of("order-42")));
@@ -480,7 +510,9 @@ StreamRune streamRune = StreamRune.builder()
         new PostgresEventStoreFactory(dataSource, settings.typeRegistry())
             .cryptoEngine(settings.cryptoEngine()))       // engine reaches the store here
     .cryptoEngine(crypto)                                 // collected into EventStoreSettings
-    .registerEventType("OrderPlaced", OrderPlaced.class)
+    .registerEventType("OrderPlaced", OrderPlaced.class)  // every event the decider returns
+    .registerEventType("OrderConfirmed", OrderConfirmed.class)
+    .registerEventType("OrderCancelled", OrderCancelled.class)
     .register(ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
     .build();
 ```
@@ -746,9 +778,11 @@ plus every sealed interface and sealed abstract class (see below). `registerSeri
 the same for an explicit list. Over-registering a never-serialised type is harmless.
 
 **Sealed hierarchies must be registered at the sealed type itself.** StreamRune walks sealed
-hierarchies through `Class.getPermittedSubclasses()`: `DeadLetterRetryRunner.Builder.registerCommand(OrderCommand.class)`
-registers every command the root permits (a dead-letter entry names the concrete command class),
-and the authorization and `@Encrypted` startup checks inspect every permitted subtype. A GraalVM
+hierarchies through `Class.getPermittedSubclasses()`: `SimpleEventTypeRegistry.Builder.registerSealed(OrderEvent.class)`
+names every event the root permits (the name each event is stored under),
+`DeadLetterRetryRunner.Builder.registerCommand(OrderCommand.class)` registers every command the root
+permits (a dead-letter entry names the concrete command class), and the authorization and
+`@Encrypted` startup checks inspect every permitted subtype. A GraalVM
 native image answers that call only for a sealed type that is registered for reflection; for any
 other it reports the type as sealed with **no** permitted subclasses (measured on GraalVM CE
 25.0.1 — registering only the subclasses does not help, and every nested sealed level needs its own

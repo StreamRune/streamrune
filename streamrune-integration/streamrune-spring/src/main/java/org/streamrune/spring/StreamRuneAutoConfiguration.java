@@ -634,10 +634,11 @@ public class StreamRuneAutoConfiguration {
    *
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code
-   *     EventTypeRegistryWiringMessages.noRegistry}; if multiple CryptoEngine beans exist with none
-   *     marked {@code @Primary} — silently skipping encryption would persist @Encrypted DLQ
-   *     payloads as plaintext; or if a registered command type has an {@code @Encrypted} field with
-   *     no CryptoEngine configured
+   *     EventTypeRegistryWiringMessages.noRegistry}, or exists and the EventTypeRegistry bean
+   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if multiple
+   *     CryptoEngine beans exist with none marked {@code @Primary} — silently skipping encryption
+   *     would persist @Encrypted DLQ payloads as plaintext; or if a registered command type has an
+   *     {@code @Encrypted} field with no CryptoEngine configured
    */
   @Bean
   @ConditionalOnMissingBean(VirtualThreadCommandBus.class)

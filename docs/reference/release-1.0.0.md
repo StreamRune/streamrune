@@ -306,8 +306,10 @@ license.
   `VirtualThreadCommandBus.Builder` and `StreamRune.Builder`); an event class the registry has no
   name for fails the command with `UnregisteredEventClassException` before the append, so nothing
   is written, and the event stores refuse an envelope whose name their registry would not read back
-  as its class. An application with deciders on Spring Boot, Quarkus or Micronaut declares an
-  `EventTypeRegistry` bean, which the store and the bus share; without one it does not start.
+  as its class. Built with a decider, the bus refuses a registry that only resolves names (its
+  `eventTypeOf` throws `UnsupportedOperationException`). An application with deciders on Spring
+  Boot, Quarkus or Micronaut declares an `EventTypeRegistry` bean, which the store and the bus
+  share; without one, or with one that only resolves names, it does not start.
 - `CommandResult` carries the events, `streamId`, `finalVersion`, `globalOffsets`, the envelopes and
   a never-null `ShortCircuitReason` (`NONE`, `VETOED`, `IDEMPOTENT_REPLAY`) with the predicates
   `shortCircuited()`, `vetoed()`, `idempotentReplay()`.

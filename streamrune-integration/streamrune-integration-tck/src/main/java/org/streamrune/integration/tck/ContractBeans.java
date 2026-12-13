@@ -12,6 +12,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -63,6 +64,7 @@ import org.streamrune.core.tracing.TraceScope;
 import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
@@ -309,6 +311,39 @@ public final class ContractBeans {
           .registerEvent(ContractCommandExecuted.class)
           .registerState("ContractCommandState", ContractCommandState.class)
           .build();
+    }
+  }
+
+  /**
+   * An application's event types in a registry that only resolves names: it resolves the contract
+   * command's event and state and enumerates them, and leaves {@link EventTypeRegistry#eventTypeOf}
+   * to its default, so it cannot name the event the contract command's decider returns. List it
+   * with {@link NoEventTypeRegistry}, so that it is the only registry the application declares.
+   */
+  public static final class NameResolvingEventTypes implements Supplier<EventTypeRegistry> {
+    @Override
+    public EventTypeRegistry get() {
+      return new NameResolvingRegistry();
+    }
+  }
+
+  /** The registry {@link NameResolvingEventTypes} supplies. */
+  static final class NameResolvingRegistry implements EventTypeRegistry {
+    private final EventTypeRegistry names = new ContractEventTypes().get();
+
+    @Override
+    public Class<?> resolveEventType(EventType eventType) {
+      return names.resolveEventType(eventType);
+    }
+
+    @Override
+    public Class<?> resolveStateType(String stateType) {
+      return names.resolveStateType(stateType);
+    }
+
+    @Override
+    public Collection<Class<?>> registeredTypes() {
+      return names.registeredTypes();
     }
   }
 

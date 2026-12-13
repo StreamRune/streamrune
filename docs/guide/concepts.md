@@ -148,6 +148,8 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
       }
 
       case OrderCommand.ConfirmOrder c -> {
+        if (state.orderId() == null)
+          throw new DomainException("Order " + c.orderId() + " does not exist");
         if (state.status() != OrderStatus.NEW)
           throw new DomainException(
               "Can only confirm NEW orders; current: " + state.status());
@@ -155,6 +157,8 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
       }
 
       case OrderCommand.CancelOrder c -> {
+        if (state.orderId() == null)
+          throw new DomainException("Order " + c.orderId() + " does not exist");
         if (state.status() == OrderStatus.CANCELLED)
           throw new DomainException("Order is already cancelled");
         yield List.of(new OrderEvent.OrderCancelled(c.orderId(), c.reason()));
@@ -173,9 +177,12 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
 }
 ```
 
-`CreateOrder` first checks that the order does not exist yet: the bus runs `decide` whether or not
-the stream already has events, so without the check a second `CreateOrder` for the same id would
-append another `OrderCreated` and reset the order.
+`CreateOrder` first checks that the order does not exist yet, and `ConfirmOrder` and `CancelOrder`
+check that it does: the bus runs `decide` whether or not the stream already has events, so without
+the checks a second `CreateOrder` for the same id would append another `OrderCreated` and reset the
+order, and a `ConfirmOrder` for an id nobody created would append an `OrderConfirmed`. A command
+the state does not allow is rejected with `DomainException`, never answered with an empty list: an
+empty list means the command succeeded with nothing to record.
 
 The optional `guard(command, state)` hook runs on the loaded state before `decide` — override it
 for ownership checks (see [Authorization](advanced/authorization.md#ownership-checks-in-deciderguard)).

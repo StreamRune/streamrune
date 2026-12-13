@@ -82,12 +82,13 @@ public class Order {
 
 **StreamRune:**
 ```java
-public sealed interface OrderEvent extends DomainEvent
-    permits OrderPlaced, OrderShipped, OrderCancelled {}
+public sealed interface OrderEvent extends DomainEvent permits OrderPlaced, OrderShipped {}
 public record OrderPlaced(String orderId, String customerId) implements OrderEvent {}
+public record OrderShipped(String orderId) implements OrderEvent {}
 
 public record OrderState(String orderId, OrderStatus status) implements AggregateState {
     public static OrderState empty() { return new OrderState(null, null); }
+    public OrderState withStatus(OrderStatus status) { return new OrderState(orderId, status); }
 }
 
 public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEvent> {
@@ -95,8 +96,16 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
 
     public List<OrderEvent> decide(OrderCommand cmd, OrderState state) {
         return switch (cmd) {
-            case PlaceOrder c -> List.of(new OrderPlaced(c.orderId(), c.customerId()));
-            case ShipOrder c  -> List.of(new OrderShipped(c.orderId()));
+            case PlaceOrder c -> {
+                if (state.orderId() != null)
+                    throw new DomainException("Order " + c.orderId() + " already exists");
+                yield List.of(new OrderPlaced(c.orderId(), c.customerId()));
+            }
+            case ShipOrder c -> {
+                if (state.orderId() == null)
+                    throw new DomainException("Order " + c.orderId() + " does not exist");
+                yield List.of(new OrderShipped(c.orderId()));
+            }
         };
     }
 

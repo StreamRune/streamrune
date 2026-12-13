@@ -101,8 +101,9 @@ sequenceDiagram
 ```
 
 - `initialState()`: called by the command bus for a brand-new stream (no events, no snapshot).
-- `decide()`: evaluates the command; throw a domain exception to reject; return an empty list for a
-  no-op command.
+- `decide()`: evaluates the command; throw a `DomainException` to reject a command the state does
+  not allow; return an empty list only for a valid command that has nothing to record (the bus
+  reports it as a success).
 - `evolve()`: called once per event to fold state; called for both snapshot replay and new events.
   Must be deterministic and side-effect-free.
 
@@ -542,7 +543,10 @@ the store and the bus on that one bean, and an application that declares a `Deci
 bean and no `EventTypeRegistry` bean does not start.
 A custom implementation that names classes for the write path implements `eventTypeOf` and
 `stateTypeOf`; their defaults throw `UnsupportedOperationException`, so a registry that only
-resolves names fails loudly when asked to name a class. It must also implement
+resolves names fails loudly when asked to name a class. A command bus built with a decider asks its
+registry to name a class at `build()`; a registry that answers with `UnsupportedOperationException`
+is refused with an `IllegalStateException`, so on Spring Boot, Quarkus and Micronaut such an
+application does not start. A custom implementation also implements
 `registeredTypes()`: building a `PostgresEventStore` without a `CryptoEngine` lists every
 registered type to refuse one with an `@Encrypted` field, and refuses a registry that cannot list
 its types.
@@ -815,7 +819,7 @@ an application that needs one of those options builds the bus and its runners di
 | `eventStoreFactoryProvider(ConfiguredEventStoreFactoryProvider)` | Sets a provider that receives the builder's accumulated settings (type registry, crypto engine, upcasters) and returns the `EventStoreFactory`. `close()` closes the factory it returned when it is `AutoCloseable`. | — |
 | `eventTypeRegistry(EventTypeRegistry)` | The registry the command bus names every event through; for `eventStoreFactory(ConfiguredEventStoreFactory)` and `eventStoreFactoryProvider(...)` also the one `EventStoreSettings.typeRegistry()` carries. Exclusive with `registerEventType` / `registerStateType`. | — (required with `eventStore(...)` and `eventStoreFactory(EventStoreFactory)`) |
 | `registerEventType(String name, Class<?> eventClass)` | Registers an event class under a name in the facade's own registry: the command bus stores its events under that name, and the store the facade builds reads the name back. Factory forms only. With a decider registered and neither this, `registerStateType` nor `eventTypeRegistry(...)` called, `build()` refuses. | — |
-| `registerStateType(String name, Class<?> stateClass)` | Registers a snapshot state class for deserialization by name. | — |
+| `registerStateType(String name, Class<?> stateClass)` | Registers a snapshot state class under a name in the facade's own registry: the store the facade builds saves the aggregate's snapshots under that name and reads the name back to the class. Factory forms only. | — |
 | `register(AggregateType, Class<C>, Function<C,AggregateId>, Decider<C,?,?>)` | Registers a decider for a command type under the aggregate type it belongs to, with a **typed** `AggregateId` extractor function (not a raw `String`). The call refuses (`IllegalArgumentException`) a second registration for the same command type, a command type that overlaps an already-registered one (one is assignable to the other) under a different aggregate type, and a decider instance already registered under a different aggregate type. Several unrelated command roots may share one aggregate type. | — (required per command type) |
 | `commandInbox(CommandInbox)` | The inbox the command bus executes keyed commands with: `execute(command, key)` records each key and answers a repeated key with the recorded result. A saga runner and the dead-letter retry runner need it; `supportsIdempotentExecution()` reports `true` only with it. The event store stores the inbox rows in the transaction of the append (for PostgreSQL, a `PostgresCommandInbox` over the store's `DataSource`). | none (a keyed call is refused) |
 | `locker(AggregateLocker)` | Overrides the default striped in-process locker (`AggregateLocker.acquireLock(StreamId, Duration)` locks one typed stream). | `LocalStripedLocker` with 1024 stripes |

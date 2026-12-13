@@ -87,6 +87,7 @@ import org.streamrune.integration.tck.ContractBeans.DefaultAliasProjection;
 import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
 import org.streamrune.integration.tck.ContractBeans.FirstLeadership;
 import org.streamrune.integration.tck.ContractBeans.IdentifiedCallers;
+import org.streamrune.integration.tck.ContractBeans.NameResolvingEventTypes;
 import org.streamrune.integration.tck.ContractBeans.NoEventTypeRegistry;
 import org.streamrune.integration.tck.ContractBeans.OpenTelemetryBean;
 import org.streamrune.integration.tck.ContractBeans.OutboxStoreBean;
@@ -248,6 +249,26 @@ public abstract class IntegrationWiringContract {
         start(
             null, Map.of(), Set.of(NoEventTypeRegistry.class, ContractCommandRegistration.class))) {
       assertRefused(application, EventTypeRegistryWiringMessages.noRegistry(1));
+    }
+  }
+
+  /**
+   * An application that registers a decider and declares a registry that only resolves names,
+   * leaving {@code EventTypeRegistry#eventTypeOf} to its default, could name no event that decider
+   * returns: every command would fail after its decider ran. The start is refused, and the refusal
+   * names the method to implement.
+   */
+  @Test
+  public void decidersWithARegistryThatCannotNameEventsRefuseStart() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                NoEventTypeRegistry.class,
+                NameResolvingEventTypes.class,
+                ContractCommandRegistration.class))) {
+      assertRefused(application, "eventTypeOf(Class) threw UnsupportedOperationException");
     }
   }
 

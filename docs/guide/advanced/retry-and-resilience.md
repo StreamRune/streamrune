@@ -79,7 +79,13 @@ treatment. The default, `VirtualThreadCommandBus.DEFAULT_DLQ_ELIGIBLE`, is
 circuit breaker's `INFRASTRUCTURE_FAILURES`, with one deliberate difference — a deterministic
 per-aggregate stored-data failure (`EventDeserializationException` or `UnknownEventTypeException`
 in the cause chain) **is** dead-lettered (the entry's `errorType` marks it), but does **not** count
-toward the breaker's threshold. A reader behind the stored schema (`EventSchemaAheadException` in
+toward the breaker's threshold. An `UnregisteredEventClassException` in the cause chain is treated
+the same way: the decider returned an event whose class the `EventTypeRegistry` has no name for,
+so the command failed before the append and nothing was written. The command itself is valid:
+register the class (`registerEvent` or `registerSealed` on `SimpleEventTypeRegistry.Builder`) and
+deploy. An entry the schedule still replays then succeeds on its own; one that spent its attempts,
+and every unkeyed one, waits for an operator as described under
+[Which entries are replayed automatically](#which-entries-are-replayed-automatically). A reader behind the stored schema (`EventSchemaAheadException` in
 the cause chain: this replica's upcaster chain does not reach the `schema_version` a newer release
 stored) is treated the same way, for a different reason: it is dead-lettered because a replay on an
 upgraded replica succeeds, and it does not count toward the breaker because the store answered —

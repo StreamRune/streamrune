@@ -61,6 +61,44 @@ class StreamRuneEventTypeRegistryTest {
   }
 
   @Test
+  void aRegistryThatOnlyResolvesNamesIsRefusedByBuild() {
+    EventTypeRegistry names = incrementedOnly();
+    EventTypeRegistry resolving =
+        new EventTypeRegistry() {
+          @Override
+          public Class<?> resolveEventType(EventType eventType) {
+            return names.resolveEventType(eventType);
+          }
+
+          @Override
+          public Class<?> resolveStateType(String stateType) {
+            return names.resolveStateType(stateType);
+          }
+
+          @Override
+          public java.util.Collection<Class<?>> registeredTypes() {
+            return names.registeredTypes();
+          }
+        };
+    var created = new java.util.concurrent.atomic.AtomicInteger();
+    var builder =
+        withCounter(
+            StreamRune.builder()
+                .eventStoreFactory(
+                    (StreamRune.ConfiguredEventStoreFactory)
+                        settings -> {
+                          created.incrementAndGet();
+                          return new InMemoryEventStore(settings.typeRegistry());
+                        })
+                .eventTypeRegistry(resolving));
+    var e = assertThrows(IllegalStateException.class, builder::build);
+    assertTrue(
+        e.getMessage().contains("eventTypeOf(Class) threw UnsupportedOperationException"),
+        e.getMessage());
+    assertEquals(0, created.get(), "the refusal comes before any event store is created");
+  }
+
+  @Test
   void aRegistryConfiguredTwiceIsRefused() {
     var builder =
         withCounter(
