@@ -1171,8 +1171,9 @@ license.
   bean — and each logs a `WARN`.
 - Vault and AWS KMS `build()` fail closed without a `ForgottenSubjectStore`; `JdbcForgottenSubjectStore`
   is the durable one, auto-wired by the integrations whenever a `DataSource` is present.
-- postgres and filesystem keep a key-generation byte in every ciphertext header, so a subject that is
-  erased, reinstated and re-keyed still reads pre-erasure ciphertext as `[REDACTED]`.
+- postgres, sqlite and filesystem keep a key-generation byte in every ciphertext header, so a
+  subject that is erased, reinstated and re-keyed still reads pre-erasure ciphertext as
+  `[REDACTED]`.
 - `CachedCryptoEngine` caches decrypts with a mandatory bounded TTL (`streamrune.crypto.cache.expire-after-write`,
   default 5 minutes) and a `CryptoForgetSignal` (`PostgresCryptoForgetSignal`, LISTEN/NOTIFY) so a
   `deleteKey` on one replica evicts its peers — on Quarkus through a one-connection Agroal pool.
@@ -1464,9 +1465,10 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   a runner gets the single `AtomicBatchProcessor` bean when one of its registrations declares a
   transactional mode or when leadership must fence, fails to start when it needs one and none (or
   more than one) exists, and otherwise runs on `nonAtomicAtLeastOnce()`.
-- Crypto engines bind through `streamrune.crypto.<filesystem|postgres|vault|aws>.enabled` and their
-  keys; the Vault and AWS KMS engines get a `JdbcForgottenSubjectStore` on the application `DataSource`,
-  and the PostgreSQL, filesystem and AWS KMS engines the integration's `StreamRuneMetrics` bean.
+- Crypto engines bind through `streamrune.crypto.<filesystem|postgres|sqlite|vault|aws>.enabled`
+  and their keys; the Vault and AWS KMS engines get a `JdbcForgottenSubjectStore` on the application
+  `DataSource`, and the PostgreSQL, SQLite, filesystem and AWS KMS engines the integration's
+  `StreamRuneMetrics` bean.
 - Startup validators, all fail-closed: `StreamRuneConfigValidator` (durations),
   `SagaRetentionValidator`, `SagaStateCryptoValidator`, `StreamRuneAuthorizationValidator`,
   `StreamRuneRequestIdentityValidator`, the `@Encrypted`-without-engine check, and the JVM check
