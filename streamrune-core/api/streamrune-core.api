@@ -141,6 +141,25 @@ public static final record org.streamrune.core.CommandInterceptor$CommandContext
   public org.streamrune.core.types.CommandId commandId()
   public org.streamrune.core.types.StreamId streamId()
 
+public final class org.streamrune.core.CommandNames
+  public java.util.Map<java.lang.Class<?>, java.lang.String> names()
+  public java.util.Map<java.lang.Class<?>, java.util.function.Function<java.lang.Class<?>, java.lang.String>> namings()
+  public java.util.Map<java.lang.String, java.lang.Class<?>> aliases()
+  public java.util.Optional<java.lang.String> nameOf(java.lang.Class<?>)
+  public static org.streamrune.core.CommandNames$Builder builder()
+
+public static final class org.streamrune.core.CommandNames$Builder
+  public org.streamrune.core.CommandNames build()
+  public org.streamrune.core.CommandNames$Builder alias(java.lang.String, java.lang.Class<?>)
+  public org.streamrune.core.CommandNames$Builder name(java.lang.String, java.lang.Class<?>)
+  public org.streamrune.core.CommandNames$Builder naming(java.lang.Class<?>, java.util.function.Function<java.lang.Class<?>, java.lang.String>)
+
+public interface org.streamrune.core.CommandTypeRegistry
+  public abstract boolean answersTo(java.lang.Class<?>, java.lang.String)
+  public abstract java.lang.String commandTypeOf(java.lang.Class<?>)
+  public abstract java.util.Collection<java.lang.Class<?>> registeredTypes()
+  public abstract java.util.Optional<java.lang.Class<?>> resolveCommandType(java.lang.String)
+
 public interface org.streamrune.core.ConnectionFailureClassifier
   public abstract boolean isConnectionFailure(java.lang.Throwable)
   public default org.streamrune.core.ConnectionFailureClassifier or(org.streamrune.core.ConnectionFailureClassifier)
@@ -432,6 +451,21 @@ public final record org.streamrune.core.RetryPolicy
   public java.time.Duration initialDelay()
   public static final org.streamrune.core.RetryPolicy DEFAULT
 
+public final class org.streamrune.core.SimpleCommandTypeRegistry implements org.streamrune.core.CommandTypeRegistry
+  public boolean answersTo(java.lang.Class<?>, java.lang.String)
+  public java.lang.String commandTypeOf(java.lang.Class<?>)
+  public java.util.Collection<java.lang.Class<?>> registeredTypes()
+  public java.util.Optional<java.lang.Class<?>> resolveCommandType(java.lang.String)
+  public static org.streamrune.core.SimpleCommandTypeRegistry$Builder builder()
+
+public static final class org.streamrune.core.SimpleCommandTypeRegistry$Builder
+  public org.streamrune.core.SimpleCommandTypeRegistry build()
+  public org.streamrune.core.SimpleCommandTypeRegistry$Builder registerCommand(java.lang.Class<?>)
+  public org.streamrune.core.SimpleCommandTypeRegistry$Builder registerCommand(java.lang.String, java.lang.Class<?>)
+  public org.streamrune.core.SimpleCommandTypeRegistry$Builder registerCommandAlias(java.lang.String, java.lang.Class<?>)
+  public org.streamrune.core.SimpleCommandTypeRegistry$Builder registerSealed(java.lang.Class<?>)
+  public org.streamrune.core.SimpleCommandTypeRegistry$Builder registerSealed(java.lang.Class<?>, java.util.function.Function<java.lang.Class<?>, java.lang.String>)
+
 public final class org.streamrune.core.SimpleEventTypeRegistry implements org.streamrune.core.EventTypeRegistry
   public java.lang.Class<?> resolveEventType(org.streamrune.core.types.EventType)
   public java.lang.Class<?> resolveStateType(java.lang.String)
@@ -649,6 +683,12 @@ public class org.streamrune.core.UnknownEventTypeException extends org.streamrun
   public <init>(java.lang.String, java.lang.String, java.util.Collection<java.lang.String>)
   public java.lang.String typeName()
   public java.util.List<java.lang.String> registeredTypes()
+
+public class org.streamrune.core.UnregisteredCommandClassException extends java.lang.IllegalStateException
+  public <init>(java.lang.Class<?>, java.lang.String)
+  public <init>(java.lang.Class<?>, java.lang.String, java.lang.Throwable)
+  public java.lang.Class<?> type()
+  public static org.streamrune.core.UnregisteredCommandClassException forCommand(java.lang.Class<?>)
 
 public class org.streamrune.core.UnregisteredEventClassException extends org.streamrune.core.EventStoreException
   public <init>(java.lang.Class<?>, java.lang.String)
