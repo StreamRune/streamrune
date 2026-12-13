@@ -140,7 +140,9 @@ class OpenTelemetryAbsentTest {
 
   /**
    * The servlet application of the quick start, without OpenTelemetry: Tomcat, Spring MVC and the
-   * auto-configuration start, and a request passes {@link ScopedValueFilter} and runs a command.
+   * auto-configuration start, and each request passes {@link ScopedValueFilter} with its own
+   * correlation id and no baggage and runs a command. The first request finds no OpenTelemetry API,
+   * the second skips the read.
    */
   @Test
   void aServletApplicationStartsAndServesARequestThroughTheFilter() throws Exception {
@@ -154,17 +156,19 @@ class OpenTelemetryAbsentTest {
       assertThat(context.getBean(ScopedValueFilter.class)).isNotNull();
       int port = ((WebServerApplicationContext) context).getWebServer().getPort();
 
-      HttpResponse<String> response =
-          client.send(
-              HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/probes"))
-                  .timeout(Duration.ofSeconds(10))
-                  .header("X-Correlation-Id", "corr-absent-1")
-                  .POST(HttpRequest.BodyPublishers.noBody())
-                  .build(),
-              HttpResponse.BodyHandlers.ofString());
+      for (String correlationId : List.of("corr-absent-1", "corr-absent-2")) {
+        HttpResponse<String> response =
+            client.send(
+                HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/probes"))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("X-Correlation-Id", correlationId)
+                    .POST(HttpRequest.BodyPublishers.noBody())
+                    .build(),
+                HttpResponse.BodyHandlers.ofString());
 
-      assertThat(response.statusCode()).isEqualTo(200);
-      assertThat(response.body()).isEqualTo("corr-absent-1");
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).isEqualTo(correlationId + " baggage=0");
+      }
     }
   }
 
@@ -205,7 +209,10 @@ class OpenTelemetryAbsentTest {
     return names;
   }
 
-  /** Runs a command for the request and answers with the correlation id the filter bound. */
+  /**
+   * Runs a command for the request and answers with the correlation id the filter bound and the
+   * number of baggage entries.
+   */
   @RestController
   static class ProbeController {
     private final VirtualThreadCommandBus bus;
@@ -217,7 +224,8 @@ class OpenTelemetryAbsentTest {
     @PostMapping("/probes")
     String probe() {
       bus.execute(new Probe("servlet-1"));
-      return StreamRuneContext.CURRENT.get().correlationId().value();
+      StreamRuneContext.RequestContext bound = StreamRuneContext.CURRENT.get();
+      return bound.correlationId().value() + " baggage=" + bound.baggage().size();
     }
   }
 

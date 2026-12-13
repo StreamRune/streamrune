@@ -5,10 +5,10 @@ import java.util.Map;
 
 /**
  * Reads the current OpenTelemetry baggage for {@link ScopedValueFilter}. The filter is a bean in
- * every application, also in one without {@code opentelemetry-api} on its class path, and the
- * container may introspect its declared methods; this class holds every OpenTelemetry type of the
- * request path, so the filter names none in a method, a field or the synthetic method of a lambda.
- * The class is loaded on the first call, which throws {@link NoClassDefFoundError} when the
+ * every servlet application, also in one without {@code opentelemetry-api} on its class path, and
+ * Spring introspects its declared methods; this class holds every OpenTelemetry type of the request
+ * path, so the filter names none in a method, a field or the synthetic method of a lambda. The
+ * class is loaded on the first call, which throws {@link NoClassDefFoundError} when the
  * OpenTelemetry API is absent.
  */
 final class OpenTelemetryBaggage {
