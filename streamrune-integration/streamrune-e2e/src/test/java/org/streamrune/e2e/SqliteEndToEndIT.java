@@ -1,6 +1,7 @@
 package org.streamrune.e2e;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
@@ -59,6 +60,7 @@ import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.subscription.SubscriptionConfig;
+import org.streamrune.core.subscription.SubscriptionHealth;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -78,6 +80,7 @@ import org.streamrune.integration.tck.SqliteTestDatabases;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SubscriptionHealthContributor;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.runtime.gdpr.ForgetResult;
 import org.streamrune.runtime.gdpr.ForgetSubjectService;
@@ -316,6 +319,7 @@ class SqliteEndToEndIT {
     final EventStore eventStore;
     final VirtualThreadCommandBus commandBus;
     final CustomerSummaryProjection projection = new CustomerSummaryProjection();
+    final SubscriptionHealthContributor health;
     final MultiProjectionRunner projectionRunner;
     final PollingEventSubscription sagaSubscription;
 
@@ -388,9 +392,11 @@ class SqliteEndToEndIT {
                 .build();
 
         SubscriptionConfig polling = SubscriptionConfig.pollingOnly(Duration.ofMillis(50));
+        health = new SubscriptionHealthContributor(eventStore, stores.offsetStore());
         projectionRunner =
             MultiProjectionRunner.builder()
                 .eventStore(eventStore)
+                .healthContributor(health)
                 .subscriptionConfig(polling)
                 .leadership(stores.leadership(Duration.ofSeconds(30)))
                 .register(
@@ -414,6 +420,7 @@ class SqliteEndToEndIT {
                 .eventStore(eventStore)
                 .offsetStore(stores.offsetStore())
                 .sagaRunner(sagaRunner)
+                .healthContributor(health)
                 .config(polling)
                 .fetchSize(50)
                 .build();
@@ -590,6 +597,16 @@ class SqliteEndToEndIT {
                       .as("the saga subscription reaches the head of the event store")
                       .isEqualTo(app.eventStore.lastGlobalOffset()));
       sagaCheckpointAtClose = app.sagaCheckpoint().value();
+      // The projection and the saga's subscription are both in the health view, at the head.
+      await()
+          .atMost(PATIENCE)
+          .untilAsserted(
+              () ->
+                  assertThat(app.health.health())
+                      .extracting(h -> h.name().value(), SubscriptionHealth::status)
+                      .containsExactlyInAnyOrder(
+                          tuple(SUMMARY.value(), SubscriptionHealth.Status.UP),
+                          tuple(WELCOME_SUBSCRIPTION, SubscriptionHealth.Status.UP)));
     }
 
     // The saga subscription's checkpoint is on the file, read before a new subscription can move
