@@ -129,8 +129,9 @@ final class ReadCommittedDataSource implements DataSource {
   }
 
   /**
-   * A connection set to READ COMMITTED that sets its own isolation back when it is closed. When it
-   * cannot (a transaction is still open), it closes all the same: a pool that tracks the isolation,
+   * A connection set to READ COMMITTED that sets its own isolation back when it is closed. When the
+   * driver refuses because a transaction is still open, it rolls that transaction back and tries
+   * once more; when that fails too, it closes all the same, and a pool that tracks the isolation,
    * as HikariCP does, resets it itself.
    */
   static final class Restoring implements Connection {
@@ -147,12 +148,23 @@ final class ReadCommittedDataSource implements DataSource {
     public void close() throws SQLException {
       try {
         if (!connection.isClosed()) {
-          connection.setTransactionIsolation(own);
+          restore();
         }
-      } catch (SQLException _) {
-        // Closed below all the same; see the class comment.
       } finally {
         connection.close();
+      }
+    }
+
+    private void restore() {
+      try {
+        connection.setTransactionIsolation(own);
+      } catch (SQLException _) {
+        try {
+          connection.rollback();
+          connection.setTransactionIsolation(own);
+        } catch (SQLException _) {
+          // Closed by the caller all the same; see the class comment.
+        }
       }
     }
 

@@ -57,11 +57,30 @@ class ReadCommittedDataSourceTest {
   }
 
   @Test
-  void aConnectionWhoseIsolationCannotBeSetBackIsClosedAllTheSame() throws SQLException {
+  void aRefusedRestoreIsTriedOnceMoreAfterARollback() throws SQLException {
     Connection connection = mock(Connection.class);
     org.mockito.Mockito.doThrow(new SQLException("in a transaction"))
+        .doNothing()
         .when(connection)
         .setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+
+    new ReadCommittedDataSource.Restoring(connection, Connection.TRANSACTION_REPEATABLE_READ)
+        .close();
+
+    var order = inOrder(connection);
+    order.verify(connection).setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+    order.verify(connection).rollback();
+    order.verify(connection).setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+    order.verify(connection).close();
+  }
+
+  @Test
+  void aConnectionWhoseIsolationCannotBeSetBackIsClosedAllTheSame() throws SQLException {
+    Connection connection = mock(Connection.class);
+    org.mockito.Mockito.doThrow(new SQLException("broken"))
+        .when(connection)
+        .setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+    org.mockito.Mockito.doThrow(new SQLException("broken")).when(connection).rollback();
 
     new ReadCommittedDataSource.Restoring(connection, Connection.TRANSACTION_REPEATABLE_READ)
         .close();

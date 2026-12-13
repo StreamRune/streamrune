@@ -124,7 +124,8 @@ class ConcurrentSchemaInitializationIT {
 
   /**
    * On a database whose default is SERIALIZABLE, a connection of the schema initialization runs at
-   * READ COMMITTED, and goes back to the pool with the database's isolation.
+   * READ COMMITTED and is set back to SERIALIZABLE when it is closed; a start through a pool
+   * succeeds.
    */
   @Test
   void theMigrationRunsAtReadCommittedAndGivesTheConnectionBackWithItsOwnIsolation()
@@ -134,24 +135,23 @@ class ConcurrentSchemaInitializationIT {
     execute(
         dataSource(PG.getDatabaseName()),
         "ALTER DATABASE " + db + " SET default_transaction_isolation = 'serializable'");
+    // A raw connection whose close() the wrapper cannot reach: no pool resets the isolation, so
+    // what the connection reports afterwards is what the wrapper set back.
+    try (Connection raw = dataSource(db).getConnection()) {
+      Connection unclosable =
+          (Connection)
+              java.lang.reflect.Proxy.newProxyInstance(
+                  Connection.class.getClassLoader(),
+                  new Class<?>[] {Connection.class},
+                  (proxy, method, args) ->
+                      method.getName().equals("close") ? null : method.invoke(raw, args));
+      try (Connection conn = ReadCommittedDataSource.readCommitted(unclosable)) {
+        assertEquals("read committed", isolation(conn));
+      }
+      assertEquals("serializable", isolation(raw), "the connection set back");
+    }
     var config = new com.zaxxer.hikari.HikariConfig();
     config.setDataSource(dataSource(db));
-    config.setMaximumPoolSize(1);
-    try (var pool = new com.zaxxer.hikari.HikariDataSource(config)) {
-      try (Connection conn = ReadCommittedDataSource.of(pool).getConnection();
-          var st = conn.createStatement();
-          var rs = st.executeQuery("SHOW transaction_isolation")) {
-        assertTrue(rs.next());
-        assertEquals("read committed", rs.getString(1));
-      }
-      // One connection in the pool: the next borrower gets the one the migration gave back.
-      try (Connection conn = pool.getConnection();
-          var st = conn.createStatement();
-          var rs = st.executeQuery("SHOW transaction_isolation")) {
-        assertTrue(rs.next());
-        assertEquals("serializable", rs.getString(1), "the pool's next borrower");
-      }
-    }
     // Flyway works on two connections at once.
     config.setMaximumPoolSize(2);
     try (var pool = new com.zaxxer.hikari.HikariDataSource(config)) {
@@ -181,6 +181,14 @@ class ConcurrentSchemaInitializationIT {
           refusal.getMessage().startsWith(SeriesMigration.BASELINE_REFUSAL), refusal::getMessage);
     } finally {
       execute(dataSource(PG.getDatabaseName()), "DROP DATABASE " + db + " WITH (FORCE)");
+    }
+  }
+
+  private static String isolation(Connection conn) throws SQLException {
+    try (var st = conn.createStatement();
+        var rs = st.executeQuery("SHOW transaction_isolation")) {
+      assertTrue(rs.next());
+      return rs.getString(1);
     }
   }
 
