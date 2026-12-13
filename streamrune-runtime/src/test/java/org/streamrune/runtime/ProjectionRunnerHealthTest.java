@@ -237,6 +237,154 @@ class ProjectionRunnerHealthTest {
     }
   }
 
+  /**
+   * A store whose global-stream reads fail while {@code readFails} is set, with the failure a store
+   * that cannot be reached throws: one the runners retry without a bound.
+   */
+  private EventStore failingReads(java.util.concurrent.atomic.AtomicBoolean readFails) {
+    return new org.streamrune.test.ForwardingEventStore(eventStore) {
+      @Override
+      public List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount) {
+        if (readFails.get()) {
+          throw new org.streamrune.core.EventStoreException(
+              "connection reset", new java.sql.SQLException("08006"));
+        }
+        return super.readGlobalStream(afterOffset, maxCount);
+      }
+    };
+  }
+
+  private static SubscriptionHealth healthOf(
+      SubscriptionHealthContributor contributor, String name) {
+    return contributor.health().stream()
+        .filter(h -> h.name().value().equals(name))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  @Test
+  void continuousRunner_aCatchUpReadThatFails_readsDegraded_untilAReadSucceeds() throws Exception {
+    StreamId s = StreamId.of(TYPE, AggregateId.of("catch-up"));
+    eventStore.append(
+        s,
+        List.of(envelope(s, 1, "a"), envelope(s, 2, "b"), envelope(s, 3, "c")),
+        Version.initial());
+    var readFails = new java.util.concurrent.atomic.AtomicBoolean(true);
+    var delivered = new AtomicInteger();
+    var contributor = new SubscriptionHealthContributor(eventStore, offsetStore, 100);
+    var runner =
+        ContinuousProjectionRunner.builder()
+            .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+            .eventStore(failingReads(readFails))
+            .offsetStore(offsetStore)
+            .fetchSize(10)
+            .batchSize(10)
+            .subscriptionConfig(fastConfig())
+            .readRetryBackoff(Duration.ofMillis(1), Duration.ofMillis(5))
+            .healthContributor(contributor)
+            .build();
+    Thread t =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    runner.run(
+                        ProjectionName.of("orders"),
+                        events -> delivered.addAndGet(events.size()),
+                        AT_LEAST_ONCE_IDEMPOTENT));
+    try {
+      var first = new java.util.concurrent.atomic.AtomicReference<SubscriptionHealth>();
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(
+              () -> {
+                SubscriptionHealth h = healthOf(contributor, "orders");
+                assertTrue(h.errorCount() > 0, "a failed catch-up read is an error of the entry");
+                assertEquals(SubscriptionHealth.Status.DEGRADED, h.status());
+                first.set(h);
+              });
+      assertEquals(ProjectionState.CATCHING_UP, runner.state());
+      assertEquals(SubscriptionLifecycleState.RUNNING, first.get().state());
+      // Every read that fails in a row is counted while the runner retries.
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(10))
+          .until(() -> healthOf(contributor, "orders").errorCount() > first.get().errorCount());
+
+      readFails.set(false);
+
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(
+              () -> {
+                assertEquals(ProjectionState.LIVE, runner.state());
+                SubscriptionHealth h = healthOf(contributor, "orders");
+                assertEquals(0, h.errorCount());
+                assertEquals(SubscriptionHealth.Status.UP, h.status());
+              });
+      assertEquals(3, delivered.get());
+    } finally {
+      runner.close();
+      t.join(TimeUnit.SECONDS.toMillis(3));
+    }
+  }
+
+  @Test
+  void scheduledRunner_aDrainReadThatFails_readsDegraded_untilAReadSucceeds() throws Exception {
+    StreamId s = StreamId.of(TYPE, AggregateId.of("scheduled"));
+    eventStore.append(s, List.of(envelope(s, 1, "a")), Version.initial());
+    var readFails = new java.util.concurrent.atomic.AtomicBoolean(true);
+    var delivered = new AtomicInteger();
+    var contributor = new SubscriptionHealthContributor(eventStore, offsetStore, 100);
+    ProjectionName name = ProjectionName.of("sched-reads");
+    var runner =
+        ScheduledProjectionRunner.builder()
+            .atomicProcessor(AtomicBatchProcessor.nonAtomicAtLeastOnce())
+            .eventStore(failingReads(readFails))
+            .offsetStore(offsetStore)
+            .fetchSize(10)
+            .batchSize(10)
+            .drainRetryBackoff(Duration.ofMillis(2), Duration.ofMillis(10))
+            .healthContributor(contributor)
+            .register(
+                name,
+                events -> delivered.addAndGet(events.size()),
+                "* * * * * *",
+                ProjectionErrorStrategy.HALT,
+                AT_LEAST_ONCE_IDEMPOTENT)
+            .build();
+    runner.start();
+    try {
+      var first = new java.util.concurrent.atomic.AtomicReference<SubscriptionHealth>();
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(
+              () -> {
+                SubscriptionHealth h = healthOf(contributor, "sched-reads");
+                assertTrue(h.errorCount() > 0, "a failed drain read is an error of the entry");
+                assertEquals(SubscriptionHealth.Status.DEGRADED, h.status());
+                first.set(h);
+              });
+      assertEquals("connection reset", runner.status().get(name).lastError());
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(10))
+          .until(
+              () -> healthOf(contributor, "sched-reads").errorCount() > first.get().errorCount());
+
+      readFails.set(false);
+
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(
+              () -> {
+                SubscriptionHealth h = healthOf(contributor, "sched-reads");
+                assertEquals(0, h.errorCount());
+                assertEquals(SubscriptionHealth.Status.UP, h.status());
+              });
+      assertEquals(1, delivered.get());
+    } finally {
+      runner.stop();
+    }
+  }
+
   @Test
   void continuousRunner_withoutContributor_isNoOpAndDelivers() throws Exception {
     StreamId s = StreamId.of(TYPE, AggregateId.of("noop-stream"));

@@ -114,6 +114,10 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
   private final AtomicReference<String> lastError = new AtomicReference<>();
   // Tells a commit rejection the re-read resolves from one that repeats at an unchanged checkpoint.
   private final CommitRejectionTracker commitRejections = new CommitRejectionTracker();
+  // The reads of the event stream that failed in a row during the catch-up in progress; 0 outside
+  // a catch-up. The runner's own health view reports it (ReadFailureAware), as the live view
+  // reports the live subscription's.
+  private final AtomicInteger catchUpReadFailures = new AtomicInteger();
 
   /** Where the runner stands in its run()/stop lifecycle. */
   private enum Phase {
@@ -391,7 +395,13 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // takes over with a pre-existing backlog reports it before its first page, not only once
         // it eventually goes live.
         runnerMetrics.sampleDeadLetterBacklog();
-        catchUp(projectionName, projection, mode);
+        try {
+          catchUp(projectionName, projection, mode);
+        } finally {
+          // A run of failed reads belongs to the catch-up that made it: whatever ends the catch-up
+          // (a read that finds the head, a lost lease, a stop) ends the count.
+          catchUpReadFailures.set(0);
+        }
         if (!isRunning()) {
           continue; // stopped during catch-up
         }
@@ -774,7 +784,6 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
 
   private void catchUp(
       ProjectionName projectionName, Projection projection, ProjectionDeliveryMode mode) {
-    int consecutiveReadFailures = 0;
     int consecutiveReadPoisonFailures = 0;
     int consecutiveProcessingFailures = 0;
     int consecutiveSaveFailures = 0;
@@ -791,7 +800,7 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
       try {
         GlobalOffset lastOffset = pair.checkpoints().getLastOffset(projectionName);
         events = eventStore.readGlobalStream(lastOffset, fetchSize);
-        consecutiveReadFailures = 0;
+        catchUpReadFailures.set(0);
         consecutiveReadPoisonFailures = 0;
       } catch (RuntimeException e) {
         if (!isRunning()) {
@@ -831,7 +840,9 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
           // with capped backoff, so a DB outage never permanently kills the projection.
           consecutiveReadPoisonFailures = 0;
         }
-        consecutiveReadFailures++;
+        // Counted in the health entry too (RunnerHealthView): a projection that cannot read its
+        // next page has stopped advancing, as one whose batches fail has.
+        int consecutiveReadFailures = catchUpReadFailures.incrementAndGet();
         var backoff =
             ResilientPollLoop.backoffDelay(
                 readRetryInitialBackoff, readRetryMaxBackoff, consecutiveReadFailures);
@@ -1661,13 +1672,16 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
    * <p>The view reports the role this runner plays under its lease ({@link RunnerLeaseRole}):
    * {@code STANDBY} while another replica leads, {@code LEADING} once this one holds the lease and
    * catches up. Its errors are holes in the shared read model, so they survive a standby ({@link
-   * StandbyKeepsErrors}).
+   * StandbyKeepsErrors}). The reads of the event stream that failed in a row during a catch-up
+   * count as errors while they last ({@link ReadFailureAware}), as the live subscription's do in
+   * {@link LiveHealthView}: a replica that cannot read the next page while it catches up reads
+   * {@code DEGRADED}, not {@code UP}.
    *
    * <p>The runner — not the health contributor — owns the lifecycle, so the mutating operations
    * throw.
    */
   private final class RunnerHealthView
-      implements SubscriptionLifecycle, LeaseRoleAware, StandbyKeepsErrors {
+      implements SubscriptionLifecycle, LeaseRoleAware, ReadFailureAware, StandbyKeepsErrors {
 
     private final ProjectionName projectionName;
 
@@ -1678,6 +1692,11 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
     @Override
     public LeaseRole leaseRole() {
       return RunnerLeaseRole.of(leadership, projectionName);
+    }
+
+    @Override
+    public int consecutiveReadFailures() {
+      return catchUpReadFailures.get();
     }
 
     @Override

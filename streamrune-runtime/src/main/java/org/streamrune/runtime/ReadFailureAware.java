@@ -7,7 +7,10 @@ package org.streamrune.runtime;
  * page reports {@code DEGRADED} while it retries, as one whose listener fails does. A registration
  * that does not implement it reports the errors recorded for it alone.
  *
- * <p>{@link PollingEventSubscription} and {@code HybridEventSubscription} implement it.
+ * <p>{@link PollingEventSubscription} and {@code HybridEventSubscription} implement it, and so do
+ * the health entries of the projection runners: a {@link ContinuousProjectionRunner}'s counts the
+ * failed reads of its catch-up and, once it is live, those of its live subscription; a {@link
+ * ScheduledProjectionRunner}'s counts those of its drains, across the retries of a drain.
  */
 public interface ReadFailureAware {
 

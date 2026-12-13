@@ -110,7 +110,9 @@ jars. In brief:
   `PollingEventSubscription` or `HybridEventSubscription` running at its checkpoint and retrying,
   and its health entry reads `DEGRADED` with every failed read counted in `errorCount` until a read
   succeeds (`ReadFailureAware`, `consecutiveReadFailures()`); the first failed read at a checkpoint
-  logs a `WARN` naming it. A saga runner that leads keeps claiming its deadlines meanwhile, and a
+  logs a `WARN` naming it. A projection's health entry counts its failed reads the same way, while
+  a `ContinuousProjectionRunner` catches up and once it is live, and in every drain of a
+  `ScheduledProjectionRunner`. A saga runner that leads keeps claiming its deadlines meanwhile, and a
   deployment that makes the event readable lets the subscription go on by itself. A LISTEN/NOTIFY
   notification only wakes the polling thread, which alone reads and delivers, so a page that failed
   is delivered again after its backoff, not on every notification; `PostgresNotificationSubscription`
