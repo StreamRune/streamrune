@@ -58,7 +58,8 @@ class StreamRuneReflectionConfigTest {
     }
     Map<String, JsonNode> byType = new LinkedHashMap<>();
     for (JsonNode entry : metadata.path("reflection")) {
-      if (!entry.path("type").asText().startsWith("org.streamrune.")) {
+      String type = entry.path("type").asText();
+      if (!type.startsWith("org.streamrune.") && !type.equals(SqliteTestDatabases.DRIVER_CLASS)) {
         byType.put(entry.path("type").toString(), entry);
       }
     }
@@ -91,8 +92,9 @@ class StreamRuneReflectionConfigTest {
    * {@code HikariConfig.setDriverClassName} loads that class by name and creates it through its
    * public no-argument constructor, which the image must hold: without the registration the start
    * fails with {@code Failed to load driver class org.sqlite.JDBC in either of HikariConfig class
-   * loader or Thread context classloader}. The driver's own native-image metadata registers its JNI
-   * calls and native library, not the driver class for reflection.
+   * loader or Thread context classloader}. Any other pool that creates the driver by name needs the
+   * same constructor, so the entry has no condition. The driver's own native-image metadata
+   * registers its JNI calls and native library, not the driver class for reflection.
    */
   @Test
   void registersTheSqliteDriverClassAHikariPoolNames() throws Exception {
@@ -111,8 +113,9 @@ class StreamRuneReflectionConfigTest {
     assertThat(driverEntries).hasSize(1);
     JsonNode driver = driverEntries.getFirst();
     assertThat(driver.path("methods")).hasToString("[{\"name\":\"<init>\",\"parameterTypes\":[]}]");
-    assertThat(driver.path("condition").path("typeReached").asText())
-        .isEqualTo(com.zaxxer.hikari.HikariConfig.class.getName());
+    assertThat(driver.path("condition").isMissingNode())
+        .as("any pool may create the driver by name, a HikariCP pool or another")
+        .isTrue();
 
     Class<?> driverClass = Class.forName(SqliteTestDatabases.DRIVER_CLASS);
     assertThat(java.sql.Driver.class).isAssignableFrom(driverClass);

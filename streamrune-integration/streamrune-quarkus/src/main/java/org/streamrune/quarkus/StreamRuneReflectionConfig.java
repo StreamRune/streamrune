@@ -91,8 +91,8 @@ import org.streamrune.runtime.gdpr.ForgetResult;
  * feature, so {@code DriverManager} discovers no JDBC driver there, and a HikariCP pool on SQLite
  * names its driver class ({@code HikariConfig.setDriverClassName("org.sqlite.JDBC")}). HikariCP
  * loads that class by name and creates it through its no-argument constructor; the same metadata
- * file registers the constructor, conditional on {@code HikariConfig}. The driver's own metadata
- * covers its JNI calls and native library, not this.
+ * file registers the constructor, without a condition, since any pool that creates the driver by
+ * name needs it. The driver's own metadata covers its JNI calls and native library, not this.
  */
 @RegisterForReflection(
     targets = {
