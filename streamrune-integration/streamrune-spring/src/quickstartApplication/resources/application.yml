@@ -1,0 +1,13 @@
+# The application.yml of docs/QUICKSTART.md, section 8. QuickstartApplicationTest passes the URL,
+# the user name and the password of its PostgreSQL container on the command line.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders?socketTimeout=32
+    username: orders
+    password: ${DB_PASSWORD}
+
+streamrune:
+  snapshot-every-n-events: 100
+  retry-max-attempts: 3
+  lock-timeout: 5s
+  stripe-count: 1024
