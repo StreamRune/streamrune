@@ -54,4 +54,8 @@ tasks.withType<Test>().configureEach {
     systemProperty("streamrune.projections.legacy-feed.enabled", "false")
     // The application under test starts in the test JVM; JBoss LogManager is the Quarkus logging.
     systemProperty("java.util.logging.manager", "org.jboss.logmanager.LogManager")
+    // The applications write their runtime log here; a test reads what a start logged.
+    val startLog = layout.buildDirectory.file("quarkus-it-start.log")
+    systemProperty("quarkus-it.start-log", startLog.get().asFile.absolutePath)
+    doFirst { startLog.get().asFile.delete() }
 }
