@@ -16,7 +16,6 @@ import io.micronaut.scheduling.TaskExecutors;
 import io.micronaut.scheduling.annotation.ExecuteOn;
 import jakarta.inject.Inject;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -147,6 +146,9 @@ public class StreamRuneContextFilter implements Ordered {
   public static final String CONTEXT_ATTRIBUTE = "org.streamrune.micronaut.requestContext";
 
   private static final Logger logger = LoggerFactory.getLogger(StreamRuneContextFilter.class);
+
+  /** Set once a read of the baggage has found no OpenTelemetry API on the class path. */
+  private static volatile boolean openTelemetryAbsent;
 
   /** The content type of the answer to a refused request context, the same on the integrations. */
   private static final MediaType REFUSAL_CONTENT_TYPE = MediaType.of("text/plain;charset=UTF-8");
@@ -376,16 +378,18 @@ public class StreamRuneContextFilter implements Ordered {
         LogSanitizer.sanitizeForLog(principal.value()));
   }
 
-  private Map<String, String> readOtelBaggage() {
+  /**
+   * The current OpenTelemetry baggage, through {@link OpenTelemetryBaggage}; empty without the
+   * OpenTelemetry API, which the first call finds out and every later call skips.
+   */
+  private static Map<String, String> readOtelBaggage() {
+    if (openTelemetryAbsent) {
+      return Map.of();
+    }
     try {
-      var baggage = io.opentelemetry.api.baggage.Baggage.current();
-      if (baggage.isEmpty()) {
-        return Map.of();
-      }
-      var result = new HashMap<String, String>();
-      baggage.forEach((key, entry) -> result.put(key, entry.getValue()));
-      return result;
+      return OpenTelemetryBaggage.current();
     } catch (NoClassDefFoundError _) {
+      openTelemetryAbsent = true;
       return Map.of();
     }
   }

@@ -11,7 +11,6 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.Enumeration;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -125,6 +124,9 @@ import org.streamrune.integration.RequestIdentityPolicy;
 public class ScopedValueFilter implements Filter {
 
   private static final Logger logger = LoggerFactory.getLogger(ScopedValueFilter.class);
+
+  /** Set once a read of the baggage has found no OpenTelemetry API on the class path. */
+  private static volatile boolean openTelemetryAbsent;
 
   /** The content type of the answer to a refused request context, the same on the integrations. */
   private static final String REFUSAL_CONTENT_TYPE = "text/plain;charset=UTF-8";
@@ -311,16 +313,18 @@ public class ScopedValueFilter implements Filter {
         LogSanitizer.sanitizeForLog(principal.value()));
   }
 
-  private Map<String, String> readOtelBaggage() {
+  /**
+   * The current OpenTelemetry baggage, through {@link OpenTelemetryBaggage}; empty without the
+   * OpenTelemetry API, which the first call finds out and every later call skips.
+   */
+  private static Map<String, String> readOtelBaggage() {
+    if (openTelemetryAbsent) {
+      return Map.of();
+    }
     try {
-      var baggage = io.opentelemetry.api.baggage.Baggage.current();
-      if (baggage.isEmpty()) {
-        return Map.of();
-      }
-      var result = new HashMap<String, String>();
-      baggage.forEach((key, entry) -> result.put(key, entry.getValue()));
-      return result;
+      return OpenTelemetryBaggage.current();
     } catch (NoClassDefFoundError _) {
+      openTelemetryAbsent = true;
       return Map.of();
     }
   }

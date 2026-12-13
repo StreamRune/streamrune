@@ -111,10 +111,10 @@ is a no-op on a subject that is not forgotten, so the re-run writes only the mis
 `forget` the subject again. A process that dies between the two steps leaves the same state, and the
 same re-run records it.
 
-- **postgres / filesystem** — full same-id re-registration. After a *completed* `deleteKey` the
+- **postgres / sqlite / filesystem** — full same-id re-registration. After a *completed* `deleteKey` the
   engine never reads the destroyed key again; `reinstate` allows a *new* key to be minted on the next `encrypt`,
   and that key gets a **higher key generation** (the generation of every destroyed key is recorded
-  durably — postgres in the `erased_key_generations` table, filesystem in a per-subject
+  durably — postgres and sqlite in the `erased_key_generations` table, filesystem in a per-subject
   `<hash>.generation` file; both store only the SHA-256 subject hash plus a small integer, no PII
   and no key material, and both deliberately survive the reinstate). Every ciphertext blob carries
   its generation in the key-version header byte, so decrypting pre-erasure ciphertext keeps
@@ -197,12 +197,12 @@ same re-run records it.
   **is** the erasure boundary, and a reinstate is a full un-erasure — reinstate only through
   `ForgetSubjectService.reinstate(...)`, so the un-erasure is on record.
 
-Operational notes for the postgres/filesystem generation scheme:
+Operational notes for the postgres/sqlite/filesystem generation scheme:
 
 - A subject supports at most **126 completed erase → reinstate → re-encrypt cycles**; the mint
   then fails loudly with guidance to use a fresh subject id (the generation byte caps at 127 and
   must never wrap — a wrapped generation would collide with a destroyed one).
-- **Back up and restore the generation records with the tombstones** (postgres:
+- **Back up and restore the generation records with the tombstones** (postgres and sqlite:
   `erased_key_generations` with `forgotten_subjects`; filesystem: the `<hash>.generation` files with
   the `<hash>.forgotten` files), and erase only through `deleteKey`. The generation record is
   written by `deleteKey` when it destroys a key; `reinstate` never reconstructs it. Without it — a
@@ -1155,9 +1155,9 @@ start rather than leak.
   aws-kms* above. Never delete the shared aws-kms CMK itself to erase a single subject — that
   destroys every subject's data.
 - **`reinstate(SubjectId)` never recovers key material a *completed* `deleteKey` destroyed on
-  filesystem/postgres/vault** — it only allows a fresh key to be minted; pre-erasure ciphertext
+  filesystem/postgres/sqlite/vault** — it only allows a fresh key to be minted; pre-erasure ciphertext
   stays unreadable through the engine (what storage keeps of a deleted key: see
-  [What an erasure leaves behind](#what-an-erasure-leaves-behind)). On postgres/filesystem "unreadable" means the designed
+  [What an erasure leaves behind](#what-an-erasure-leaves-behind)). On postgres/sqlite/filesystem "unreadable" means the designed
   replay-tolerant form — `[REDACTED]` via the key-generation scheme — even after the subject is
   re-keyed; on vault a completed-erasure reinstate is refused outright (re-register under a new
   subject id). After a **crashed** erasure on filesystem/vault the key material outlived the

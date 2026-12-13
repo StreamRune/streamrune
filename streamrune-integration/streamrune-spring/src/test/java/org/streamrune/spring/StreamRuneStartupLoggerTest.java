@@ -60,6 +60,62 @@ class StreamRuneStartupLoggerTest {
     }
   }
 
+  /**
+   * An application's own event store under the integration's bean name, beside a {@code
+   * DataSource}, is the application's: the integration still declares its factory, and the line
+   * names no backend.
+   */
+  @Test
+  void reportsAnApplicationEventStoreUnderTheIntegrationsNameAsPresent() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
+        .withUserConfiguration(StubDataSourceConfig.class)
+        .withBean("eventStore", EventStore.class, () -> mock(EventStore.class))
+        .run(
+            ctx -> {
+              assertThat(ctx).hasNotFailed();
+              assertThat(ctx).hasBean("postgresEventStoreFactory");
+              assertThat(StreamRuneStartupLogger.eventStoreType(ctx)).isEqualTo("present");
+            });
+  }
+
+  /** An application factory under the integration's factory bean name is the application's too. */
+  @Test
+  void reportsAnApplicationFactoryUnderTheIntegrationsNameAsPresent() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
+        .withUserConfiguration(StubDataSourceConfig.class)
+        .withBean(
+            "postgresEventStoreFactory",
+            EventStoreFactory.class,
+            () -> () -> mock(EventStore.class))
+        .run(
+            ctx -> {
+              assertThat(ctx).hasNotFailed();
+              assertThat(ctx).hasBean("eventStore");
+              assertThat(StreamRuneStartupLogger.eventStoreType(ctx)).isEqualTo("present");
+            });
+  }
+
+  /** An event store the application supplies is reported as present, not as a backend. */
+  @Test
+  void reportsAnApplicationEventStoreAsPresent() {
+    runner.run(
+        ctx -> {
+          assertThat(ctx).hasNotFailed();
+          assertThat(StreamRuneStartupLogger.eventStoreType(ctx)).isEqualTo("present");
+        });
+  }
+
+  @Test
+  void reportsNoneWithoutAnEventStore() {
+    try (var ctx = new org.springframework.context.support.GenericApplicationContext()) {
+      ctx.refresh();
+
+      assertThat(startupLinesFor(ctx)).singleElement().asString().contains("EventStore: none");
+    }
+  }
+
   private static List<String> startupLinesFor(ApplicationContext ctx) {
     var logger =
         (ch.qos.logback.classic.Logger)

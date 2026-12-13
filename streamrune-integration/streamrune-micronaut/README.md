@@ -582,8 +582,7 @@ The application registers its own records (a `reflect-config.json` of its own, o
 `@ReflectiveAccess`). **Sealed command/event interfaces need a `{"type": "…"}` entry in the
 application's `META-INF/native-image/<groupId>/<artifactId>/reachability-metadata.json`**:
 `@TypeHint` and `@ReflectiveAccess` register a type through `RuntimeReflection.register(Class)`,
-which leaves its permitted subclasses unregistered (measured on Micronaut 4.10 / GraalVM CE
-25.0.1), so the image reports the type as sealed with none, and the event type registry's
+which leaves its permitted subclasses unregistered (measured on GraalVM CE 25.0.1), so the image reports the type as sealed with none, and the event type registry's
 `registerSealed(Root.class)`, the `@Encrypted` startup check when the command bus is built, the
 dead-letter runner's `registerCommand(Root.class)` and the authorization startup check refuse to
 start the application (see Quickstart §10). The demo's

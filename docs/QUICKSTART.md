@@ -354,13 +354,10 @@ dependencies {
 ```
 
 > `streamrune-spring` brings the rest of the framework with it from the same repositories (see
-> [Step 1](#1-add-streamrune)): core, runtime and the crypto backends on the
-> compile classpath, and the PostgreSQL event store with its JDBC driver at **runtime** scope. That
-> is enough for the application below. Code that names a type of `org.streamrune.postgres` itself —
-> `PostgresOffsetStore`, `JdbcProjectionRepository`, `PostgresEventStoreFactory` — needs
-> `streamrune-postgres` on the compile classpath: declare it as in
-> [Step 2](#2-create-a-new-project), or depend on `streamrune-spring-boot-starter` instead of
-> `streamrune-spring`, which exposes all three (integration, PostgreSQL store, runtime).
+> [Step 1](#1-add-streamrune)): core, runtime, the crypto backends and the PostgreSQL event store on
+> the compile classpath, and the PostgreSQL JDBC driver at **runtime** scope. That is enough for the
+> application below and for code that names a type of `org.streamrune.postgres` —
+> `PostgresOffsetStore`, `JdbcProjectionRepository`, `PostgresEventStoreFactory`.
 
 ```yaml
 # application.yml
@@ -833,8 +830,8 @@ registration in the image. A projection that overrides the two-argument overload
 **Quarkus.** Register your records with `@RegisterForReflection(targets = {...})` on a class of
 your application; `StreamRuneReflectionConfig` and the HikariCP metadata the Quarkus integration
 ships cover the framework's own types. Sealed interfaces are the exception: `@RegisterForReflection`
-on a sealed type does **not** make the image list its permitted subclasses (measured on Quarkus 3.32:
-it writes a legacy `reflect-config.json` entry without `allPermittedSubclasses`, and the binary still
+on a sealed type does **not** make the image list its permitted subclasses (Quarkus writes a legacy
+`reflect-config.json` entry for it without `allPermittedSubclasses`, and a binary built that way
 refused the root). List each sealed root, and each nested sealed level, in your own
 `src/main/resources/META-INF/native-image/<groupId>/<artifactId>/reachability-metadata.json`:
 
@@ -852,10 +849,10 @@ refused the root). List each sealed root, and each nested sealed level, in your 
 framework's own types. Sealed interfaces need the same `reachability-metadata.json` entries as on
 Quarkus: `@TypeHint` and `@ReflectiveAccess` register a type through
 `RuntimeReflection.register(Class)`, which leaves its permitted subclasses unregistered (measured on
-Micronaut 4.10: with all ten demo roots named in an `@TypeHint` the binary still refused the root at
+GraalVM CE 25.0.1: with all ten demo roots named in an `@TypeHint` the binary refused the root at
 startup).
 
-**Micronaut: build the image with `-H:+SharedArenaSupport`.** Micronaut 4.10's HTTP server runs on
+**Micronaut: build the image with `-H:+SharedArenaSupport`.** Micronaut 5.2's HTTP server runs on
 Netty 4.2, which on Java 25 frees each direct buffer it allocates outside its pool through
 `Arena.ofShared().close()`: a buffer above 1 MiB (a large request or response body) as soon as it is
 released, and every pooled chunk when an event loop exits at shutdown. A GraalVM 25 native image

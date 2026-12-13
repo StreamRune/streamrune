@@ -28,12 +28,12 @@ jars. In brief:
   `@ProjectionConfig`, …), and the integrations refuse to start on the misconfigurations their
   startup validators check.
 - **GDPR crypto-shredding.** A `String` record component marked `@Encrypted(subjectId = "…")` is
-  encrypted under its subject's key, held in PostgreSQL, in a key directory, in HashiCorp Vault's
-  transit engine or under an AWS KMS key. `ForgetSubjectService.forget` deletes the key and then
-  runs the registered purgers — the aggregate snapshots among them, unless the application declares
-  that it keeps none. A field whose key is gone reads `[REDACTED]`, so replays and rebuilds keep
-  working. The PostgreSQL, filesystem and AWS KMS engines verify every encryption before they
-  return it, so a wrong cipher result is never stored, and retry a decryption that fails its
+  encrypted under its subject's key, held in PostgreSQL, in SQLite, in a key directory, in
+  HashiCorp Vault's transit engine or under an AWS KMS key. `ForgetSubjectService.forget` deletes
+  the key and then runs the registered purgers — the aggregate snapshots among them, unless the
+  application declares that it keeps none. A field whose key is gone reads `[REDACTED]`, so replays
+  and rebuilds keep working. The PostgreSQL, SQLite, filesystem and AWS KMS engines verify every encryption before
+  they return it, so a wrong cipher result is never stored, and retry a decryption that fails its
   authentication tag once. `ExportSubjectDataService` collects a subject's data for an access request
   into a `SubjectExport`, which Spring Boot, Quarkus and Micronaut write as plain JSON.
 - **Sagas with subscription leadership.** `SagaRunner` drives a saga from any subscription: every
@@ -1024,10 +1024,11 @@ interface it decorates to the interface's default. See [API stability](README.md
   the Gradle build), so an application compiles every documented call with the StreamRune module
   alone. The one exception is an optional dependency that the application adds to use the feature
   that names it, which the POM leaves out: Spring MVC, Spring Boot Actuator, the Servlet API, Spring
-  Security and OpenTelemetry in `streamrune-spring`; Quarkus REST, SmallRye Health, the Quarkus
-  Security extension (`io.quarkus:quarkus-security`) and Agroal in `streamrune-quarkus`; Micronaut
-  Management, Micronaut Security and OpenTelemetry in `streamrune-micronaut`. Two APIs of such
-  features reach the compile scope through other dependencies all the same: the Bean Validation API
+  Security and OpenTelemetry in `streamrune-spring`; OpenTelemetry in `streamrune-runtime`
+  (`OpenTelemetryTracing.of(OpenTelemetry, TracingSettings)`); Quarkus REST, SmallRye Health, the
+  Quarkus Security extension (`io.quarkus:quarkus-security`) and Agroal in `streamrune-quarkus`;
+  Micronaut Management, Micronaut Security and OpenTelemetry in `streamrune-micronaut`. Two APIs of
+  such features reach the compile scope through other dependencies all the same: the Bean Validation API
   through `streamrune-runtime` (the validation provider stays the application's), and the
   `io.quarkus.security:quarkus-security` jar with `SecurityIdentity` through `quarkus-vertx`.
   `check` holds every module to this (`verifyApiSurface`). So `streamrune-integration-api` brings
@@ -1053,12 +1054,13 @@ interface it decorates to the interface's default. See [API stability](README.md
   (`streamrune-integration-api`, `-postgres`) and Kafka clients 4.4.0 (`streamrune-kafka-outbox`),
   so a Spring Boot application runs those, not the versions the modules are built with. StreamRune
   calls only the basic API of each (Flyway's `configure()...migrate()`, a HikariCP pool, a JDBC
-  connection, `KafkaProducer.send`), and its own tests do not run with the Spring Boot BOM: the
-  Kafka clients 4.x line is not exercised by them. An application that needs the framework's version
-  pins it, with `ext["flyway.version"] = "13.13.0"` (Gradle, `io.spring.dependency-management`) or
-  `<flyway.version>13.13.0</flyway.version>` (Maven, `spring-boot-starter-parent`) and the property
-  of each other library (`hikaricp.version`, `sqlite-jdbc.version`, `kafka.version`,
-  `caffeine.version`, `jackson-2-bom.version`).
+  connection, `KafkaProducer.send`). Of its own tests, one runs on the Spring Boot BOM: it starts
+  the Spring Boot application of the quick start on the versions above and places an order on
+  PostgreSQL; the Kafka clients 4.x line is not exercised by it. An application that needs the
+  framework's version pins it, with `ext["flyway.version"] = "13.13.0"` (Gradle,
+  `io.spring.dependency-management`) or `<flyway.version>13.13.0</flyway.version>` (Maven,
+  `spring-boot-starter-parent`) and the property of each other library (`hikaricp.version`,
+  `sqlite-jdbc.version`, `kafka.version`, `caffeine.version`, `jackson-2-bom.version`).
 - Outbox brokers: Kafka clients 3.9 (`streamrune-kafka-outbox`), RabbitMQ `amqp-client` 5.25
   (`streamrune-rabbitmq-outbox`), each an `api` dependency (Maven `compile` scope): the publisher's
   builder takes the application's `KafkaProducer` or `Channel`. Crypto backends: AWS SDK v2 KMS 2.57.3 (`streamrune-aws-kms-crypto`);
@@ -1186,7 +1188,17 @@ interface it decorates to the interface's default. See [API stability](README.md
   name, so an application module that requires it alone reads them: `org.streamrune.crypto` brings
   `org.streamrune.core`, Jackson's `databind` and `core` and SLF4J; `org.streamrune.test` brings
   `org.streamrune.core`, `org.streamrune.runtime`, `org.streamrune.crypto`, JUnit's
-  `org.junit.jupiter.api` and Jackson's `databind` and `core`.
+  `org.junit.jupiter.api` and Jackson's `databind` and `core`. An application module makes the
+  packages of its events, snapshot states, saga states, read-model rows and commands readable: it
+  exports them (enough for public records), or opens them to `com.fasterxml.jackson.databind`,
+  which serializes them, and to `org.streamrune.crypto`, which reads the subject id an `@Encrypted`
+  component names. Without that the first append fails with an `EventStoreException` whose cause
+  quotes the `InaccessibleObjectException` and the module that lacks the access (through a
+  `CryptoMappingException` when that module is `org.streamrune.crypto`). A command record that is
+  not public, or whose package is not exported, has its package opened to `org.streamrune.runtime`
+  as well: the dead-letter retry reads a command's components before it replays it, and it does not
+  replay a command with an `@Encrypted` component it cannot read (a `WARN` names the component, and
+  the attempt counts as failed).
 
 ### License
 
