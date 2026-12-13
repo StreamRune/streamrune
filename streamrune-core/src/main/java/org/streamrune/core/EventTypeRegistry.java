@@ -40,7 +40,15 @@ public interface EventTypeRegistry {
    * <p>The default throws {@link UnsupportedOperationException}: a registry that only resolves
    * names cannot be asked to name a class. A registry used on the write path overrides it (see
    * {@link SimpleEventTypeRegistry}) and answers a class it has no name for with {@link
-   * UnregisteredEventClassException}.
+   * UnregisteredEventClassException#forEvent}.
+   *
+   * <p>The command bus calls it for every event a decider returns, before anything is written. A
+   * class it has no name for fails the command with {@link UnregisteredEventClassException}, and so
+   * does an {@link UnsupportedOperationException} this method throws for a class, which the bus
+   * raises as that exception with the registry's as its cause. A request's command is then
+   * dead-lettered; a saga's forward command quarantines its saga instead of compensating it: the
+   * saga is {@code FAULTED}, its triggering event a saga dead-letter entry, and a replay of the
+   * entry after the class is registered completes the step.
    *
    * <p>A command bus built with a decider asks its registry once, when it is built, to name a class
    * of the bus's own that is no event of the application, and does not use the answer; it refuses a
@@ -60,7 +68,9 @@ public interface EventTypeRegistry {
    * Returns the canonical name of {@code stateClass}: the name a snapshot state of exactly that
    * class is stored under.
    *
-   * <p>The default throws {@link UnsupportedOperationException}, as {@link #eventTypeOf} does.
+   * <p>The default throws {@link UnsupportedOperationException}, as {@link #eventTypeOf} does. A
+   * registry used on the write path answers a class it has no name for with {@link
+   * UnregisteredEventClassException#forState}.
    *
    * @param stateClass the class of the snapshot state to store
    * @return the canonical state type name of {@code stateClass}

@@ -516,9 +516,20 @@ registered once, canonical or alias, and a class has one canonical name: either 
 `IllegalStateException` that names both parties.
 
 `eventTypeOf` and `stateTypeOf` refuse a class without a canonical name with
-`UnregisteredEventClassException`, an `EventStoreException`. The command bus's failure
-classification treats it as deterministic: a command that fails with it is dead-lettered (a replay
-succeeds once the class is registered) and does not count toward the circuit breaker.
+`UnregisteredEventClassException`, an `EventStoreException`; a registry builds that refusal with
+`UnregisteredEventClassException.forEvent(eventClass)` or `forState(stateClass)`, whose message
+names the class and the registration that fixes it. The exception's constructors take the class, a
+message and, optionally, a cause. The command bus's failure classification treats it as
+deterministic: a command that fails with it is dead-lettered (a replay succeeds once the class is
+registered) and does not count toward the circuit breaker. A registry whose `eventTypeOf` throws
+`UnsupportedOperationException` for a class the bus is asked to store is answered the same way: the
+bus raises an `UnregisteredEventClassException` with the registry's exception as its cause. A
+saga's forward command that fails with `UnregisteredEventClassException`, or with
+`UnknownEventTypeException` (a stored name the registry does not resolve, or a name the store's
+registry does not know on the append), is not compensated: the saga is quarantined — `FAULTED`, its
+triggering event a saga dead-letter entry — and `SagaDeadLetterReplayer.replayAll` completes the
+step after the fix, under the same idempotency keys, with the saga's forward deadline restarted.
+See [Event, command and saga names](../guide/advanced/type-names.md).
 
 The command bus names every event it appends through its registry: `VirtualThreadCommandBus.Builder`
 and `StreamRune.Builder` take it with `eventTypeRegistry(...)`, and an event whose class has no
