@@ -386,9 +386,7 @@ public final class SqliteOutboxStore implements OutboxStore {
     if (entries.isEmpty()) {
       return;
     }
-    for (OutboxEntry entry : entries) {
-      OutboxRules.requireStreamIfStrict(orderingMode, entry);
-    }
+    requireStrictStreams(entries);
     try {
       insert(conn, entries);
     } catch (SQLException e) {

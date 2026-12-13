@@ -148,11 +148,6 @@ public final class SqliteEventAuditStore implements EventAuditStore {
   }
 
   /**
-   * The {@code occurredAt} of each entry, in epoch microseconds.
-   *
-   * @throws IllegalArgumentException if one is beyond what a 64-bit count of microseconds holds
-   */
-  /**
    * Checks that every entry's {@code occurredAt} can be kept, so that an append refuses such an
    * entry before it encrypts an {@code @Encrypted} field of its events or takes the write lock.
    *
@@ -169,6 +164,11 @@ public final class SqliteEventAuditStore implements EventAuditStore {
     }
   }
 
+  /**
+   * The {@code occurredAt} of each entry, in epoch microseconds.
+   *
+   * @throws IllegalArgumentException if one is beyond what a 64-bit count of microseconds holds
+   */
   private static long[] occurredAtMicros(List<EventAuditEntry> entries) {
     long[] micros = new long[entries.size()];
     for (int i = 0; i < micros.length; i++) {
