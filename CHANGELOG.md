@@ -424,9 +424,12 @@ Added
   delivery it stays on its interval until a cycle delivers again (a failed claim, the store's
   failure, does not keep it there); retry delays, backoff, leases and ordering are unchanged.
 - **Native image registration.** The three integrations register the two SQLite backend classes for
-  reflection, the SQLite schema scripts as resources and the instance guard's foreign downcalls; a
-  native image of a SQLite application has not been verified end-to-end. Pass
-  `--enable-native-access=ALL-UNNAMED` to `native-image` as well.
+  reflection, the SQLite schema scripts as resources and the instance guard's foreign downcalls;
+  the Quarkus integration also registers the constructor of the driver class `org.sqlite.JDBC`,
+  which a pool that names its driver creates by name. A native image of a whole Quarkus
+  application on SQLite (a HikariCP pool that names its driver, no Agroal) was built with GraalVM
+  CE 25.0.1 and run; Spring Boot and Micronaut native images of a SQLite application have not been
+  built. Pass `--enable-native-access=ALL-UNNAMED` to `native-image` as well.
 - **`BackendStores.releaseConnections()`.** A shutdown step that returns every connection a backend
   holds for its lifetime to the application's pool; the stores stay usable (a write borrows a
   connection for itself) and the backend keeps its instance guard until `close()`. A no-op by

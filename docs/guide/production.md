@@ -133,7 +133,9 @@ are the points that matter in production:
   when set to `true`. Subscriptions poll, and each committed append wakes them
   ([Polling, woken by each append](sqlite.md#polling-woken-by-each-append)).
 - **Native access.** Start the JVM with `--enable-native-access=ALL-UNNAMED`: the instance guard and
-  the driver use native code. Native image support is registered, not yet verified end-to-end.
+  the driver use native code. A native image of a Quarkus application on SQLite was built and run
+  with GraalVM CE 25.0.1; Spring Boot and Micronaut native images on SQLite have not been built
+  ([Native access and native image](sqlite.md#native-access-and-native-image)).
 - **Shutdown waits for the batch in flight of each retention sweeper** that is mid-sweep: a
   sweeper's `close()` waits for its sweep so nothing writes after the guard is released. The
   store's retention delete consults the sweeper's `StopSignal` before every batch, so the wait
