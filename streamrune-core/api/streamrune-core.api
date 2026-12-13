@@ -176,6 +176,7 @@ public interface org.streamrune.core.DeadLetterQueue
   public default java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> findByIdempotencyKey(org.streamrune.core.types.IdempotencyKey)
   public default java.util.List<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> readRetryable(int, int, boolean, java.time.Instant)
   public default java.util.Optional<org.streamrune.core.DeadLetterQueue$DeadLetterEntry> find(org.streamrune.core.types.CommandId)
+  public default java.util.Set<java.lang.String> storedCommandTypes()
   public default long countAwaitingOperator(int, boolean, java.time.Instant)
   public default long countPending()
   public default void updateAttempts(org.streamrune.core.types.CommandId, int, java.time.Instant)
@@ -620,6 +621,7 @@ public interface org.streamrune.core.StreamRuneMetrics
   public default void recordDeadLetterReaderBehind(java.lang.String)
   public default void recordDeadLetterStaleReplayBlocked(java.lang.String)
   public default void recordDeadLetterSwept(long)
+  public default void recordDeadLetterUnknownCommandType(java.lang.String)
   public default void recordDecryptRetried(java.lang.String)
   public default void recordDlqAwaitingOperator(long)
   public default void recordDlqBacklog(long)
@@ -1004,6 +1006,7 @@ public final class org.streamrune.core.metrics.MetricNames
   public static final java.lang.String DLQ_RETRY_DEGRADED = "streamrune.dlq.retry.consecutive_failures"
   public static final java.lang.String DLQ_STALE_REPLAY_BLOCKED = "streamrune.dlq.stale_replay_blocked"
   public static final java.lang.String DLQ_SWEPT_ROWS = "streamrune.dlq.swept_rows"
+  public static final java.lang.String DLQ_UNKNOWN_COMMAND_TYPE = "streamrune.dlq.unknown_command_type"
   public static final java.lang.String EVENTS_APPENDED = "streamrune.events.appended"
   public static final java.lang.String EVENTS_APPEND_BATCH_DEFERRED = "streamrune.events.append.batch.deferred"
   public static final java.lang.String EVENTS_APPEND_BATCH_REDECIDED = "streamrune.events.append.batch.redecided"

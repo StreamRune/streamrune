@@ -127,7 +127,7 @@ final class CommandNameRules {
     return "U+%04X".formatted(codePoint);
   }
 
-  private static String render(String name) {
+  static String render(String name) {
     return LogSanitizer.sanitizeForLog(name);
   }
 

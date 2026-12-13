@@ -71,7 +71,11 @@ public interface CommandInterceptor {
    * Context provided to interceptor methods. Holds all information about a command execution.
    *
    * @param command the command object
-   * @param commandType the simple class name of the command
+   * @param commandType the command's name in the command bus's {@link CommandTypeRegistry}: the
+   *     name its inbox row and its dead-letter entry are stored under, and what the audit row, the
+   *     {@code command/<name>} span and the {@code command.type} metric tag carry. By the default
+   *     rule it is the simple class name; a {@code CommandNames} entry or an explicit registry can
+   *     give another
    * @param commandId the unique ID assigned to this command execution
    * @param aggregateType the aggregate type the command's registration declares, or null
    * @param aggregateId the aggregate ID targeted by the command, or null
