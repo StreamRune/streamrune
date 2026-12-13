@@ -934,6 +934,42 @@ Unreleased changes to event type names (Changed):
   or `forState`; the constructors take the class, a message and optionally a cause. The guide page
   [Event, command and saga names](docs/guide/advanced/type-names.md) lists the verdicts and the
   remedies.
+- **A command is stored under its registered name.** `VirtualThreadCommandBus` names every command
+  once, at dispatch, through a `CommandTypeRegistry`: the one given to
+  `Builder.commandTypeRegistry(...)` (refused at build when it does not name a command the bus
+  routes), or the one it derives from its decider registrations (`DerivedCommandTypes`) — every
+  concrete class of a sealed command root and every concrete root under its simple name, with the
+  `CommandNames` given to `Builder.commandNames(...)` applied (pins, naming functions of sealed
+  roots, aliases). The two builder methods exclude each other; `StreamRune.Builder` passes both
+  through, and `commandTypes()` on the bus and the facade answers the registry in use. The bus logs
+  the names in use once at `INFO`. That one name is what the command inbox and the dead-letter queue
+  store, what `CommandContext.commandType()` carries (so the audit row, the `command/<name>` span
+  and the `command.type` metric tag), and what an async command's thread is named after; a class
+  moved to another package keeps its name. A command whose class has no name (an implementation of
+  a non-sealed root, a subclass of a non-final class, without a `CommandNames.name`) is refused with
+  `UnregisteredCommandClassException` before anything is written. A keyed re-send whose row was
+  recorded under an alias of its class is answered from the inbox, also when the store's
+  claim-loser branch raised the conflict; any other mismatch is an
+  `IdempotencyKeyConflictException` (an `IllegalArgumentException`) stamped `KNOWN` or `UNKNOWN`.
+  The bus walks the sealed command roots at every build, so a native image must register them for
+  reflection whether or not it runs the authorization interceptor or a dead-letter runner.
+- **A saga quarantines a lost command name.** A forward command refused with
+  `UnregisteredCommandClassException`, `NoDeciderException`, or an `IdempotencyKeyConflictException`
+  on its own stream stamped `UNKNOWN` (a command class renamed without keeping its stored name)
+  quarantines the saga as an event naming mistake does; a compensation command is re-driven and
+  counted. A key conflict on another stream, or `KNOWN`, still compensates.
+- **The dead-letter runner reads the bus's registry.** `DeadLetterRetryRunner.Builder.registerCommand`
+  is removed: the runner takes the registry of the `VirtualThreadCommandBus` or `StreamRune` it
+  replays on, and needs `commandTypeRegistry(...)` for any other `CommandBus` (refused when it
+  disagrees with the bus's). An entry whose stored name no registered command answers to executes
+  nothing and counts no attempt (`RetryOutcome.UNKNOWN_COMMAND_TYPE`, metric
+  `streamrune.dlq.unknown_command_type`, one `WARN` per poll); at start the runner names such stored
+  names at `ERROR` (`DeadLetterQueue.storedCommandTypes()`). A replay whose command targets another
+  stream than its entry is refused before anything runs. The `command.type` tag of the dead-letter
+  metrics is the stored name.
+- **`StoredNamesAssertion` and `CommandNamesContract` in the test kit.** The assertion compares a
+  bus's `commandTypes()` and an `EventTypeRegistry` with a names file the application commits, and
+  names the pin or alias line that fixes a mismatch.
 
 ### Modules
 
