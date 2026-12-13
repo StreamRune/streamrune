@@ -122,6 +122,7 @@ class SpringSqliteSelectionTest {
                   .isSameAs(SubscriptionLeadership.NOOP);
               assertThat(ctx.getBean(EventStore.class).getClass().getName())
                   .isEqualTo("org.streamrune.sqlite.SqliteEventStore");
+              assertThat(StreamRuneStartupLogger.eventStoreType(ctx)).isEqualTo("sqlite");
             });
   }
 

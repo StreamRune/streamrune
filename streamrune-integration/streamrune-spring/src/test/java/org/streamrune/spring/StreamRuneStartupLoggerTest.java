@@ -13,6 +13,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
+import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.crypto.CryptoEngine;
 
 class StreamRuneStartupLoggerTest {
@@ -57,6 +58,41 @@ class StreamRuneStartupLoggerTest {
       ctx.refresh();
 
       assertThat(startupLinesFor(ctx)).singleElement().asString().contains("Crypto: none");
+    }
+  }
+
+  /** The event store the integration builds from the backend's stores is named by its backend. */
+  @Test
+  void namesTheBackendOfTheEventStoreTheIntegrationBuilds() {
+    try (var ctx = new org.springframework.context.support.GenericApplicationContext()) {
+      BackendStores stores = mock(BackendStores.class);
+      org.mockito.Mockito.when(stores.backendName()).thenReturn("sqlite");
+      ctx.registerBean("streamRuneBackendStores", BackendStores.class, () -> stores);
+      ctx.registerBean(
+          "postgresEventStoreFactory", EventStoreFactory.class, () -> () -> mock(EventStore.class));
+      ctx.registerBean("eventStore", EventStore.class, () -> mock(EventStore.class));
+      ctx.refresh();
+
+      assertThat(startupLinesFor(ctx)).singleElement().asString().contains("EventStore: sqlite");
+    }
+  }
+
+  /** An event store the application supplies is reported as present, not as a backend. */
+  @Test
+  void reportsAnApplicationEventStoreAsPresent() {
+    runner.run(
+        ctx -> {
+          assertThat(ctx).hasNotFailed();
+          assertThat(StreamRuneStartupLogger.eventStoreType(ctx)).isEqualTo("present");
+        });
+  }
+
+  @Test
+  void reportsNoneWithoutAnEventStore() {
+    try (var ctx = new org.springframework.context.support.GenericApplicationContext()) {
+      ctx.refresh();
+
+      assertThat(startupLinesFor(ctx)).singleElement().asString().contains("EventStore: none");
     }
   }
 
