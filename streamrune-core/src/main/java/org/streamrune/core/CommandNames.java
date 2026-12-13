@@ -146,8 +146,9 @@ public final class CommandNames {
      *     exactly
      * @return this builder
      * @throws IllegalArgumentException if {@code name} breaks the name rules, or no command is an
-     *     instance of exactly {@code commandClass}: an interface or an abstract class (a sealed one
-     *     is never dispatched itself), or an enum whose constants have class bodies
+     *     instance of exactly {@code commandClass}: an interface or an abstract class, sealed or
+     *     not (a sealed interface or abstract class is never dispatched itself, only its concrete
+     *     classes are), or an enum whose constants have class bodies
      * @throws IllegalStateException if {@code commandClass} already has a {@code name} entry, or
      *     {@code name} is already given to another class or as an alias
      * @throws NullPointerException if either argument is {@code null}

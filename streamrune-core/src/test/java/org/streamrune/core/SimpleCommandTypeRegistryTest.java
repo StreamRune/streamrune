@@ -655,6 +655,47 @@ class SimpleCommandTypeRegistryTest {
     assertTrue(CommandNameRules.isDefaultIgnorable(codePoint));
   }
 
+  /** The last code point of every multi-point range of the property, written out by hand. */
+  @ParameterizedTest
+  @ValueSource(
+      ints = {
+        0x1160, 0x17B5, 0x180F, 0x200F, 0x202E, 0x206F, 0xFE0F, 0xFFF8, 0x1BCA3, 0x1D17A, 0xE0FFF
+      })
+  void theLastCodePointOfEveryDefaultIgnorableRangeIsRefused(int codePoint) {
+    assertTrue(CommandNameRules.isDefaultIgnorable(codePoint));
+    var name = "Place" + Character.toString(codePoint) + "Order";
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SimpleCommandTypeRegistry.builder().registerCommand(name, PlainCommand.class));
+  }
+
+  /**
+   * The code point just below and just above every multi-point range of the property, written out
+   * by hand: outside the property, whatever the other name rules say of them.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      ints = {
+        0x115E, 0x1161, 0x17B3, 0x17B6, 0x180A, 0x1810, 0x200A, 0x2010, 0x2029, 0x202F, 0x205F,
+        0x2070, 0xFDFF, 0xFE10, 0xFFEF, 0xFFF9, 0x1BC9F, 0x1BCA4, 0x1D172, 0x1D17B, 0xDFFFF, 0xE1000
+      })
+  void theCodePointsAroundEveryDefaultIgnorableRangeAreOutsideIt(int codePoint) {
+    assertFalse(CommandNameRules.isDefaultIgnorable(codePoint));
+  }
+
+  /** Neighbours of a range that the identifier rules admit are accepted in a name. */
+  @ParameterizedTest
+  @ValueSource(ints = {0x115E, 0x1161, 0x17B3, 0x17B6, 0x1810, 0x1D172, 0x1D17B})
+  void identifierCharactersBesideADefaultIgnorableRangeAreAccepted(int codePoint) {
+    var name = "Place" + Character.toString(codePoint) + "Order";
+    assertEquals(
+        name,
+        SimpleCommandTypeRegistry.builder()
+            .registerCommand(name, PlainCommand.class)
+            .build()
+            .commandTypeOf(PlainCommand.class));
+  }
+
   @ParameterizedTest
   @ValueSource(ints = {'A', 'z', '_', '$', 0x00C4, 0x6CE8, 0x0915, 0x093F, 0x0301, 0x1D400})
   void visibleLettersAndMarksAreNotDefaultIgnorable(int codePoint) {
