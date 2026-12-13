@@ -35,9 +35,6 @@ CREATE TABLE event_stream (
     CONSTRAINT event_stream_aggregate_type_syntax CHECK (aggregate_type ~ '^[a-z][a-z0-9_]{0,31}$')
 );
 
--- Reads events by type (upcasting and type-filtered queries).
-CREATE INDEX idx_event_type ON event_stream (event_type);
-
 
 -- ===========================================================================================
 -- global_offset_lock — the global write lane: one row that every append locks, never updates.

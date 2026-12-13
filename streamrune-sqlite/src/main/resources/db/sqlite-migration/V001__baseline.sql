@@ -72,9 +72,6 @@ CREATE TABLE event_stream (
         AND length(aggregate_type) <= 32)
 ) STRICT;
 
--- Reads events by type (upcasting and type-filtered queries).
-CREATE INDEX idx_event_type ON event_stream (event_type);
-
 
 -- ===========================================================================================
 -- global_offset_counter — the single-row counter every append reserves global offsets from.

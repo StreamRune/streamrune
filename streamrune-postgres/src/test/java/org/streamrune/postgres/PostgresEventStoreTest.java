@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1265,5 +1266,25 @@ class PostgresEventStoreTest {
           ExplainPlans.findIndexScan(plan, "event_stream_stream_version_key"), plan.toString());
       assertFalse(ExplainPlans.containsNodeType(plan, "Sort"), plan.toString());
     }
+  }
+
+  /**
+   * Every read of event_stream goes by stream or by global offset, so the table carries the two
+   * indexes of its keys and no other: each index is maintained by every append.
+   */
+  @Test
+  void eventStreamCarriesOnlyTheIndexesOfItsKeys() throws Exception {
+    Set<String> indexes = new java.util.TreeSet<>();
+    try (var conn = dataSource.getConnection();
+        var stmt = conn.createStatement();
+        var rs =
+            stmt.executeQuery(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()"
+                    + " AND tablename = 'event_stream'")) {
+      while (rs.next()) {
+        indexes.add(rs.getString(1));
+      }
+    }
+    assertEquals(Set.of("event_stream_pkey", "event_stream_stream_version_key"), indexes);
   }
 }
