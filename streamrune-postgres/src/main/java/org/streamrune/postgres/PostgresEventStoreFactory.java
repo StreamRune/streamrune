@@ -84,8 +84,11 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       "SELECT age(c.relfrozenxid) < age(l.xmin) FROM pg_class c, global_offset_lock l"
           + " WHERE c.oid = 'global_offset_lock'::regclass";
 
-  /** How long a start's {@code VACUUM} of the lane's row may wait for the row's page. */
-  static final long FREEZE_BOUND_MILLIS = 2_000;
+  /**
+   * How long, in seconds, a start's {@code VACUUM} of the lane's row may wait for the row's page:
+   * the statement's JDBC query timeout.
+   */
+  static final int FREEZE_BOUND_SECONDS = 2;
 
   /**
    * What a connection's network timeout must exceed the statement bound by: the append's {@code
@@ -245,10 +248,13 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
    * row is checked before and after: it is frozen once the table's {@code relfrozenxid} has passed
    * the row's {@code xmin}. A row the start did not freeze is tried again by every later start. Any
    * start may meet appends of other instances queued on the row, so the {@code VACUUM} is bounded
-   * by {@value #FREEZE_BOUND_MILLIS} ms. A row still unfrozen, and any failure, the bound included,
-   * is logged at WARN with the statement to run, and never fails the start: the lane works with an
-   * unfrozen row. {@code VACUUM} runs outside a transaction, so the connection is put in autocommit
-   * for it; its settings are restored afterwards.
+   * by {@value #FREEZE_BOUND_SECONDS} seconds. {@code VACUUM} cannot run inside a transaction, so
+   * the bound is the statement's JDBC query timeout, a cancel request, which a transaction pooler
+   * forwards to the server connection running it: the start sets nothing on the session, which a
+   * pooler would leave on a server connection that other clients use. A row still unfrozen, and any
+   * failure, the bound included, is logged at WARN with the statement to run, and never fails the
+   * start: the lane works with an unfrozen row. The connection is put in autocommit for the {@code
+   * VACUUM} and given back with its own setting.
    */
   private void freezeTheLane() {
     try (Connection conn = dataSource.getConnection()) {
@@ -258,21 +264,8 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       boolean autoCommit = conn.getAutoCommit();
       conn.setAutoCommit(true);
       try (var st = conn.createStatement()) {
-        String sessionBound;
-        try (var rs = st.executeQuery("SELECT current_setting('statement_timeout')")) {
-          rs.next();
-          sessionBound = rs.getString(1);
-        }
-        st.execute("SET statement_timeout = " + FREEZE_BOUND_MILLIS);
-        try {
-          st.execute(FREEZE_THE_LANE);
-        } finally {
-          try (var restore =
-              conn.prepareStatement("SELECT set_config('statement_timeout', ?, false)")) {
-            restore.setString(1, sessionBound);
-            restore.execute();
-          }
-        }
+        st.setQueryTimeout(FREEZE_BOUND_SECONDS);
+        st.execute(FREEZE_THE_LANE);
       } finally {
         conn.setAutoCommit(autoCommit);
       }

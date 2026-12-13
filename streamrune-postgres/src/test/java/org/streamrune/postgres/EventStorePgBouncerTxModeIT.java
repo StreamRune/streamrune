@@ -236,6 +236,62 @@ class EventStorePgBouncerTxModeIT {
     }
   }
 
+  /**
+   * A start that finds the lane's row unfrozen runs {@code VACUUM (FREEZE)} with a bound of its
+   * own. Here another session's older snapshot keeps the row unfrozen, so every start runs it,
+   * while three other clients of the pooler keep its server connections busy: no server connection
+   * may keep a {@code statement_timeout} afterwards.
+   */
+  @Test
+  @Timeout(300)
+  void startsThatFreezeTheLaneThroughABusyPoolerLeaveNothingOnAnyServerConnection()
+      throws Exception {
+    String db = createDatabase("freeze_through_busy_pooler");
+    var stop = new java.util.concurrent.atomic.AtomicBoolean();
+    ExecutorService clients = Executors.newFixedThreadPool(3);
+    List<Future<?>> busy = new ArrayList<>();
+    try (Connection held = directDataSource(db).getConnection();
+        var hold = held.createStatement();
+        HikariDataSource traffic = pool(PGBOUNCER, db, "prepareThreshold=0", 3);
+        HikariDataSource application = pool(PGBOUNCER, db, "prepareThreshold=0", 2)) {
+      // The snapshot is older than the row the first start creates, so no start can freeze it.
+      held.setAutoCommit(false);
+      hold.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      hold.execute("SELECT 1");
+      for (int c = 0; c < 3; c++) {
+        busy.add(
+            clients.submit(
+                () -> {
+                  while (!stop.get()) {
+                    try (Connection conn = traffic.getConnection();
+                        var st = conn.createStatement()) {
+                      st.execute("SELECT pg_sleep(0.002)");
+                    }
+                  }
+                  return null;
+                }));
+      }
+      for (int start = 0; start < 8; start++) {
+        new PostgresEventStoreFactory(application, REGISTRY).initializeSchema();
+      }
+      stop.set(true);
+      for (Future<?> client : busy) {
+        client.get(30, TimeUnit.SECONDS);
+      }
+      try (Connection conn = directDataSource(db).getConnection()) {
+        assertThat(PostgresEventStoreFactory.laneFrozen(conn))
+            .as("the older snapshot kept every start from freezing the row")
+            .isFalse();
+      }
+      held.rollback();
+    } finally {
+      stop.set(true);
+      clients.shutdownNow();
+    }
+
+    assertThat(statementTimeoutOnEveryServerConnection(PGBOUNCER, db)).containsExactly("0");
+  }
+
   @Test
   @Timeout(120)
   void aSessionSetIssuedThroughThePoolerStaysOnTheServerConnectionItRanOn() throws Exception {

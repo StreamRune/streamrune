@@ -1623,7 +1623,9 @@ baseline created it (`VACUUM (FREEZE) global_offset_lock`, outside the migration
 and checks that the row is frozen: a `VACUUM` run by a role that does not own the table, or while
 another session holds an older snapshot, freezes nothing. Then a WARN names the statement, and
 every later start tries again. Each start's `VACUUM` is bounded by two seconds, since appends of
-other instances may already be queued on the row.
+other instances may already be queued on the row: by its JDBC query timeout, a cancel request,
+because a `VACUUM` cannot run inside a transaction and a session-level `statement_timeout` would
+stay on a pooler's server connection.
 
 Rules that keep the offsets dense:
 
