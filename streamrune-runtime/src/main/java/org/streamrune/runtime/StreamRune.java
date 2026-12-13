@@ -611,6 +611,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      * with {@link #registerEventType(String, Class)} and {@link #registerStateType(String, Class)},
      * which accumulate a registry of the facade's own; {@link #build()} refuses both together.
      *
+     * <p>With a decider registered, {@link #build()} asks the registry to name a class before it
+     * creates an event store, and refuses a registry that answers {@link
+     * EventTypeRegistry#eventTypeOf} with {@link UnsupportedOperationException}, as its default
+     * does.
+     *
      * @param eventTypeRegistry the registry; not {@code null}
      * @return this builder
      */
@@ -1052,8 +1057,10 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      *     projectionRunnerFactory(...) is configured to run it — the builder fails loudly instead
      *     of silently discarding it; or if a registered command type declares
      *     {@code @RequireRole}/{@code @RequirePermission} and no {@link
-     *     AnnotationAuthorizationInterceptor} is among the interceptors, which is refused before
-     *     any event store is created
+     *     AnnotationAuthorizationInterceptor} is among the interceptors, or if a decider is
+     *     registered and the registry given to eventTypeRegistry(...) answers {@link
+     *     EventTypeRegistry#eventTypeOf} with {@link UnsupportedOperationException}, both of which
+     *     are refused before any event store is created
      */
     public StreamRune build() {
       // The tracing meets the metrics here: one guard, bound once, for everything the facade
@@ -1061,6 +1068,9 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       tracing = GuardedTracing.of(tracing, metrics);
       busBuilder.tracing(tracing);
       busBuilder.requireAuthorizationEnforcement();
+      if (eventTypeRegistry != null && busBuilder.hasDeciders()) {
+        VirtualThreadCommandBus.Builder.requireRegistryNamesEvents(eventTypeRegistry);
+      }
       ResolvedEventStore resolvedEventStore = resolveEventStore();
       EventStore eventStore = resolvedEventStore.store();
       try {

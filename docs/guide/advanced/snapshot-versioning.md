@@ -22,7 +22,7 @@ Do **not** use snapshots as a substitute for projections.
 
 A snapshot belongs to one typed stream: `snapshot_store` is keyed by the two columns `aggregate_type` and `aggregate_id`, so two aggregate types that share an id value keep separate snapshots.
 
-A snapshot is stored under the name the store's `EventTypeRegistry` gives its state class (`stateTypeOf`, the name passed to `registerState`) in the `state_type` column, and read back through `resolveStateType`. Saving a state class the registry has no name for fails with `UnregisteredEventClassException` and stores nothing; the command bus logs the failed save, and the command's events stay committed. A stored name the registry does not resolve discards the snapshot on load, and the stream is rebuilt from its events.
+A snapshot is stored under the name the store's `EventTypeRegistry` gives its state class (`stateTypeOf`, the name passed to `registerState`) in the `state_type` column, and read back through `resolveStateType`. Saving a state class the registry has no name for fails with `UnregisteredEventClassException` and stores nothing; the command bus logs the failed save, and the command's events stay committed. A custom `EventTypeRegistry` that leaves `stateTypeOf` to its default fails every save the same way, with `UnsupportedOperationException`: implement `stateTypeOf` in a registry whose store saves snapshots. A stored name the registry does not resolve discards the snapshot on load, and the stream is rebuilt from its events.
 
 On load, `EventStore.load(streamId, expectedSnapshotVersion)` returns an `AggregateHistory` including the snapshot state (if any) and only events after it.
 

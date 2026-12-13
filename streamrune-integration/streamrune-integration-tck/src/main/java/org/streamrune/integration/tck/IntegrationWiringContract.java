@@ -268,7 +268,7 @@ public abstract class IntegrationWiringContract {
                 NoEventTypeRegistry.class,
                 NameResolvingEventTypes.class,
                 ContractCommandRegistration.class))) {
-      assertRefused(application, "eventTypeOf(Class) is not implemented");
+      assertRefused(application, "eventTypeOf(Class) threw UnsupportedOperationException");
     }
   }
 

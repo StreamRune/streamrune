@@ -167,7 +167,8 @@ final class ReferenceApplication implements Application {
     APPENDS_WAKE_SUBSCRIPTIONS,
     APPENDS_WAKE_THE_RELAY,
     APPLICATION_APPEND_SIGNAL_WINS,
-    EVENT_TYPE_REGISTRY_DECLARED
+    EVENT_TYPE_REGISTRY_DECLARED,
+    COMMAND_BUS_BUILT_AT_START
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -252,10 +253,14 @@ final class ReferenceApplication implements Application {
         beans.add(eventStore);
       }
       buildDeadLetterRetry();
-      if (commandBus == null) {
+      // An application that breaks the rule builds its bus when the first command needs it, which
+      // the start never reaches: whatever its builder refuses is refused after the start.
+      if (commandBus == null && keeps(Rule.COMMAND_BUS_BUILT_AT_START)) {
         commandBus = commandBusBuilder().build();
       }
-      beans.add(commandBus);
+      if (commandBus != null) {
+        beans.add(commandBus);
+      }
       createBusDependentBeans(extraBeans);
       startTracedRunners();
       startRunner();

@@ -28,6 +28,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.test.ForwardingEventStore;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
+import org.streamrune.test.TestEventTypes;
 
 class VirtualThreadCommandBusEventNamingTest {
 
@@ -259,7 +260,9 @@ class VirtualThreadCommandBusEventNamingTest {
             IllegalStateException.class, () -> bus(store, registry, new InMemoryCommandInbox()));
 
     assertTrue(e.getMessage().contains(ResolveOnlyRegistry.class.getName()), e.getMessage());
-    assertTrue(e.getMessage().contains("eventTypeOf(Class) is not implemented"), e.getMessage());
+    assertTrue(
+        e.getMessage().contains("eventTypeOf(Class) threw UnsupportedOperationException"),
+        e.getMessage());
     assertInstanceOf(UnsupportedOperationException.class, e.getCause());
   }
 
@@ -272,6 +275,17 @@ class VirtualThreadCommandBusEventNamingTest {
             .eventTypeRegistry(registry)
             .build()) {
       assertEquals(registry, bus.eventTypeRegistry());
+    }
+  }
+
+  @Test
+  void theBuildCheckLeavesNoClassInARegistryThatNamesClassesOnDemand() {
+    var registry = TestEventTypes.simpleNames();
+    try (var bus = bus(new InMemoryEventStore(registry), registry, new InMemoryCommandInbox())) {
+      assertTrue(registry.registeredTypes().isEmpty(), registry.registeredTypes().toString());
+      bus.execute(new CounterCommand.Increment("c-1"));
+      assertEquals(
+          List.of(CounterEvent.Incremented.class), List.copyOf(registry.registeredTypes()));
     }
   }
 

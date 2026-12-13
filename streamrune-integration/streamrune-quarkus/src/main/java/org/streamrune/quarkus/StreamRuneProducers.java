@@ -1550,9 +1550,10 @@ public class StreamRuneProducers {
    *
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code
-   *     EventTypeRegistryWiringMessages.noRegistry}; if multiple CryptoEngine beans exist (none
-   *     resolvable); or if a registered command type has an {@code @Encrypted} field with no
-   *     CryptoEngine configured
+   *     EventTypeRegistryWiringMessages.noRegistry}, or exists and the EventTypeRegistry bean
+   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if multiple
+   *     CryptoEngine beans exist (none resolvable); or if a registered command type has an
+   *     {@code @Encrypted} field with no CryptoEngine configured
    */
   @Produces
   @Singleton

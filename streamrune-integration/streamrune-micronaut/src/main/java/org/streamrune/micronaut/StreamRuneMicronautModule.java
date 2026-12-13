@@ -843,9 +843,11 @@ public class StreamRuneMicronautModule {
    * @return a new {@link VirtualThreadCommandBus}
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code
-   *     EventTypeRegistryWiringMessages.noRegistry}; if multiple CryptoEngine beans exist, if a
-   *     registered command type has an {@code @Encrypted} field with no CryptoEngine configured, or
-   *     if {@link org.streamrune.runtime.GraalJitGuard} refuses the JVM
+   *     EventTypeRegistryWiringMessages.noRegistry}, or exists and the EventTypeRegistry bean
+   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if multiple
+   *     CryptoEngine beans exist, if a registered command type has an {@code @Encrypted} field with
+   *     no CryptoEngine configured, or if {@link org.streamrune.runtime.GraalJitGuard} refuses the
+   *     JVM
    */
   @Singleton
   @Requires(beans = EventStore.class)
