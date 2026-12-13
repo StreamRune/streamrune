@@ -39,7 +39,8 @@ dependencies {
     compileOnly(libs.quarkus.security)
     // The crypto-forget LISTEN pool is opened from the application's Agroal datasource settings
     // when the injected DataSource is Agroal (every quarkus-agroal application); compile-only so an
-    // application without Agroal does not inherit it.
+    // application without Agroal does not inherit it. In a native image without Agroal the class
+    // that leads to the Agroal-typed code is substituted (org.streamrune.quarkus.graal.Target_AgroalAccess).
     compileOnly(libs.agroal.api)
     // Annotations of the native-image substitution in org.streamrune.quarkus.graal; the image
     // builder provides them, so nothing is added to the application.
@@ -163,11 +164,13 @@ tasks.named<Test>("test") {
 // has none of its jars, and the saga parallelism startup check must load and run there. A class
 // loader that hides a package cannot hide it from the classes the parent defines, so the jars leave
 // the classpath. The main test task leaves the tests out: Agroal is on its classpath. The SQLite
-// pool-size check of the bundle producer reads the pool's size through the same class.
+// pool-size check of the bundle producer reads the pool's size through the same class. The condition
+// of the native-image Agroal substitution is checked there too.
 val agroalAbsentTestClasses =
     listOf(
         "org.streamrune.quarkus.SagaParallelismAgroalAbsentTest",
         "org.streamrune.quarkus.SqlitePoolCheckAgroalAbsentTest",
+        "org.streamrune.quarkus.graal.AgroalSubstitutionsAgroalAbsentTest",
     )
 
 val agroalAbsentTest =

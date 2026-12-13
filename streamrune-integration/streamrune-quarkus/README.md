@@ -670,7 +670,11 @@ bus.
   dependencies (`jboss-vfs`, `org.osgi.core`), so the build failed with *Discovered unresolved
   type during parsing: org.jboss.vfs.VirtualFileFilter*. The substitution leaves out those two
   branches, which a native image's class path can never take, and keeps Flyway's others; nothing
-  changes on the JVM. The application registers its own records with `@RegisterForReflection`.
+  changes on the JVM. A second substitution in the same package applies only to an image without
+  Agroal (an application that produces its own pool, such as a HikariCP pool on SQLite): it replaces
+  the methods of `AgroalAccess`, the only way into the code that reads an Agroal datasource's
+  configuration, so the image builder never parses an Agroal type the class path does not have.
+  The application registers its own records with `@RegisterForReflection`.
   **Sealed command/event interfaces need a `{"type": "…"}` entry in the application's
   `META-INF/native-image/<groupId>/<artifactId>/reachability-metadata.json`**:
   `@RegisterForReflection` on a sealed type writes a legacy `reflect-config.json` entry without its

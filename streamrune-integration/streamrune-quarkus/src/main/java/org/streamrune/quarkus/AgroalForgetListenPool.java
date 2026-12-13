@@ -39,9 +39,9 @@ import org.streamrune.crypto.postgres.PostgresCryptoForgetSignal;
  * transaction integration and no maximum lifetime, idle reaping or leak detection, none of which
  * apply to a connection held open for the life of the application.
  *
- * <p>Only reached once {@link StreamRuneCryptoProducers} has seen that the {@code DataSource}
- * implements {@code io.agroal.api.AgroalDataSource}, so an application without Agroal on its
- * classpath never loads this class.
+ * <p>Reached only through {@link AgroalAccess}, once {@link StreamRuneCryptoProducers} has seen
+ * that the {@code DataSource} implements {@code io.agroal.api.AgroalDataSource}, so an application
+ * without Agroal on its classpath never loads this class.
  */
 final class AgroalForgetListenPool {
 

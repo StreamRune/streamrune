@@ -712,7 +712,8 @@ public class StreamRuneCryptoProducers {
    */
   static CryptoForgetSignal forgetSignal(CryptoBackend cryptoBackend, DataSource dataSource) {
     if (AgroalTypes.isAgroal(dataSource.getClass())) {
-      return cryptoBackend.forgetSignal(dataSource, () -> AgroalForgetListenPool.open(dataSource));
+      return cryptoBackend.forgetSignal(
+          dataSource, () -> AgroalAccess.openForgetListenPool(dataSource));
     }
     return cryptoBackend.forgetSignal(dataSource);
   }
