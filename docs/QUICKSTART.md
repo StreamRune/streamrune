@@ -268,7 +268,6 @@ CommandBus.CommandResult result = streamRune.execute(
     new PlaceOrder("order-42", "product-7", 3)
 );
 StreamId stream = result.streamId();       // where the events landed: order:order-42
-boolean  noop   = result.events().isEmpty();
 
 // Reload the aggregate's event history from the store.
 AggregateHistory history = eventStore.load(StreamId.of(ORDER, AggregateId.of("order-42")));

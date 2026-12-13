@@ -190,18 +190,19 @@ class QuickstartSamplesTest {
     CommandBus.CommandResult result =
         streamRune.execute(new PlaceOrder("order-42", "product-7", 3));
     StreamId stream = result.streamId();
-    boolean noop = result.events().isEmpty();
 
     AggregateHistory history = eventStore.load(StreamId.of(ORDER, AggregateId.of("order-42")));
 
     assertThat(stream).hasToString("order:order-42");
-    assertThat(noop).isFalse();
     assertThat(history.events()).hasSize(1);
     assertThat(history.version().value()).isEqualTo(1);
 
     // The same registration dispatches the other two variants.
     assertThat(List.<DomainEvent>copyOf(streamRune.execute(new ConfirmOrder("order-42")).events()))
         .containsExactly(new OrderConfirmed("order-42"));
+    assertThatThrownBy(() -> streamRune.execute(new ConfirmOrder("order-42")))
+        .isInstanceOf(DomainException.class)
+        .hasMessage("Order order-42 is already confirmed");
     assertThat(
             List.<DomainEvent>copyOf(
                 streamRune.execute(new CancelOrder("order-42", "changed my mind")).events()))
