@@ -2,6 +2,7 @@ package org.streamrune.quarkus;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.eq;
@@ -290,6 +291,15 @@ class QuarkusRequestIdentityFailClosedTest {
     try (var arc = bootWeb(NoTrustFlag.class)) {
       assertDoesNotThrow(() -> startUp(arc));
     }
+  }
+
+  @Test
+  void theValidatorNamesTheRequestFilterByItsClassName() {
+    // The validator never names the filter's class itself: its JAX-RS supertype is missing from
+    // an application without Quarkus REST (streamrune-quarkus-headless-it starts one).
+    assertEquals(
+        StreamRuneRequestFilter.class.getName(),
+        StreamRuneRequestIdentityValidator.REQUEST_FILTER_CLASS);
   }
 
   @Test

@@ -4,7 +4,10 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.Instance;
+import jakarta.enterprise.inject.spi.Bean;
+import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 import java.util.LinkedHashSet;
@@ -50,24 +53,33 @@ public class StreamRuneRequestIdentityValidator {
   private static final Logger LOG =
       LoggerFactory.getLogger(StreamRuneRequestIdentityValidator.class);
 
+  /**
+   * The request filter's class, by name. Naming the class itself, in an injection point or as a
+   * class literal, loads it, and its supertype {@code
+   * jakarta.ws.rs.container.ContainerRequestFilter} is missing from an application without Quarkus
+   * REST.
+   */
+  static final String REQUEST_FILTER_CLASS = "org.streamrune.quarkus.StreamRuneRequestFilter";
+
   private final RequestIdentityPolicy identityPolicy;
   private final Instance<VirtualThreadCommandBus> commandBuses;
-  private final Instance<StreamRuneRequestFilter> requestFilter;
+  private final BeanManager beanManager;
 
   /**
    * @param identityPolicy the policy the request filter and the SSE endpoint resolve identities
    *     with
    * @param commandBuses every command bus of the application
-   * @param requestFilter the request filter; satisfied only when Quarkus REST registered it
+   * @param beanManager asked whether the request filter is a bean, which it is only when Quarkus
+   *     REST registered it
    */
   @Inject
   public StreamRuneRequestIdentityValidator(
       RequestIdentityPolicy identityPolicy,
       Instance<VirtualThreadCommandBus> commandBuses,
-      Instance<StreamRuneRequestFilter> requestFilter) {
+      BeanManager beanManager) {
     this.identityPolicy = identityPolicy;
     this.commandBuses = commandBuses;
-    this.requestFilter = requestFilter;
+    this.beanManager = beanManager;
   }
 
   /**
@@ -77,7 +89,7 @@ public class StreamRuneRequestIdentityValidator {
   protected StreamRuneRequestIdentityValidator() {
     this.identityPolicy = null;
     this.commandBuses = null;
-    this.requestFilter = null;
+    this.beanManager = null;
   }
 
   /**
@@ -94,7 +106,7 @@ public class StreamRuneRequestIdentityValidator {
    */
   public void validate(
       @Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent event) {
-    if (requestFilter.isUnsatisfied()) {
+    if (!requestFilterIsABean(beanManager)) {
       // No Quarkus REST: no request filter derives identities from HTTP requests.
       return;
     }
@@ -115,5 +127,21 @@ public class StreamRuneRequestIdentityValidator {
     } else {
       LOG.info(identityPolicy.describe());
     }
+  }
+
+  /**
+   * Whether the request filter is a bean of the application, asked by the bean class's name so that
+   * an application without Quarkus REST never loads the filter's class.
+   *
+   * @param beanManager the application's bean manager
+   * @return {@code true} when a bean's class is {@value #REQUEST_FILTER_CLASS}
+   */
+  static boolean requestFilterIsABean(BeanManager beanManager) {
+    for (Bean<?> bean : beanManager.getBeans(Object.class, Any.Literal.INSTANCE)) {
+      if (REQUEST_FILTER_CLASS.equals(bean.getBeanClass().getName())) {
+        return true;
+      }
+    }
+    return false;
   }
 }

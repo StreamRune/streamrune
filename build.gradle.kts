@@ -1174,7 +1174,9 @@ subprojects {
     // empty org.streamrune:streamrune-e2e jar to Maven Central — immutable
     // pollution — so it is excluded here alongside the umbrella parents.
     // :streamrune-integration:streamrune-quarkus-it is test-only too: a Quarkus application the
-    // Quarkus Gradle plugin builds and starts on streamrune-quarkus.
+    // Quarkus Gradle plugin builds and starts on streamrune-quarkus; so is
+    // :streamrune-integration:streamrune-quarkus-headless-it, the same without the optional
+    // extensions.
     // :streamrune-integration:streamrune-integration-tck holds what the three integrations' TESTS
     // share (the configuration oracle); it is test infrastructure, not an API, and is excluded too.
     // (The Spring Boot starter, also sources-free, IS published on purpose: a
@@ -1186,6 +1188,7 @@ subprojects {
             ":streamrune-outbox",
             ":streamrune-integration:streamrune-e2e",
             ":streamrune-integration:streamrune-quarkus-it",
+            ":streamrune-integration:streamrune-quarkus-headless-it",
             ":streamrune-integration:streamrune-integration-tck")
     if (project.path !in umbrellaPaths) {
         // ── Every published jar carries a stable JPMS module name ────────────────
