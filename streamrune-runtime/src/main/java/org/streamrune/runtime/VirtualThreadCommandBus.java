@@ -57,6 +57,7 @@ import org.streamrune.core.ScopedValueReads;
 import org.streamrune.core.SnapshotPolicy;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.crypto.SubjectForgottenException;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.tracing.SpanLink;
@@ -1809,6 +1810,31 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   }
 
   /**
+   * The failure of a command whose decider returned an event of a class the registry would not
+   * name: {@link EventTypeRegistry#eventTypeOf} threw {@link UnsupportedOperationException}. The
+   * registry cannot name that class, so the command fails as one whose event has no name, with an
+   * {@link UnregisteredEventClassException} whose cause is the registry's exception: nothing was
+   * written, the command is dead-lettered and not counted by the circuit breaker, and a saga
+   * quarantines the step that met it.
+   *
+   * @param registry the registry that refused
+   * @param eventClass the class it would not name
+   * @param cannotName its exception
+   */
+  static UnregisteredEventClassException unnamedEvent(
+      EventTypeRegistry registry, Class<?> eventClass, UnsupportedOperationException cannotName) {
+    return new UnregisteredEventClassException(
+        eventClass,
+        "The event type registry "
+            + registry.getClass().getName()
+            + " cannot name "
+            + eventClass.getName()
+            + ": EventTypeRegistry#eventTypeOf(Class) threw UnsupportedOperationException."
+            + " Implement eventTypeOf(Class) for every event class the registry resolves",
+        cannotName);
+  }
+
+  /**
    * Records one {@code streamrune.events.duration} sample for an append that actually carried
    * events. An empty append (the keyed zero-event inbox claim) appends nothing, so counting it
    * would dilute the append-latency distribution with a different operation.
@@ -2427,7 +2453,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       version = version.next();
       // Every event is named before the first append call: an event the registry cannot name
       // fails the command with nothing written, no event, no inbox claim, no outbox or audit row.
-      EventType eventType = eventTypeRegistry.eventTypeOf(event.getClass());
+      EventType eventType;
+      try {
+        eventType = eventTypeRegistry.eventTypeOf(event.getClass());
+      } catch (UnsupportedOperationException cannotName) {
+        throw unnamedEvent(eventTypeRegistry, event.getClass(), cannotName);
+      }
       EventMetadata metadata = buildMetadata(provenance, commandId);
       envelopes.add(
           new EventEnvelope(GlobalOffset.initial(), streamId, version, eventType, event, metadata));

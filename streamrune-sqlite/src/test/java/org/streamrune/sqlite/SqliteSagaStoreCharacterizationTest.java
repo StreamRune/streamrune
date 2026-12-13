@@ -86,23 +86,25 @@ class SqliteSagaStoreCharacterizationTest {
   private static final String INSERT_NEW =
       "INSERT INTO saga_state (saga_id, saga_type, status, state_json, version, created_at,"
           + " updated_at, genesis_applied, dead_letter_pending, episode_version,"
-          + " episode_claimed_at, episode_cause_event_id)"
-          + " VALUES (?, ?, ?, ?, 1, ?, ?, 1, ?, ?, ?, ?)"
+          + " episode_claimed_at, episode_cause_event_id, deadline_from)"
+          + " VALUES (?, ?, ?, ?, 1, ?, ?, 1, ?, ?, ?, ?, ?)"
           + " ON CONFLICT (saga_id) DO NOTHING";
   private static final String INSERT_GENESIS_PENDING =
       "INSERT INTO saga_state (saga_id, saga_type, status, state_json, version, created_at,"
           + " updated_at, genesis_applied, dead_letter_pending, episode_version,"
-          + " episode_claimed_at, episode_cause_event_id)"
-          + " VALUES (?, ?, ?, ?, 1, ?, ?, 0, ?, ?, ?, ?)"
+          + " episode_claimed_at, episode_cause_event_id, deadline_from)"
+          + " VALUES (?, ?, ?, ?, 1, ?, ?, 0, ?, ?, ?, ?, ?)"
           + " ON CONFLICT (saga_id) DO NOTHING";
   private static final String INSERT_FAULTED =
       "INSERT INTO saga_state (saga_id, saga_type, status, state_json, version, created_at,"
-          + " updated_at, genesis_applied, dead_letter_pending)"
-          + " VALUES (?, ?, 'FAULTED', ?, 1, ?, ?, 0, 1)"
+          + " updated_at, genesis_applied, dead_letter_pending, deadline_from)"
+          + " VALUES (?, ?, 'FAULTED', ?, 1, ?, ?, 0, 1, ?)"
           + " ON CONFLICT (saga_id) DO NOTHING";
   private static final String SELECT_TYPE = "SELECT saga_type FROM saga_state WHERE saga_id = ?";
   private static final String UPDATE_CAS =
-      "UPDATE saga_state SET status = ?, state_json = ?, version = version + 1, updated_at = ?,"
+      "UPDATE saga_state SET deadline_from = CASE WHEN status = 'FAULTED'"
+          + " AND ? IN ('STARTED', 'RUNNING') THEN ? ELSE deadline_from END,"
+          + " status = ?, state_json = ?, version = version + 1, updated_at = ?,"
           + " pre_fault_status = NULL,"
           + " episode_version = CASE WHEN ? AND episode_version IS NULL"
           + " THEN version + 1 ELSE episode_version END,"
@@ -113,7 +115,9 @@ class SqliteSagaStoreCharacterizationTest {
           + " WHERE saga_id = ? AND saga_type = ? AND version = ?"
           + " AND status NOT IN ('COMPLETED', 'COMPENSATED', 'FAILED')";
   private static final String APPLY_EVENT =
-      "UPDATE saga_state SET status = ?, state_json = ?, version = version + 1, updated_at = ?,"
+      "UPDATE saga_state SET deadline_from = CASE WHEN status = 'FAULTED'"
+          + " AND ? IN ('STARTED', 'RUNNING') THEN ? ELSE deadline_from END,"
+          + " status = ?, state_json = ?, version = version + 1, updated_at = ?,"
           + " pre_fault_status = NULL,"
           + " genesis_applied = (genesis_applied OR ?),"
           + " last_applied_offset = max(coalesce(last_applied_offset, -1), ?),"
@@ -144,23 +148,23 @@ class SqliteSagaStoreCharacterizationTest {
   private static final String SELECT_BY_TYPE =
       "SELECT state_json, status, version, updated_at, episode_version, episode_claimed_at,"
           + " episode_cause_event_id, genesis_applied, pre_fault_status, dead_letter_pending,"
-          + " last_applied_offset, last_replayed_offset"
+          + " last_applied_offset, last_replayed_offset, deadline_from"
           + " FROM saga_state WHERE saga_id = ? AND saga_type = ?";
   private static final String SELECT_ROW_FACTS =
       "SELECT status, dead_letter_pending, last_applied_offset FROM saga_state"
           + " WHERE saga_id = ? AND saga_type = ?";
   private static final String SELECT_TIMED_OUT =
       "WITH forward_timeouts AS ("
-          + "SELECT saga_id, created_at FROM saga_state "
-          + "WHERE saga_type = ? AND status IN ('STARTED', 'RUNNING') AND created_at < ? "
-          + "ORDER BY created_at ASC LIMIT ?), "
+          + "SELECT saga_id, deadline_from FROM saga_state "
+          + "WHERE saga_type = ? AND status IN ('STARTED', 'RUNNING') AND deadline_from < ? "
+          + "ORDER BY deadline_from ASC LIMIT ?), "
           + "compensation_repicks AS ("
           + "SELECT saga_id, updated_at FROM saga_state "
           + "WHERE saga_type = ? AND status = 'COMPENSATING' AND updated_at < ? "
           + "ORDER BY updated_at ASC LIMIT ?) "
           + "SELECT saga_id FROM ("
           + "SELECT saga_id, 0 AS population, "
-          + "row_number() OVER (ORDER BY created_at ASC) AS slot FROM forward_timeouts "
+          + "row_number() OVER (ORDER BY deadline_from ASC) AS slot FROM forward_timeouts "
           + "UNION ALL "
           + "SELECT saga_id, 1 AS population, "
           + "row_number() OVER (ORDER BY updated_at ASC) AS slot FROM compensation_repicks) "
@@ -961,15 +965,15 @@ class SqliteSagaStoreCharacterizationTest {
         () -> store.createFaulted(SagaId.of("n"), TYPE, RUNNING),
         "Failed to create saga state: n");
     assertWriteFails(
-        "UPDATE saga_state SET status",
+        "UPDATE saga_state SET deadline_from",
         () -> store.update(S, TYPE, RUNNING, SagaStatus.RUNNING, 1),
         "Failed to update saga state: s");
     assertWriteFails(
-        "UPDATE saga_state SET status",
+        "UPDATE saga_state SET deadline_from",
         () -> store.claimCompensating(S, TYPE, COMPENSATING, 1, null),
         "Failed to claim compensating saga: s");
     assertWriteFails(
-        "UPDATE saga_state SET status",
+        "UPDATE saga_state SET deadline_from",
         () ->
             store.applyEvent(
                 S, TYPE, RUNNING, SagaStatus.RUNNING, 1, AppliedEvent.live(GlobalOffset.of(1))),
@@ -1259,7 +1263,8 @@ class SqliteSagaStoreCharacterizationTest {
                 SagaStatus.COMPENSATING,
                 true,
                 7L,
-                7L));
+                7L,
+                NOW));
     assertThat(store.loadRowFacts(S, TYPE)).contains(new RowFacts(SagaStatus.FAULTED, true, 7L));
 
     store.create(SagaId.of("plain"), TYPE, RUNNING, SagaStatus.RUNNING, false);
@@ -1277,7 +1282,8 @@ class SqliteSagaStoreCharacterizationTest {
                 null,
                 false,
                 null,
-                null));
+                null,
+                NOW));
     assertThat(store.loadRowFacts(SagaId.of("plain"), TYPE))
         .contains(new RowFacts(SagaStatus.RUNNING, false, null));
     assertThat(store.loadRowFacts(SagaId.of("absent"), TYPE)).isEmpty();

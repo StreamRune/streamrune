@@ -400,7 +400,8 @@ class SagaEpisodeStampReadFromRowTest {
                     row.preFaultStatus(),
                     row.deadLetterPending(),
                     row.lastAppliedOffset(),
-                    row.lastReplayedOffset());
+                    row.lastReplayedOffset(),
+                    null);
               });
     }
 

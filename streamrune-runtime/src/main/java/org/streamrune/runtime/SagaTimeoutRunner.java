@@ -606,8 +606,10 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * poll interval: batch after batch of timed-out sagas while each comes back full and made
    * progress ({@link #pollCycle(Instant)}). Each batch computes its timeout cutoff from the
    * injected {@link Clock}: the cutoff is {@code now - timeout}; a {@code STARTED}/{@code RUNNING}
-   * saga whose <em>start instant</em> is before the cutoff has exceeded its (absolute) timeout,
-   * while a {@code COMPENSATING} crash-resume episode is re-picked on last-write inactivity — see
+   * saga whose <em>deadline start</em> is before the cutoff has exceeded its timeout — the creation
+   * instant, or the instant a replay took the saga out of {@code FAULTED} ({@link
+   * org.streamrune.core.saga.LoadedSaga#deadlineFrom()}), so time spent quarantined does not count
+   * — while a {@code COMPENSATING} crash-resume episode is re-picked on last-write inactivity — see
    * {@link org.streamrune.core.saga.SagaStore#findTimedOut}. A failure propagates to the caller.
    *
    * <p>A runner built with {@link Builder#sagaRunner} follows that runner's lease: while this
@@ -1196,8 +1198,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    *
    * <p>The lock is asked for once. While a step of the saga is in flight in this process the claim
    * is not made: nothing is read under the lock, nothing is written, and {@link #claimDeferred}
-   * counts the poll. Nothing marks the saga as handled — it is selected by its start instant, which
-   * no write here touches — so the next poll comes back to it. From the poll after {@value
+   * counts the poll. Nothing marks the saga as handled — it is selected by its deadline start,
+   * which no write here touches — so the next poll comes back to it. From the poll after {@value
    * #DEFERRALS_BEFORE_WAITING} such polls in a row the claim waits for the step, for at most the
    * claim wait and in arrival order: a delivery that arrives while the claim waits goes after it. A
    * step that lasts longer than the wait is not waited out: the claim is made by a poll that finds

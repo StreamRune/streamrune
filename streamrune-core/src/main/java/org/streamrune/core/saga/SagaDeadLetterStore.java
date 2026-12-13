@@ -631,22 +631,28 @@ public interface SagaDeadLetterStore {
    *     seven-argument constructor defaults it to {@code faultedAt}. A store therefore never
    *     persists a {@code null} first-fault instant, and every entry read back from a store carries
    *     one.
-   * @param firstReplayStartedAt the instant a replay attempt was FIRST attempted on this entry,
-   *     established solely by {@link #establishFirstReplayAnchor} — <b>the only replay-related fact
-   *     the entry keeps</b> (no in-flight marker is needed: the executor's atomic create-first/CAS
-   *     writes keep the saga row {@code FAULTED} for an attempt's whole duration, so the ordinary
-   *     owner shield — {@code FAULTED} or {@code dead_letter_pending} on the saga row — already
-   *     covers the in-flight window; see {@link #deleteOlderThan}). {@code null} when no attempt
-   *     has ever been made. <b>Immutable for the entry's life</b> — establish-only, the stored
-   *     value always wins — the exact mirror of {@code firstFaultedAt} vs {@code faultedAt}. The
-   *     re-quarantine {@link #publish} upsert likewise preserves the stored value on a conflict. It
-   *     anchors the {@code SagaDeadLetterReplayer} key-age guard ({@code STALE_REDRIVE_BLOCKED}):
-   *     {@link #establishFirstReplayAnchor} always commits before the feed that dispatches, so this
-   *     is the earliest instant any of the entry's replay attempts can have written a forward
+   * @param firstReplayStartedAt the earliest instant a forward command of the entry's triggering
+   *     event can have been keyed in the command inbox: the timestamp of the triggering event when
+   *     the runner published the entry for a poison raised after forward commands of that event may
+   *     already have been stored (a forward command refused for an event type name, a store fence
+   *     refusal it cannot route, a state-conversion failure after the forward loop); otherwise the
+   *     instant a replay attempt was FIRST attempted on this entry, established by {@link
+   *     #establishFirstReplayAnchor} — <b>the only replay-related fact the entry keeps</b> (no
+   *     in-flight marker is needed: the executor's atomic create-first/CAS writes keep the saga row
+   *     {@code FAULTED} for an attempt's whole duration, so the ordinary owner shield — {@code
+   *     FAULTED} or {@code dead_letter_pending} on the saga row — already covers the in-flight
+   *     window; see {@link #deleteOlderThan}). {@code null} when no attempt has ever been made.
+   *     <b>Immutable for the entry's life</b> — establish-only, the stored value always wins — the
+   *     exact mirror of {@code firstFaultedAt} vs {@code faultedAt}. The re-quarantine {@link
+   *     #publish} upsert likewise preserves the stored value on a conflict. It anchors the {@code
+   *     SagaDeadLetterReplayer} key-age guard ({@code STALE_REDRIVE_BLOCKED}): {@link
+   *     #establishFirstReplayAnchor} always commits before the feed that dispatches, so this is the
+   *     earliest instant any of the entry's replay attempts can have written a forward
    *     command-inbox key — once {@code now - firstReplayStartedAt} exceeds the inbox retention
    *     window, a re-driven forward command may MISS the pruned inbox and re-execute, so the
-   *     re-drive is refused instead. On a publish input this is normally {@code null}; stores
-   *     persist it verbatim on a first insert and keep the STORED value on a conflict.
+   *     re-drive is refused instead. On a publish input this is {@code null}, or the triggering
+   *     event's timestamp for a poison raised after dispatch; stores persist it verbatim on a first
+   *     insert and keep the STORED value on a conflict.
    * @param targetSagaId the durably resolved TARGET saga of a <b>null-saga</b> entry, or {@code
    *     null} when no replay has resolved one. Stamped by the {@code SagaDeadLetterReplayer} (via
    *     {@link #setResolvedTarget}) whenever a replay classifies {@code TARGET_PENDING} — the

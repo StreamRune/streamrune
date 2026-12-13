@@ -220,12 +220,23 @@ public final class PostgresSagaStore implements SagaStore {
           + "episode_cause_event_id = CASE WHEN ? AND saga_state.episode_version IS NULL"
           + " THEN CAST(? AS TEXT) ELSE saga_state.episode_cause_event_id END ";
 
+  // The deadline restart: a write that takes the row from FAULTED back to STARTED or RUNNING (the
+  // replay of a quarantined event) restarts its forward deadline in the same statement, so no state
+  // has the row forward with the deadline it had before the fault; every other write leaves it. The
+  // bind is the status the write lands; saga_state.status reads the OLD row.
+  private static final String DEADLINE_RESTART_SET =
+      "deadline_from = CASE WHEN saga_state.status = 'FAULTED'"
+          + " AND CAST(? AS TEXT) IN ('STARTED', 'RUNNING') THEN NOW()"
+          + " ELSE saga_state.deadline_from END, ";
+
   // pre_fault_status = NULL on every plain CAS write -- a completed write means the
   // row does not resume from a fault. claimCompensating is this statement with status =
   // COMPENSATING: the stamp rides in EPISODE_STAMP_SET.
   private static final FenceChangingWrite UPDATE_CAS =
       new FenceChangingWrite(
-          "UPDATE saga_state SET status = ?, state_json = ?::jsonb, "
+          "UPDATE saga_state SET "
+              + DEADLINE_RESTART_SET
+              + "status = ?, state_json = ?::jsonb, "
               + "version = saga_state.version + 1, updated_at = NOW(), "
               + "pre_fault_status = NULL, "
               + EPISODE_STAMP_SET
@@ -238,7 +249,9 @@ public final class PostgresSagaStore implements SagaStore {
   // maxed, only when replayRedrive -- the replay drain's feed->discard crash dedup).
   private static final FenceChangingWrite APPLY_EVENT =
       new FenceChangingWrite(
-          "UPDATE saga_state SET status = ?, state_json = ?::jsonb, "
+          "UPDATE saga_state SET "
+              + DEADLINE_RESTART_SET
+              + "status = ?, state_json = ?::jsonb, "
               + "version = saga_state.version + 1, updated_at = NOW(), "
               + "pre_fault_status = NULL, "
               + "genesis_applied = saga_state.genesis_applied OR ?, "
@@ -277,7 +290,7 @@ public final class PostgresSagaStore implements SagaStore {
   private static final String COLUMNS =
       "state_json, status, version, updated_at, episode_version, episode_claimed_at, "
           + "episode_cause_event_id, genesis_applied, pre_fault_status, dead_letter_pending, "
-          + "last_applied_offset, last_replayed_offset";
+          + "last_applied_offset, last_replayed_offset, deadline_from";
 
   // Type-scoped load. A row owned by a different saga_type is NOT returned, so the
   // caller (SagaRunner) takes its create path and the loud cross-type collision surfaces there.
@@ -302,11 +315,12 @@ public final class PostgresSagaStore implements SagaStore {
 
   // The timeout scan serves two populations, each in its own deadline order (see
   // SagaStore#findTimedOut):
-  //  - forward timeouts: STARTED/RUNNING rows whose ABSOLUTE start (created_at) is before the
-  //    cutoff, oldest start first. A multi-step saga that keeps receiving events (each bumping
-  //    updated_at) still times out once it has been non-terminal past its deadline
-  //    (SagaDecider#timeout = "time in a non-terminal state"). Served by
-  //    idx_saga_state_created_timeout, whose partial predicate matches this status set exactly.
+  //  - forward timeouts: STARTED/RUNNING rows whose deadline start (deadline_from: the creation,
+  //    or the un-fault of a replayed quarantine) is before the cutoff, oldest first. A multi-step
+  //    saga that keeps receiving events (each bumping updated_at) still times out once it has been
+  //    non-terminal past its deadline (SagaDecider#timeout = "time in a non-terminal state").
+  //    Served by idx_saga_state_deadline_timeout, whose partial predicate matches this status set
+  //    exactly.
   //  - compensation re-picks: COMPENSATING rows idle (updated_at) past the cutoff, idle longest
   //    first, so a crashed or transiently failing episode is re-driven once per timeout interval.
   //    Served by idx_saga_type_status_updated.
@@ -323,16 +337,16 @@ public final class PostgresSagaStore implements SagaStore {
   // duplicate re-drive dedups in the command inbox), not by these locks.
   private static final String SELECT_TIMED_OUT =
       "WITH forward_timeouts AS ("
-          + "SELECT saga_id, created_at FROM saga_state "
-          + "WHERE saga_type = ? AND status IN ('STARTED', 'RUNNING') AND created_at < ? "
-          + "ORDER BY created_at ASC LIMIT ? FOR UPDATE SKIP LOCKED), "
+          + "SELECT saga_id, deadline_from FROM saga_state "
+          + "WHERE saga_type = ? AND status IN ('STARTED', 'RUNNING') AND deadline_from < ? "
+          + "ORDER BY deadline_from ASC LIMIT ? FOR UPDATE SKIP LOCKED), "
           + "compensation_repicks AS ("
           + "SELECT saga_id, updated_at FROM saga_state "
           + "WHERE saga_type = ? AND status = 'COMPENSATING' AND updated_at < ? "
           + "ORDER BY updated_at ASC LIMIT ? FOR UPDATE SKIP LOCKED) "
           + "SELECT saga_id FROM ("
           + "SELECT saga_id, 0 AS population, "
-          + "row_number() OVER (ORDER BY created_at ASC) AS slot FROM forward_timeouts "
+          + "row_number() OVER (ORDER BY deadline_from ASC) AS slot FROM forward_timeouts "
           + "UNION ALL "
           + "SELECT saga_id, 1 AS population, "
           + "row_number() OVER (ORDER BY updated_at ASC) AS slot FROM compensation_repicks) batch "
@@ -669,15 +683,16 @@ public final class PostgresSagaStore implements SagaStore {
               leavesForwardPhase(status),
               "saga update",
               ps -> {
-                ps.setString(1, status.name());
-                ps.setString(2, json);
-                ps.setBoolean(3, entersEpisode);
+                ps.setString(1, status.name()); // the deadline restart
+                ps.setString(2, status.name());
+                ps.setString(3, json);
                 ps.setBoolean(4, entersEpisode);
                 ps.setBoolean(5, entersEpisode);
-                ps.setString(6, SagaRows.causeValue(episodeCause));
-                ps.setString(7, sagaId.value());
-                ps.setString(8, sagaType.value());
-                ps.setLong(9, expectedVersion);
+                ps.setBoolean(6, entersEpisode);
+                ps.setString(7, SagaRows.causeValue(episodeCause));
+                ps.setString(8, sagaId.value());
+                ps.setString(9, sagaType.value());
+                ps.setLong(10, expectedVersion);
                 return ps.executeUpdate();
               });
     } catch (SQLException e) {
@@ -718,20 +733,21 @@ public final class PostgresSagaStore implements SagaStore {
               leavesForwardPhase(status),
               "saga apply event",
               ps -> {
-                ps.setString(1, status.name());
-                ps.setString(2, json);
-                ps.setBoolean(3, applied.startPath());
-                ps.setLong(4, eventOffset);
-                ps.setBoolean(5, applied.replayRedrive());
-                ps.setLong(6, eventOffset);
-                ps.setBoolean(7, entersEpisode);
+                ps.setString(1, status.name()); // the deadline restart
+                ps.setString(2, status.name());
+                ps.setString(3, json);
+                ps.setBoolean(4, applied.startPath());
+                ps.setLong(5, eventOffset);
+                ps.setBoolean(6, applied.replayRedrive());
+                ps.setLong(7, eventOffset);
                 ps.setBoolean(8, entersEpisode);
                 ps.setBoolean(9, entersEpisode);
+                ps.setBoolean(10, entersEpisode);
                 // The applied event is the cause of an episode this write opens.
-                ps.setString(10, SagaRows.causeValue(applied.eventId()));
-                ps.setString(11, sagaId.value());
-                ps.setString(12, sagaType.value());
-                ps.setLong(13, expectedVersion);
+                ps.setString(11, SagaRows.causeValue(applied.eventId()));
+                ps.setString(12, sagaId.value());
+                ps.setString(13, sagaType.value());
+                ps.setLong(14, expectedVersion);
                 return ps.executeUpdate();
               });
     } catch (SQLException e) {
@@ -1080,7 +1096,7 @@ public final class PostgresSagaStore implements SagaStore {
     java.sql.Timestamp cutoffTs = java.sql.Timestamp.from(cutoff);
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(SELECT_TIMED_OUT)) {
-      // forward timeouts: absolute from the start (created_at)
+      // forward timeouts: from the deadline start (deadline_from)
       ps.setString(1, sagaType.value());
       ps.setTimestamp(2, cutoffTs);
       ps.setInt(3, limit);

@@ -103,7 +103,9 @@ final class SqliteSchemaValidator {
                           "pre_fault_status",
                           "dead_letter_pending",
                           "last_applied_offset",
-                          "last_replayed_offset")),
+                          "last_replayed_offset",
+                          // The forward timeout query and every saga load read it.
+                          "deadline_from")),
                   Map.entry(
                       "outbox_events",
                       Set.of(

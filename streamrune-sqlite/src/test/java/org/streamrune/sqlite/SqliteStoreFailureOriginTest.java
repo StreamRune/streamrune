@@ -264,12 +264,12 @@ class SqliteStoreFailureOriginTest {
             + " 'corrupt-2')");
     execute(
         database,
-        "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at, updated_at)"
-            + " VALUES ('corrupt-saga-1', 'Corrupt', 'NOT_A_STATUS', '{}', 0, 0)");
+        "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at, updated_at,"
+            + " deadline_from) VALUES ('corrupt-saga-1', 'Corrupt', 'NOT_A_STATUS', '{}', 0, 0, 0)");
     execute(
         database,
-        "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at, updated_at)"
-            + " VALUES ('', 'Corrupt', 'RUNNING', '{}', 0, 0)");
+        "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at, updated_at,"
+            + " deadline_from) VALUES ('', 'Corrupt', 'RUNNING', '{}', 0, 0, 0)");
     execute(
         database,
         "INSERT INTO dead_letter_queue (command_id, command_type, payload, error_type, attempts,"

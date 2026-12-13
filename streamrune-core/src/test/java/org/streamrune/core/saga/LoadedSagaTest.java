@@ -24,6 +24,7 @@ class LoadedSagaTest {
             SagaStatus.COMPENSATING,
             true,
             10L,
+            null,
             null);
     assertThat(faulted.effectiveStatus()).isEqualTo(SagaStatus.COMPENSATING);
     assertThat(faulted.episodeCauseEventId())
@@ -41,6 +42,7 @@ class LoadedSagaTest {
             false,
             null,
             true,
+            null,
             null,
             null);
     assertThat(genesisFault.effectiveStatus())
@@ -65,6 +67,7 @@ class LoadedSagaTest {
             true,
             SagaStatus.COMPENSATING,
             false,
+            null,
             null,
             null);
     assertThat(running.effectiveStatus())

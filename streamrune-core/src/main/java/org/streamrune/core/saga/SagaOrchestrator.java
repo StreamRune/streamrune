@@ -86,6 +86,14 @@ import org.streamrune.core.types.StreamId;
  * design them out entirely — because letting a transient exception escape faults the saga
  * irrecoverably rather than triggering a retry.
  *
+ * <p>A forward command that a naming or registration mistake refuses — an event class without a
+ * registered name ({@link org.streamrune.core.UnregisteredEventClassException}), a stored or
+ * appended name the registry that reads it does not know ({@link
+ * org.streamrune.core.UnknownEventTypeException}) — takes the same path, although no method of the
+ * orchestrator threw: the event is quarantined, the saga {@code FAULTED}, nothing compensated. The
+ * replay after the fix runs the step again under the same idempotency keys, and the saga's forward
+ * deadline restarts from it.
+ *
  * <p>This is distinct from infrastructure failures ({@code SagaStore} I/O), which are not poison:
  * those propagate out of the runner so the subscription can retry the batch.
  *

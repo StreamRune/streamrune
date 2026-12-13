@@ -1354,7 +1354,7 @@ public interface org.streamrune.core.projection.WindowSink<W>
   public abstract void onWindow(org.streamrune.core.projection.WindowResult<W>)
 
 public final record org.streamrune.core.saga.LoadedSaga<S extends org.streamrune.core.saga.SagaState>
-  public <init>(S, org.streamrune.core.saga.SagaStatus, long, java.time.Instant, java.lang.Long, java.time.Instant, org.streamrune.core.types.EventId, boolean, org.streamrune.core.saga.SagaStatus, boolean, java.lang.Long, java.lang.Long)
+  public <init>(S, org.streamrune.core.saga.SagaStatus, long, java.time.Instant, java.lang.Long, java.time.Instant, org.streamrune.core.types.EventId, boolean, org.streamrune.core.saga.SagaStatus, boolean, java.lang.Long, java.lang.Long, java.time.Instant)
   public S state()
   public boolean deadLetterPending()
   public boolean genesisApplied()
@@ -1364,6 +1364,7 @@ public final record org.streamrune.core.saga.LoadedSaga<S extends org.streamrune
   public java.lang.Long episodeVersion()
   public java.lang.Long lastAppliedOffset()
   public java.lang.Long lastReplayedOffset()
+  public java.time.Instant deadlineFrom()
   public java.time.Instant episodeClaimedAt()
   public java.time.Instant updatedAt()
   public long version()
