@@ -542,7 +542,10 @@ the store and the bus on that one bean, and an application that declares a `Deci
 bean and no `EventTypeRegistry` bean does not start.
 A custom implementation that names classes for the write path implements `eventTypeOf` and
 `stateTypeOf`; their defaults throw `UnsupportedOperationException`, so a registry that only
-resolves names fails loudly when asked to name a class. It must also implement
+resolves names fails loudly when asked to name a class. A command bus built with a decider asks its
+registry to name a class at `build()` and refuses one that throws `UnsupportedOperationException`
+with an `IllegalStateException`, so on Spring Boot, Quarkus and Micronaut such an application does
+not start. It must also implement
 `registeredTypes()`: building a `PostgresEventStore` without a `CryptoEngine` lists every
 registered type to refuse one with an `@Encrypted` field, and refuses a registry that cannot list
 its types.

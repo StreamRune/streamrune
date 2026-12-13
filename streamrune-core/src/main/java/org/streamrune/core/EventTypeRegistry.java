@@ -38,8 +38,10 @@ public interface EventTypeRegistry {
    * stored under. A subclass of a registered class is not named by its superclass's registration.
    *
    * <p>The default throws {@link UnsupportedOperationException}: a registry that only resolves
-   * names cannot be asked to name a class, and it fails loudly the first time it is. A registry
-   * used on the write path overrides it (see {@link SimpleEventTypeRegistry}).
+   * names cannot be asked to name a class. A registry used on the write path overrides it (see
+   * {@link SimpleEventTypeRegistry}); the command bus asks the registry it is given to name a class
+   * when it is built with a decider, and refuses one that throws {@link
+   * UnsupportedOperationException}.
    *
    * @param eventClass the class of the event to store
    * @return the canonical event type name of {@code eventClass}

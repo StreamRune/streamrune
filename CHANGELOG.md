@@ -868,10 +868,12 @@ Unreleased changes to event type names (Changed):
 - **The command bus and the facade take a registry.** `VirtualThreadCommandBus.Builder` requires
   `eventTypeRegistry(registry)` and names every event a decider returns through it; an event class
   the registry has no name for fails the command before the append, so nothing is written and no
-  idempotency key is claimed. `StreamRune.Builder` hands one registry to the store it creates and to
-  the bus: the one given to `eventTypeRegistry(registry)` (required with a pre-built store or a
-  plain `EventStoreFactory`) or the one `registerEventType` / `registerStateType` accumulate. Its
-  `build()` refuses both together, and a decider when neither is configured.
+  idempotency key is claimed. Built with a decider, the bus refuses a registry that only resolves
+  names (its `eventTypeOf` throws `UnsupportedOperationException`) with an `IllegalStateException`,
+  so such an application does not start. `StreamRune.Builder` hands one registry to the store it
+  creates and to the bus: the one given to `eventTypeRegistry(registry)` (required with a pre-built
+  store or a plain `EventStoreFactory`) or the one `registerEventType` / `registerStateType`
+  accumulate. Its `build()` refuses both together, and a decider when neither is configured.
 - **An application with deciders declares its registry.** The Spring Boot, Quarkus and Micronaut
   integrations declare no `EventTypeRegistry` bean of their own: the event store and the command
   bus take the application's. An application that declares a `DeciderRegistration` bean and no

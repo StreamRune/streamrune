@@ -2792,6 +2792,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      *
      * <p>A command whose decider returns an event of a class the registry has no name for fails
      * with {@link org.streamrune.core.UnregisteredEventClassException} before the store is called.
+     * A registry that only resolves names, leaving {@link EventTypeRegistry#eventTypeOf} to its
+     * default, is refused by {@link #build()} when a decider is registered.
      *
      * @param eventTypeRegistry the registry that names the events this bus appends
      * @return this builder
@@ -3209,6 +3211,37 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     }
 
     /**
+     * Refuses a registry that cannot name an event class at all: one that leaves {@link
+     * EventTypeRegistry#eventTypeOf} to its default, which throws {@link
+     * UnsupportedOperationException}. The bus names every event a decider returns through that
+     * method, so with such a registry every command would fail after its decider ran, as a failure
+     * the circuit breaker counts and the dead-letter queue records. The registry is asked to name a
+     * class of the bus's own that no registry holds; any answer but {@code
+     * UnsupportedOperationException} — a name, or {@link
+     * org.streamrune.core.UnregisteredEventClassException} — shows that it implements the method.
+     */
+    private static void requireRegistryNamesEvents(EventTypeRegistry eventTypeRegistry) {
+      try {
+        eventTypeRegistry.eventTypeOf(RegistryNamingProbe.class);
+      } catch (UnsupportedOperationException e) {
+        throw new IllegalStateException(
+            "The event type registry "
+                + eventTypeRegistry.getClass().getName()
+                + " cannot name the events a decider returns: EventTypeRegistry#eventTypeOf(Class)"
+                + " is not implemented, and the command bus names every event it appends through"
+                + " it. Implement eventTypeOf(Class) to return the canonical name of each event"
+                + " class the registry resolves, or build the registry with"
+                + " SimpleEventTypeRegistry.builder()",
+            e);
+      } catch (RuntimeException e) {
+        // Any other answer to a class it does not hold means the method is implemented.
+      }
+    }
+
+    /** The class {@link #requireRegistryNamesEvents} asks a registry to name. */
+    private record RegistryNamingProbe() implements DomainEvent {}
+
+    /**
      * Builds the command bus. Requires {@link #eventStore} and {@link #eventTypeRegistry}; a {@link
      * #locker} left unset defaults to an in-process {@link LocalStripedLocker} with {@link
      * #stripeCount} stripes, traced through the {@link #tracing}.
@@ -3225,7 +3258,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      *
      * @throws IllegalStateException if the JVM is one {@code GraalJitGuard} refuses and {@link
      *     #allowGraalJit(boolean)} does not allow it, if no event store or no event type registry
-     *     was set, or if a registered command type requires authorization and no {@link
+     *     was set, if a decider is registered and the registry does not implement {@link
+     *     EventTypeRegistry#eventTypeOf} (it throws {@link UnsupportedOperationException}), or if a
+     *     registered command type requires authorization and no {@link
      *     AnnotationAuthorizationInterceptor} is among the interceptors — the annotations would be
      *     ignored and the command would run unguarded
      * @throws IllegalArgumentException if a dead letter queue is configured without an objectMapper
@@ -3245,6 +3280,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             "eventTypeRegistry is required: the bus names every event it appends through it."
                 + " Pass the registry the event store reads with, for example"
                 + " SimpleEventTypeRegistry.builder().registerSealed(OrderEvent.class).build()");
+      }
+      if (!registry.isEmpty()) {
+        requireRegistryNamesEvents(eventTypeRegistry);
       }
       // The tracing meets the metrics here: its guard counts in them, and it is this guard the
       // default locker and the command span's interceptor are handed. A TracingCommandInterceptor

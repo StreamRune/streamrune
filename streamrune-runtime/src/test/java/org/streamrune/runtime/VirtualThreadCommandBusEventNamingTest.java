@@ -1,9 +1,11 @@
 package org.streamrune.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -226,6 +228,66 @@ class VirtualThreadCommandBusEventNamingTest {
       var result = bus.execute(new CounterCommand.Increment("c-1"), key);
       assertEquals(1, result.envelopes().size());
       assertEquals(1, store.appends.get());
+    }
+  }
+
+  /** Resolves the counter's names and leaves {@code eventTypeOf} to its default. */
+  static class ResolveOnlyRegistry implements EventTypeRegistry {
+    @Override
+    public Class<?> resolveEventType(EventType eventType) {
+      return CounterEvent.Incremented.class;
+    }
+
+    @Override
+    public Class<?> resolveStateType(String stateType) {
+      return Count.class;
+    }
+
+    @Override
+    public Collection<Class<?>> registeredTypes() {
+      return List.of(CounterEvent.Incremented.class, Count.class);
+    }
+  }
+
+  @Test
+  void aRegistryThatOnlyResolvesNamesIsRefusedWhenADeciderIsRegistered() {
+    var registry = new ResolveOnlyRegistry();
+    var store = new InMemoryEventStore(registry);
+
+    var e =
+        assertThrows(
+            IllegalStateException.class, () -> bus(store, registry, new InMemoryCommandInbox()));
+
+    assertTrue(e.getMessage().contains(ResolveOnlyRegistry.class.getName()), e.getMessage());
+    assertTrue(e.getMessage().contains("eventTypeOf(Class) is not implemented"), e.getMessage());
+    assertInstanceOf(UnsupportedOperationException.class, e.getCause());
+  }
+
+  @Test
+  void aRegistryThatOnlyResolvesNamesIsAcceptedWithoutADecider() {
+    var registry = new ResolveOnlyRegistry();
+    try (var bus =
+        VirtualThreadCommandBus.builder()
+            .eventStore(new InMemoryEventStore(registry))
+            .eventTypeRegistry(registry)
+            .build()) {
+      assertEquals(registry, bus.eventTypeRegistry());
+    }
+  }
+
+  @Test
+  void aRegistryThatNamesEveryClassPassesTheBuildCheck() {
+    var registry =
+        new ResolveOnlyRegistry() {
+          @Override
+          public EventType eventTypeOf(Class<?> eventClass) {
+            return new EventType(eventClass.getSimpleName());
+          }
+        };
+    var store = new InMemoryEventStore(registry);
+    try (var bus = bus(store, registry, new InMemoryCommandInbox())) {
+      var result = bus.execute(new CounterCommand.Increment("c-1"));
+      assertEquals(new EventType("Incremented"), result.envelopes().getFirst().eventType());
     }
   }
 }

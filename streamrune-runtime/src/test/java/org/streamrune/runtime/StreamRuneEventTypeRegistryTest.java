@@ -61,6 +61,35 @@ class StreamRuneEventTypeRegistryTest {
   }
 
   @Test
+  void aRegistryThatOnlyResolvesNamesIsRefusedByBuild() {
+    EventTypeRegistry names = incrementedOnly();
+    EventTypeRegistry resolving =
+        new EventTypeRegistry() {
+          @Override
+          public Class<?> resolveEventType(EventType eventType) {
+            return names.resolveEventType(eventType);
+          }
+
+          @Override
+          public Class<?> resolveStateType(String stateType) {
+            return names.resolveStateType(stateType);
+          }
+
+          @Override
+          public java.util.Collection<Class<?>> registeredTypes() {
+            return names.registeredTypes();
+          }
+        };
+    var builder =
+        withCounter(
+            StreamRune.builder()
+                .eventStore(new InMemoryEventStore(resolving))
+                .eventTypeRegistry(resolving));
+    var e = assertThrows(IllegalStateException.class, builder::build);
+    assertTrue(e.getMessage().contains("eventTypeOf(Class) is not implemented"), e.getMessage());
+  }
+
+  @Test
   void aRegistryConfiguredTwiceIsRefused() {
     var builder =
         withCounter(
