@@ -292,7 +292,10 @@ class CommandFailureClassificationTest {
         new IdempotencyKeyConflictException(
             new org.streamrune.core.types.IdempotencyKey("k"), "ShipOrder", stream, "Ship", stream);
     for (var stamp : IdempotencyKeyConflictException.RecordedName.values()) {
-      var error = conflict.withRecordedName(stamp);
+      var error =
+          stamp == IdempotencyKeyConflictException.RecordedName.UNSTAMPED
+              ? conflict
+              : conflict.withRecordedName(stamp);
       assertTrue(CommandFailureClassification.isPermanentRejection(error), stamp.name());
       assertFalse(CommandFailureClassification.DLQ_ELIGIBLE.test(error), stamp.name());
       assertFalse(CommandFailureClassification.BREAKER_ELIGIBLE.test(error), stamp.name());

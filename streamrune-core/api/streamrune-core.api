@@ -350,7 +350,7 @@ public final class org.streamrune.core.IdGenerator
   public static org.streamrune.core.types.CorrelationId generateCorrelationId()
   public static org.streamrune.core.types.EventId generateEventId()
 
-public class org.streamrune.core.IdempotencyKeyConflictException extends java.lang.IllegalArgumentException
+public final class org.streamrune.core.IdempotencyKeyConflictException extends java.lang.IllegalArgumentException
   public <init>(org.streamrune.core.types.IdempotencyKey, java.lang.String, org.streamrune.core.types.StreamId, java.lang.String, org.streamrune.core.types.StreamId)
   public boolean sameStream()
   public java.lang.String presentedCommandType()

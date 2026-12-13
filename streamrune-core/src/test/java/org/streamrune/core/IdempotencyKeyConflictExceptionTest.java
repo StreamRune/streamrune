@@ -62,10 +62,10 @@ class IdempotencyKeyConflictExceptionTest {
   void theMessageRendersStoredAndCallerSuppliedValuesWithoutControlCharacters() {
     var e =
         new IdempotencyKeyConflictException(
-            new IdempotencyKey("k"), "Ship\nOrder‮", ORDER_42, "Dispatch", ORDER_42);
+            new IdempotencyKey("k"), "Ship\nOrder\u202e", ORDER_42, "Dispatch", ORDER_42);
     assertFalse(e.getMessage().contains("\n"), e.getMessage());
-    assertFalse(e.getMessage().contains("‮"), e.getMessage());
-    assertEquals("Ship\nOrder‮", e.recordedCommandType());
+    assertFalse(e.getMessage().contains("\u202e"), e.getMessage());
+    assertEquals("Ship\nOrder\u202e", e.recordedCommandType());
   }
 
   @Test
@@ -86,10 +86,36 @@ class IdempotencyKeyConflictExceptionTest {
 
     var known = original.withRecordedName(RecordedName.KNOWN);
     assertEquals(RecordedName.KNOWN, known.recordedName());
-    assertTrue(known.getMessage().contains("another command class"), known.getMessage());
+    assertTrue(known.getMessage().contains("another class"), known.getMessage());
+    assertTrue(known.getMessage().contains("another stream"), known.getMessage());
 
-    var unstamped = unknown.withRecordedName(RecordedName.UNSTAMPED);
-    assertEquals(original.getMessage(), unstamped.getMessage());
+    var restamped = unknown.withRecordedName(RecordedName.KNOWN);
+    assertEquals(known.getMessage(), restamped.getMessage());
+  }
+
+  @Test
+  void aStampIsKnownOrUnknownNeverUnstamped() {
+    var e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> conflict(ORDER_42).withRecordedName(RecordedName.UNSTAMPED));
+    assertTrue(e.getMessage().contains("UNSTAMPED"), e.getMessage());
+  }
+
+  @Test
+  void aStampedCopyKeepsTheSuppressedExceptions() {
+    var original = conflict(ORDER_42);
+    var suppressed = new IllegalStateException("rollback failed");
+    original.addSuppressed(suppressed);
+    assertArrayEquals(
+        new Throwable[] {suppressed},
+        original.withRecordedName(RecordedName.UNKNOWN).getSuppressed());
+  }
+
+  @Test
+  void isFinalSoAStampCannotEraseASubclass() {
+    assertTrue(
+        java.lang.reflect.Modifier.isFinal(IdempotencyKeyConflictException.class.getModifiers()));
   }
 
   @Test
