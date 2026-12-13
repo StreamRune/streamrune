@@ -579,7 +579,7 @@ class PostgresSagaStoreTest {
     // assert findTimedOut returns exactly the STARTED/RUNNING/COMPENSATING ids. Today's other
     // findTimedOut tests only assert exclusions; this pins the positive IN-list predicate against
     // the full enum partition (see SagaStatusTest#activeStatuses_areExactlyTheNonHaltedSet, and the
-    // idx_saga_state_created_timeout partial-index predicate, which must match the forward
+    // idx_saga_state_deadline_timeout partial-index predicate, which must match the forward
     // STARTED/RUNNING set exactly).
     var type = SagaType.of("AllStatusesTimeoutSaga");
 
@@ -1158,10 +1158,12 @@ class PostgresSagaStoreTest {
     try (var conn = dataSource.getConnection();
         var ps =
             conn.prepareStatement(
-                "UPDATE saga_state SET created_at = ?, updated_at = ? WHERE saga_id = ?")) {
+                "UPDATE saga_state SET created_at = ?, deadline_from = ?, updated_at = ?"
+                    + " WHERE saga_id = ?")) {
       ps.setTimestamp(1, java.sql.Timestamp.from(createdAt));
-      ps.setTimestamp(2, java.sql.Timestamp.from(updatedAt));
-      ps.setString(3, sagaId.value());
+      ps.setTimestamp(2, java.sql.Timestamp.from(createdAt));
+      ps.setTimestamp(3, java.sql.Timestamp.from(updatedAt));
+      ps.setString(4, sagaId.value());
       ps.executeUpdate();
     }
   }

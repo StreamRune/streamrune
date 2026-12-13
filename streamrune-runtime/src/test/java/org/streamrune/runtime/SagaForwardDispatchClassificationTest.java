@@ -781,14 +781,16 @@ class SagaForwardDispatchClassificationTest {
         .as("the reader-behind refusal is recognized anywhere in the chain")
         .isTrue();
 
-    // Permanent / unprovable ⇒ the documented compensate contract, unchanged.
     assertThat(
-            SagaCommandDispatch.isRetryLater(
+            SagaCommandDispatch.forwardVerdict(
                 new UnknownEventTypeException("event", "StockReserved", List.of("OrderConfirmed"))))
         .as(
-            "a stored type the reader does not register is deterministic read poison: nothing"
-                + " tells a newer release's type apart from a forgotten registration")
-        .isFalse();
+            "a stored type the reader does not register is deterministic: nothing tells a newer"
+                + " release's type apart from a forgotten registration, so it is quarantined and"
+                + " not retried")
+        .isEqualTo(SagaCommandDispatch.ForwardVerdict.QUARANTINE);
+
+    // Permanent / unprovable ⇒ the documented compensate contract.
     assertThat(SagaCommandDispatch.isRetryLater(new IllegalStateException("handler bug")))
         .isFalse();
     assertThat(SagaCommandDispatch.isRetryLater(new IllegalArgumentException("bad"))).isFalse();

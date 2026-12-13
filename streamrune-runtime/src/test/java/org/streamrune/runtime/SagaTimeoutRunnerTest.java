@@ -1612,7 +1612,8 @@ class SagaTimeoutRunnerTest {
                             r.preFaultStatus(),
                             r.deadLetterPending(),
                             r.lastAppliedOffset(),
-                            r.lastReplayedOffset()));
+                            r.lastReplayedOffset(),
+                            null));
           }
         };
     var bus = new CapturingCommandBus();

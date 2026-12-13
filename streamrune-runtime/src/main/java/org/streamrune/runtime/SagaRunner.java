@@ -2,6 +2,7 @@ package org.streamrune.runtime;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -238,7 +239,7 @@ import org.streamrune.core.types.SubscriptionName;
  *
  * <p><b>Forward-command failures are classified before anything is undone.</b> A failed forward
  * command does <em>not</em> automatically mean "undo the business flow". {@link
- * SagaCommandDispatch#isRetryLater} splits it:
+ * SagaCommandDispatch#forwardVerdict} splits it:
  *
  * <ul>
  *   <li><b>Proven retry-later</b> — an OPEN {@link CircuitBreakerCommandInterceptor} (a framework
@@ -259,6 +260,11 @@ import org.streamrune.core.types.SubscriptionName;
  *       healthy business flow or terminalize it: compensating would leave no command-DLQ entry, no
  *       saga dead-letter entry, and a compensation metric indistinguishable from a legitimate
  *       business compensation.
+ *   <li><b>A naming or registration mistake</b> — an event class the command bus has no name for,
+ *       or a name the registry that reads it does not know ({@link
+ *       SagaCommandDispatch#namingRefusal}). The event is quarantined as for a poison of the
+ *       orchestrator: a saga dead-letter entry, the saga {@code FAULTED}, nothing compensated, the
+ *       page goes on; {@link SagaDeadLetterReplayer#replayAll} completes the step after the fix.
  *   <li><b>Everything else</b> — a business rejection ({@code DomainException}/{@code
  *       IllegalArgumentException}, including an interceptor {@code VETO}), a crypto-shredded
  *       subject, and any failure the framework cannot <em>prove</em> retriable — takes the
@@ -1041,7 +1047,7 @@ public final class SagaRunner<S extends SagaState> {
   /** The single poison handler of the event path, and its WARN. */
   private void quarantinePoisonAndWarn(SagaPoisonException poison, EventEnvelope event) {
     SagaId poisonSagaId = poison.sagaId();
-    recordPoison(poisonSagaId, event, poison.getCause());
+    recordPoison(poisonSagaId, event, poison.getCause(), poison.afterDispatch());
     LOG.warn(
         "Saga poison event quarantined (saga={}, offset={})",
         (poisonSagaId == null ? "<null>" : LogSanitizer.sanitizeForLog(poisonSagaId.value())),
@@ -1231,7 +1237,7 @@ public final class SagaRunner<S extends SagaState> {
         }
       }
     } catch (SagaPoisonException poison) {
-      recordPoison(sagaId, event, poison.getCause());
+      recordPoison(sagaId, event, poison.getCause(), poison.afterDispatch());
       LOG.warn(
           "Replayed saga event is still poison (saga={}, offset={}); the entry was refreshed and"
               + " the saga stays FAULTED",
@@ -1534,8 +1540,18 @@ public final class SagaRunner<S extends SagaState> {
    * always did. Package-private: {@link #feedReplay} and the live listener are its two callers.
    */
   void recordPoison(SagaId sagaId, EventEnvelope event, Throwable cause) {
+    recordPoison(sagaId, event, cause, false);
+  }
+
+  /**
+   * {@link #recordPoison(SagaId, EventEnvelope, Throwable)} for a poison that may have been raised
+   * after forward commands of {@code event} were stored ({@link
+   * SagaPoisonException#afterDispatch}): then the entry is published with its first-replay anchor
+   * set to {@code event}'s timestamp, and a store keeps the anchor it already holds for the entry.
+   */
+  void recordPoison(SagaId sagaId, EventEnvelope event, Throwable cause, boolean afterDispatch) {
     if (sagaId == null) {
-      quarantine(null, event, cause);
+      quarantine(null, event, cause, afterDispatch);
       return;
     }
     SagaType type = SagaType.fromClass(orchestrator.stateType());
@@ -1551,7 +1567,7 @@ public final class SagaRunner<S extends SagaState> {
       row = Optional.empty();
       rowUnreadable = true;
     }
-    quarantine(sagaId, event, cause);
+    quarantine(sagaId, event, cause, afterDispatch);
     if (rowUnreadable) {
       return;
     }
@@ -1863,8 +1879,9 @@ public final class SagaRunner<S extends SagaState> {
    * named entries at one saga id and offset are two rows, and neither type's write touches the
    * other's.
    */
-  private void quarantine(SagaId sagaId, EventEnvelope event, Throwable cause) {
-    var entry = entryOf(sagaId, event, cause);
+  private void quarantine(
+      SagaId sagaId, EventEnvelope event, Throwable cause, boolean afterDispatch) {
+    var entry = entryOf(sagaId, event, cause, afterDispatch);
     if (sagaId != null) {
       // The poison's entry and the owner's shield are ONE durable write at the store, and no
       // shield is written before it: a crash before this write leaves nothing (the redelivery runs
@@ -1906,7 +1923,7 @@ public final class SagaRunner<S extends SagaState> {
       SagaId sagaId, EventEnvelope event, RuntimeException holdCause) {
     requireHoldCause(holdCause);
     SagaDeadLetterStore.HoldResult held =
-        sagaDeadLetterStore.publishShieldedIfAbsent(entryOf(sagaId, event, holdCause));
+        sagaDeadLetterStore.publishShieldedIfAbsent(entryOf(sagaId, event, holdCause, false));
     switch (held) {
       case SagaDeadLetterStore.HoldResult.Written _ -> metrics.recordSagaQuarantined(sagaTypeTag());
       case SagaDeadLetterStore.HoldResult.Kept _ ->
@@ -1939,9 +1956,16 @@ public final class SagaRunner<S extends SagaState> {
     }
   }
 
-  /** The dead-letter entry for {@code event} with {@code cause}, stamped by the builder's clock. */
+  /**
+   * The dead-letter entry for {@code event} with {@code cause}, stamped by the builder's clock. For
+   * a poison raised after dispatch the entry's first-replay anchor is {@code event}'s timestamp:
+   * forward commands of the event may already be keyed in the command inbox, and their rows age
+   * from no earlier than that instant, so the replayer's key-age guard measures the inbox window
+   * from it. The stores keep a stored anchor on a re-quarantine.
+   */
   private SagaDeadLetterStore.SagaDeadLetterEntry entryOf(
-      SagaId sagaId, EventEnvelope event, Throwable cause) {
+      SagaId sagaId, EventEnvelope event, Throwable cause, boolean afterDispatch) {
+    Instant now = clock.instant();
     return new SagaDeadLetterStore.SagaDeadLetterEntry(
         sagaId,
         SagaType.fromClass(orchestrator.stateType()),
@@ -1951,7 +1975,10 @@ public final class SagaRunner<S extends SagaState> {
         // Persisted free text, sanitized at this sink. A pure function of the cause, so a
         // re-quarantine of the same event (rerun, redelivery) writes the same text.
         LogSanitizer.sanitizeFreeText(cause.getMessage()),
-        clock.instant());
+        now,
+        now,
+        afterDispatch ? event.metadata().timestamp() : null,
+        null);
   }
 
   /**

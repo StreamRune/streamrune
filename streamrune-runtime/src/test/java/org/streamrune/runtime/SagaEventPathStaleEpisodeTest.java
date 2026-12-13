@@ -333,7 +333,8 @@ class SagaEventPathStaleEpisodeTest {
                 /* preFaultStatus= */ null,
                 /* deadLetterPending= */ false,
                 /* lastAppliedOffset= */ null,
-                /* lastReplayedOffset= */ null));
+                /* lastReplayedOffset= */ null,
+                null));
 
     assertThatThrownBy(
             () ->
@@ -380,7 +381,8 @@ class SagaEventPathStaleEpisodeTest {
                 /* preFaultStatus= */ null,
                 /* deadLetterPending= */ false,
                 /* lastAppliedOffset= */ null,
-                /* lastReplayedOffset= */ null));
+                /* lastReplayedOffset= */ null,
+                null));
 
     org.assertj.core.api.Assertions.assertThatThrownBy(
             () ->
@@ -424,7 +426,8 @@ class SagaEventPathStaleEpisodeTest {
                 /* preFaultStatus= */ null,
                 /* deadLetterPending= */ false,
                 /* lastAppliedOffset= */ null,
-                /* lastReplayedOffset= */ null));
+                /* lastReplayedOffset= */ null,
+                null));
     var faultedOutOfIt =
         Optional.of(
             new LoadedSaga<>(
@@ -439,7 +442,8 @@ class SagaEventPathStaleEpisodeTest {
                 /* preFaultStatus= */ SagaStatus.COMPENSATING,
                 /* deadLetterPending= */ false,
                 /* lastAppliedOffset= */ null,
-                /* lastReplayedOffset= */ null));
+                /* lastReplayedOffset= */ null,
+                null));
 
     assertThatThrownBy(
             () ->

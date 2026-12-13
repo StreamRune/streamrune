@@ -852,7 +852,8 @@ class SagaResumeFaultedTest {
                             r.preFaultStatus(),
                             r.deadLetterPending(),
                             r.lastAppliedOffset(),
-                            r.lastReplayedOffset()));
+                            r.lastReplayedOffset(),
+                            null));
           }
         };
     var rig = rig(h, unstamping, evolvingIntoCompensation(h.orchestrator), StreamRuneMetrics.NOOP);

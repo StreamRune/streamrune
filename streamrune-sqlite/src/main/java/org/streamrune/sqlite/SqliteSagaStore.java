@@ -103,9 +103,9 @@ import org.streamrune.runtime.jdbc.StoredValues;
  * refuses it, so the write fails with an {@link EventStoreException} and the application's
  * transaction is left alone.
  *
- * <p><b>Timestamps.</b> {@code created_at}, {@code updated_at} and {@code episode_claimed_at} are
- * the application {@link Clock}'s instant in epoch microseconds, read inside the write transaction
- * once the write lock is granted; there is no database clock.
+ * <p><b>Timestamps.</b> {@code created_at}, {@code deadline_from}, {@code updated_at} and {@code
+ * episode_claimed_at} are the application {@link Clock}'s instant in epoch microseconds, read
+ * inside the write transaction once the write lock is granted; there is no database clock.
  *
  * <p><b>Failure taxonomy.</b> Every write converts the state to JSON <em>before</em> it borrows a
  * connection: with a crypto-aware mapper the conversion may call a key store, which must not wait
@@ -141,8 +141,8 @@ public final class SqliteSagaStore implements SagaStore {
   private static final String INSERT_NEW =
       "INSERT INTO saga_state (saga_id, saga_type, status, state_json, version, created_at,"
           + " updated_at, genesis_applied, dead_letter_pending, episode_version,"
-          + " episode_claimed_at, episode_cause_event_id)"
-          + " VALUES (?, ?, ?, ?, 1, ?, ?, 1, ?, ?, ?, ?)"
+          + " episode_claimed_at, episode_cause_event_id, deadline_from)"
+          + " VALUES (?, ?, ?, ?, 1, ?, ?, 1, ?, ?, ?, ?, ?)"
           + " ON CONFLICT (saga_id) DO NOTHING";
 
   // The executor's create-first write, before any command is dispatched: genesis_applied = 0
@@ -150,16 +150,16 @@ public final class SqliteSagaStore implements SagaStore {
   private static final String INSERT_GENESIS_PENDING =
       "INSERT INTO saga_state (saga_id, saga_type, status, state_json, version, created_at,"
           + " updated_at, genesis_applied, dead_letter_pending, episode_version,"
-          + " episode_claimed_at, episode_cause_event_id)"
-          + " VALUES (?, ?, ?, ?, 1, ?, ?, 0, ?, ?, ?, ?)"
+          + " episode_claimed_at, episode_cause_event_id, deadline_from)"
+          + " VALUES (?, ?, ?, ?, 1, ?, ?, 0, ?, ?, ?, ?, ?)"
           + " ON CONFLICT (saga_id) DO NOTHING";
 
   // The evolve-poison create, written after the dead-letter entry: FAULTED, genesis-pending,
   // shielded.
   private static final String INSERT_FAULTED =
       "INSERT INTO saga_state (saga_id, saga_type, status, state_json, version, created_at,"
-          + " updated_at, genesis_applied, dead_letter_pending)"
-          + " VALUES (?, ?, 'FAULTED', ?, 1, ?, ?, 0, 1)"
+          + " updated_at, genesis_applied, dead_letter_pending, deadline_from)"
+          + " VALUES (?, ?, 'FAULTED', ?, 1, ?, ?, 0, 1, ?)"
           + " ON CONFLICT (saga_id) DO NOTHING";
 
   // The terminal-row guard of every compare-and-swap.
@@ -180,10 +180,20 @@ public final class SqliteSagaStore implements SagaStore {
           + "episode_cause_event_id = CASE WHEN ? AND episode_version IS NULL"
           + " THEN ? ELSE episode_cause_event_id END ";
 
+  // The deadline restart: a write that takes the row from FAULTED back to STARTED or RUNNING (the
+  // replay of a quarantined event) restarts its forward deadline in the same statement; every other
+  // write leaves it. The first bind is the status the write lands, the second the write's instant;
+  // status reads the row as it was before the update.
+  private static final String DEADLINE_RESTART_SET =
+      "deadline_from = CASE WHEN status = 'FAULTED' AND ? IN ('STARTED', 'RUNNING') THEN ?"
+          + " ELSE deadline_from END, ";
+
   // update and claimCompensating. saga_type is not in SET (immutable) but is in WHERE, so a
   // foreign type's row is never touched.
   private static final String UPDATE_CAS =
-      "UPDATE saga_state SET status = ?, state_json = ?, version = version + 1, updated_at = ?, "
+      "UPDATE saga_state SET "
+          + DEADLINE_RESTART_SET
+          + "status = ?, state_json = ?, version = version + 1, updated_at = ?, "
           + "pre_fault_status = NULL, "
           + EPISODE_STAMP_SET
           + "WHERE saga_id = ? AND saga_type = ? AND version = ?"
@@ -193,7 +203,9 @@ public final class SqliteSagaStore implements SagaStore {
   // startPath (never cleared), last_applied_offset is a running maximum (SQLite's two-argument
   // max() is Postgres' GREATEST), last_replayed_offset is set exactly when the event is a replay.
   private static final String APPLY_EVENT =
-      "UPDATE saga_state SET status = ?, state_json = ?, version = version + 1, updated_at = ?, "
+      "UPDATE saga_state SET "
+          + DEADLINE_RESTART_SET
+          + "status = ?, state_json = ?, version = version + 1, updated_at = ?, "
           + "pre_fault_status = NULL, "
           + "genesis_applied = (genesis_applied OR ?), "
           + "last_applied_offset = max(coalesce(last_applied_offset, -1), ?), "
@@ -226,7 +238,7 @@ public final class SqliteSagaStore implements SagaStore {
   private static final String COLUMNS =
       "state_json, status, version, updated_at, episode_version, episode_claimed_at, "
           + "episode_cause_event_id, genesis_applied, pre_fault_status, dead_letter_pending, "
-          + "last_applied_offset, last_replayed_offset";
+          + "last_applied_offset, last_replayed_offset, deadline_from";
 
   private static final String SELECT_BY_TYPE =
       "SELECT " + COLUMNS + " FROM saga_state WHERE saga_id = ? AND saga_type = ?";
@@ -241,21 +253,21 @@ public final class SqliteSagaStore implements SagaStore {
       "DELETE FROM saga_state WHERE saga_id = ? AND saga_type = ?";
 
   // The two timeout populations, each limited to the whole batch and ranked in its own deadline
-  // order, interleaved forward first (see SagaStore#findTimedOut): forward timeouts by start
-  // instant (served by idx_saga_state_created_timeout, whose partial predicate matches the status
+  // order, interleaved forward first (see SagaStore#findTimedOut): forward timeouts by deadline
+  // start (served by idx_saga_state_deadline_timeout, whose partial predicate matches the status
   // set exactly), compensation re-picks by last write (idx_saga_type_status_updated).
   private static final String SELECT_TIMED_OUT =
       "WITH forward_timeouts AS ("
-          + "SELECT saga_id, created_at FROM saga_state "
-          + "WHERE saga_type = ? AND status IN ('STARTED', 'RUNNING') AND created_at < ? "
-          + "ORDER BY created_at ASC LIMIT ?), "
+          + "SELECT saga_id, deadline_from FROM saga_state "
+          + "WHERE saga_type = ? AND status IN ('STARTED', 'RUNNING') AND deadline_from < ? "
+          + "ORDER BY deadline_from ASC LIMIT ?), "
           + "compensation_repicks AS ("
           + "SELECT saga_id, updated_at FROM saga_state "
           + "WHERE saga_type = ? AND status = 'COMPENSATING' AND updated_at < ? "
           + "ORDER BY updated_at ASC LIMIT ?) "
           + "SELECT saga_id FROM ("
           + "SELECT saga_id, 0 AS population, "
-          + "row_number() OVER (ORDER BY created_at ASC) AS slot FROM forward_timeouts "
+          + "row_number() OVER (ORDER BY deadline_from ASC) AS slot FROM forward_timeouts "
           + "UNION ALL "
           + "SELECT saga_id, 1 AS population, "
           + "row_number() OVER (ORDER BY updated_at ASC) AS slot FROM compensation_repicks) "
@@ -429,6 +441,7 @@ public final class SqliteSagaStore implements SagaStore {
                 ps.setString(3, json);
                 ps.setLong(4, now);
                 ps.setLong(5, now);
+                ps.setLong(6, now); // deadline_from
                 return ps.executeUpdate() == 1 ? null : storedType(conn, sagaId);
               }
             });
@@ -468,6 +481,7 @@ public final class SqliteSagaStore implements SagaStore {
                 setNullableLong(ps, 8, entersEpisode ? 1L : null);
                 setNullableLong(ps, 9, entersEpisode ? now : null);
                 ps.setString(10, entersEpisode ? SagaRows.causeValue(episodeCause) : null);
+                ps.setLong(11, now); // deadline_from
                 return ps.executeUpdate() == 1 ? null : storedType(conn, sagaId);
               }
             });
@@ -553,18 +567,20 @@ public final class SqliteSagaStore implements SagaStore {
             failureMessage,
             conn -> {
               try (PreparedStatement ps = conn.prepareStatement(UPDATE_CAS)) {
-                ps.setString(1, status.name());
-                ps.setString(2, json);
                 long now = now();
-                ps.setLong(3, now);
-                ps.setBoolean(4, entersEpisode);
-                ps.setBoolean(5, entersEpisode);
-                ps.setLong(6, now);
+                ps.setString(1, status.name()); // the deadline restart
+                ps.setLong(2, now);
+                ps.setString(3, status.name());
+                ps.setString(4, json);
+                ps.setLong(5, now);
+                ps.setBoolean(6, entersEpisode);
                 ps.setBoolean(7, entersEpisode);
-                ps.setString(8, SagaRows.causeValue(episodeCause));
-                ps.setString(9, sagaId.value());
-                ps.setString(10, sagaType.value());
-                ps.setLong(11, expectedVersion);
+                ps.setLong(8, now);
+                ps.setBoolean(9, entersEpisode);
+                ps.setString(10, SagaRows.causeValue(episodeCause));
+                ps.setString(11, sagaId.value());
+                ps.setString(12, sagaType.value());
+                ps.setLong(13, expectedVersion);
                 return ps.executeUpdate();
               }
             });
@@ -603,23 +619,25 @@ public final class SqliteSagaStore implements SagaStore {
             "Failed to apply event to saga state: ",
             conn -> {
               try (PreparedStatement ps = conn.prepareStatement(APPLY_EVENT)) {
-                ps.setString(1, status.name());
-                ps.setString(2, json);
                 long now = now();
-                ps.setLong(3, now);
-                ps.setBoolean(4, applied.startPath());
-                ps.setLong(5, eventOffset);
-                ps.setBoolean(6, applied.replayRedrive());
+                ps.setString(1, status.name()); // the deadline restart
+                ps.setLong(2, now);
+                ps.setString(3, status.name());
+                ps.setString(4, json);
+                ps.setLong(5, now);
+                ps.setBoolean(6, applied.startPath());
                 ps.setLong(7, eventOffset);
-                ps.setBoolean(8, entersEpisode);
-                ps.setBoolean(9, entersEpisode);
-                ps.setLong(10, now);
+                ps.setBoolean(8, applied.replayRedrive());
+                ps.setLong(9, eventOffset);
+                ps.setBoolean(10, entersEpisode);
                 ps.setBoolean(11, entersEpisode);
+                ps.setLong(12, now);
+                ps.setBoolean(13, entersEpisode);
                 // The applied event is the cause of an episode this write opens.
-                ps.setString(12, SagaRows.causeValue(applied.eventId()));
-                ps.setString(13, sagaId.value());
-                ps.setString(14, sagaType.value());
-                ps.setLong(15, expectedVersion);
+                ps.setString(14, SagaRows.causeValue(applied.eventId()));
+                ps.setString(15, sagaId.value());
+                ps.setString(16, sagaType.value());
+                ps.setLong(17, expectedVersion);
                 return ps.executeUpdate();
               }
             });

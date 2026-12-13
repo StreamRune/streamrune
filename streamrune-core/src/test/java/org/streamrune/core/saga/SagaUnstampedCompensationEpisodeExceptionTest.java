@@ -25,6 +25,7 @@ class SagaUnstampedCompensationEpisodeExceptionTest {
             null,
             false,
             null,
+            null,
             null);
 
     var e = SagaUnstampedCompensationEpisodeException.ofRow(RAW_ID, row);

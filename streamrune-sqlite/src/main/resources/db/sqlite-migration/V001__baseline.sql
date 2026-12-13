@@ -360,7 +360,11 @@ CREATE TABLE saga_state (
     status               TEXT    NOT NULL CHECK (length(status) <= 50),   -- SagaStatus
     state_json           TEXT    NOT NULL CHECK (json_valid(state_json)),
     version              INTEGER NOT NULL DEFAULT 1,   -- compare-and-set version
-    created_at           INTEGER NOT NULL,   -- absolute start: forward timeout
+    created_at           INTEGER NOT NULL,   -- when the row was created
+    -- The instant the forward timeout is measured from: the creation, reset by the write that takes
+    -- the row from FAULTED back to STARTED or RUNNING (a replayed quarantine), left by every other
+    -- write.
+    deadline_from        INTEGER NOT NULL,
     updated_at           INTEGER NOT NULL,   -- last activity: compensation timeout
     -- Durable identity of the compensation episode: the row version at which the saga entered
     -- COMPENSATING, and when. NULL = never entered a compensation episode.
@@ -395,10 +399,10 @@ CREATE INDEX idx_saga_status ON saga_state (status);
 CREATE INDEX idx_saga_type_status ON saga_state (saga_type, status);
 CREATE INDEX idx_saga_type_status_updated
     ON saga_state (saga_type, status, updated_at);
--- Timeout scan, forward branch (STARTED/RUNNING, on the absolute start). The status set must
+-- Timeout scan, forward branch (STARTED/RUNNING, on the deadline start). The status set must
 -- match the query's predicate exactly for the planner to use this partial index.
-CREATE INDEX idx_saga_state_created_timeout
-    ON saga_state (saga_type, created_at)
+CREATE INDEX idx_saga_state_deadline_timeout
+    ON saga_state (saga_type, deadline_from)
     WHERE status IN ('STARTED', 'RUNNING');
 
 
@@ -420,7 +424,9 @@ CREATE TABLE saga_dead_letters (
     first_faulted_at        INTEGER NOT NULL,
     -- Resolved target saga of a null-saga entry, stamped by the replayer. Kept by the upsert.
     target_saga_id          TEXT    CHECK (length(target_saga_id) <= 255),
-    -- First replay attempt of this entry: written once, kept by the re-quarantine upsert.
+    -- The earliest instant a forward command of the triggering event can have been keyed: the
+    -- event's timestamp for a poison raised after the step dispatched, else the first replay
+    -- attempt. Kept by the re-quarantine upsert.
     first_replay_started_at INTEGER,
     -- Idempotent re-quarantine upsert key. The saga type is part of it: two saga types deriving the
     -- same saga id keep one entry each at an offset. NULL semantics as in Postgres: null-saga rows
