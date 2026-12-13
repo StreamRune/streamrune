@@ -907,6 +907,33 @@ Unreleased changes to event type names (Changed):
   (`TestEventTypes.simpleName(type)`).
 - **`EventType` has no factory from a class.** A stored event name comes from the
   `EventTypeRegistry` (`eventTypeOf`), or explicitly from `EventType.of(name)`.
+- **A naming mistake in a saga step quarantines the saga.** A saga's forward command that fails
+  with `UnregisteredEventClassException` (an event class without a name) or
+  `UnknownEventTypeException` (a stored name of the command's aggregate this release does not
+  resolve, or a name the event store's registry does not know on the append) takes the poison path:
+  the triggering event becomes a saga dead-letter entry, the saga is `FAULTED`, its later events are
+  held, and nothing is compensated; the other sagas of the type go on. A naming refusal anywhere in
+  the failure's cause chain decides it. `SagaDeadLetterReplayer.replayAll` after the fix runs the
+  step again under the same forward keys, so the commands that ran before the refusal answer from
+  the command inbox. The entry of a poison raised after forward commands of its event may have been
+  stored — this quarantine, a fence refusal the step cannot route, a state-conversion failure of the
+  event write or of the compensation claim — carries the event's timestamp as its first-replay
+  anchor, so the replay's key-age guard counts the inbox window from the step's first run. A
+  compensation command that fails with either exception is re-driven and counted toward the
+  give-up horizon, logged at `ERROR` with the remedy.
+- **A replay restarts a saga's forward deadline.** `saga_state.deadline_from` (both baselines,
+  checked by the schema validators; `LoadedSaga.deadlineFrom()`) is set by every create and reset
+  by the write that takes a row from `FAULTED` back to `STARTED` or `RUNNING`. `findTimedOut`
+  measures the forward deadline from it on every store (index `idx_saga_state_deadline_timeout`), so
+  time spent `FAULTED` does not count toward `timeout()`.
+- **An event class the registry cannot name is an unnamed event.** `VirtualThreadCommandBus` and
+  the test kit's `InMemoryCommandBus` raise an `UnsupportedOperationException` from `eventTypeOf`
+  as `UnregisteredEventClassException` with the registry's exception as its cause, so the command
+  is dead-lettered and not counted by the circuit breaker, and a saga quarantines it. A registry
+  builds the refusal of a class it has no name for with `UnregisteredEventClassException.forEvent`
+  or `forState`; the constructors take the class, a message and optionally a cause. The guide page
+  [Event, command and saga names](docs/guide/advanced/type-names.md) lists the verdicts and the
+  remedies.
 
 ### Modules
 

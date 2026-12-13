@@ -569,5 +569,6 @@ and projections and shuts them down with the application context.
 | [read-model-stores.md](read-model-stores.md) | Where read models and their checkpoints live, routing, several stores in one application |
 | [advanced/idempotency.md](advanced/idempotency.md) | Effectively-once command execution with `IdempotencyKey` |
 | [advanced/gdpr-erasure.md](advanced/gdpr-erasure.md) | Crypto-shredding and GDPR right-to-erasure |
+| [advanced/type-names.md](advanced/type-names.md) | What is stored under an event, command or saga name, and what each component does with a name the running release cannot match |
 | [../QUICKSTART.md](../QUICKSTART.md) | Five-minute copy-paste bootstrap |
 | [streamrune-ecommerce-demo](https://github.com/StreamRune/streamrune-ecommerce-demo) | Full demo with Spring, Quarkus, and Micronaut (separate repository) |

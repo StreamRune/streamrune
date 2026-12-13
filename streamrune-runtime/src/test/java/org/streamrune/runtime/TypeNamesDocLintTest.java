@@ -1,0 +1,342 @@
+package org.streamrune.runtime;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+import java.io.IOException;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.Test;
+import org.streamrune.core.CommandFailureClassification;
+import org.streamrune.core.DomainEvent;
+import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.runtime.SagaCommandDispatch.CompensationOutcome;
+import org.streamrune.runtime.SagaCommandDispatch.ForwardVerdict;
+
+/**
+ * Holds {@code docs/guide/advanced/type-names.md} to the code:
+ *
+ * <ul>
+ *   <li>the troubleshooting table is read row by row: each row's failure is built as the
+ *       classifiers receive it (through the command bus's own mappings where the bus maps it), and
+ *       the three verdicts the row states are asserted against {@link CommandFailureClassification}
+ *       (request), {@link SagaCommandDispatch#forwardVerdict} (saga forward) and {@link
+ *       SagaCommandDispatch#compensationVerdict} (saga compensation); a row the test cannot build
+ *       fails, and so does a failure the table leaves out;
+ *   <li>every message the page quotes matches a message the code produces, with each {@code
+ *       <placeholder>} standing for any text, and every such message is quoted;
+ *   <li>every class, and every method written {@code Class#method} or {@code Class.method(...)},
+ *       that the page names exists.
+ * </ul>
+ *
+ * <p>The page is declared as an input of this module's {@code docLintTest} task.
+ */
+class TypeNamesDocLintTest {
+
+  private static final String PAGE = "docs/guide/advanced/type-names.md";
+
+  private static final String TABLE_HEADER =
+      "| Failure | Request command | Saga forward command | Saga compensation command |"
+          + " What the operator sees | Remedy |";
+
+  private static final Pattern BACKTICKED = Pattern.compile("`([^`]+)`");
+
+  private static final Pattern PLACEHOLDER = Pattern.compile("<[^>]+>");
+
+  /** The packages a simple class name on the page is looked up in. */
+  private static final List<String> PACKAGES =
+      List.of(
+          "org.streamrune.core.",
+          "org.streamrune.core.audit.",
+          "org.streamrune.core.saga.",
+          "org.streamrune.core.types.",
+          "org.streamrune.runtime.",
+          "java.lang.");
+
+  /** An event class for the failures this test builds. */
+  record Sample() implements DomainEvent {}
+
+  /**
+   * Each row's failure as the classifiers receive it, keyed by the row's first cell up to its
+   * colon.
+   */
+  private static Map<String, Throwable> failures() {
+    Map<String, Throwable> failures = new LinkedHashMap<>();
+    failures.put(
+        "`UnregisteredEventClassException`",
+        UnregisteredEventClassException.forEvent(Sample.class));
+    failures.put(
+        "`UnregisteredEventClassException` caused by `UnsupportedOperationException`",
+        VirtualThreadCommandBus.unnamedEvent(
+            SimpleEventTypeRegistry.builder().build(),
+            Sample.class,
+            new UnsupportedOperationException("not implemented")));
+    failures.put(
+        "`UnknownEventTypeException`",
+        new UnknownEventTypeException("event type", "Sample", List.of("Other")));
+    return failures;
+  }
+
+  /** The messages the page quotes: those of the failures, and the saga step's quarantine line. */
+  private static List<String> producedMessages() {
+    List<String> messages = new ArrayList<>();
+    messages.add(SagaStepExecutor.QUARANTINE_LOG.replace("{}", "X"));
+    messages.add(UnregisteredEventClassException.forEvent(Sample.class).getMessage());
+    messages.add(
+        VirtualThreadCommandBus.unnamedEvent(
+                SimpleEventTypeRegistry.builder().build(),
+                Sample.class,
+                new UnsupportedOperationException("not implemented"))
+            .getMessage());
+    return messages;
+  }
+
+  @Test
+  void theTroubleshootingTableStatesTheVerdictsOfTheClassifiers() {
+    Map<String, Throwable> failures = failures();
+    List<String> problems = new ArrayList<>();
+    Set<String> rows = new TreeSet<>();
+    for (List<String> row : rows(TABLE_HEADER)) {
+      String cell = row.getFirst();
+      int colon = cell.indexOf(':');
+      String key = colon < 0 ? cell : cell.substring(0, colon);
+      rows.add(key);
+      Throwable failure = failures.get(key);
+      if (failure == null) {
+        problems.add("a row this test cannot build: " + cell);
+        continue;
+      }
+      problems.addAll(requestVerdict(key, row.get(1), failure));
+      problems.addAll(forwardVerdict(key, row.get(2), failure));
+      problems.addAll(compensationVerdict(key, row.get(3), failure));
+    }
+    for (String key : failures.keySet()) {
+      if (!rows.contains(key)) {
+        problems.add("missing from the table: " + key);
+      }
+    }
+    assertNoProblems("problem(s) with the troubleshooting table of " + PAGE, problems);
+  }
+
+  @Test
+  void everyQuotedMessageIsOneTheCodeProduces() {
+    List<String> quoted = quotedLines();
+    assertFalse(quoted.isEmpty(), PAGE + " quotes no message");
+    List<String> produced = producedMessages();
+    List<String> problems = new ArrayList<>();
+    for (String line : quoted) {
+      Pattern pattern = asPattern(line);
+      if (produced.stream().noneMatch(m -> pattern.matcher(m).matches())) {
+        problems.add("quoted, and produced by no code: " + line);
+      }
+    }
+    for (String message : produced) {
+      if (quoted.stream().noneMatch(q -> asPattern(q).matcher(message).matches())) {
+        problems.add("produced, and not quoted: " + message);
+      }
+    }
+    assertNoProblems("problem(s) with the messages " + PAGE + " quotes", problems);
+  }
+
+  @Test
+  void everyClassAndMethodThePageNamesExists() {
+    List<String> problems = new ArrayList<>();
+    Matcher matcher = BACKTICKED.matcher(String.join("\n", read(PAGE)));
+    Pattern method =
+        Pattern.compile("([A-Z]\\w*(?:\\.[A-Z]\\w*)*)(?:#|\\.)([a-z]\\w*)(?:\\(.*\\))?");
+    Pattern simpleClass = Pattern.compile("[A-Z][a-z]\\w*(?:\\.[A-Z]\\w*)*");
+    Pattern qualified = Pattern.compile("(?:[a-z]\\w*\\.)+[A-Z]\\w*");
+    while (matcher.find()) {
+      String name = matcher.group(1);
+      Matcher m;
+      if ((m = method.matcher(name)).matches()) {
+        Optional<Class<?>> type = classNamed(m.group(1));
+        if (type.isEmpty()) {
+          problems.add("no such class: " + m.group(1) + " (in " + name + ")");
+        } else if (!hasMethod(type.get(), m.group(2))) {
+          problems.add("no such method: " + name);
+        }
+      } else if (simpleClass.matcher(name).matches()) {
+        if (classNamed(name).isEmpty()) {
+          problems.add("no such class: " + name);
+        }
+      } else if (qualified.matcher(name).matches() && name.startsWith("org.streamrune.")) {
+        try {
+          Class.forName(name);
+        } catch (ClassNotFoundException e) {
+          problems.add("no such class: " + name);
+        }
+      }
+    }
+    assertNoProblems("problem(s) with the names " + PAGE + " uses", problems);
+  }
+
+  private static List<String> requestVerdict(String key, String cell, Throwable failure) {
+    List<String> problems = new ArrayList<>();
+    boolean deadLettered;
+    if (cell.startsWith("**dead-lettered**")) {
+      deadLettered = true;
+    } else if (cell.startsWith("**rejected**")) {
+      deadLettered = false;
+    } else {
+      return List.of(key + ": request verdict not read: " + cell);
+    }
+    if (CommandFailureClassification.DLQ_ELIGIBLE.test(failure) != deadLettered) {
+      problems.add(key + ": the request column says dead-lettered=" + deadLettered);
+    }
+    boolean counted;
+    if (cell.contains("not counted by the circuit breaker")) {
+      counted = false;
+    } else if (cell.contains("counted by the circuit breaker")) {
+      counted = true;
+    } else {
+      return List.of(key + ": the request column does not say what the circuit breaker does");
+    }
+    if (CommandFailureClassification.BREAKER_ELIGIBLE.test(failure) != counted) {
+      problems.add(key + ": the request column says breaker-counted=" + counted);
+    }
+    return problems;
+  }
+
+  private static List<String> forwardVerdict(String key, String cell, Throwable failure) {
+    ForwardVerdict stated;
+    if (cell.startsWith("**quarantined**")) {
+      stated = ForwardVerdict.QUARANTINE;
+    } else if (cell.startsWith("**retried later**")) {
+      stated = ForwardVerdict.RETRY_LATER;
+    } else if (cell.startsWith("**compensated**")) {
+      stated = ForwardVerdict.COMPENSATE;
+    } else {
+      return List.of(key + ": saga forward verdict not read: " + cell);
+    }
+    ForwardVerdict actual = SagaCommandDispatch.forwardVerdict(failure);
+    return actual == stated
+        ? List.of()
+        : List.of(key + ": the saga forward column says " + stated + ", the code " + actual);
+  }
+
+  private static List<String> compensationVerdict(String key, String cell, Throwable failure) {
+    CompensationOutcome stated;
+    if (cell.startsWith("**retried**, not counted")) {
+      stated = CompensationOutcome.RETRY_REFUSED;
+    } else if (cell.startsWith("**retried**, counted")) {
+      stated = CompensationOutcome.RETRY;
+    } else if (cell.startsWith("**failed**")) {
+      stated = CompensationOutcome.FAILED;
+    } else {
+      return List.of(key + ": saga compensation verdict not read: " + cell);
+    }
+    CompensationOutcome actual = SagaCommandDispatch.compensationVerdict(failure);
+    return actual == stated
+        ? List.of()
+        : List.of(key + ": the saga compensation column says " + stated + ", the code " + actual);
+  }
+
+  /** The lines of the page's {@code text} code blocks. */
+  private static List<String> quotedLines() {
+    List<String> quoted = new ArrayList<>();
+    boolean inside = false;
+    for (String line : read(PAGE)) {
+      if (line.equals("```text")) {
+        inside = true;
+      } else if (line.equals("```")) {
+        inside = false;
+      } else if (inside && !line.isBlank()) {
+        quoted.add(line);
+      }
+    }
+    return quoted;
+  }
+
+  /** {@code quoted} as a pattern in which each {@code <placeholder>} stands for any text. */
+  private static Pattern asPattern(String quoted) {
+    StringBuilder regex = new StringBuilder();
+    Matcher placeholder = PLACEHOLDER.matcher(quoted);
+    int from = 0;
+    while (placeholder.find()) {
+      regex.append(Pattern.quote(quoted.substring(from, placeholder.start()))).append(".+?");
+      from = placeholder.end();
+    }
+    regex.append(Pattern.quote(quoted.substring(from)));
+    return Pattern.compile(regex.toString(), Pattern.DOTALL);
+  }
+
+  /** The class a page names: a simple name in one of {@link #PACKAGES}, nested types after dots. */
+  private static Optional<Class<?>> classNamed(String name) {
+    String binary = name.replace('.', '$');
+    for (String pkg : PACKAGES) {
+      try {
+        return Optional.of(Class.forName(pkg + binary));
+      } catch (ClassNotFoundException e) {
+        // not in this package
+      }
+    }
+    return Optional.empty();
+  }
+
+  private static boolean hasMethod(Class<?> type, String name) {
+    for (Method method : type.getMethods()) {
+      if (method.getName().equals(name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The cells of the data rows of the page's table whose header is {@code header}. */
+  private static List<List<String>> rows(String header) {
+    List<String> lines = read(PAGE);
+    int start = lines.indexOf(header);
+    assertTrue(start >= 0, "no table with the header " + header);
+    List<List<String>> rows = new ArrayList<>();
+    for (int i = start + 2; i < lines.size() && lines.get(i).startsWith("|"); i++) {
+      List<String> cells = new ArrayList<>();
+      String row = lines.get(i);
+      for (String cell : row.substring(1, row.length() - 1).split("\\|", -1)) {
+        cells.add(cell.strip());
+      }
+      rows.add(cells);
+    }
+    assertFalse(rows.isEmpty(), "the table " + header + " has no rows");
+    return rows;
+  }
+
+  private static List<String> read(String relative) {
+    try {
+      return Files.readAllLines(root().resolve(relative));
+    } catch (IOException e) {
+      throw new IllegalStateException("cannot read " + relative, e);
+    }
+  }
+
+  private static Path root() {
+    Path dir = Path.of("").toAbsolutePath();
+    while (dir != null && !Files.exists(dir.resolve("settings.gradle.kts"))) {
+      dir = dir.getParent();
+    }
+    if (dir == null) {
+      throw new IllegalStateException(
+          "no settings.gradle.kts above " + Path.of("").toAbsolutePath());
+    }
+    return dir;
+  }
+
+  private static void assertNoProblems(String what, List<String> problems) {
+    if (!problems.isEmpty()) {
+      fail(problems.size() + " " + what + ":\n  " + String.join("\n  ", problems));
+    }
+  }
+}
