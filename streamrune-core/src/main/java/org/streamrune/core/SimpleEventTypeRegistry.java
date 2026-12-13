@@ -81,7 +81,7 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
   public EventType eventTypeOf(Class<?> eventClass) {
     var name = eventNamesByClass.get(eventClass);
     if (name == null) {
-      throw new UnregisteredEventClassException("event", eventClass);
+      throw UnregisteredEventClassException.forEvent(eventClass);
     }
     return name;
   }
@@ -95,7 +95,7 @@ public final class SimpleEventTypeRegistry implements EventTypeRegistry {
   public String stateTypeOf(Class<?> stateClass) {
     var name = stateNamesByClass.get(stateClass);
     if (name == null) {
-      throw new UnregisteredEventClassException("state", stateClass);
+      throw UnregisteredEventClassException.forState(stateClass);
     }
     return name;
   }

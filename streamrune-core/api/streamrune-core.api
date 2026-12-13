@@ -652,8 +652,10 @@ public class org.streamrune.core.UnknownEventTypeException extends org.streamrun
 
 public class org.streamrune.core.UnregisteredEventClassException extends org.streamrune.core.EventStoreException
   public <init>(java.lang.Class<?>, java.lang.String)
-  public <init>(java.lang.String, java.lang.Class<?>)
+  public <init>(java.lang.Class<?>, java.lang.String, java.lang.Throwable)
   public java.lang.Class<?> type()
+  public static org.streamrune.core.UnregisteredEventClassException forEvent(java.lang.Class<?>)
+  public static org.streamrune.core.UnregisteredEventClassException forState(java.lang.Class<?>)
 
 public class org.streamrune.core.UnstorableValueException extends java.lang.IllegalArgumentException
   public <init>(java.lang.String)
