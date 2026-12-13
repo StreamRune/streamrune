@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.SimpleEventTypeRegistry;
@@ -54,14 +55,19 @@ class GlobalWriteLaneFreezeIT {
     execute(admin, "CREATE EXTENSION IF NOT EXISTS pageinspect");
   }
 
+  private Level configuredLevel;
+
   @BeforeEach
   void captureLogs() {
     logs.start();
     factoryLog.addAppender(logs);
+    configuredLevel = factoryLog.getLevel();
+    factoryLog.setLevel(Level.INFO);
   }
 
   @AfterEach
   void releaseLogs() {
+    factoryLog.setLevel(configuredLevel);
     factoryLog.detachAppender(logs);
   }
 
@@ -78,6 +84,11 @@ class GlobalWriteLaneFreezeIT {
     assertThat(warnings()).isEmpty();
   }
 
+  /**
+   * A row an older snapshot keeps unfrozen: noted at INFO while the baseline is less than a minute
+   * old, as replicas starting together hold such snapshots; reported at WARN by a start after that;
+   * frozen by the next start once the snapshot is gone.
+   */
   @Test
   void aRowAnOlderSnapshotKeptUnfrozen_isReported_andFrozenByTheNextStart() throws SQLException {
     PGSimpleDataSource ds = schema("lane_held");
@@ -90,10 +101,25 @@ class GlobalWriteLaneFreezeIT {
       factory(ds).initializeSchema();
 
       assertThat(frozen("lane_held")).as("VACUUM froze nothing under the older snapshot").isFalse();
+      assertThat(warnings()).as("a baseline under a minute old").isEmpty();
+      assertThat(infos())
+          .singleElement()
+          .asString()
+          .startsWith("The row of global_offset_lock is not frozen yet");
+
+      execute(
+          admin,
+          "UPDATE lane_held.flyway_schema_history_streamrune"
+              + " SET installed_on = installed_on - interval '2 minutes'");
+      logs.list.clear();
+
+      factory(ds).initializeSchema();
+
+      assertThat(frozen("lane_held")).isFalse();
       assertThat(warnings())
           .singleElement()
           .asString()
-          .startsWith("The row of global_offset_lock is not frozen")
+          .startsWith("The row of global_offset_lock is not frozen:")
           .contains("VACUUM (FREEZE) global_offset_lock");
       held.rollback();
     }
@@ -106,15 +132,71 @@ class GlobalWriteLaneFreezeIT {
   }
 
   /**
+   * The start's {@code VACUUM} is bounded: another session's open cursor pins the row's page, so
+   * the {@code VACUUM} waits for the page's cleanup lock until its query timeout cancels it. The
+   * start returns after the bound with one WARN, and the next start, with the page free, freezes
+   * the row.
+   */
+  @Test
+  // A separate thread: a VACUUM with no bound never returns while the page is pinned.
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void aStartWhoseVacuumWaitsForThePageEndsAtItsBound() throws SQLException {
+    PGSimpleDataSource ds = schema("lane_pinned");
+    try (Connection held = admin.getConnection();
+        Statement st = held.createStatement()) {
+      held.setAutoCommit(false);
+      st.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      st.execute("SELECT 1");
+      factory(ds).initializeSchema();
+      held.rollback();
+    }
+    assertThat(frozen("lane_pinned")).isFalse();
+    logs.list.clear();
+
+    long millis;
+    try (Connection pin = admin.getConnection();
+        Statement st = pin.createStatement()) {
+      pin.setAutoCommit(false);
+      st.execute("DECLARE pinned CURSOR FOR SELECT * FROM lane_pinned.global_offset_lock");
+      st.execute("FETCH 1 FROM pinned");
+
+      long started = System.nanoTime();
+      factory(ds).initializeSchema();
+      millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+      pin.rollback();
+    }
+
+    assertThat(millis)
+        .isGreaterThanOrEqualTo(
+            TimeUnit.SECONDS.toMillis(PostgresEventStoreFactory.FREEZE_BOUND_SECONDS))
+        .isLessThan(15_000);
+    assertThat(warnings())
+        .singleElement()
+        .asString()
+        .startsWith("Could not freeze the row of global_offset_lock");
+    assertThat(frozen("lane_pinned")).isFalse();
+    logs.list.clear();
+
+    factory(ds).initializeSchema();
+
+    assertThat(frozen("lane_pinned")).isTrue();
+    assertThat(warnings()).isEmpty();
+  }
+
+  /**
    * Replicas that start together on a new schema: the one that creates the row meets the others
    * waiting for the Flyway lock with snapshots older than the row, so its first {@code VACUUM}
    * freezes nothing. The row ends frozen and no start reports it.
    */
   @Test
   void replicasStartingTogetherFreezeTheRowAndReportNothing() throws Exception {
+    startTogether("lane_together_", 5);
+  }
+
+  private void startTogether(String prefix, int runs) throws Exception {
     int replicas = 8;
-    for (int run = 0; run < 5; run++) {
-      String name = "lane_together_" + run;
+    for (int run = 0; run < runs; run++) {
+      String name = prefix + run;
       PGSimpleDataSource ds = schema(name);
       logs.list.clear();
       CyclicBarrier start = new CyclicBarrier(replicas);
@@ -194,6 +276,14 @@ class GlobalWriteLaneFreezeIT {
 
     assertThat(vacuums("lane_twice")).isEqualTo(vacuums);
     assertThat(warnings()).isEmpty();
+  }
+
+  private List<String> infos() {
+    return logs.list.stream()
+        .filter(e -> e.getLevel() == Level.INFO)
+        .map(ILoggingEvent::getFormattedMessage)
+        .filter(m -> m.contains("global_offset_lock"))
+        .toList();
   }
 
   private List<String> warnings() {
