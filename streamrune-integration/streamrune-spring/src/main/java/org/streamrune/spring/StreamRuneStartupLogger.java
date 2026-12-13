@@ -3,6 +3,7 @@ package org.streamrune.spring;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.ApplicationContext;
 
 /**
@@ -14,9 +15,12 @@ import org.springframework.context.ApplicationContext;
  * command bus, which runs it only with that interceptor.
  *
  * <p>{@code EventStore: <backend>} names the backend of {@code streamrune.backend} ({@code
- * postgres} or {@code sqlite}) when the integration builds the event store from it, {@code present}
- * when the application supplies its own {@link org.streamrune.core.EventStoreFactory} or {@link
- * org.streamrune.core.EventStore}, and {@code none} when there is no event store.
+ * postgres} or {@code sqlite}) when the event store and its factory are the beans {@link
+ * StreamRuneAutoConfiguration} declares, read from their bean definitions; {@code present} for any
+ * other event store, one the application supplies as an {@link
+ * org.streamrune.core.EventStoreFactory} or an {@link org.streamrune.core.EventStore} under any
+ * bean name, and one whose bean definition does not name the configuration that declares it (an
+ * ahead-of-time processed context may leave it out); {@code none} when there is no event store.
  */
 public class StreamRuneStartupLogger implements SmartInitializingSingleton {
 
@@ -61,8 +65,8 @@ public class StreamRuneStartupLogger implements SmartInitializingSingleton {
   }
 
   /**
-   * The backend's name when the event store is the one the integration builds from the backend's
-   * stores, {@code present} for an event store the application supplies, {@code none} without one.
+   * The backend's name when the event store and its factory are the beans the integration declares,
+   * {@code present} for any other event store, {@code none} without one.
    */
   static String eventStoreType(ApplicationContext ctx) {
     if (ctx.getBeanNamesForType(org.streamrune.core.EventStore.class).length == 0) {
@@ -71,10 +75,22 @@ public class StreamRuneStartupLogger implements SmartInitializingSingleton {
     String[] stores =
         ctx.getBeanNamesForType(org.streamrune.core.backend.BackendStores.class, false, false);
     if (stores.length == 1
-        && ctx.containsBean(EVENT_STORE_BEAN)
-        && ctx.containsBean(BACKEND_EVENT_STORE_FACTORY_BEAN)) {
+        && declaredByTheIntegration(ctx, EVENT_STORE_BEAN)
+        && declaredByTheIntegration(ctx, BACKEND_EVENT_STORE_FACTORY_BEAN)) {
       return ctx.getBean(stores[0], org.streamrune.core.backend.BackendStores.class).backendName();
     }
     return "present";
+  }
+
+  /**
+   * Whether the bean definition named {@code beanName} is a bean method of {@link
+   * StreamRuneAutoConfiguration}: an application bean under the same name is not.
+   */
+  private static boolean declaredByTheIntegration(ApplicationContext ctx, String beanName) {
+    return ctx.getAutowireCapableBeanFactory() instanceof ConfigurableListableBeanFactory factory
+        && factory.containsBeanDefinition(beanName)
+        && StreamRuneAutoConfiguration.class
+            .getName()
+            .equals(factory.getBeanDefinition(beanName).getFactoryBeanName());
   }
 }

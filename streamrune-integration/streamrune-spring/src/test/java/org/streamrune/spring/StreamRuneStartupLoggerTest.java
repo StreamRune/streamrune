@@ -13,7 +13,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreFactory;
-import org.streamrune.core.backend.BackendStores;
 import org.streamrune.core.crypto.CryptoEngine;
 
 class StreamRuneStartupLoggerTest {
@@ -61,20 +60,41 @@ class StreamRuneStartupLoggerTest {
     }
   }
 
-  /** The event store the integration builds from the backend's stores is named by its backend. */
+  /**
+   * An application's own event store under the integration's bean name, beside a {@code
+   * DataSource}, is the application's: the integration still declares its factory, and the line
+   * names no backend.
+   */
   @Test
-  void namesTheBackendOfTheEventStoreTheIntegrationBuilds() {
-    try (var ctx = new org.springframework.context.support.GenericApplicationContext()) {
-      BackendStores stores = mock(BackendStores.class);
-      org.mockito.Mockito.when(stores.backendName()).thenReturn("sqlite");
-      ctx.registerBean("streamRuneBackendStores", BackendStores.class, () -> stores);
-      ctx.registerBean(
-          "postgresEventStoreFactory", EventStoreFactory.class, () -> () -> mock(EventStore.class));
-      ctx.registerBean("eventStore", EventStore.class, () -> mock(EventStore.class));
-      ctx.refresh();
+  void reportsAnApplicationEventStoreUnderTheIntegrationsNameAsPresent() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
+        .withUserConfiguration(StubDataSourceConfig.class)
+        .withBean("eventStore", EventStore.class, () -> mock(EventStore.class))
+        .run(
+            ctx -> {
+              assertThat(ctx).hasNotFailed();
+              assertThat(ctx).hasBean("postgresEventStoreFactory");
+              assertThat(StreamRuneStartupLogger.eventStoreType(ctx)).isEqualTo("present");
+            });
+  }
 
-      assertThat(startupLinesFor(ctx)).singleElement().asString().contains("EventStore: sqlite");
-    }
+  /** An application factory under the integration's factory bean name is the application's too. */
+  @Test
+  void reportsAnApplicationFactoryUnderTheIntegrationsNameAsPresent() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
+        .withUserConfiguration(StubDataSourceConfig.class)
+        .withBean(
+            "postgresEventStoreFactory",
+            EventStoreFactory.class,
+            () -> () -> mock(EventStore.class))
+        .run(
+            ctx -> {
+              assertThat(ctx).hasNotFailed();
+              assertThat(ctx).hasBean("eventStore");
+              assertThat(StreamRuneStartupLogger.eventStoreType(ctx)).isEqualTo("present");
+            });
   }
 
   /** An event store the application supplies is reported as present, not as a backend. */

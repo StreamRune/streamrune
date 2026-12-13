@@ -118,6 +118,8 @@ class SpringPostgresWiringIntegrationTest {
         .withBean(CryptoEngine.class, InMemoryCryptoEngine::new)
         .run(
             ctx -> {
+              // The startup line names the backend the integration built the store from.
+              assertThat(StreamRuneStartupLogger.eventStoreType(ctx)).isEqualTo("postgres");
               EventStore store = ctx.getBean(EventStore.class);
               var event = new CustomerRegistered("cust-1", "alice@example.com");
               store.append(streamId, List.of(envelope(streamId, event)), Version.initial());
