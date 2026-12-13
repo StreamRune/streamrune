@@ -6,7 +6,6 @@ import java.util.Objects;
 import java.util.Optional;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
-import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.core.types.StoredLength;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
@@ -91,10 +90,9 @@ public interface CommandInbox {
 
     /**
      * Fails closed unless this recorded row was produced by the very command now presenting the
-     * same key: both {@link #commandType()} and {@link #streamId()} must match. Every path that
-     * turns a recorded row back into a caller-visible result — the command bus's pre-execution
-     * inbox HIT, and {@link EventStore#appendWithKey}'s claim-loser branch in <em>every</em>
-     * implementation — must call this BEFORE returning the row's offsets and version.
+     * same key: both {@link #commandType()} and {@link #streamId()} must match. {@link
+     * EventStore#appendWithKey}'s claim-loser branch in <em>every</em> implementation must call
+     * this BEFORE returning the row's offsets and version.
      *
      * <p><b>Why it lives here.</b> The command bus's sequential pre-check cannot be the only guard.
      * Two concurrent executions presenting the same key both miss that pre-check (neither inbox row
@@ -110,16 +108,22 @@ public interface CommandInbox {
      * <p>Both discriminators are {@code NOT NULL} columns of the inbox table in the event-store
      * baseline, so every recorded row carries them.
      *
-     * <p>The key and both stream ids render through {@link LogSanitizer#sanitizeForLog}: the key is
-     * caller-supplied, a key rebuilt through {@link IdempotencyKey}'s decode door keeps no charset
-     * rule, and this message is persisted — {@code AuditCommandInterceptor} writes it into {@code
-     * audit_log} — as well as logged.
+     * <p>The key, both command types and both stream ids render through {@code
+     * LogSanitizer.sanitizeForLog}: the key is caller-supplied, a key rebuilt through {@link
+     * IdempotencyKey}'s decode door keeps no charset rule, and the message is persisted — {@code
+     * AuditCommandInterceptor} writes it into {@code audit_log} — as well as logged.
      *
-     * @param presentedCommandType the command type presenting the key now (the same fully-qualified
-     *     name form that was recorded)
+     * <p>The comparison of the command types is exact. The command bus applies the same two
+     * discriminators through its {@link CommandTypeRegistry}, so that a row recorded under a former
+     * name of the command (an alias) is answered as the command's own, and stamps the conflicts it
+     * raises or re-examines ({@link IdempotencyKeyConflictException#recordedName()}).
+     *
+     * @param presentedCommandType the command type presenting the key now, as the bus names it
      * @param presentedStreamId the typed stream the presenting command targets; the same id value
      *     under another aggregate type is another stream
-     * @throws IllegalArgumentException if either discriminator differs from the recorded one
+     * @throws IdempotencyKeyConflictException if either discriminator differs from the recorded
+     *     one; the exception is {@link IdempotencyKeyConflictException.RecordedName#UNSTAMPED
+     *     unstamped}
      * @hidden
      */
     @Internal
@@ -127,18 +131,8 @@ public interface CommandInbox {
       if (commandType.equals(presentedCommandType) && streamId.equals(presentedStreamId)) {
         return;
       }
-      throw new IllegalArgumentException(
-          "idempotency key '"
-              + LogSanitizer.sanitizeForLog(key.value())
-              + "' was recorded for command type "
-              + commandType
-              + " on stream "
-              + LogSanitizer.sanitizeForLog(streamId.value())
-              + " but was presented with "
-              + presentedCommandType
-              + " on stream "
-              + LogSanitizer.sanitizeForLog(presentedStreamId.value())
-              + " — keys must not be reused across commands");
+      throw new IdempotencyKeyConflictException(
+          key, commandType, streamId, presentedCommandType, presentedStreamId);
     }
   }
 }

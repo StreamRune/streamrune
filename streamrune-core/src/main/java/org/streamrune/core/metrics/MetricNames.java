@@ -43,10 +43,11 @@ public final class MetricNames {
   public static final String COMMANDS_SHORT_CIRCUITED = "streamrune.commands.short.circuited";
 
   /**
-   * Commands published to the dead-letter queue. Tagged by {@link #TAG_COMMAND_TYPE} (the simple
-   * class name) — the same key and value convention as {@link #DLQ_EXHAUSTED}, so the two join per
-   * command type: {@code exhausted / published} for one type is that command's permanent-loss rate
-   * through the DLQ. (The published side carries the type tag too, so that join is possible.)
+   * Commands published to the dead-letter queue. Tagged by {@link #TAG_COMMAND_TYPE} (the command's
+   * name in the command bus's command type registry) — the same key and value convention as {@link
+   * #DLQ_EXHAUSTED}, so the two join per command type: {@code exhausted / published} for one type
+   * is that command's permanent-loss rate through the DLQ. (The published side carries the type tag
+   * too, so that join is possible.)
    */
   public static final String DLQ_PUBLISHED = "streamrune.dlq.published";
 
@@ -76,6 +77,15 @@ public final class MetricNames {
    * replica holding the lease is still behind. Tagged by {@link #TAG_COMMAND_TYPE}. Counter.
    */
   public static final String DLQ_READER_BEHIND = "streamrune.dlq.reader_behind";
+
+  /**
+   * Dead-letter replays whose stored command type no registered command class answers to: a command
+   * renamed without keeping its stored name (a pin or an alias), a rollback to a release that does
+   * not know a newer command, or a removed command. No attempt was counted and nothing was
+   * executed; the entry is replayed again after its backoff and succeeds once a release answers to
+   * the name. Tagged by {@link #TAG_COMMAND_TYPE} with the stored name. Counter.
+   */
+  public static final String DLQ_UNKNOWN_COMMAND_TYPE = "streamrune.dlq.unknown_command_type";
 
   /** Command dead-letter-queue rows swept by the housekeeping job */
   public static final String DLQ_SWEPT_ROWS = "streamrune.dlq.swept_rows";
