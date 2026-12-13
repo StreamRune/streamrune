@@ -352,20 +352,21 @@ PostgreSQL, on SQLite and in memory:
   `maxNestingDepth`.
 
 The plaintext of an `@Encrypted` field is held to the same rules, and so is the length of its stored
-text: the ciphertext in Base64, about a third longer than the plaintext's UTF-8 bytes, with the
-engine's bound of its overhead (a nonce, a tag, a header), checked against `maxStringLength` before
-anything is encrypted. With Jackson's default of 20,000,000 characters, an ASCII plaintext of about
-15 million characters is the most an encrypted field holds with the key-store engines and AWS KMS,
-and about 11 million with Vault transit, whose ciphertext is itself Base64 text. Every event of the append is checked
-before the first one is encrypted, so a refused append creates no subject key. A snapshot
-save applies the same rules to the state. The refusal is an `UnstorableValueException`, an
-`IllegalArgumentException`: the command bus neither retries it, nor dead-letters it, nor counts it
-toward the circuit breaker. Map it to a `400`, as you would for an invalid id. Its message names
-the event of the append and the place of the value as a JSON Pointer (`The payload of event 1 of 1
-for stream 'order:o-1' cannot be stored: the string at /customer/name holds U+0000, …`) and carries
-none of the client's data: only the property names your classes declare appear in the pointer, a
-map key is shown as `*`, and a refused key is not shown at all. The six characters `\u0000` written as text are a string like any other and are
-stored.
+text, checked against `maxStringLength` before anything is encrypted: the ciphertext in Base64,
+computed from the engine's bound of its ciphertext (`CryptoEngine.maxCiphertextLength`). That is 4/3
+of the plaintext's UTF-8 bytes and the overhead (a nonce, a tag, a header) with the key-store
+engines and AWS KMS, and about 16/9 with Vault transit, whose ciphertext is itself Base64 text. With
+Jackson's default of 20,000,000 characters, an ASCII plaintext of about 15 million characters is the
+most an encrypted field holds with the key-store engines and AWS KMS, and about 11 million with
+Vault transit. Every event of the append is checked before the first one is encrypted, so a refused
+append creates no subject key. A snapshot save applies the same rules to the state. The refusal is
+an `UnstorableValueException`, an `IllegalArgumentException`: the command bus neither retries it,
+nor dead-letters it, nor counts it toward the circuit breaker. Map it to a `400`, as you would for
+an invalid id. Its message names the event of the append and the place of the value as a JSON
+Pointer (`The payload of event 1 of 1 for stream 'order:o-1' cannot be stored: the string at
+/customer/name holds U+0000, …`) and carries none of the client's data: only the property names your
+classes declare appear in the pointer, a map key is shown as `*`, and a refused key is not shown at
+all. The six characters `\u0000` written as text are a string like any other and are stored.
 
 ---
 

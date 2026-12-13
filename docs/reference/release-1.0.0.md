@@ -1128,13 +1128,13 @@ license.
 - `CryptoEngine` SPI: `encrypt`, `decrypt`, `deleteKey` (terminal — GDPR Article 17), `reinstate`,
   `isKeyAvailable`, `requiredCryptoTables`, `maxCiphertextLength` (an upper bound of the ciphertext
   for a plaintext length, by which an event store refuses an `@Encrypted` field too long to store
-  before it encrypts anything; 1024 bytes of overhead by default), and `afterErasure`, a best-effort clean-up of the
-  engine's storage that `ForgetSubjectService.forget` calls last (a no-op by default; the SQLite key
-  store truncates its `-wal` file; a decorating engine forwards it). After `deleteKey`, `encrypt` throws
-  `SubjectForgottenException` and `decrypt` of old ciphertext reads `[REDACTED]` on every shipped
-  backend. `CryptoMappingException` marks a deterministic verdict on a blob (malformed, tampered,
-  unsupported version) that read paths quarantine instead of retry; a bare `CryptoOperationException`
-  is an outage and is retried.
+  before it encrypts anything; 1024 bytes of overhead by default), and `afterErasure`, a best-effort
+  clean-up of the engine's storage that `ForgetSubjectService.forget` calls last (a no-op by
+  default; the SQLite key store truncates its `-wal` file; a decorating engine forwards it). After
+  `deleteKey`, `encrypt` throws `SubjectForgottenException` and `decrypt` of old ciphertext reads
+  `[REDACTED]` on every shipped backend. `CryptoMappingException` marks a deterministic verdict on a
+  blob (malformed, tampered, unsupported version) that read paths quarantine instead of retry; a
+  bare `CryptoOperationException` is an outage and is retried.
 - Four backends, each via `builder()`:
   - **postgres** — `PostgresCryptoEngine`: per-subject AES-256-GCM keys in `encryption_keys`,
     tombstones in `forgotten_subjects`, destroyed key generations in `erased_key_generations`;
