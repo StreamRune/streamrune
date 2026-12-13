@@ -329,6 +329,19 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
     return ciphertext;
   }
 
+  /**
+   * The envelope's length with the longest wrapped data key its two-byte length field can name: the
+   * header, the wrapped key, the nonce, the ciphertext (as long as the plaintext) and the tag.
+   */
+  @Override
+  public long maxCiphertextLength(long plaintextLength) {
+    return FIXED_HEADER_LENGTH
+        + MAX_WRAPPED_KEY_LENGTH
+        + NONCE_LENGTH
+        + plaintextLength
+        + TAG_LENGTH;
+  }
+
   @Override
   public byte[] decrypt(SubjectId subjectId, byte[] ciphertext) {
     if (subjectId == null) {

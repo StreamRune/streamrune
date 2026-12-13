@@ -46,6 +46,14 @@ public final class AesGcmV1Format {
     this.verified = Objects.requireNonNull(cipher, "cipher must not be null");
   }
 
+  /**
+   * The length of a sealed value of {@code plaintextLength} bytes: the header, the IV, the
+   * ciphertext (as long as the plaintext) and the tag.
+   */
+  public static long sealedLength(long plaintextLength) {
+    return HEADER_LENGTH + GCM_IV_LENGTH + plaintextLength + GCM_TAG_LENGTH / 8;
+  }
+
   /** Seals {@code plaintext} under {@code key}, naming {@code keyVersion} in the header. */
   public byte[] seal(SecretKey key, int keyVersion, byte[] plaintext)
       throws GeneralSecurityException {

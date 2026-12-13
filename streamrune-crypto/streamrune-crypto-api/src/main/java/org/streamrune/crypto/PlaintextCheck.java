@@ -11,7 +11,8 @@ import org.streamrune.core.Internal;
  * encrypts anything, so a value of a later event that the store refuses creates no subject key for
  * an earlier one. Under the attribute {@link CryptoShreddingModule} encrypts nothing and writes no
  * plaintext: for each non-null {@code @Encrypted} field it writes the field name, then hands the
- * plaintext to {@link #encryptedValue}, which writes the field's value in its place.
+ * plaintext, and the most characters its stored text would take, to {@link #encryptedValue}, which
+ * writes the field's value in its place.
  *
  * @hidden
  */
@@ -24,7 +25,9 @@ public interface PlaintextCheck {
    *
    * @param gen the generator the field is written to
    * @param plaintext the field's plaintext
+   * @param maxStoredLength the most characters the field's stored text, its ciphertext as Base64,
+   *     would take: from the engine's {@code maxCiphertextLength} of the plaintext's UTF-8 length
    * @throws IOException if writing the value fails
    */
-  void encryptedValue(JsonGenerator gen, String plaintext) throws IOException;
+  void encryptedValue(JsonGenerator gen, String plaintext, long maxStoredLength) throws IOException;
 }

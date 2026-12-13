@@ -81,6 +81,27 @@ public interface CryptoEngine {
   byte[] encrypt(SubjectId subjectId, byte[] plaintext);
 
   /**
+   * The most bytes {@link #encrypt(SubjectId, byte[])} returns for a plaintext of {@code
+   * plaintextLength} bytes. Before it encrypts anything, an event store checks with it that the
+   * stored text of each {@code @Encrypted} field, the ciphertext as Base64, stays within the
+   * longest string its mapper reads back, so an append it refuses for that length creates no
+   * subject key. It is pure: no key is looked up or created.
+   *
+   * <p>The default allows 1024 bytes beyond the plaintext, for a header, a nonce, an authentication
+   * tag or a wrapped key; an engine whose ciphertext can be longer overrides it. Every engine
+   * shipped with StreamRune returns a bound of its own format. With a bound below what {@code
+   * encrypt} returns, an append whose stored text is too long is refused only after the field was
+   * encrypted, and the subject's key may have been created. Decorators (e.g. a caching wrapper)
+   * must delegate to the wrapped engine.
+   *
+   * @param plaintextLength the length of the plaintext in bytes; not negative
+   * @return an upper bound on the length of the ciphertext in bytes
+   */
+  default long maxCiphertextLength(long plaintextLength) {
+    return plaintextLength + 1024;
+  }
+
+  /**
    * Decrypts ciphertext using the key for the given subject.
    *
    * @param subjectId the data subject the key belongs to; must not be null

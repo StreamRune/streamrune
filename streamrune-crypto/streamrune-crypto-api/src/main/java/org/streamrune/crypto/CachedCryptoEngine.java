@@ -248,6 +248,11 @@ public final class CachedCryptoEngine implements CryptoEngine, AutoCloseable {
   }
 
   @Override
+  public long maxCiphertextLength(long plaintextLength) {
+    return delegate.maxCiphertextLength(plaintextLength);
+  }
+
+  @Override
   public byte[] decrypt(SubjectId subjectId, byte[] ciphertext) {
     if (subjectId == null) {
       throw new IllegalArgumentException("subjectId must not be null");

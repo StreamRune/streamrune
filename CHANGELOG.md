@@ -509,7 +509,9 @@ Changed
   message names the event and the place of the value (a JSON Pointer of declared property names
   and indexes, `*` for a map key) and carries none of the client's data. It fails before
   anything is written, before any `@Encrypted` field is encrypted, and the same on PostgreSQL, on
-  SQLite and in memory; the plaintext of an `@Encrypted` field is held to the same rules. The
+  SQLite and in memory; the plaintext of an `@Encrypted` field is held to the same rules, and its
+  stored text, the ciphertext in Base64, to the string limit, by the bound
+  `CryptoEngine.maxCiphertextLength` gives (every shipped engine gives its own). The
   command bus neither dead-letters such a command nor counts it toward the circuit breaker: map it
   to `400`. An outbox entry whose payload is not JSON PostgreSQL's `jsonb` stores fails the append
   the same way. A command dead-lettered for another reason whose payload no queue could store is

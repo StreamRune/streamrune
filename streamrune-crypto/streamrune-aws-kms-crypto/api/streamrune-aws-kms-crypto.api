@@ -7,6 +7,7 @@ public final class org.streamrune.crypto.aws.AwsKmsCryptoEngine implements org.s
   public int dataKeyCacheMaximumSize()
   public java.time.Duration dataKeyCacheExpireAfterWrite()
   public java.util.Set<java.lang.String> requiredCryptoTables()
+  public long maxCiphertextLength(long)
   public static final int DEFAULT_DATA_KEY_CACHE_MAXIMUM_SIZE = 1000
   public static final int MAX_PLAINTEXT_LENGTH
   public static final java.time.Duration DEFAULT_DATA_KEY_CACHE_EXPIRE_AFTER_WRITE

@@ -258,10 +258,12 @@ public interface EventStore {
    *       more digits as it is read back than the store's {@code ObjectMapper} reads (PostgreSQL
    *       returns {@code 1E+1000} as 1001 digits, beyond Jackson's default of 1000); a string, a
    *       property name or a nesting beyond the mapper's other read limits. The plaintext of an
-   *       {@code @Encrypted} field is held to the same rules. Every event is checked before the
-   *       first is encrypted and before anything is written, like the names above, and the same on
-   *       every backend, so SQLite stores no event PostgreSQL would refuse. The six characters
-   *       {@code \\u0000} are text and are stored.
+   *       {@code @Encrypted} field is held to the same rules, and its stored text, the ciphertext
+   *       in Base64, to the string limit, by the bound of {@link
+   *       org.streamrune.core.crypto.CryptoEngine#maxCiphertextLength}. Every event is checked
+   *       before the first is encrypted and before anything is written, like the names above, and
+   *       the same on every backend, so SQLite stores no event PostgreSQL would refuse. The six
+   *       characters {@code \\u0000} are text and are stored.
    * </ul>
    *
    * @param streamId the stream to append to

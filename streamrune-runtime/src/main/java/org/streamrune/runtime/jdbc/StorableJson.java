@@ -61,13 +61,14 @@ import org.streamrune.crypto.PlaintextCheck;
  * <p><b>One serialization, checked as it is written.</b> The checks run inside the serialization,
  * on the values the serializers hand to the generator, so a value is not parsed again. An event of
  * an append ({@link #checkEvents}) and a snapshot state ({@link #snapshotJson}) are first written
- * with the plaintext of every {@code @Encrypted} field checked and left out ({@link
- * PlaintextCheck}), all of an append's events before any is encrypted: encrypting a field can
- * create the subject's key, a write of its own. A value without such a field is written once, and
- * that text is what the store stores; one with such a field is written again, encrypting, and
- * checked again. Only text a serializer wrote raw ({@code @JsonRawValue}, {@code writeRaw}) is
- * parsed, once, after the write. The text of an outbox entry and of a dead-lettered command, which
- * arrives already serialized, is parsed ({@link #requireStorable(List)}, {@link #refusal}).
+ * with the plaintext of every {@code @Encrypted} field, and the most characters its stored
+ * ciphertext takes, checked and left out ({@link PlaintextCheck}), all of an append's events before
+ * any is encrypted: encrypting a field can create the subject's key, a write of its own. A value
+ * without such a field is written once, and that text is what the store stores; one with such a
+ * field is written again, encrypting, and checked again. Only text a serializer wrote raw
+ * ({@code @JsonRawValue}, {@code writeRaw}) is parsed, once, after the write. The text of an outbox
+ * entry and of a dead-lettered command, which arrives already serialized, is parsed ({@link
+ * #requireStorable(List)}, {@link #refusal}).
  *
  * @hidden
  */
@@ -507,6 +508,14 @@ public final class StorableJson {
       return lengthRefusal(name.length(), reads.getMaxNameLength(), "maxNameLength");
     }
     return null;
+  }
+
+  private static String encryptedLengthRefusal(long maxStoredLength, int max) {
+    return "is encrypted, and its ciphertext is stored as up to "
+        + maxStoredLength
+        + " characters, more than the "
+        + max
+        + " the store's ObjectMapper reads (StreamReadConstraints.maxStringLength)";
   }
 
   private static String lengthRefusal(int length, int max, String constraint) {
@@ -1149,14 +1158,19 @@ public final class StorableJson {
     // ── The check pass ──
 
     /**
-     * Checks the plaintext of an {@code @Encrypted} field against the string rules, at the place of
-     * {@code gen} (the generator the crypto module writes to, possibly a buffer of this one), and
-     * writes an empty string in its place; the write is not the one to store.
+     * Checks the plaintext of an {@code @Encrypted} field against the string rules, and the most
+     * characters its stored text takes, the ciphertext as Base64, against {@code maxStringLength},
+     * at the place of {@code gen} (the generator the crypto module writes to, possibly a buffer of
+     * this one), and writes an empty string in its place; the write is not the one to store.
      */
     @Override
-    public void encryptedValue(JsonGenerator gen, String plaintext) throws IOException {
+    public void encryptedValue(JsonGenerator gen, String plaintext, long maxStoredLength)
+        throws IOException {
       encryptedLeftOut = true;
       String reason = stringRefusal(plaintext, reads);
+      if (reason == null && reads != null && maxStoredLength > reads.getMaxStringLength()) {
+        reason = encryptedLengthRefusal(maxStoredLength, reads.getMaxStringLength());
+      }
       if (reason != null) {
         // The crypto module writes the field's declared name; inside a buffer of this generator
         // the names are not known to be declared.

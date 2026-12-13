@@ -24,6 +24,7 @@ public final class org.streamrune.crypto.sqlite.SqliteCryptoEngine implements or
   public byte[] encrypt(org.streamrune.core.types.SubjectId, byte[])
   public java.lang.String toString()
   public java.util.Set<java.lang.String> requiredCryptoTables()
+  public long maxCiphertextLength(long)
   public static final java.lang.String DEFAULT_TABLE_NAME = "encryption_keys"
   public static org.streamrune.crypto.sqlite.SqliteCryptoEngine$Builder builder()
   public void afterErasure(org.streamrune.core.types.SubjectId)

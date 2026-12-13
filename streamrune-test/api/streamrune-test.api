@@ -352,6 +352,7 @@ public abstract class org.streamrune.test.EventStoreContract
   public void anEmptyAppendToAnExistingStreamStoresNothing()
   public void anEncryptedTypeWithACryptoEngineIsAccepted()
   public void anEncryptedTypeWithoutACryptoEngineIsRefusedWhenTheStoreIsBuilt()
+  public void anEncryptedValueStoredLongerThanTheMapperReadsIsRefusedAndCreatesNoSubjectKey()
   public void anErasedSubjectsTombstoneAUsableSnapshotRejectsFailsTheLoad()
   public void anErasedSubjectsTombstoneTheClassRejectsIsAnEventDeserializationException()
   public void anEventAppendedBeforeItsUpcasterExistedIsStoredAtVersionOneWhateverItsPayload()
@@ -689,6 +690,7 @@ public final class org.streamrune.test.InMemoryCryptoEngine implements org.strea
   public boolean isKeyAvailable(org.streamrune.core.types.SubjectId)
   public byte[] decrypt(org.streamrune.core.types.SubjectId, byte[])
   public byte[] encrypt(org.streamrune.core.types.SubjectId, byte[])
+  public long maxCiphertextLength(long)
   public void deleteKey(org.streamrune.core.types.SubjectId)
   public void reinstate(org.streamrune.core.types.SubjectId)
 

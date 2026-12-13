@@ -165,8 +165,9 @@ import org.streamrune.core.upcasting.EventUpcaster;
  *       UnstorableValueException}, an {@link IllegalArgumentException}, before anything is written:
  *       no event is stored, the global head stays, a keyed append claims no key, and no
  *       {@code @Encrypted} field of the append creates a subject key, also when the refused value
- *       is the plaintext of such a field. A snapshot save of such a state is refused and the
- *       earlier snapshot kept. The six characters {@code \\u0000} are text and are stored.
+ *       is the plaintext of such a field or the stored text of one (its ciphertext in Base64) would
+ *       be longer than the mapper reads. A snapshot save of such a state is refused and the earlier
+ *       snapshot kept. The six characters {@code \\u0000} are text and are stored.
  *   <li><b>Null arguments.</b> {@code append}, {@code load}, {@code readStream}, {@code
  *       readGlobalStream} and {@code saveSnapshot} refuse a {@code null} stream, event list,
  *       version or offset with {@link NullPointerException}, and {@code saveSnapshot} a {@code
@@ -3929,6 +3930,24 @@ public abstract class EventStoreContract {
 
     assertRefusedStoringNothing(
         () -> store.append(A, List.of(secret(A, "a\u0000b")), Version.initial()));
+
+    assertFalse(crypto.isKeyAvailable(SubjectId.of(SUBJECT)), "no subject key is created");
+  }
+
+  /**
+   * An {@code @Encrypted} field is stored as its ciphertext in Base64, about a third longer than
+   * its plaintext: a plaintext within the longest string the store's mapper reads (20,000,000
+   * characters under Jackson's defaults) whose stored text would be above it is refused before the
+   * field is encrypted.
+   */
+  @Test
+  public void anEncryptedValueStoredLongerThanTheMapperReadsIsRefusedAndCreatesNoSubjectKey() {
+    var crypto = new InMemoryCryptoEngine();
+    store = newStore(secretTypes(crypto));
+    String plaintext = "a".repeat(16_000_000);
+
+    assertRefusedStoringNothing(
+        () -> store.append(A, List.of(secret(A, plaintext)), Version.initial()));
 
     assertFalse(crypto.isKeyAvailable(SubjectId.of(SUBJECT)), "no subject key is created");
   }

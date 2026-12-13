@@ -97,7 +97,7 @@ class CryptoShreddingModuleTest {
   void aPlaintextCheckReceivesThePlaintextInPlaceOfTheEncryption() throws Exception {
     List<String> seen = new java.util.ArrayList<>();
     PlaintextCheck check =
-        (gen, plaintext) -> {
+        (gen, plaintext, maxStoredLength) -> {
           seen.add(gen.getOutputContext().getCurrentName() + "=" + plaintext);
           gen.writeString("checked");
         };
@@ -114,6 +114,49 @@ class CryptoShreddingModuleTest {
         "{\"customerId\":\"customer-1\",\"email\":\"checked\",\"fullName\":null,\"tier\":\"gold\"}",
         json);
     assertFalse(cryptoEngine.isKeyAvailable(SubjectId.of("customer-1")), "no key is created");
+  }
+
+  /**
+   * The length a {@link PlaintextCheck} receives bounds the stored text of the field: the Base64 of
+   * the ciphertext the encrypting write stores, for text in one, two, three and four UTF-8 bytes
+   * per code point, and a lone surrogate.
+   */
+  @ParameterizedTest
+  @MethodSource("plaintexts")
+  void theStoredLengthACheckReceivesBoundsTheStoredCiphertext(String plaintext) throws Exception {
+    long[] bound = new long[1];
+    PlaintextCheck check =
+        (gen, text, maxStoredLength) -> {
+          bound[0] = maxStoredLength;
+          gen.writeString("");
+        };
+    var event = new UserRegistered("user-length", plaintext, "en");
+    mapper.writer().withAttribute(PlaintextCheck.class, check).writeValueAsString(event);
+
+    String stored = mapper.readTree(mapper.writeValueAsString(event)).get("email").asText();
+
+    assertEquals(
+        plaintext.getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
+        CryptoShreddingModule.utf8Length(plaintext));
+    assertTrue(stored.length() <= bound[0], "stored " + stored.length() + ", bound " + bound[0]);
+    assertEquals(
+        4
+            * ((cryptoEngine.maxCiphertextLength(CryptoShreddingModule.utf8Length(plaintext)) + 2)
+                / 3),
+        bound[0]);
+  }
+
+  static Stream<String> plaintexts() {
+    return Stream.of(
+        "",
+        "a",
+        "alice@example.com",
+        "\u00e9\u00e8".repeat(50),
+        "\u20ac".repeat(101),
+        "\ud83d\ude00".repeat(33),
+        "x\ud800y",
+        "\udc00",
+        "a".repeat(1000));
   }
 
   @Test

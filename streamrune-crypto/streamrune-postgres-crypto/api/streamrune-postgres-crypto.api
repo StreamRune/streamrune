@@ -23,6 +23,7 @@ public final class org.streamrune.crypto.postgres.PostgresCryptoEngine implement
   public byte[] decrypt(org.streamrune.core.types.SubjectId, byte[])
   public byte[] encrypt(org.streamrune.core.types.SubjectId, byte[])
   public java.util.Set<java.lang.String> requiredCryptoTables()
+  public long maxCiphertextLength(long)
   public static final java.lang.String DEFAULT_TABLE_NAME = "encryption_keys"
   public static org.streamrune.crypto.postgres.PostgresCryptoEngine$Builder builder()
   public void deleteKey(org.streamrune.core.types.SubjectId)

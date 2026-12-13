@@ -1378,7 +1378,7 @@ public final class CryptoShreddingModule extends SimpleModule {
       if (prov.getAttribute(PlaintextCheck.class) instanceof PlaintextCheck check) {
         // The declared name as a SerializableString, as a bean property writes it.
         gen.writeFieldName(_name);
-        check.encryptedValue(gen, plaintext);
+        check.encryptedValue(gen, plaintext, maxStoredLength(plaintext));
         return;
       }
 
@@ -1410,6 +1410,42 @@ public final class CryptoShreddingModule extends SimpleModule {
       // writer carries the transformed external name while the delegate keeps the original one.
       gen.writeStringField(getName(), base64);
     }
+  }
+
+  /**
+   * The most characters the stored text of {@code plaintext} takes: the Base64 of the longest
+   * ciphertext the engine returns for its UTF-8 bytes.
+   */
+  private long maxStoredLength(String plaintext) {
+    long ciphertext = cryptoEngine.maxCiphertextLength(utf8Length(plaintext));
+    return 4 * ((ciphertext + 2) / 3);
+  }
+
+  /**
+   * The length of {@code text} in UTF-8, as {@code getBytes(UTF_8)} encodes it, counted without
+   * encoding it: a surrogate pair takes four bytes, a lone surrogate (encoded as {@code ?}) one.
+   */
+  static long utf8Length(String text) {
+    long bytes = 0;
+    int n = text.length();
+    for (int i = 0; i < n; i++) {
+      char c = text.charAt(i);
+      if (c < 0x80) {
+        bytes += 1;
+      } else if (c < 0x800) {
+        bytes += 2;
+      } else if (Character.isHighSurrogate(c)
+          && i + 1 < n
+          && Character.isLowSurrogate(text.charAt(i + 1))) {
+        bytes += 4;
+        i++;
+      } else if (Character.isSurrogate(c)) {
+        bytes += 1;
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
   }
 
   // ---- Deserialization ----
