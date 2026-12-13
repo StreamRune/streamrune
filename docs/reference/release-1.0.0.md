@@ -662,11 +662,12 @@ license.
   `streamrune.subscription.health.lag-threshold` (default 1000 events), consecutive delivery errors
   or failed reads of the event stream (`ReadFailureAware`: `PollingEventSubscription`,
   `HybridEventSubscription`, a `ContinuousProjectionRunner` while it catches up and through a live
-  subscription that counts them (the polling one it builds, a `HybridEventSubscription`), and the
-  drains of a `ScheduledProjectionRunner` count them in `errorCount`; a
-  `PostgresNotificationSubscription` counts none), `PAUSED`, a dead push path, or a checkpoint ahead of the stream head (one WARN per episode); `UP`
-  otherwise. Lag never turns the health check `DOWN`, so a catch-up or a rebuild keeps every replica
-  ready; alert on the `streamrune.subscriptions.lag` gauge.
+  subscription that counts them (the polling one it builds, a `HybridEventSubscription`, or a
+  factory-built one that implements `ReadFailureAware`), and the drains of a
+  `ScheduledProjectionRunner` count them in `errorCount`; a `PostgresNotificationSubscription`
+  counts none), `PAUSED`, a dead push path, or a checkpoint ahead of the stream head (one WARN per
+  episode); `UP` otherwise. Lag never turns the health check `DOWN`, so a catch-up or a rebuild
+  keeps every replica ready; alert on the `streamrune.subscriptions.lag` gauge.
 - Single-active-consumer leadership: `LeaseBasedLeadership` is a persisted, database-clocked lease in
   `subscription_leases` with a strictly increasing fencing `epoch` — acquire, renew (at `lease-ttl / 3`)
   and resign are each one statement on a borrowed connection, correct under any connection-pooling

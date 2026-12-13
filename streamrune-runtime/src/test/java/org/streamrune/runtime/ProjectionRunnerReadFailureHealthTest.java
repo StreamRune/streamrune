@@ -68,7 +68,9 @@ class ProjectionRunnerReadFailureHealthTest {
     /** An event of a type the registry does not know: a read poison, bounded. */
     POISON,
     /** Wait for {@link #release}, then succeed. */
-    BLOCK
+    BLOCK,
+    /** Wait until interrupted, then fail: a read that a stop cuts short. */
+    WAIT_FOR_INTERRUPT
   }
 
   private final InMemoryEventStore events = new InMemoryEventStore(TYPES);
@@ -104,6 +106,16 @@ class ProjectionRunnerReadFailureHealthTest {
                 release.await();
               } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+              }
+              return super.readGlobalStream(afterOffset, maxCount);
+            }
+            case WAIT_FOR_INTERRUPT -> {
+              readBlocked.countDown();
+              try {
+                release.await();
+              } catch (InterruptedException interrupted) {
+                // The flag is not restored, so the runner's backoff after this failure runs whole.
+                throw new EventStoreException("read cut short", interrupted);
               }
               return super.readGlobalStream(afterOffset, maxCount);
             }
@@ -490,6 +502,35 @@ class ProjectionRunnerReadFailureHealthTest {
       assertThat(restarted.errorCount()).isZero();
       assertThat(restarted.status()).isEqualTo(SubscriptionHealth.Status.UP);
     } finally {
+      release.countDown();
+      runner.stop();
+    }
+  }
+
+  @Test
+  void aScheduledReadThatAStopCutsShort_isNoFailedRead() throws Exception {
+    append(1);
+    reads.set(Reads.WAIT_FOR_INTERRUPT);
+    ScheduledProjectionRunner runner = scheduled(Duration.ofSeconds(4), batch -> {}).build();
+    runner.start();
+    Thread stopping = null;
+    try {
+      assertThat(readBlocked.await(20, TimeUnit.SECONDS)).isTrue();
+
+      stopping = Thread.ofVirtual().start(runner::stop);
+
+      // The cut-short read is reported as the drain's failure, and the runner then waits out its
+      // backoff before it sees the stop: the entry is still registered meanwhile.
+      Awaitility.await()
+          .atMost(PATIENCE)
+          .until(() -> "read cut short".equals(runner.status().get(ORDERS).lastError()));
+      SubscriptionHealth whileStopping = health();
+      assertThat(whileStopping).isNotNull();
+      assertThat(whileStopping.errorCount()).isZero();
+    } finally {
+      if (stopping != null) {
+        stopping.join(TimeUnit.SECONDS.toMillis(10));
+      }
       release.countDown();
       runner.stop();
     }

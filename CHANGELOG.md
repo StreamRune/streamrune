@@ -113,8 +113,10 @@ jars. In brief:
   logs a `WARN` naming it. A projection's health entry counts its failed reads the same way: those
   of a `ContinuousProjectionRunner`'s catch-up, those of its live subscription when that
   subscription counts them (`ReadFailureAware`: the polling subscription the runner builds, a
-  `HybridEventSubscription`), and those of every drain of a `ScheduledProjectionRunner`. A saga runner that leads keeps claiming its deadlines meanwhile, and a
-  deployment that makes the event readable lets the subscription go on by itself. A LISTEN/NOTIFY
+  `HybridEventSubscription`, or a factory-built one that implements `ReadFailureAware`), and those
+  of every drain of a `ScheduledProjectionRunner`. A saga runner that leads keeps claiming its
+  deadlines meanwhile, and a deployment that makes the event readable lets the subscription go on
+  by itself. A LISTEN/NOTIFY
   notification only wakes the polling thread, which alone reads and delivers, so a page that failed
   is delivered again after its backoff, not on every notification; `PostgresNotificationSubscription`
   waits out the same backoff after a failed poll. The production guide describes how to skip an
