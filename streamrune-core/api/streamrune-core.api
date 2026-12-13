@@ -350,6 +350,25 @@ public final class org.streamrune.core.IdGenerator
   public static org.streamrune.core.types.CorrelationId generateCorrelationId()
   public static org.streamrune.core.types.EventId generateEventId()
 
+public class org.streamrune.core.IdempotencyKeyConflictException extends java.lang.IllegalArgumentException
+  public <init>(org.streamrune.core.types.IdempotencyKey, java.lang.String, org.streamrune.core.types.StreamId, java.lang.String, org.streamrune.core.types.StreamId)
+  public boolean sameStream()
+  public java.lang.String presentedCommandType()
+  public java.lang.String recordedCommandType()
+  public org.streamrune.core.IdempotencyKeyConflictException withRecordedName(org.streamrune.core.IdempotencyKeyConflictException$RecordedName)
+  public org.streamrune.core.IdempotencyKeyConflictException$RecordedName recordedName()
+  public org.streamrune.core.types.IdempotencyKey key()
+  public org.streamrune.core.types.StreamId presentedStreamId()
+  public org.streamrune.core.types.StreamId recordedStreamId()
+
+public static enum org.streamrune.core.IdempotencyKeyConflictException$RecordedName
+  constants KNOWN, UNKNOWN, UNSTAMPED
+  public static final org.streamrune.core.IdempotencyKeyConflictException$RecordedName KNOWN
+  public static final org.streamrune.core.IdempotencyKeyConflictException$RecordedName UNKNOWN
+  public static final org.streamrune.core.IdempotencyKeyConflictException$RecordedName UNSTAMPED
+  public static org.streamrune.core.IdempotencyKeyConflictException$RecordedName valueOf(java.lang.String)
+  public static org.streamrune.core.IdempotencyKeyConflictException$RecordedName[] values()
+
 @Retention(java.lang.annotation.RetentionPolicy.CLASS) @Target({java.lang.annotation.ElementType.TYPE, java.lang.annotation.ElementType.METHOD, java.lang.annotation.ElementType.FIELD, java.lang.annotation.ElementType.CONSTRUCTOR}) public @interface org.streamrune.core.Internal
 
 public class org.streamrune.core.LockException extends java.lang.RuntimeException

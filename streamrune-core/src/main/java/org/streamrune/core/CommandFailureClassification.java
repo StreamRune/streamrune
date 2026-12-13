@@ -24,7 +24,8 @@ import org.streamrune.core.saga.SagaForwardFencedException;
  *   <caption>failure family &rarr; consumer verdicts</caption>
  *   <tr><th>family</th><th>DLQ-eligible</th><th>breaker-eligible</th><th>caller sees</th></tr>
  *   <tr><td>permanent rejection ({@link #isPermanentRejection}: {@link DomainException},
- *       top-level {@link IllegalArgumentException}, top-level {@link
+ *       top-level {@link IllegalArgumentException} (an {@link IdempotencyKeyConflictException}
+ *       among them), top-level {@link UnregisteredCommandClassException}, top-level {@link
  *       ReservedCorrelationIdException}, top-level {@link SagaForwardFencedException}, {@link
  *       SubjectForgottenException} anywhere)
  *       </td><td>no</td><td>no</td><td>the typed rejection</td></tr>
@@ -82,6 +83,16 @@ import org.streamrune.core.saga.SagaForwardFencedException;
  *       and will stay wrong. Top-level only: an IAE buried under an {@link
  *       EventDeserializationException} was thrown by Jackson against STORED data, not by validation
  *       against the caller's input;
+ *   <li>top-level {@link IdempotencyKeyConflictException}, named on its own although it is an
+ *       {@link IllegalArgumentException}: a key recorded for another command or stream is refused
+ *       again on every retry and replay, whatever {@link
+ *       IdempotencyKeyConflictException#recordedName()} the command bus stamped on it. A saga reads
+ *       the stamp to tell a missing pin or alias apart from a reused key; this classification does
+ *       not;
+ *   <li>top-level {@link UnregisteredCommandClassException} — the command class has no name in the
+ *       {@link CommandTypeRegistry}, so it is refused at dispatch before anything is written, as a
+ *       missing decider is. It is not dead-lettered, because an entry has no name to be stored
+ *       under, and it says nothing about the health of the infrastructure;
  *   <li>top-level {@link ReservedCorrelationIdException} — the dispatch ran under a reserved
  *       correlation id that is not its saga origin's, a wiring error of the code that bound the
  *       context. A retry or a replay under the same bindings is refused again;
@@ -136,7 +147,9 @@ public final class CommandFailureClassification {
    */
   public static boolean isPermanentRejection(Throwable error) {
     return error instanceof DomainException
+        || error instanceof IdempotencyKeyConflictException
         || error instanceof IllegalArgumentException
+        || error instanceof UnregisteredCommandClassException
         || error instanceof ReservedCorrelationIdException
         || error instanceof SagaForwardFencedException
         || hasSubjectForgottenCause(error);
