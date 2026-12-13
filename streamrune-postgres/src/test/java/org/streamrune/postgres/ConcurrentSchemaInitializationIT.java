@@ -4,6 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -15,10 +19,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.flywaydb.core.api.FlywayException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -52,6 +59,21 @@ class ConcurrentSchemaInitializationIT {
 
   private static final EventTypeRegistry REGISTRY = SimpleEventTypeRegistry.builder().build();
 
+  private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
+  private final Logger factoryLog =
+      (Logger) LoggerFactory.getLogger(PostgresEventStoreFactory.class);
+
+  @BeforeEach
+  void captureLogs() {
+    logs.start();
+    factoryLog.addAppender(logs);
+  }
+
+  @AfterEach
+  void releaseLogs() {
+    factoryLog.detachAppender(logs);
+  }
+
   @RepeatedTest(20)
   @Timeout(120)
   void replicasStartingTogetherOnANewDatabaseAllSucceedAndApplyTheSeriesOnce() throws Exception {
@@ -70,7 +92,20 @@ class ConcurrentSchemaInitializationIT {
     startTogetherOnANewDatabase("serializable");
   }
 
-  private static void startTogetherOnANewDatabase(String defaultIsolation) throws Exception {
+  /** As under SERIALIZABLE, with a default of REPEATABLE READ. */
+  @RepeatedTest(5)
+  @Timeout(120)
+  void replicasStartingTogetherUnderARepeatableReadDefaultAllSucceedAndApplyTheSeriesOnce()
+      throws Exception {
+    startTogetherOnANewDatabase("repeatable read");
+  }
+
+  /**
+   * Eight replicas start together on a new database with {@code defaultIsolation} (the server's
+   * default when {@code null}): every start succeeds, the baseline is applied once, the schema is
+   * valid, and no start warns that the row of {@code global_offset_lock} is not frozen.
+   */
+  private void startTogetherOnANewDatabase(String defaultIsolation) throws Exception {
     String db = "replicas_" + DATABASES.incrementAndGet();
     execute(dataSource(PG.getDatabaseName()), "CREATE DATABASE " + db);
     if (defaultIsolation != null) {
@@ -117,6 +152,13 @@ class ConcurrentSchemaInitializationIT {
       var validation = SchemaValidator.validate(dataSource(db));
       assertTrue(
           validation.isValid(), () -> "schema invalid after migrating: " + validation.issues());
+      List<String> laneWarnings =
+          logs.list.stream()
+              .filter(e -> e.getLevel() == Level.WARN)
+              .map(ILoggingEvent::getFormattedMessage)
+              .filter(m -> m.contains("global_offset_lock"))
+              .toList();
+      assertEquals(List.of(), laneWarnings, "no start may warn about the lane's row");
     } finally {
       execute(dataSource(PG.getDatabaseName()), "DROP DATABASE " + db + " WITH (FORCE)");
     }
