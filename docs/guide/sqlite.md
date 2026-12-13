@@ -178,6 +178,7 @@ public class SqliteDataSourceProducer {
   @Singleton
   DataSource dataSource() {
     HikariConfig config = new HikariConfig();
+    config.setDriverClassName("org.sqlite.JDBC");
     config.setJdbcUrl(
         "jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL"
             + "&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE&secure_delete=true");
@@ -193,6 +194,13 @@ public class SqliteDataSourceProducer {
 ```properties
 streamrune.backend=sqlite
 ```
+
+The pool names its driver class, as the Spring Boot and Micronaut settings do. A Quarkus native
+image is built without GraalVM's service-loader feature, so the driver is not discovered for it;
+HikariCP creates a named driver by its class name, through the constructor the Quarkus integration
+registers for the native image. No Agroal is needed: the integration reads an Agroal pool's size
+only when the application's `DataSource` is one, and a native image without Agroal leaves that
+code out.
 
 ### Micronaut
 
@@ -212,6 +220,7 @@ streamrune:
 
 ```java
 HikariConfig config = new HikariConfig();
+config.setDriverClassName("org.sqlite.JDBC");
 config.setJdbcUrl(
     "jdbc:sqlite:file:/var/lib/app/app.db?journal_mode=WAL&synchronous=FULL"
         + "&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE&secure_delete=true");
@@ -807,18 +816,24 @@ and nothing falls back to a weaker lock:
 
 Either way, start the JVM with `--enable-native-access=ALL-UNNAMED`.
 
-**Native image: registered, not yet verified end-to-end.** Each integration registers what a native
-image of a SQLite application needs:
+**Native image.** Each integration registers what a native image of a SQLite application needs:
 
 - the two backend classes, `org.streamrune.sqlite.SqliteBackend` and
   `org.streamrune.crypto.sqlite.SqliteCryptoBackend`, for reflection (they are loaded by name);
 - the scripts of the three SQLite schema series as resources;
-- the four foreign downcalls of the instance guard (`open`, `flock`, `close`, `strerror`).
+- the four foreign downcalls of the instance guard (`open`, `flock`, `close`, `strerror`);
+- on Quarkus, the constructor of the driver class `org.sqlite.JDBC`, which a HikariCP pool that
+  names its driver creates by name (see [Quarkus](#quarkus)).
 
-The sqlite-jdbc driver ships its own native-image metadata. Pass `--enable-native-access=ALL-UNNAMED`
-to `native-image` as well. The integrations' tests check each registration, and the guard's
-downcalls were checked in a native image built with GraalVM CE 25.0.1. The metadata registers them without a condition, because 25.0.1 refuses a condition on a foreign call, so every native image of an integration holds the four stubs, SQLite or not. No native image of a whole SQLite
-application has been built and run by the project yet.
+The sqlite-jdbc driver ships its own native-image metadata for its JNI calls and its native
+library. Pass `--enable-native-access=ALL-UNNAMED` to `native-image` as well. The integrations'
+tests check each registration. The metadata registers the downcalls without a condition, because
+GraalVM CE 25.0.1 refuses a condition on a foreign call, so every native image of an integration
+holds the four stubs, SQLite or not. A native image of a whole Quarkus application on SQLite (the
+Quarkus wiring above, a HikariCP pool and no Agroal) was built with GraalVM CE 25.0.1 and run: it
+creates the file and its schema, writes, reads its rows back after a restart, and a second instance
+on the same file is refused by the guard. Spring Boot and Micronaut native images of a SQLite
+application have not been built by the project.
 
 ## Performance
 

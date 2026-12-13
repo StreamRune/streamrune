@@ -108,6 +108,7 @@ public final class SqliteInstanceGuard {
      */
     public static void main(String[] args) {
       HikariConfig config = new HikariConfig();
+      config.setDriverClassName(SqliteTestDatabases.DRIVER_CLASS);
       config.setJdbcUrl(SqliteTestDatabases.url(Path.of(args[0])));
       config.setMaximumPoolSize(1);
       try (HikariDataSource pool = new HikariDataSource(config)) {

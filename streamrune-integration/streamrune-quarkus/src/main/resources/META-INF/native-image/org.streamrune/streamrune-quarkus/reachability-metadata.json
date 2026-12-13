@@ -32,6 +32,11 @@
       "type": { "proxy": ["java.sql.Connection"] }
     },
     {
+      "condition": { "typeReached": "com.zaxxer.hikari.HikariConfig" },
+      "type": "org.sqlite.JDBC",
+      "methods": [{ "name": "<init>", "parameterTypes": [] }]
+    },
+    {
       "condition": { "typeReached": "org.streamrune.integration.BackendSelection" },
       "type": "org.streamrune.sqlite.SqliteBackend",
       "methods": [{ "name": "<init>", "parameterTypes": [] }]

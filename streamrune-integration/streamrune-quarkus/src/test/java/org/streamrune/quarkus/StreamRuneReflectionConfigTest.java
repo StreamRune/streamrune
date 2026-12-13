@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.streamrune.integration.tck.SqliteForeignDowncalls;
+import org.streamrune.integration.tck.SqliteTestDatabases;
 import org.streamrune.test.NativeReflectionTypes;
 import org.streamrune.test.ShippedMigrationScripts;
 
@@ -81,6 +82,55 @@ class StreamRuneReflectionConfigTest {
     assertThat(Class.forName("com.zaxxer.hikari.HikariConfig").getDeclaredFields())
         .extracting(java.lang.reflect.Field::getName)
         .contains("dataSource");
+  }
+
+  /**
+   * A Quarkus native image is built without GraalVM's service-loader feature, so {@code
+   * DriverManager} finds no JDBC driver through {@code META-INF/services/java.sql.Driver}, and a
+   * HikariCP pool on SQLite names its driver class instead (the SQLite guide's Quarkus wiring).
+   * {@code HikariConfig.setDriverClassName} loads that class by name and creates it through its
+   * public no-argument constructor, which the image must hold: without the registration the start
+   * fails with {@code Failed to load driver class org.sqlite.JDBC in either of HikariConfig class
+   * loader or Thread context classloader}. The driver's own native-image metadata registers its JNI
+   * calls and native library, not the driver class for reflection.
+   */
+  @Test
+  void registersTheSqliteDriverClassAHikariPoolNames() throws Exception {
+    JsonNode metadata;
+    try (InputStream in =
+        StreamRuneReflectionConfig.class.getResourceAsStream(HIKARI_METADATA_RESOURCE)) {
+      assertThat(in).as(HIKARI_METADATA_RESOURCE).isNotNull();
+      metadata = new ObjectMapper().readTree(in);
+    }
+    List<JsonNode> driverEntries = new java.util.ArrayList<>();
+    for (JsonNode entry : metadata.path("reflection")) {
+      if (entry.path("type").asText().equals(SqliteTestDatabases.DRIVER_CLASS)) {
+        driverEntries.add(entry);
+      }
+    }
+    assertThat(driverEntries).hasSize(1);
+    JsonNode driver = driverEntries.getFirst();
+    assertThat(driver.path("methods")).hasToString("[{\"name\":\"<init>\",\"parameterTypes\":[]}]");
+    assertThat(driver.path("condition").path("typeReached").asText())
+        .isEqualTo(com.zaxxer.hikari.HikariConfig.class.getName());
+
+    Class<?> driverClass = Class.forName(SqliteTestDatabases.DRIVER_CLASS);
+    assertThat(java.sql.Driver.class).isAssignableFrom(driverClass);
+    assertThat(driverClass.getConstructor()).isNotNull();
+
+    ClassLoader classLoader = getClass().getClassLoader();
+    String driverMetadata = "META-INF/native-image/org.xerial/sqlite-jdbc/";
+    assertThat(classLoader.getResource(driverMetadata + "native-image.properties"))
+        .as("the driver's own native-image configuration is on the class path")
+        .isNotNull();
+    for (String file :
+        List.of("reachability-metadata.json", "reflect-config.json", "jni-config.json")) {
+      assertThat(classLoader.getResource(driverMetadata + file))
+          .as(
+              "the driver ships %s: drop this registration if it registers %s itself",
+              file, SqliteTestDatabases.DRIVER_CLASS)
+          .isNull();
+    }
   }
 
   /**

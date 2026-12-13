@@ -86,6 +86,13 @@ import org.streamrune.runtime.gdpr.ForgetResult;
  * META-INF/native-image/org.streamrune/streamrune-quarkus/reachability-metadata.json} (each entry
  * conditional on the HikariCP type that needs it). Without them the pool copies an empty
  * configuration and the application refuses to start ({@code Failed to initialize pool: null}).
+ *
+ * <p><b>The SQLite driver.</b> A Quarkus native image is built without GraalVM's service-loader
+ * feature, so {@code DriverManager} discovers no JDBC driver there, and a HikariCP pool on SQLite
+ * names its driver class ({@code HikariConfig.setDriverClassName("org.sqlite.JDBC")}). HikariCP
+ * loads that class by name and creates it through its no-argument constructor; the same metadata
+ * file registers the constructor, conditional on {@code HikariConfig}. The driver's own metadata
+ * covers its JNI calls and native library, not this.
  */
 @RegisterForReflection(
     targets = {

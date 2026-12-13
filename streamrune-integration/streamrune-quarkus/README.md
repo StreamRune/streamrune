@@ -674,7 +674,11 @@ bus.
   Agroal (an application that produces its own pool, such as a HikariCP pool on SQLite): it replaces
   the methods of `AgroalAccess`, the only way into the code that reads an Agroal datasource's
   configuration, so the image builder never parses an Agroal type the class path does not have.
-  The application registers its own records with `@RegisterForReflection`.
+  For SQLite the metadata also registers the constructor of the driver class `org.sqlite.JDBC`: a
+  Quarkus native image is built without GraalVM's service-loader feature, so the application's
+  HikariCP pool names its driver class (`setDriverClassName("org.sqlite.JDBC")`, see the SQLite
+  guide), which HikariCP creates by name through that constructor. The application registers its own records with
+  `@RegisterForReflection`.
   **Sealed command/event interfaces need a `{"type": "…"}` entry in the application's
   `META-INF/native-image/<groupId>/<artifactId>/reachability-metadata.json`**:
   `@RegisterForReflection` on a sealed type writes a legacy `reflect-config.json` entry without its

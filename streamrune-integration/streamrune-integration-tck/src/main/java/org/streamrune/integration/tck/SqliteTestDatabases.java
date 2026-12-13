@@ -14,8 +14,8 @@ import org.streamrune.integration.BackendSelection;
 /**
  * SQLite databases for the TCK's tests on the SQLite backend: each a HikariCP pool on a new
  * database file in one directory, with the connection settings the backend requires as JDBC URL
- * parameters ({@link #REQUIRED_SETTINGS}) and connections in autocommit mode, HikariCP's default,
- * as an application configures its pool.
+ * parameters ({@link #REQUIRED_SETTINGS}), the driver named ({@link #DRIVER_CLASS}) and connections
+ * in autocommit mode, HikariCP's default, as an application configures its pool.
  *
  * <p>The application a pool is given to closes it when it closes, as a container closes an
  * application's connection pool; {@link #close()} closes every pool this instance created that is
@@ -31,6 +31,13 @@ public final class SqliteTestDatabases implements AutoCloseable {
   public static final String REQUIRED_SETTINGS =
       "journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000"
           + "&transaction_mode=IMMEDIATE&secure_delete=true";
+
+  /**
+   * The SQLite driver's class, which the pools name as their driver class rather than leaving it to
+   * {@code DriverManager}: a Quarkus native image does not discover JDBC drivers through the
+   * service loader.
+   */
+  public static final String DRIVER_CLASS = "org.sqlite.JDBC";
 
   private final Path directory;
   private final List<HikariDataSource> pools = new ArrayList<>();
@@ -74,6 +81,7 @@ public final class SqliteTestDatabases implements AutoCloseable {
 
   private HikariDataSource poolOn(Path file) {
     HikariConfig config = new HikariConfig();
+    config.setDriverClassName(DRIVER_CLASS);
     config.setJdbcUrl(url(file));
     config.setPoolName("tck-sqlite-" + (pools.size() + 1));
     HikariDataSource pool = new HikariDataSource(config);
