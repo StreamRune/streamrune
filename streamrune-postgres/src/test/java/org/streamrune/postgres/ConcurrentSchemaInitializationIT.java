@@ -55,8 +55,33 @@ class ConcurrentSchemaInitializationIT {
   @RepeatedTest(20)
   @Timeout(120)
   void replicasStartingTogetherOnANewDatabaseAllSucceedAndApplyTheSeriesOnce() throws Exception {
+    startTogetherOnANewDatabase(null);
+  }
+
+  /**
+   * The same under a database whose default isolation is SERIALIZABLE: the schema initialization
+   * runs at READ COMMITTED, so a replica that gets Flyway's lock after another applied the series
+   * reads the history that replica committed, and applies nothing again.
+   */
+  @RepeatedTest(10)
+  @Timeout(120)
+  void replicasStartingTogetherUnderASerializableDefaultAllSucceedAndApplyTheSeriesOnce()
+      throws Exception {
+    startTogetherOnANewDatabase("serializable");
+  }
+
+  private static void startTogetherOnANewDatabase(String defaultIsolation) throws Exception {
     String db = "replicas_" + DATABASES.incrementAndGet();
     execute(dataSource(PG.getDatabaseName()), "CREATE DATABASE " + db);
+    if (defaultIsolation != null) {
+      execute(
+          dataSource(PG.getDatabaseName()),
+          "ALTER DATABASE "
+              + db
+              + " SET default_transaction_isolation = '"
+              + defaultIsolation
+              + "'");
+    }
     try {
       var start = new CyclicBarrier(REPLICAS);
       ExecutorService executor = Executors.newFixedThreadPool(REPLICAS);
@@ -92,6 +117,46 @@ class ConcurrentSchemaInitializationIT {
       var validation = SchemaValidator.validate(dataSource(db));
       assertTrue(
           validation.isValid(), () -> "schema invalid after migrating: " + validation.issues());
+    } finally {
+      execute(dataSource(PG.getDatabaseName()), "DROP DATABASE " + db + " WITH (FORCE)");
+    }
+  }
+
+  /**
+   * On a database whose default is SERIALIZABLE, a connection of the schema initialization runs at
+   * READ COMMITTED, and goes back to the pool with the database's isolation.
+   */
+  @Test
+  void theMigrationRunsAtReadCommittedAndGivesTheConnectionBackWithItsOwnIsolation()
+      throws Exception {
+    String db = "isolation_" + DATABASES.incrementAndGet();
+    execute(dataSource(PG.getDatabaseName()), "CREATE DATABASE " + db);
+    execute(
+        dataSource(PG.getDatabaseName()),
+        "ALTER DATABASE " + db + " SET default_transaction_isolation = 'serializable'");
+    var config = new com.zaxxer.hikari.HikariConfig();
+    config.setDataSource(dataSource(db));
+    config.setMaximumPoolSize(1);
+    try (var pool = new com.zaxxer.hikari.HikariDataSource(config)) {
+      try (Connection conn = ReadCommittedDataSource.of(pool).getConnection();
+          var st = conn.createStatement();
+          var rs = st.executeQuery("SHOW transaction_isolation")) {
+        assertTrue(rs.next());
+        assertEquals("read committed", rs.getString(1));
+      }
+      // One connection in the pool: the next borrower gets the one the migration gave back.
+      try (Connection conn = pool.getConnection();
+          var st = conn.createStatement();
+          var rs = st.executeQuery("SHOW transaction_isolation")) {
+        assertTrue(rs.next());
+        assertEquals("serializable", rs.getString(1), "the pool's next borrower");
+      }
+    }
+    // Flyway works on two connections at once.
+    config.setMaximumPoolSize(2);
+    try (var pool = new com.zaxxer.hikari.HikariDataSource(config)) {
+      new PostgresEventStoreFactory(pool, REGISTRY).initializeSchema();
+      assertTrue(SchemaValidator.validate(pool).isValid());
     } finally {
       execute(dataSource(PG.getDatabaseName()), "DROP DATABASE " + db + " WITH (FORCE)");
     }

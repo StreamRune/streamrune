@@ -528,6 +528,11 @@ Changed
   in `streamrune.events.append.outcome.unknown`: a failure of the batcher's own there fails its
   appends as not stored (`A batch of appends failed before it was sent`), and a connection lost
   there fails them, followers included, with that connection's failure, which is not sent again.
+- **Schema initialization runs at READ COMMITTED.** The Flyway runs of the event-store, crypto
+  and read-model series use READ COMMITTED whatever the default isolation of the pool or the
+  database is, and give each connection back with its own isolation. Under a default of
+  SERIALIZABLE or REPEATABLE READ, replicas that start together on a new database all start and
+  apply each series once.
 - **A failed data export keeps its failure.** When a collector of `ExportSubjectDataService` fails
   and writing the FAILURE audit row throws as well, an `Error` included, the export still throws
   the collector's failure (`GdprExportException`, or the collector's `Error`), with the audit
