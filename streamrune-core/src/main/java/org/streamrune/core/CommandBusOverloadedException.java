@@ -13,8 +13,8 @@ package org.streamrune.core;
  * a submission burst that outpaces the shared, commit-ordered append path (see {@code
  * PostgresEventStore}'s single-writer global-offset serialization) queues unboundedly in memory
  * instead of being rejected — a slow-degradation-into-OOM failure mode instead of a fast, visible
- * one. The bus now enforces an explicit budget ({@code Builder.maxInFlightAsyncCommands(int)},
- * default {@code 10_000}) and rejects fast once it is exhausted, incrementing {@code
+ * one. The bus enforces an explicit budget ({@code Builder.maxInFlightAsyncCommands(int)}, default
+ * {@code 10_000}) and rejects fast once it is exhausted, incrementing {@code
  * streamrune.commands.async.rejected} — an operator signal to size the budget, add capacity, or
  * apply backpressure upstream, instead of an unexplained OOM days later.
  *

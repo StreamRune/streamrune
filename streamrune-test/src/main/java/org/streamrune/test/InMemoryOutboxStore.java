@@ -102,14 +102,12 @@ public final class InMemoryOutboxStore implements OutboxStore {
    * inside the lease, then from three to cover the Kafka publisher's maximum block time). The lease
    * must strictly exceed every wired publisher's in-flight horizon (enforced by {@code
    * OutboxPoller.build()}); the largest shipped default horizon is Kafka's {@code max.block.ms}
-   * (60s) + {@code delivery.timeout.ms} (120s) = 180s, so this double at the previous three-minute
-   * default paired with a shipped {@code KafkaOutboxPublisher} would have tripped that guard at
-   * construction (180s is not STRICTLY above 180s). Four minutes clears 180s with head-room for
-   * relay-vs-store clock skew.
+   * (60s) + {@code delivery.timeout.ms} (120s) = 180s, so a three-minute default paired with a
+   * shipped {@code KafkaOutboxPublisher} would trip that guard at construction (180s is not
+   * STRICTLY above 180s). Four minutes clears 180s with head-room for relay-vs-store clock skew.
    *
    * <p>Keep this in lock-step with the two production defaults: a lagging test-kit default silently
-   * makes the double boot-incompatible with the shipped Kafka publisher (caught in an earlier
-   * review, re-checked here).
+   * makes the double boot-incompatible with the shipped Kafka publisher.
    */
   public static final Duration DEFAULT_CLAIM_LEASE = Duration.ofMinutes(4);
 

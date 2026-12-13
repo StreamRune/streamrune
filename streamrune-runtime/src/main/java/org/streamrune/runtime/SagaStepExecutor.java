@@ -1569,7 +1569,7 @@ final class SagaStepExecutor<S extends SagaState> {
    * skipped). When {@code catchPoison}, a throwing {@code compensate()} is CAS-FAULTed here (no
    * event to quarantine); otherwise it propagates (adapter quarantines the triggering event).
    * Unifies the resume-compensation re-drive with the compensate tail of the two claim-first
-   * variants — every adapter's compensation dispatch now funnels through this one method.
+   * variants — every adapter's compensation dispatch funnels through this one method.
    *
    * <p>{@code episode} is the stamp read from the saga row: its version scopes the compensation
    * idempotency key (the DURABLE episode identity) and its cause is the causation id of every

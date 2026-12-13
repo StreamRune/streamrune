@@ -544,14 +544,12 @@ public class ProjectionFactory {
   // === conditions ===
 
   /**
-   * Replaces {@code @Requires(property = ..., notEquals = "false")}, which matched literally — so a
-   * non-canonical FALSE spelling ({@code off}, {@code no}, {@code 0}) was "not equal to false" and
-   * left this whole factory ENABLED, the opposite of the operator's intent and inconsistent with
-   * Quarkus's {@code ProjectionProducer} (already on {@link
-   * org.streamrune.integration.RelaxedBoolean}) and this same class's OWN per-projection {@code
-   * enabled} flag (see {@link ProjectionModeCondition}, below, and {@code discover()}), which
-   * already used it. Absent (or blank) defaults to enabled, matching the old {@code notEquals}
-   * behavior for a missing property.
+   * Reads the property through {@link org.streamrune.integration.RelaxedBoolean}, as Quarkus's
+   * {@code ProjectionProducer} and this same class's OWN per-projection {@code enabled} flag (see
+   * {@link ProjectionModeCondition}, below, and {@code discover()}) do. A literal
+   * {@code @Requires(property = ..., notEquals = "false")} would treat a non-canonical FALSE
+   * spelling ({@code off}, {@code no}, {@code 0}) as "not equal to false" and leave this whole
+   * factory ENABLED, the opposite of the operator's intent. Absent (or blank) defaults to enabled.
    *
    * <p>Public only because Micronaut instantiates it for {@code @Requires(condition = ...)}.
    *
@@ -965,10 +963,10 @@ public class ProjectionFactory {
   /**
    * Resolves the single {@link ProjectionDeadLetterStore}, failing loudly on ambiguity. Micronaut
    * collection injection ({@code List<ProjectionDeadLetterStore>}) silently exposes ALL beans, so
-   * the prior {@code dlqs.get(0)} would route dead-lettered events to an arbitrary store when
-   * several are present. Spring ({@code getIfAvailable} → {@code NoUniqueBeanDefinitionException})
-   * and Quarkus ({@code Instance.get()} → ambiguity) both fail loudly here; this restores that
-   * parity (mirrors the CryptoEngine ambiguity guard).
+   * taking {@code dlqs.get(0)} would route dead-lettered events to an arbitrary store when several
+   * are present. Spring ({@code getIfAvailable} → {@code NoUniqueBeanDefinitionException}) and
+   * Quarkus ({@code Instance.get()} → ambiguity) both fail loudly here; this keeps that parity
+   * (mirrors the CryptoEngine ambiguity guard).
    *
    * @return the single store, or {@code null} when none is present
    */

@@ -286,10 +286,10 @@ public interface SagaDeadLetterStore {
    * quarantined events in offset order via {@link #findBySaga} — which structurally cannot see a
    * NULL-saga entry (it has no {@code saga_id}) even when that entry is an EARLIER event of the
    * very saga being drained (its router was broken when the event arrived; a later replay resolved
-   * and stamped the target). Without this lookup the drain forward-dispatched later events from a
-   * state that never consumed the earlier one — the exact corruption class the drain's own
-   * stop-gate exists to prevent, laundered through the documented remedy itself. The drain now
-   * folds these entries in at their causal position.
+   * and stamped the target). Without this lookup the drain would forward-dispatch later events from
+   * a state that never consumed the earlier one — the exact corruption class the drain's own
+   * stop-gate exists to prevent, laundered through the documented remedy itself. The drain folds
+   * these entries in at their causal position.
    *
    * <p>Type scoping matches the replayer's ownership rule: only entries of {@code sagaType} match.
    * There is no untyped lookup: a {@code null sagaType} is rejected, never read as "any type"
@@ -540,13 +540,13 @@ public interface SagaDeadLetterStore {
    * row-less residual), and every null-saga entry RESOLVED to a target (unconditionally, whatever
    * the target's current status). Read-only.
    *
-   * <p>Because the sweep now protects those entries rather than pruning them, the stranded
-   * population grows silently: {@code SAGA_FAULTED} is a counter fired once at fault time, not a
-   * standing depth, and every runner (saga, timeout, compensation-retry) skips {@code FAULTED}
-   * sagas. This count is what makes the backlog observable — the {@code
-   * SagaDeadLetterRetentionSweeper} samples it once per cycle and reports it as the {@code
-   * streamrune.saga.faulted_backlog} gauge, so a DEAD-LETTERED halted business process awaiting an
-   * operator replay shows up on the metrics endpoint instead of only in a support ticket.
+   * <p>Because the sweep protects those entries rather than pruning them, the stranded population
+   * grows silently: {@code SAGA_FAULTED} is a counter fired once at fault time, not a standing
+   * depth, and every runner (saga, timeout, compensation-retry) skips {@code FAULTED} sagas. This
+   * count is what makes the backlog observable — the {@code SagaDeadLetterRetentionSweeper} samples
+   * it once per cycle and reports it as the {@code streamrune.saga.faulted_backlog} gauge, so a
+   * DEAD-LETTERED halted business process awaiting an operator replay shows up on the metrics
+   * endpoint instead of only in a support ticket.
    *
    * <p><b>This covers the dead-lettered SUBSET of halted sagas, not halted sagas generally</b> — an
    * operator alerting on this gauge alone is blind to the rest. Every AUTOMATIC quarantine the

@@ -6,11 +6,10 @@ dependencies {
     api(project(":streamrune-runtime"))
     // All `api`, because module-info.java requires each of them by name.
     //
-    // The previous reasoning here — "InMemoryEventStore registers
-
-    // CryptoShreddingModule internally but no public signature exposes org.streamrune.crypto
-    // types, so the dependency must not leak into consumers' compile classpaths (implementation,
-    // not api)" — is sound Java-library hygiene and simultaneously impossible under JPMS. A
+    // Java-library hygiene would keep these off the consumers' compile classpaths
+    // (`implementation`, not `api`), because InMemoryEventStore registers CryptoShreddingModule
+    // internally and no public signature exposes org.streamrune.crypto types. That is impossible
+    // under JPMS. A
     // consumer's `requires org.streamrune.test` makes javac resolve THIS module's whole `requires`
     // graph on the COMPILE module path; a name available only at runtime (POM `runtime` scope,
     // which is what `implementation` publishes) makes that resolution fail with "module not

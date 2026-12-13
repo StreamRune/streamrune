@@ -1290,9 +1290,8 @@ subprojects {
         // org.gradle.api.tasks.bundling.Jar that extends it and is what a build script's default
         // imports bind `Jar` to. `jar` and `sourcesJar` are the narrow subtype, but plainJavadocJar
         // is a com.vanniktech.maven.publish.tasks.JavadocJar, which extends the WIDE one — so
-        // `withType<Jar>()` silently matched two of the three and the javadoc jar shipped with no
-        // licence at all. Measured, not assumed: the first run of this change produced a javadoc
-        // jar whose only META-INF entry was still MANIFEST.MF.
+        // `withType<Jar>()` would silently match two of the three and the javadoc jar would ship
+        // with no licence at all (its only META-INF entry would be MANIFEST.MF).
         //
         // Filtered by name rather than taking every Jar in the project, because not every Jar is
         // published: :streamrune-runtime's JMH plugin contributes a `jmhJar`, which is a local
@@ -1598,7 +1597,7 @@ subprojects {
                 // production use" refers to nothing, and anyone following the URL concludes that
                 // NO production use is permitted: the exact opposite of this project's USD 5M
                 // grant. The template link is kept, demoted to <comments> where it belongs as
-                // provenance, and <url> now points at StreamRune's own parameterised LICENSE.
+                // provenance, and <url> points at StreamRune's own parameterised LICENSE.
                 //
                 // Exactly ONE <license> entry, deliberately, even though the project is dual
                 // licensed. Maven's semantics for multiple entries are "the consumer may use the

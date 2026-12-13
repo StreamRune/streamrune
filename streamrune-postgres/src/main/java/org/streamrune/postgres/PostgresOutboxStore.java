@@ -684,10 +684,10 @@ public final class PostgresOutboxStore implements OutboxStore {
    * Resets abandoned {@code IN_PROGRESS} claims (a relay that crashed mid-delivery) back to {@code
    * PENDING}. The reclaim cutoff is computed entirely on the database clock ({@code NOW() -
    * lease}), so it shares one clock with {@code claimed_at}. The {@code relayNow} parameter models
-   * the relay JVM's wall clock and is INTENTIONALLY IGNORED — it exists only so the regression test
-   * can pass a wildly skewed instant and prove the reclaim decision is made by the DB clock alone.
-   * Binding the relay clock into the cutoff (as this once did) is precisely the bug that let a
-   * clock-skewed relay reclaim other relays' healthy in-flight claims fleet-wide.
+   * the relay JVM's wall clock and is INTENTIONALLY IGNORED — it exists only so a test can pass a
+   * wildly skewed instant and prove the reclaim decision is made by the DB clock alone. Binding the
+   * relay clock into the cutoff would let a clock-skewed relay reclaim other relays' healthy
+   * in-flight claims fleet-wide.
    */
   void reclaimExpired(Connection conn, Instant relayNow) throws java.sql.SQLException {
     try (PreparedStatement ps = conn.prepareStatement(RECLAIM_EXPIRED)) {

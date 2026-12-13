@@ -28,16 +28,14 @@ package org.streamrune.core.types;
  * rendered, not at the moment it is constructed, and the same stored value can be rendered by a
  * dozen sinks that the ingress door never sees.
  *
- * <p><b>Why uniformly, and not "only the untrusted ones".</b> The two gaps this class closes were
- * both produced by the previous shape — a helper each call site had to remember to call, after
- * first judging whether the value was attacker-influenced. Both judgements were locally reasonable
- * and both were wrong: {@code SagaTimeoutRunner}'s WARNING interpolated a stored {@code sagaId}
- * that originally came from correlated event data, and the three request filters sanitized the
- * {@code X-User-Id} header while leaving the authenticated principal name unsanitized in the very
- * same statement. A rule with a per-site trust judgement in it rots at the first new call site.
- * This rule has none: for a framework-generated id (a {@code cmd_}-prefixed {@link CommandId}, a
- * UUID) the transform is the identity function, so applying it uniformly costs nothing and removes
- * the judgement that was the actual defect.
+ * <p><b>Why uniformly, and not "only the untrusted ones".</b> A helper that each call site must
+ * remember to call, after first judging whether the value was attacker-influenced, leaves two kinds
+ * of gap. A stored {@code sagaId} interpolated into a WARNING can come from correlated event data,
+ * and a request filter that sanitizes the {@code X-User-Id} header can leave the authenticated
+ * principal name unsanitized in the very same statement. A rule with a per-site trust judgement in
+ * it rots at the first new call site. This rule has none: for a framework-generated id (a {@code
+ * cmd_}-prefixed {@link CommandId}, a UUID) the transform is the identity function, so applying it
+ * uniformly costs nothing and removes the judgement that is the actual defect.
  *
  * <p><b>What this does.</b> Strips every {@link Character#isISOControl(char) ISO control character}
  * — {@code \r}, {@code \n} and the rest of the C0/C1 ranges, none of which has a legitimate place

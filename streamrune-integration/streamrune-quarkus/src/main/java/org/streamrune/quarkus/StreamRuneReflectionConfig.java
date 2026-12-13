@@ -167,7 +167,7 @@ import org.streamrune.runtime.gdpr.ForgetResult;
       SubscriptionHealth.Status.class,
       SubscriptionLifecycleState.class,
       LeaseRole.class,
-      // Top-level core enums/records the exhaustive scan now demands; the
+      // Top-level core enums/records the exhaustive scan demands; the
       // ProjectionDeliveryMode @ProjectionConfig declares joins them (8)
       LockMode.class,
       GdprAction.class,

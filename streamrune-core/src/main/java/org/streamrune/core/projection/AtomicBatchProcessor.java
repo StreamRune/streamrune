@@ -193,15 +193,14 @@ public interface AtomicBatchProcessor {
    * #executeAtomically}'s checkpoint seeding uses. Epoch {@code 0} (unfenced / {@code
    * SubscriptionLeadership.NOOP}) callers need not stamp.
    *
-   * <p>The default is a no-op only for the unfenced epoch {@code 0}; a non-zero epoch throws. The
-   * previous unconditional empty body made a processor that cannot fence indistinguishable from one
-   * that durably stamped — the runners' {@code stampTakeoverEpoch} treats "did not throw" as "the
-   * fence is armed" and proceeds to read and process. Reaching this default with a non-zero epoch
-   * now means an implementation claimed {@link #fencesCheckpoint()} without implementing the stamp
-   * (the runners reject the non-fencing pairing at build time), and that must fail loudly rather
-   * than leave the takeover window open — the same fail-loudly policy as {@link
-   * OffsetStore#reset}'s default. Fencing implementations override; the framework's {@code
-   * JdbcProjectionRepository} does.
+   * <p>The default is a no-op only for the unfenced epoch {@code 0}; a non-zero epoch throws. An
+   * empty body would make a processor that cannot fence indistinguishable from one that durably
+   * stamped — the runners' {@code stampTakeoverEpoch} treats "did not throw" as "the fence is
+   * armed" and proceeds to read and process. Reaching this default with a non-zero epoch means an
+   * implementation claimed {@link #fencesCheckpoint()} without implementing the stamp (the runners
+   * reject the non-fencing pairing at build time), and that must fail loudly rather than leave the
+   * takeover window open — the same fail-loudly policy as {@link OffsetStore#reset}'s default.
+   * Fencing implementations override; the framework's {@code JdbcProjectionRepository} does.
    *
    * @param projectionName the projection whose checkpoint row is stamped
    * @param fencingEpoch the newly acquired leadership epoch to stamp; {@code 0} means unfenced and
