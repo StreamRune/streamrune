@@ -1156,17 +1156,18 @@ license.
     permissions are `kms:GenerateDataKey`, `kms:Decrypt` and `kms:DescribeKey`. Erasure is a durable
     per-subject tombstone, read before every cache lookup and KMS call; `deleteKey` also drops the
     subject's cached data keys.
-- Verified encryption and retried decryption: the PostgreSQL, filesystem and AWS KMS engines verify
-  each encryption before they return it, the way `decrypt` reads it, with an independent cipher. A
-  value that does not decrypt to its plaintext, or a check that fails in any way, is discarded and
-  `encrypt` throws the transient (bare) `CryptoOperationException`, so the caller retries and a
-  wrong cipher result is never stored; on postgres and filesystem the retry reuses the key the first
-  attempt minted. A decryption whose authentication tag does not match is retried once with a fresh
-  cipher before it fails with `CryptoMappingException`, so a corrupted, tampered or foreign value
-  keeps its verdict. Each discarded encryption counts in
-  `streamrune.crypto.encrypt_self_check_failed` and each retried decryption in
+- Verified encryption and retried decryption: the PostgreSQL, SQLite, filesystem and AWS KMS engines
+  verify each encryption before they return it, the way `decrypt` reads it, with an independent
+  cipher. A value that does not decrypt to its plaintext, or a check that fails in any way, is
+  discarded and `encrypt` throws the transient (bare) `CryptoOperationException`, so the caller
+  retries and a wrong cipher result is never stored; on postgres, filesystem and SQLite (outside a
+  projection batch) the retry reuses the key the first attempt minted. A decryption whose
+  authentication tag does not match is retried once with a fresh cipher before it fails with
+  `CryptoMappingException`, so a corrupted, tampered or foreign value keeps its verdict. Each
+  discarded encryption counts in `streamrune.crypto.encrypt_self_check_failed` and each retried
+  decryption in
   `streamrune.crypto.decrypt_retried` (tagged `outcome`: `RECOVERED` or `FAILED`), recorded through
-  `metrics(StreamRuneMetrics)` on the three engine builders — the integrations pass their metrics
+  `metrics(StreamRuneMetrics)` on the four engine builders — the integrations pass their metrics
   bean — and each logs a `WARN`.
 - Vault and AWS KMS `build()` fail closed without a `ForgottenSubjectStore`; `JdbcForgottenSubjectStore`
   is the durable one, auto-wired by the integrations whenever a `DataSource` is present.
@@ -1643,8 +1644,9 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
 - Least privilege: `SELECT`, `INSERT`, `UPDATE`, `DELETE` on StreamRune tables, `USAGE` on their
   sequences (and on the schema, unless it is `public`), the read-model `<name>_view` tables created
   ahead of time by the migration role (`JdbcProjectionRepository.createTableSql`) and `EXECUTE` on
-  `streamrune_raise(text, text, text)` (PostgreSQL grants it to `PUBLIC` by default); `DELETE` is
-  required by the retention sweepers, the discard/purge paths and crypto key deletion.
+  `streamrune_raise(text, text, text)` and `streamrune_take_offsets(integer)` (PostgreSQL grants it
+  to `PUBLIC` by default); `DELETE` is required by the retention sweepers, the discard/purge paths
+  and crypto key deletion.
   Revoke `DELETE` only on `event_stream` and `audit_log` if immutability must be enforced by the
   database.
 - Duration properties: a window or interval that can be switched off treats zero and negative as

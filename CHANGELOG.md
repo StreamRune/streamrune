@@ -28,12 +28,12 @@ jars. In brief:
   `@ProjectionConfig`, …), and the integrations refuse to start on the misconfigurations their
   startup validators check.
 - **GDPR crypto-shredding.** A `String` record component marked `@Encrypted(subjectId = "…")` is
-  encrypted under its subject's key, held in PostgreSQL, in a key directory, in HashiCorp Vault's
-  transit engine or under an AWS KMS key. `ForgetSubjectService.forget` deletes the key and then
-  runs the registered purgers — the aggregate snapshots among them, unless the application declares
-  that it keeps none. A field whose key is gone reads `[REDACTED]`, so replays and rebuilds keep
-  working. The PostgreSQL, filesystem and AWS KMS engines verify every encryption before they
-  return it, so a wrong cipher result is never stored, and retry a decryption that fails its
+  encrypted under its subject's key, held in PostgreSQL, in SQLite, in a key directory, in
+  HashiCorp Vault's transit engine or under an AWS KMS key. `ForgetSubjectService.forget` deletes
+  the key and then runs the registered purgers — the aggregate snapshots among them, unless the
+  application declares that it keeps none. A field whose key is gone reads `[REDACTED]`, so replays
+  and rebuilds keep working. The PostgreSQL, SQLite, filesystem and AWS KMS engines verify every encryption before
+  they return it, so a wrong cipher result is never stored, and retry a decryption that fails its
   authentication tag once. `ExportSubjectDataService` collects a subject's data for an access request
   into a `SubjectExport`, which Spring Boot, Quarkus and Micronaut write as plain JSON.
 - **Sagas with subscription leadership.** `SagaRunner` drives a saga from any subscription: every
@@ -1019,10 +1019,11 @@ interface it decorates to the interface's default. See [API stability](README.md
   the Gradle build), so an application compiles every documented call with the StreamRune module
   alone. The one exception is an optional dependency that the application adds to use the feature
   that names it, which the POM leaves out: Spring MVC, Spring Boot Actuator, the Servlet API, Spring
-  Security and OpenTelemetry in `streamrune-spring`; Quarkus REST, SmallRye Health, the Quarkus
-  Security extension (`io.quarkus:quarkus-security`) and Agroal in `streamrune-quarkus`; Micronaut
-  Management, Micronaut Security and OpenTelemetry in `streamrune-micronaut`. Two APIs of such
-  features reach the compile scope through other dependencies all the same: the Bean Validation API
+  Security and OpenTelemetry in `streamrune-spring`; OpenTelemetry in `streamrune-runtime`
+  (`OpenTelemetryTracing.of(OpenTelemetry, TracingSettings)`); Quarkus REST, SmallRye Health, the
+  Quarkus Security extension (`io.quarkus:quarkus-security`) and Agroal in `streamrune-quarkus`;
+  Micronaut Management, Micronaut Security and OpenTelemetry in `streamrune-micronaut`. Two APIs of
+  such features reach the compile scope through other dependencies all the same: the Bean Validation API
   through `streamrune-runtime` (the validation provider stays the application's), and the
   `io.quarkus.security:quarkus-security` jar with `SecurityIdentity` through `quarkus-vertx`.
   `check` holds every module to this (`verifyApiSurface`). So `streamrune-integration-api` brings
