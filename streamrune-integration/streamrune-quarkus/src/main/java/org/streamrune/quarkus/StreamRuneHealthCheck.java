@@ -31,15 +31,15 @@ import org.streamrune.runtime.SubscriptionHealthContributor;
  * quarkus.smallrye-health.check."org.streamrune.quarkus.StreamRuneHealthCheck".enabled=false}; to
  * replace it, turn it off and declare your own {@code @Readiness} check.
  *
- * <p>Reports UP when the PostgreSQL DataSource accepts connections, no subscription is DOWN and no
- * started background relay has lost its thread. A subscription is DOWN only when it is stopped or
- * terminally halted; one that is behind (lag) or failing (consecutive errors) is DEGRADED in the
- * response data and leaves the check UP. Lag is measured against the checkpoint all replicas share,
- * so a lag-driven DOWN would take every replica out of readiness during a catch-up or rebuild. The
- * DataSource is optional: a health check is unremovable, so a direct injection would fail the build
- * for applications that use a custom (non-JDBC) {@link EventStore} and have no DataSource bean at
- * all. When no DataSource exists the connectivity check is skipped and that is reported explicitly
- * in the response data.
+ * <p>Reports UP when the application's DataSource (PostgreSQL or SQLite) accepts connections, no
+ * subscription is DOWN and no started background relay has lost its thread. A subscription is DOWN
+ * only when it is stopped or terminally halted; one that is behind (lag) or failing (consecutive
+ * errors) is DEGRADED in the response data and leaves the check UP. Lag is measured against the
+ * checkpoint all replicas share, so a lag-driven DOWN would take every replica out of readiness
+ * during a catch-up or rebuild. The DataSource is optional: a health check is unremovable, so a
+ * direct injection would fail the build for applications that use a custom (non-JDBC) {@link
+ * EventStore} and have no DataSource bean at all. When no DataSource exists the connectivity check
+ * is skipped and that is reported explicitly in the response data.
  *
  * <p>A projection's entry also names the checkpoint target its checkpoint lives in ({@code
  * subscription.<name>.store}: the read-model store it is routed to, or {@code

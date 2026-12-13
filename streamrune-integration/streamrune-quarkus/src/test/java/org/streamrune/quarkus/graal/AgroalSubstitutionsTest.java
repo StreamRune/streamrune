@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Test;
  * way into the classes that name Agroal types goes through the substituted class, while that class
  * names no Agroal type itself, and while the methods it replaces keep their signatures; the image
  * builder applies it, so a gap would otherwise surface only in a Quarkus native build of an
- * application without Agroal (the demo's native smoke test builds one).
+ * application without Agroal.
  */
 class AgroalSubstitutionsTest {
 
@@ -67,7 +67,19 @@ class AgroalSubstitutionsTest {
         .containsExactlyInAnyOrderElementsOf(declared.stream().map(Method::getName).toList());
     for (Method replacement : replacements) {
       Method original =
-          access.getDeclaredMethod(replacement.getName(), replacement.getParameterTypes());
+          Arrays.stream(access.getDeclaredMethods())
+              .filter(method -> method.getName().equals(replacement.getName()))
+              .filter(
+                  method ->
+                      Arrays.equals(method.getParameterTypes(), replacement.getParameterTypes()))
+              .findFirst()
+              .orElseThrow(
+                  () ->
+                      new AssertionError(
+                          "AgroalAccess has no method "
+                              + replacement.getName()
+                              + Arrays.toString(replacement.getParameterTypes())
+                              + " for the substitute to replace"));
       assertThat(original.getReturnType()).isEqualTo(replacement.getReturnType());
       assertThat(Modifier.isStatic(original.getModifiers()))
           .isEqualTo(Modifier.isStatic(replacement.getModifiers()));

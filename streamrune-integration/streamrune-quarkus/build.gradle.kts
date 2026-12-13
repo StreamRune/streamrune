@@ -177,7 +177,8 @@ val agroalAbsentTest =
     tasks.register<Test>("agroalAbsentTest") {
         group = "verification"
         description =
-            "Runs the saga parallelism and SQLite pool-size checks on a classpath without the Agroal jars."
+            "Runs the saga parallelism and SQLite pool-size checks, and the condition of the " +
+                "native-image Agroal substitution, on a classpath without the Agroal jars."
         val testSourceSet = project.the<SourceSetContainer>()["test"]
         testClassesDirs = testSourceSet.output.classesDirs
         classpath = testSourceSet.runtimeClasspath.filter { !it.name.startsWith("agroal-") }
