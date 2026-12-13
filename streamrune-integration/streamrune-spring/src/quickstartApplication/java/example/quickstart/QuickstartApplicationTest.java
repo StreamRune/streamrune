@@ -23,7 +23,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  *
  * <p>The class path is the one the module publishes for its consumers: the module's jar and its
  * {@code api} and {@code implementation} dependencies, never a {@code compileOnly} one or a test
- * dependency of the module. The {@code quickstartApplicationTest} Gradle task runs this class.
+ * dependency of the module. Every library the Spring Boot BOM manages runs at the BOM's version, as
+ * in a Spring Boot application. The {@code quickstartApplicationTest} Gradle task runs this class.
  */
 class QuickstartApplicationTest {
 

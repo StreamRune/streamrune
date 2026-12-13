@@ -1049,8 +1049,9 @@ interface it decorates to the interface's default. See [API stability](README.md
   (`streamrune-integration-api`, `-postgres`) and Kafka clients 4.4.0 (`streamrune-kafka-outbox`),
   so a Spring Boot application runs those, not the versions the modules are built with. StreamRune
   calls only the basic API of each (Flyway's `configure()...migrate()`, a HikariCP pool, a JDBC
-  connection, `KafkaProducer.send`), and its own tests do not run with the Spring Boot BOM: the
-  Kafka clients 4.x line is not exercised by them. An application that needs the framework's version
+  connection, `KafkaProducer.send`). Of its own tests, one runs on the Spring Boot BOM: it starts
+  the Spring Boot application of the quick start on the versions above and places an order on
+  PostgreSQL; the Kafka clients 4.x line is not exercised by them. An application that needs the framework's version
   pins it, with `ext["flyway.version"] = "13.13.0"` (Gradle, `io.spring.dependency-management`) or
   `<flyway.version>13.13.0</flyway.version>` (Maven, `spring-boot-starter-parent`) and the property
   of each other library (`hikaricp.version`, `sqlite-jdbc.version`, `kafka.version`,

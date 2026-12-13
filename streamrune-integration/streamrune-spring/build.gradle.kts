@@ -157,8 +157,10 @@ val sqliteCryptoAbsentTest =
 
 // The application of docs/QUICKSTART.md, section 8, on the class path a consumer of this module
 // gets: the module's jar with its api and implementation dependencies (the variant the published
-// POM is generated from), spring-boot-starter-web and spring-boot-starter-jdbc under the Spring Boot
-// BOM, and nothing of the module's compileOnly or test dependencies. The test harness adds JUnit,
+// POM is generated from), spring-boot-starter-web and spring-boot-starter-jdbc, and nothing of the
+// module's compileOnly or test dependencies. The Spring Boot BOM is an enforced platform: it sets the
+// version of every library it manages, also one the module declares above it (Flyway), as
+// spring-boot-starter-parent and io.spring.dependency-management do. The test harness adds JUnit,
 // AssertJ and Testcontainers' PostgreSQL; the test asserts that no optional dependency of the module
 // arrived with them. It starts the application on PostgreSQL and places an order over HTTP.
 val quickstartApplication =
@@ -169,7 +171,8 @@ val quickstartApplication =
 dependencies {
     "quickstartApplicationImplementation"(project(path))
     "quickstartApplicationImplementation"(
-        platform("org.springframework.boot:spring-boot-dependencies:${libs.versions.spring.boot.get()}"))
+        enforcedPlatform(
+            "org.springframework.boot:spring-boot-dependencies:${libs.versions.spring.boot.get()}"))
     "quickstartApplicationImplementation"(libs.spring.boot.starter.web)
     "quickstartApplicationImplementation"(libs.spring.boot.starter.jdbc)
     "quickstartApplicationImplementation"(platform(libs.junit.bom))
