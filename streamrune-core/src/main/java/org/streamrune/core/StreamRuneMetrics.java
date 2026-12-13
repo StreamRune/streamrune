@@ -168,7 +168,8 @@ public interface StreamRuneMetrics {
   /**
    * Records an event appended to the store for the given event type.
    *
-   * @param eventType simple class name of the event
+   * @param eventType the event's type name, the name its {@link EventTypeRegistry} stores it under
+   *     ({@link EventTypeRegistry#eventTypeOf})
    */
   default void recordEventAppended(String eventType) {
     recordEventAppended();

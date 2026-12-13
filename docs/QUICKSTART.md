@@ -480,7 +480,9 @@ StreamRune streamRune = StreamRune.builder()
         new PostgresEventStoreFactory(dataSource, settings.typeRegistry())
             .cryptoEngine(settings.cryptoEngine()))       // engine reaches the store here
     .cryptoEngine(crypto)                                 // collected into EventStoreSettings
-    .registerEventType("OrderPlaced", OrderPlaced.class)
+    .registerEventType("OrderPlaced", OrderPlaced.class)  // every event the decider returns
+    .registerEventType("OrderConfirmed", OrderConfirmed.class)
+    .registerEventType("OrderCancelled", OrderCancelled.class)
     .register(ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
     .build();
 ```
@@ -746,9 +748,11 @@ plus every sealed interface and sealed abstract class (see below). `registerSeri
 the same for an explicit list. Over-registering a never-serialised type is harmless.
 
 **Sealed hierarchies must be registered at the sealed type itself.** StreamRune walks sealed
-hierarchies through `Class.getPermittedSubclasses()`: `DeadLetterRetryRunner.Builder.registerCommand(OrderCommand.class)`
-registers every command the root permits (a dead-letter entry names the concrete command class),
-and the authorization and `@Encrypted` startup checks inspect every permitted subtype. A GraalVM
+hierarchies through `Class.getPermittedSubclasses()`: `SimpleEventTypeRegistry.Builder.registerSealed(OrderEvent.class)`
+names every event the root permits (the name each event is stored under),
+`DeadLetterRetryRunner.Builder.registerCommand(OrderCommand.class)` registers every command the root
+permits (a dead-letter entry names the concrete command class), and the authorization and
+`@Encrypted` startup checks inspect every permitted subtype. A GraalVM
 native image answers that call only for a sealed type that is registered for reflection; for any
 other it reports the type as sealed with **no** permitted subclasses (measured on GraalVM CE
 25.0.1 — registering only the subclasses does not help, and every nested sealed level needs its own

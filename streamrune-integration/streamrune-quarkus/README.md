@@ -674,7 +674,8 @@ bus.
   **Sealed command/event interfaces need a `{"type": "…"}` entry in the application's
   `META-INF/native-image/<groupId>/<artifactId>/reachability-metadata.json`**:
   `@RegisterForReflection` on a sealed type writes a legacy `reflect-config.json` entry without its
-  permitted subclasses, so the image reports the type as sealed with none, and the dead-letter
-  runner's `registerCommand(Root.class)` and the `@Encrypted` / authorization startup checks refuse
-  to start the application (see Quickstart §10). The demo's `quarkus-app` does exactly this and its
+  permitted subclasses, so the image reports the type as sealed with none, and the event type
+  registry's `registerSealed(Root.class)`, the dead-letter runner's `registerCommand(Root.class)`
+  and the `@Encrypted` / authorization startup checks refuse to start the application (see
+  Quickstart §10). The demo's `quarkus-app` does exactly this and its
   native smoke test replays a dead-lettered command through its sealed root.

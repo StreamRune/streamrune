@@ -415,6 +415,8 @@ class QuickstartSamplesTest {
                         .cryptoEngine(settings.cryptoEngine()))
             .cryptoEngine(crypto)
             .registerEventType("OrderPlaced", OrderPlaced.class)
+            .registerEventType("OrderConfirmed", OrderConfirmed.class)
+            .registerEventType("OrderCancelled", OrderCancelled.class)
             .register(
                 ORDER,
                 OrderCommand.class,
@@ -446,6 +448,30 @@ class QuickstartSamplesTest {
     // build() would open a connection to create the store, so the samples stop here.
     assertThat(usage).isNotNull();
     assertThat(quickStart).isNotNull();
+  }
+
+  @Test
+  void section9_theUsageFacadeNamesEveryEventTheDeciderReturns() {
+    // The "Usage" facade over an in-memory store: every command of the decider is stored.
+    StreamRune streamRune =
+        StreamRune.builder()
+            .eventStoreFactoryProvider(
+                settings ->
+                    () -> new InMemoryEventStore(settings.typeRegistry(), settings.cryptoEngine()))
+            .cryptoEngine(new InMemoryCryptoEngine())
+            .registerEventType("OrderPlaced", OrderPlaced.class)
+            .registerEventType("OrderConfirmed", OrderConfirmed.class)
+            .registerEventType("OrderCancelled", OrderCancelled.class)
+            .register(
+                ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
+            .build();
+
+    assertThat(streamRune.execute(new PlaceOrder("order-42", "product-7", 3)).events()).hasSize(1);
+    assertThat(streamRune.execute(new ConfirmOrder("order-42")).events()).hasSize(1);
+    assertThat(streamRune.execute(new CancelOrder("order-42", "changed my mind")).events())
+        .hasSize(1);
+
+    streamRune.close();
   }
 
   @Test
