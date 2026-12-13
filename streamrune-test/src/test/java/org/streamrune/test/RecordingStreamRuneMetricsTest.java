@@ -48,6 +48,7 @@ class RecordingStreamRuneMetricsTest {
           entry("recordDeadLetterExhausted", MetricNames.DLQ_EXHAUSTED),
           entry("recordDeadLetterStaleReplayBlocked", MetricNames.DLQ_STALE_REPLAY_BLOCKED),
           entry("recordDeadLetterReaderBehind", MetricNames.DLQ_READER_BEHIND),
+          entry("recordDeadLetterUnknownCommandType", MetricNames.DLQ_UNKNOWN_COMMAND_TYPE),
           entry("recordLockWait", MetricNames.LOCKS_WAIT),
           entry("recordEventAppended", MetricNames.EVENTS_APPENDED),
           entry("recordEventReplayed", MetricNames.EVENTS_REPLAYED),
@@ -199,7 +200,7 @@ class RecordingStreamRuneMetricsTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        StreamRuneMetrics.class, RecordingStreamRuneMetrics.class, 100);
+        StreamRuneMetrics.class, RecordingStreamRuneMetrics.class, 101);
   }
 
   @Test

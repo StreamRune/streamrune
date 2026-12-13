@@ -74,10 +74,9 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
 class DlqReplayAuthzE2EIT extends E2ETestBase {
 
   private static final String ADMIN_USER = "admin-user";
-  // The bus persists the fully-qualified class name on the DLQ entry, and the retry runner
-  // resolves it FQN-exactly (registerCommand keys by it), so the persisted-commandType assertion
-  // must use the FQN, not the simple name.
-  private static final String COMMAND_TYPE = ProtectedCommand.class.getName();
+  // The bus stores the command's name in its registry on the DLQ entry: by the default rule, the
+  // simple class name. The retry runner resolves it through the same registry.
+  private static final String COMMAND_TYPE = "ProtectedCommand";
 
   private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -206,7 +205,6 @@ class DlqReplayAuthzE2EIT extends E2ETestBase {
         // package-private, so the replay is driven through the actual start()/loop path, not poked
         // directly — this is the production code path end to end).
         .pollInterval(Duration.ofMillis(50))
-        .registerCommand(ProtectedCommand.class)
         .build();
   }
 

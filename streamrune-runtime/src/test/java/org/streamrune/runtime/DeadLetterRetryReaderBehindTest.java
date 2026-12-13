@@ -350,7 +350,7 @@ class DeadLetterRetryReaderBehindTest {
             .batchSize(2)
             .clock(clock)
             .leadership(leadership)
-            .registerCommand(ReserveStock.class)
+            .commandTypeRegistry(DeadLetterRetryRunnerTest.typesOf(ReserveStock.class))
             .build();
 
     var poll = logDuring(runner::pollCycle);
@@ -538,8 +538,8 @@ class DeadLetterRetryReaderBehindTest {
             .objectMapper(objectMapper)
             .policy(policy(5, false))
             .clock(clock)
-            .registerCommand(ReserveStock.class)
-            .registerCommand(ReleaseStock.class)
+            .commandTypeRegistry(
+                DeadLetterRetryRunnerTest.typesOf(ReserveStock.class, ReleaseStock.class))
             .build();
 
     List<String> info = infoLinesDuring(runner::pollCycle);
@@ -778,7 +778,7 @@ class DeadLetterRetryReaderBehindTest {
       queue.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               objectMapper.writeValueAsString(command),
-              type.getName(),
+              type.getSimpleName(),
               commandId,
               StreamId.of(STOCK, AggregateId.of(itemId)),
               EventSchemaAheadException.class.getName(),
@@ -858,7 +858,7 @@ class DeadLetterRetryReaderBehindTest {
         .objectMapper(objectMapper)
         .policy(policy)
         .pollInterval(Duration.ofMinutes(1))
-        .registerCommand(ReserveStock.class)
+        .commandTypeRegistry(DeadLetterRetryRunnerTest.typesOf(ReserveStock.class))
         .metrics(metrics)
         .build();
   }
@@ -877,7 +877,7 @@ class DeadLetterRetryReaderBehindTest {
         .pollInterval(Duration.ofMinutes(1))
         .batchSize(batchSize)
         .clock(clock)
-        .registerCommand(ReserveStock.class)
+        .commandTypeRegistry(DeadLetterRetryRunnerTest.typesOf(ReserveStock.class))
         .metrics(metrics)
         .build();
   }

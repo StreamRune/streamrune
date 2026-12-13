@@ -19,6 +19,7 @@ import org.streamrune.core.*;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus.CommandResult;
 import org.streamrune.core.CommandBus.ShortCircuitReason;
+import org.streamrune.core.CommandNames;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.crypto.SubjectForgottenException;
@@ -620,7 +621,7 @@ class VirtualThreadCommandBusTest {
     // The bus persists the FULLY-QUALIFIED class name (not the simple name), so DLQ replay
     // resolves by FQN and same-simple-name commands across packages can never route to the wrong
     // decider.
-    assertEquals(FailingCommand.Fail.class.getName(), dlqEntries.getFirst().commandType());
+    assertEquals("Fail", dlqEntries.getFirst().commandType());
     // The bus must capture the bound request context onto the DLQ entry so a replay can rebind it
     // (events keep correlation; fail-closed authz re-evaluates as the original user).
     // runWithContext
@@ -2955,6 +2956,8 @@ class VirtualThreadCommandBusTest {
             .locker(new LocalStripedLocker(16))
             .register(A, PolyA.class, c -> AggregateId.of("via-a"), new AnyCommandDecider<PolyA>())
             .register(B, PolyB.class, c -> AggregateId.of("via-b"), new AnyCommandDecider<PolyB>())
+            // Neither root is sealed: the class implementing both is named explicitly.
+            .commandNames(CommandNames.builder().name("PolyCommand", PolyCommand.class).build())
             .build();
 
     var resultAb = new AtomicReference<CommandResult>();
@@ -2976,6 +2979,7 @@ class VirtualThreadCommandBusTest {
             .locker(new LocalStripedLocker(16))
             .register(B, PolyB.class, c -> AggregateId.of("via-b"), new AnyCommandDecider<PolyB>())
             .register(A, PolyA.class, c -> AggregateId.of("via-a"), new AnyCommandDecider<PolyA>())
+            .commandNames(CommandNames.builder().name("PolyCommand", PolyCommand.class).build())
             .build();
 
     var resultBa = new AtomicReference<CommandResult>();

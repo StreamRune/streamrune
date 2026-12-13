@@ -16,6 +16,8 @@ import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.CommandInterceptor;
+import org.streamrune.core.CommandNames;
+import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.Decider;
 import org.streamrune.core.EventStore;
@@ -145,6 +147,18 @@ public final class StreamRune implements CommandBus, AutoCloseable {
    */
   public CommandBus commandBus() {
     return commandBus;
+  }
+
+  /**
+   * Returns the registry the facade's command bus names every command through: the one given to
+   * {@link Builder#commandTypeRegistry}, or the one derived from the decider registrations and the
+   * {@link Builder#commandNames CommandNames} ({@link VirtualThreadCommandBus#commandTypes()}). A
+   * {@link DeadLetterRetryRunner} that replays on this facade reads it.
+   *
+   * @return the registry in use; never {@code null}
+   */
+  public CommandTypeRegistry commandTypes() {
+    return commandBus.commandTypes();
   }
 
   /**
@@ -737,6 +751,27 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       return this;
     }
 
+    /**
+     * Sets the command names the application chooses itself (see {@link
+     * VirtualThreadCommandBus.Builder#commandNames}). Optional; cannot be combined with {@link
+     * #commandTypeRegistry}.
+     */
+    public Builder commandNames(CommandNames commandNames) {
+      busBuilder.commandNames(commandNames);
+      return this;
+    }
+
+    /**
+     * Sets the registry the command bus names every command through, in place of the one it derives
+     * from the decider registrations (see {@link
+     * VirtualThreadCommandBus.Builder#commandTypeRegistry}). Optional; cannot be combined with
+     * {@link #commandNames}.
+     */
+    public Builder commandTypeRegistry(CommandTypeRegistry commandTypeRegistry) {
+      busBuilder.commandTypeRegistry(commandTypeRegistry);
+      return this;
+    }
+
     /** Sets the lock timeout for aggregate locking. Defaults to 5 seconds. */
     public Builder lockTimeout(Duration lockTimeout) {
       busBuilder.lockTimeout(lockTimeout);
@@ -1059,8 +1094,11 @@ public final class StreamRune implements CommandBus, AutoCloseable {
      *     {@code @RequireRole}/{@code @RequirePermission} and no {@link
      *     AnnotationAuthorizationInterceptor} is among the interceptors, or if a decider is
      *     registered and the registry given to eventTypeRegistry(...) answers {@link
-     *     EventTypeRegistry#eventTypeOf} with {@link UnsupportedOperationException}, both of which
-     *     are refused before any event store is created
+     *     EventTypeRegistry#eventTypeOf} with {@link UnsupportedOperationException}, or if the
+     *     command names cannot be resolved (see {@link
+     *     VirtualThreadCommandBus.Builder#commandTypeRegistry} and {@link
+     *     VirtualThreadCommandBus.Builder#commandNames}), all of which are refused before any event
+     *     store is created
      */
     public StreamRune build() {
       // The tracing meets the metrics here: one guard, bound once, for everything the facade
@@ -1068,6 +1106,7 @@ public final class StreamRune implements CommandBus, AutoCloseable {
       tracing = GuardedTracing.of(tracing, metrics);
       busBuilder.tracing(tracing);
       busBuilder.requireAuthorizationEnforcement();
+      busBuilder.resolveCommandTypes();
       if (eventTypeRegistry != null && busBuilder.hasDeciders()) {
         VirtualThreadCommandBus.Builder.requireRegistryNamesEvents(eventTypeRegistry);
       }

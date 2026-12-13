@@ -310,6 +310,14 @@ public final class GuardedMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordDeadLetterUnknownCommandType(String commandType) {
+    sampleWith(
+        "recordDeadLetterUnknownCommandType",
+        commandType,
+        StreamRuneMetrics::recordDeadLetterUnknownCommandType);
+  }
+
+  @Override
   public void recordLockWait(long durationNanos) {
     sampleLong("recordLockWait", durationNanos, StreamRuneMetrics::recordLockWait);
   }

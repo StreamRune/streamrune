@@ -11,6 +11,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -337,6 +338,18 @@ public final class SqliteDeadLetterQueue implements DeadLetterQueue {
         COUNT_PENDING,
         "Failed to count dead letter queue entries",
         SqliteQueries.NO_PARAMETERS);
+  }
+
+  /** The distinct stored command types, read from {@code dead_letter_queue}. */
+  @Override
+  public Set<String> storedCommandTypes() {
+    return Set.copyOf(
+        SqliteQueries.list(
+            dataSource,
+            rs -> rs.getString(1),
+            "SELECT DISTINCT command_type FROM dead_letter_queue",
+            "Failed to read the stored dead letter command types",
+            SqliteQueries.NO_PARAMETERS));
   }
 
   @Override

@@ -746,7 +746,6 @@ class ListenerContinuationTest {
                 new DeadLetterRetryPolicy(
                     3, Duration.ZERO, 2.0, false, DeadLetterRetryPolicy.UnkeyedReplay.AUTOMATIC))
             .pollInterval(Duration.ofMinutes(1))
-            .registerCommand(Capture.class)
             .build()) {
       replay.pollCycle();
     }

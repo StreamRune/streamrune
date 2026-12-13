@@ -441,7 +441,6 @@ class DeadLetterOneEntryPerKeyTest {
                     2.0,
                     false,
                     DeadLetterRetryPolicy.UnkeyedReplay.OPERATOR_ONLY))
-            .registerCommand(CounterCommand.class)
             .build();
     runner.pollCycle();
 
@@ -562,10 +561,14 @@ class DeadLetterOneEntryPerKeyTest {
       DeadLetterRetryRunner.builder()
           .deadLetterQueue(deadLetters)
           .commandBus(bus)
+          // Read by a bus of another kind; a VirtualThreadCommandBus is compared with it.
+          .commandTypeRegistry(
+              bus instanceof VirtualThreadCommandBus
+                  ? null
+                  : DeadLetterRetryRunnerTest.typesOf(Adjust.class))
           .objectMapper(new ObjectMapper())
           .policy(policy)
           .inboxRetentionMaxAge(window)
-          .registerCommand(CounterCommand.class)
           .build();
     } finally {
       logger.detachAppender(appender);
@@ -597,7 +600,7 @@ class DeadLetterOneEntryPerKeyTest {
       CommandId id, Adjust command, IdempotencyKey key, int dlqAttempts) {
     return new DeadLetterQueue.DeadLetterEntry(
         id,
-        Adjust.class.getName(),
+        Adjust.class.getSimpleName(),
         "{\"id\":\"" + command.id() + "\",\"delta\":" + command.delta() + "}",
         StreamId.of(COUNTER, AggregateId.of(command.id())),
         EventStoreException.class.getName(),

@@ -1701,18 +1701,10 @@ public class StreamRuneProducers {
    * {@link #sagaStore} wire their mappers, so {@code @Encrypted} command fields round-trip as
    * ciphertext instead of plaintext PII regardless of any application ObjectMapper bean.
    *
-   * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command class by its
-   * fully-qualified class name (see {@code VirtualThreadCommandBus.publishToDeadLetterQueue}), and
-   * the registry is keyed by that name. It is seeded here from the same {@link DeciderRegistration}
-   * beans {@link #virtualThreadCommandBus} already consumes, so every command type registered with
-   * the bus is also resolvable by the runner — without this, the registry would be empty and every
-   * retry would be permanently unresolvable. {@link
-   * org.streamrune.runtime.DeadLetterRetryRunner.Builder#registerCommand(Class)} is available for
-   * command types published to the DLQ without a decider registration bean. A registration whose
-   * command type is a sealed root (the usual {@code OrderCommand.class}) makes every permitted
-   * command resolvable, since {@code registerCommand} expands a sealed hierarchy and the bus
-   * persists the concrete class; one registered by a non-sealed supertype cannot be expanded, so
-   * its concrete commands replay only from a runner the application builds and registers them on.
+   * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command type through
+   * the registry the command bus names every command with. It reads it from a {@code
+   * VirtualThreadCommandBus}; for a bus it cannot read it from, it is given the registry derived
+   * from the same {@link DeciderRegistration} beans the integration's bus is built from.
    *
    * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
    *     encryption would persist {@code @Encrypted} DLQ payloads as PLAINTEXT
@@ -1760,10 +1752,12 @@ public class StreamRuneProducers {
             .inboxRetentionMaxAge(properties.inbox().retentionMaxAge())
             .pollInterval(properties.deadLetter().retryInterval());
 
-    for (DeciderRegistration<?, ?, ?> reg : registrations) {
-      // registerCommand keys by fully-qualified class name, so replay resolves by FQN and
-      // two commands sharing a simple name across bounded contexts can never collide in the map.
-      builder.registerCommand(reg.commandType());
+    if (!(commandBus.get() instanceof org.streamrune.runtime.VirtualThreadCommandBus)) {
+      // The bus the runner cannot read the registry from is the integration's own, built from
+      // these registrations without CommandNames: the derived registry is the one it names with.
+      builder.commandTypeRegistry(
+          org.streamrune.runtime.DerivedCommandTypes.from(
+              registrations, org.streamrune.core.CommandNames.builder().build()));
     }
 
     // Thread the single-active-consumer leadership bean (LeaseBasedLeadership when a

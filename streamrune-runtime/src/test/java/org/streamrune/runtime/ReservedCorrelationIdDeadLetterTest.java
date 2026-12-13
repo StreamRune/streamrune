@@ -268,7 +268,7 @@ class ReservedCorrelationIdDeadLetterTest {
     deadLetters.publish(
         new DeadLetterQueue.DeadLetterPublishRequest(
             "{\"paymentId\":\"pay-9\"}",
-            Charge.class.getName(),
+            Charge.class.getSimpleName(),
             commandId,
             StreamId.of(PAYMENT, AggregateId.of("pay-9")),
             IllegalStateException.class.getName(),
@@ -289,7 +289,6 @@ class ReservedCorrelationIdDeadLetterTest {
                 new DeadLetterRetryPolicy(
                     3, Duration.ZERO, 2.0, false, DeadLetterRetryPolicy.UnkeyedReplay.AUTOMATIC))
             .pollInterval(Duration.ofMinutes(1))
-            .registerCommand(Charge.class)
             .build()) {
       replay.pollCycle();
       replay.pollCycle();

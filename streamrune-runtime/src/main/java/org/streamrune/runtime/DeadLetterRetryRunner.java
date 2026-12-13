@@ -11,11 +11,9 @@ import java.lang.reflect.Type;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -31,10 +29,10 @@ import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandBusClosedException;
 import org.streamrune.core.CommandBusOverloadedException;
 import org.streamrune.core.CommandFailureClassification;
+import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterRetryPolicy;
 import org.streamrune.core.EventSchemaAheadException;
-import org.streamrune.core.SealedHierarchy;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.StreamRuneContext.RequestContext;
 import org.streamrune.core.StreamRuneMetrics;
@@ -222,8 +220,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     REPLAYED,
     /**
      * The replay failed or could not be attempted (the command failed again, an interceptor vetoed
-     * it, its type is not registered, its payload cannot be read or was not recorded, or it carries
-     * crypto-shredded data). The entry's attempt count was bumped; under {@code
+     * it, it targets another stream than the entry, its payload cannot be read or was not recorded,
+     * or it carries crypto-shredded data). The entry's attempt count was bumped; under {@code
      * discardAfterMaxRetries} an entry that crossed {@code maxRetries} was discarded.
      */
     FAILED,
@@ -252,6 +250,19 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      */
     READER_BEHIND,
     /**
+     * No command class this release registers answers to the entry's stored command type ({@link
+     * CommandTypeRegistry#resolveCommandType}): the command class was renamed without keeping its
+     * stored name as a pin or an alias, a replica of an older release replays an entry a newer one
+     * stored, or the command was removed. Nothing was executed, and the failure is not the
+     * command's, so it is not counted: the entry keeps its attempt count, and only its last attempt
+     * time becomes the replay's, as for {@link #READER_BEHIND}; it is replayed again after its
+     * backoff and succeeds once a release answers to the name. On the schedule such a replay takes
+     * no slot of the poll's batch. Every such replay is counted in {@code
+     * streamrune.dlq.unknown_command_type}, tagged by the stored name, and a poll names its unknown
+     * names in one {@code WARN} line.
+     */
+    UNKNOWN_COMMAND_TYPE,
+    /**
      * The entry's command ran under an idempotency key and was first received longer ago than the
      * command-inbox retention window, so the inbox might not hold the row that deduplicates the
      * replay against the caller's own retry. Nothing was executed and the entry is unchanged.
@@ -277,7 +288,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   private final ObjectMapper objectMapper;
   private final DeadLetterRetryPolicy policy;
   private final int batchSize;
-  private final Map<String, Class<?>> commandTypeRegistry;
+  private final CommandTypeRegistry commandTypes;
   private final Clock clock;
   private final SubscriptionLeadership leadership;
   private final StreamRuneMetrics metrics;
@@ -334,7 +345,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       DeadLetterRetryPolicy policy,
       Duration pollInterval,
       int batchSize,
-      Map<String, Class<?>> commandTypeRegistry,
+      CommandTypeRegistry commandTypes,
       Clock clock,
       SubscriptionLeadership leadership,
       StreamRuneMetrics metrics,
@@ -347,7 +358,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     this.objectMapper = objectMapper;
     this.policy = policy;
     this.batchSize = batchSize;
-    this.commandTypeRegistry = Map.copyOf(commandTypeRegistry);
+    this.commandTypes = commandTypes;
     this.clock = clock;
     this.leadership = Objects.requireNonNull(leadership, "leadership is required");
     this.metrics =
@@ -421,7 +432,53 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           "DeadLetterRetryRunner already started — call start() exactly once");
     }
     running = true;
+    reportUnansweredStoredNames();
     pollThread = Thread.ofVirtual().name("streamrune-dlq-retry").start(this::runPollLoop);
+  }
+
+  /**
+   * Reads the distinct command types the queue holds once ({@link
+   * DeadLetterQueue#storedCommandTypes()}) and names, at {@code ERROR}, those no command class this
+   * runner's registry knows answers to: their entries cannot be replayed until a release registers
+   * the name again, as the class's name or an alias. A queue that does not support the read is
+   * skipped with an {@code INFO} line, and a failing read with a {@code WARN}: the check is
+   * advisory and never stops the runner.
+   */
+  void reportUnansweredStoredNames() {
+    Set<String> stored;
+    try {
+      stored = deadLetterQueue.storedCommandTypes();
+    } catch (UnsupportedOperationException _) {
+      LOG.info(
+          "DeadLetterQueue {} does not list its stored command types; the start-up check of the"
+              + " names no registered command answers to is skipped",
+          deadLetterQueue.getClass().getName());
+      return;
+    } catch (RuntimeException readFailure) {
+      LOG.warn(
+          "Could not read the command types stored in the dead letter queue for the start-up"
+              + " check: {}",
+          LogSanitizer.sanitizeFreeText(readFailure.getMessage()));
+      return;
+    }
+    var unanswered =
+        stored.stream()
+            .filter(name -> commandTypes.resolveCommandType(name).isEmpty())
+            .sorted()
+            .map(LogSanitizer::sanitizeForLog)
+            .toList();
+    if (!unanswered.isEmpty()) {
+      LOG.error(
+          "The dead letter queue holds entries under {} command type{} that no registered command"
+              + " answers to: {}. Their replays execute nothing and count no attempt until a"
+              + " release answers to the name: if a command class was renamed, keep its stored"
+              + " name with CommandNames.name(\"<stored name>\", <class>) or"
+              + " CommandNames.alias(\"<stored name>\", <class>); if the command was removed,"
+              + " discard its entries (streamrune.dlq.unknown_command_type counts the replays)",
+          unanswered.size(),
+          unanswered.size() == 1 ? "" : "s",
+          unanswered);
+    }
   }
 
   @Override
@@ -776,6 +833,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     var readerBehind = new ReaderBehindTally();
     BatchTally tally = replayDueEntries(entries, includeUnkeyed, now, seen, readerBehind);
     reportReaderBehind(readerBehind, tally, queuedAfterThePage, fetchLimit);
+    reportUnknownCommandTypes(readerBehind);
     reportStaleSkipped(tally.staleSkipped);
     boolean full = (tally.stoppedEarly && tally.processed >= batchSize) || queuedAfterThePage;
     return full && tally.replayed > 0;
@@ -822,7 +880,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       if (outcome == RetryOutcome.REPLAYED) {
         tally.replayed++;
       }
-      if (outcome == RetryOutcome.READER_BEHIND) {
+      if (outcome == RetryOutcome.READER_BEHIND || outcome == RetryOutcome.UNKNOWN_COMMAND_TYPE) {
         // A replay that answers READER_BEHIND takes no slot of the batch: nothing was attempted
         // against the command, and counted, a batch's worth of such entries at the head of the
         // page would hold back the entries behind them in it. The page is over-fetched, so the
@@ -932,6 +990,24 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
                     + " this poll; the entries behind the stored schema move behind the entries"
                     + " queued after them, so a later poll reaches those."
                 : "");
+  }
+
+  /** Names, once per batch, the stored command types no registered command answered to. */
+  private void reportUnknownCommandTypes(ReaderBehindTally tally) {
+    int unknown = tally.unknownReplays();
+    if (unknown <= 0) {
+      return;
+    }
+    LOG.warn(
+        "{} DLQ entr{} of this cycle's page {} not replayed: no registered command answers to"
+            + " the stored command type{} {}. No attempt is counted; each is replayed again after"
+            + " its backoff. Keep a renamed command's stored name with CommandNames.name or"
+            + " CommandNames.alias (streamrune.dlq.unknown_command_type counts them).",
+        unknown,
+        unknown == 1 ? "y" : "ies",
+        unknown == 1 ? "was" : "were",
+        tally.unknownCommandTypeCount() == 1 ? "" : "s",
+        tally.unknownCommandTypes());
   }
 
   /** Summarizes, once per batch, the keyed entries skipped as past the inbox window. */
@@ -1121,7 +1197,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     if (refused != null) {
       return refused;
     }
-    Command command = replayableCommand(entry);
+    Optional<Class<?>> commandClass = commandTypes.resolveCommandType(entry.commandType());
+    if (commandClass.isEmpty()) {
+      return unknownCommandTypeOutcome(entry, onDemand, readerBehind);
+    }
+    Command command = replayableCommand(entry, commandClass.get());
     if (command == null) {
       return RetryOutcome.FAILED;
     }
@@ -1200,7 +1280,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           entry.commandType(),
           entry.firstAttemptAt(),
           inboxRetentionMaxAge);
-      metrics.recordDeadLetterStaleReplayBlocked(simpleTypeName(entry.commandType()));
+      metrics.recordDeadLetterStaleReplayBlocked(entry.commandType());
       return RetryOutcome.STALE_REPLAY_BLOCKED;
     }
     LOG.warn(
@@ -1249,25 +1329,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   }
 
   /**
-   * The command {@code entry} replays, or {@code null} when it cannot be replayed — its type is
-   * unknown, its payload does not deserialize or was not recorded, or it carries a crypto-shredded
-   * field or cannot be checked for one — with that failed attempt recorded.
+   * The command {@code entry} replays as {@code commandClass}, or {@code null} when it cannot be
+   * replayed — its payload does not deserialize or was not recorded, or it carries a
+   * crypto-shredded field or cannot be checked for one — with that failed attempt recorded.
    */
-  private Command replayableCommand(DeadLetterQueue.DeadLetterEntry entry) {
-    Class<?> commandClass = resolveCommandClass(entry.commandType());
-    if (commandClass == null) {
-      LOG.warn(
-          "Unknown command type '{}' for DLQ entry {}, skipping",
-          entry.commandType(),
-          LogSanitizer.sanitizeForLog(entry.commandId().value()));
-      // Still a failed attempt: without this, an unresolvable command type never ages toward
-      // discard-per-policy, and since readRetryable() is oldest-first and bounded by batchSize,
-      // enough unresolvable entries would permanently occupy the batch (head-of-queue
-      // starvation). Nothing is executed for an unresolvable type either way.
-      recordFailedAttempt(
-          entry, new IllegalStateException("Unknown command type: " + entry.commandType()));
-      return null;
-    }
+  private Command replayableCommand(DeadLetterQueue.DeadLetterEntry entry, Class<?> commandClass) {
     Command command;
     try {
       command = (Command) objectMapper.readValue(entry.commandPayload(), commandClass);
@@ -1371,6 +1437,12 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // re-published as a fresh DLQ entry (retry storm); attempts are tracked on this entry.
     ScopedValue.Carrier carrier =
         ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, Boolean.TRUE);
+    // The entry's stream, so the bus refuses a replay whose command targets another stream before
+    // anything is looked up or executed: a name reused for another class, or pinned on the wrong
+    // one, cannot replay one aggregate's command against another.
+    if (entry.streamId() != null) {
+      carrier = carrier.where(VirtualThreadCommandBus.DLQ_REPLAY_STREAM, entry.streamId());
+    }
     // Rebind the original request context persisted on the entry. Without it the replay runs
     // anonymous: events lose correlation and fail-closed authorization rejects @RequireRole
     // commands that originally passed. A context is bound only when the entry carries a
@@ -1420,6 +1492,38 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   }
 
   /**
+   * Records a replay whose stored command type no registered command answers to, without counting
+   * it as a failed attempt and without executing anything.
+   */
+  private RetryOutcome unknownCommandTypeOutcome(
+      DeadLetterQueue.DeadLetterEntry entry, boolean onDemand, ReaderBehindTally tally) {
+    // The failure is not the command's: a pin or an alias is missing after a rename, a replica of
+    // an older release holds the lease during a rolling deployment, or the release was rolled back.
+    // Counting it would exhaust the entry — and, under discardAfterMaxRetries, drop the command —
+    // for a failure a deployment fixes. No attempt is counted, as for a replica behind the stored
+    // schema. Counted for every such replay; logged per entry at INFO for an operator's retry and
+    // at DEBUG on the schedule, which names the unknown types in one WARN line per batch.
+    metrics.recordDeadLetterUnknownCommandType(entry.commandType());
+    if (tally != null) {
+      tally.addUnknown(entry.commandType());
+    }
+    LOG.atLevel(onDemand ? Level.INFO : Level.DEBUG)
+        .log(
+            "Not counting the DLQ replay of {} as a failed attempt: no registered command answers"
+                + " to its stored command type {}. Nothing was executed; the entry keeps its"
+                + " attempt count and is replayed again after its backoff.",
+            LogSanitizer.sanitizeForLog(entry.commandId().value()),
+            LogSanitizer.sanitizeForLog(entry.commandType()));
+    // The replay's time, with the attempt count as it was: the entry leaves the head of the
+    // least-recently-active order to the entries queued after it, and neither exhaustion nor
+    // discardAfterMaxRetries is reachable through it. One single-row write, the last step: a crash
+    // before it leaves the entry as it was, met again on the next poll; a crash after it leaves it
+    // behind, met again after its backoff. Nothing was dispatched either way.
+    deadLetterQueue.updateAttempts(entry.commandId(), entry.dlqAttempts(), clock.instant());
+    return RetryOutcome.UNKNOWN_COMMAND_TYPE;
+  }
+
+  /**
    * Records a replay that failed because this replica is behind the stored schema, without counting
    * it as a failed attempt.
    */
@@ -1439,9 +1543,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // DEBUG on the schedule, which meets the same entries on every poll of the rollout and
     // states them in one line per batch (processBatch).
     EventSchemaAheadException behind = schemaAheadCause(e);
-    metrics.recordDeadLetterReaderBehind(simpleTypeName(entry.commandType()));
+    metrics.recordDeadLetterReaderBehind(entry.commandType());
     if (readerBehind != null) {
-      readerBehind.add(simpleTypeName(entry.commandType()), behind);
+      readerBehind.add(entry.commandType(), behind);
     }
     LOG.atLevel(onDemand ? Level.INFO : Level.DEBUG)
         .log(
@@ -1868,40 +1972,6 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   }
 
   /**
-   * Resolves a DLQ entry's {@code commandType} — the fully-qualified class name the bus persists —
-   * to a registered command class.
-   *
-   * <p>{@link Builder#registerCommand(Class)} is the only way into the registry and keys every
-   * class by its {@code getName()}, so the persisted type and the key are produced by the same
-   * function and the lookup is one exact, collision-free map access. No other match is attempted: a
-   * type that names no registered class is unresolvable, and the caller records a failed attempt
-   * without executing anything.
-   *
-   * @return the resolved class, or {@code null} when the type matches nothing registered
-   */
-  private Class<?> resolveCommandClass(String commandType) {
-    return commandTypeRegistry.get(commandType);
-  }
-
-  /**
-   * Renders a persisted {@code commandType} (the fully-qualified class name) as the SIMPLE class
-   * name for metric tagging, so {@code streamrune.dlq.exhausted}'s command-type tag matches {@code
-   * streamrune.dlq.published}'s — which {@code VirtualThreadCommandBus} records with {@link
-   * Class#getSimpleName()} and which {@code MicrometerStreamRuneMetrics} tags by {@code
-   * command.type} (before that the Micrometer implementation discarded the published side's type,
-   * so this parity existed only at the SPI and the join could not be written). Strips everything up
-   * to the last {@code '.'} or {@code '$'}, mirroring {@code getSimpleName()} for top-level and
-   * nested classes; a value that carries no separator is returned unchanged.
-   */
-  private static String simpleTypeName(String commandType) {
-    if (commandType == null) {
-      return null;
-    }
-    int cut = Math.max(commandType.lastIndexOf('.'), commandType.lastIndexOf('$'));
-    return cut >= 0 ? commandType.substring(cut + 1) : commandType;
-  }
-
-  /**
    * True when {@code t} or any exception in its (bounded) cause chain is a {@link
    * CommandBusClosedException} (the bus's admission refusal during shutdown) or a {@link
    * CommandBusOverloadedException} (the bus's {@code executeAsync} in-flight admission budget
@@ -1965,17 +2035,12 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       // outbox terminal FAILED path (recordOutboxDeliveryFailed + ERROR). readRetryable's filter
       // means this attempt is the last poll to touch the entry, so the counter fires exactly once
       // as it crosses maxRetries.
-      // Tag the exhausted counter with the SIMPLE command name so it correlates with
-      // streamrune.dlq.published, which VirtualThreadCommandBus records with Class#getSimpleName()
-      // and which MicrometerStreamRuneMetrics tags by command.type (until recently the
-      // published side was a bare, untagged family and the join this comment promised could not be
-      // written). The FQN is persisted only so DLQ REPLAY resolves the class — it is not a
-      // metric-grouping key, and letting exhausted drift to the FQN silently breaks
-      // published↔exhausted dashboards.
+      // Tagged with the stored command type, the name VirtualThreadCommandBus records
+      // streamrune.dlq.published with, so the two join per command.
       // The metrics are guarded: this runs AFTER updateAttempts has crossed maxRetries, and
       // readRetryable never re-reads the entry, so a throwing backend must not skip the discard
       // and the terminal ERROR below (the only remaining signal of the loss).
-      metrics.recordDeadLetterExhausted(simpleTypeName(entry.commandType()));
+      metrics.recordDeadLetterExhausted(entry.commandType());
       if (policy.discardAfterMaxRetries()) {
         deadLetterQueue.discard(entry.commandId());
         LOG.error(
@@ -2038,11 +2103,12 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   }
 
   /**
-   * The replays of one poll that answered {@link RetryOutcome#READER_BEHIND}, for the poll's
-   * summary line: how many, the distinct schemas the replica lacks — an event type, the version it
-   * is stored at and the version this replica reads up to — and the distinct command types refused,
-   * in the order the poll met them. The line names {@value #NAMED} of each at most and counts the
-   * rest, so it does not grow with the page.
+   * The replays of one poll that answered {@link RetryOutcome#READER_BEHIND} or {@link
+   * RetryOutcome#UNKNOWN_COMMAND_TYPE}, for the poll's summary lines. For the first: how many, the
+   * distinct schemas the replica lacks — an event type, the version it is stored at and the version
+   * this replica reads up to — and the distinct command types refused, in the order the poll met
+   * them. The line names {@value #NAMED} of each at most and counts the rest, so it does not grow
+   * with the page.
    */
   private static final class ReaderBehindTally {
 
@@ -2052,6 +2118,25 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     private int replays;
     private final Set<String> schemas = new LinkedHashSet<>();
     private final Set<String> commandTypes = new LinkedHashSet<>();
+    private int unknownReplays;
+    private final Set<String> unknownCommandTypes = new LinkedHashSet<>();
+
+    void addUnknown(String commandType) {
+      unknownReplays++;
+      unknownCommandTypes.add(LogSanitizer.sanitizeForLog(commandType));
+    }
+
+    int unknownReplays() {
+      return unknownReplays;
+    }
+
+    String unknownCommandTypes() {
+      return named(unknownCommandTypes, ", ");
+    }
+
+    int unknownCommandTypeCount() {
+      return unknownCommandTypes.size();
+    }
 
     void add(String commandType, EventSchemaAheadException behind) {
       replays++;
@@ -2146,7 +2231,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     private DeadLetterRetryPolicy policy = DeadLetterRetryPolicy.DEFAULT;
     private Duration pollInterval = Duration.ofMinutes(1);
     private int batchSize = DEFAULT_BATCH_SIZE;
-    private final Map<String, Class<?>> commandTypeRegistry = new HashMap<>();
+    private CommandTypeRegistry commandTypeRegistry;
     private Clock clock = Clock.systemUTC();
     private SubscriptionLeadership leadership = SubscriptionLeadership.NOOP;
     private StreamRuneMetrics metrics = StreamRuneMetrics.NOOP;
@@ -2184,42 +2269,19 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
 
     /**
-     * Registers a command class the runner may deserialize a DLQ entry into.
+     * Sets the registry that resolves an entry's stored command type to the class its payload is
+     * read as. A runner that replays on a {@link VirtualThreadCommandBus} or a {@link StreamRune}
+     * takes that bus's registry ({@link VirtualThreadCommandBus#commandTypes()}), and needs none;
+     * for any other {@link CommandBus} (a decorator, a container's client proxy) this is required.
+     * Given beside such a bus, {@link #build()} refuses a registry that does not resolve every
+     * canonical name of the bus's registry to the same class, and the runner reads with the one
+     * given.
      *
-     * <p>The class is keyed by its fully-qualified name ({@link Class#getName()}) — exactly what
-     * the command bus persists as the entry's {@code commandType} — so an entry resolves by one
-     * exact lookup and two commands sharing a simple name across bounded contexts never collide.
-     * There is deliberately no way to choose the key: a hand-picked key (e.g. the simple name)
-     * could never match a persisted row. Registering the same class twice is a no-op.
-     *
-     * <p><b>Sealed hierarchies.</b> The bus persists the CONCRETE class of the command it ran,
-     * while a decider is usually registered by its sealed command root ({@code
-     * OrderCommand.class}). So when {@code commandClass} is sealed, every permitted subclass is
-     * registered too, recursively through nested sealed levels: registering the root makes every
-     * command of the hierarchy resolvable. The set stays closed — only classes the root itself
-     * permits are added, never a class named by a row. A non-sealed supertype cannot be expanded,
-     * so its concrete command classes must be registered one by one.
-     *
-     * <p><b>Native image.</b> The expansion reads {@link Class#getPermittedSubclasses()}, which a
-     * GraalVM native image answers only for a sealed type registered for reflection; for any other
-     * it reports the type sealed with NO permitted subclasses. Registering the root alone would
-     * leave every concrete command of the hierarchy unresolvable at replay time, silently, so such
-     * a root — at any nested level — is refused instead (see {@code SealedHierarchy}).
-     *
-     * @throws IllegalArgumentException if {@code commandClass} is null
-     * @throws IllegalStateException if {@code commandClass}, or a sealed level below it, is sealed
-     *     but its permitted subclasses cannot be read
+     * @param commandTypeRegistry the registry; {@code null} clears it
+     * @return this builder
      */
-    public Builder registerCommand(Class<?> commandClass) {
-      if (commandClass == null) {
-        throw new IllegalArgumentException("commandClass is required");
-      }
-      List<Class<?>> permitted =
-          SealedHierarchy.permittedSubclasses(commandClass, "dead-letter command registration");
-      this.commandTypeRegistry.put(commandClass.getName(), commandClass);
-      for (Class<?> subclass : permitted) {
-        registerCommand(subclass);
-      }
+    public Builder commandTypeRegistry(CommandTypeRegistry commandTypeRegistry) {
+      this.commandTypeRegistry = commandTypeRegistry;
       return this;
     }
 
@@ -2280,6 +2342,51 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       return this;
     }
 
+    /**
+     * The registry the runner reads stored command types with: the bus's, the one given, or the one
+     * given after it was compared with the bus's.
+     */
+    private CommandTypeRegistry resolveCommandTypes() {
+      CommandTypeRegistry busTypes =
+          switch (commandBus) {
+            case VirtualThreadCommandBus bus -> bus.commandTypes();
+            case StreamRune facade -> facade.commandTypes();
+            default -> null;
+          };
+      if (busTypes == null) {
+        if (commandTypeRegistry == null) {
+          throw new IllegalArgumentException(
+              "commandTypeRegistry is required: the command bus "
+                  + commandBus.getClass().getName()
+                  + " is not a VirtualThreadCommandBus or a StreamRune, so the runner cannot read"
+                  + " the registry it names commands with. Pass the CommandTypeRegistry the bus"
+                  + " was built with (VirtualThreadCommandBus#commandTypes())");
+        }
+        return commandTypeRegistry;
+      }
+      if (commandTypeRegistry == null || commandTypeRegistry == busTypes) {
+        return busTypes;
+      }
+      for (Class<?> type : busTypes.registeredTypes()) {
+        String name = busTypes.commandTypeOf(type);
+        Optional<Class<?>> resolved = commandTypeRegistry.resolveCommandType(name);
+        if (resolved.isEmpty() || resolved.get() != type) {
+          throw new IllegalArgumentException(
+              ("The command type registry given to the dead-letter runner (%s) resolves the"
+                      + " command name '%s' of its command bus to %s, while the bus names %s with"
+                      + " it: the runner would read the bus's entries as other classes. Build the"
+                      + " runner without commandTypeRegistry(...), so it reads with the bus's"
+                      + " registry, or pass the registry the bus was built with")
+                  .formatted(
+                      commandTypeRegistry.getClass().getName(),
+                      LogSanitizer.sanitizeForLog(name),
+                      resolved.map(Class::getName).orElse("no class"),
+                      type.getName()));
+        }
+      }
+      return commandTypeRegistry;
+    }
+
     public DeadLetterRetryRunner build() {
       if (deadLetterQueue == null) {
         throw new IllegalArgumentException("deadLetterQueue is required");
@@ -2330,6 +2437,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
         throw new IllegalArgumentException(
             "batchSize must be at least 1 (0 would retry nothing, forever), was " + batchSize);
       }
+      CommandTypeRegistry commandTypes = resolveCommandTypes();
       return new DeadLetterRetryRunner(
           deadLetterQueue,
           commandBus,
@@ -2337,7 +2445,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           policy,
           pollInterval,
           batchSize,
-          commandTypeRegistry,
+          commandTypes,
           clock,
           leadership,
           metrics,

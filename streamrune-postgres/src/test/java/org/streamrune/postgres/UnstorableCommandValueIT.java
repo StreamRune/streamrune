@@ -232,9 +232,7 @@ class UnstorableCommandValueIT {
     assertThat(
             count(
                 "SELECT count(*) FROM dead_letter_queue WHERE payload = 'null'::jsonb AND"
-                    + " command_type = '"
-                    + Note.class.getName()
-                    + "'"))
+                    + " command_type = 'Note'"))
         .isOne();
   }
 

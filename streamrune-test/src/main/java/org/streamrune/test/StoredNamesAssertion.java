@@ -1,0 +1,263 @@
+package org.streamrune.test;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
+import org.streamrune.core.CommandTypeRegistry;
+import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.types.EventType;
+
+/**
+ * Compares the names an application stores its commands, events and snapshot states under with a
+ * names file the application commits, so that a rename that would change a stored name fails a test
+ * instead of a deployment.
+ *
+ * <pre>{@code
+ * @Test
+ * void storedNamesAreKept() {
+ *   StoredNamesAssertion.of(Path.of("src/test/resources/stored-names.txt"))
+ *       .commands(commandBus.commandTypes())
+ *       .events(eventTypeRegistry)
+ *       .assertMatches();
+ * }
+ * }</pre>
+ *
+ * <p>The file holds one name per line, prefixed by its kind: {@code command <name>}, {@code event
+ * <name>} or {@code state <name>}; blank lines and lines starting with {@code #} are ignored.
+ * {@link #render()} writes the file for the registries as they are, for the first commit.
+ *
+ * <p>{@link #assertMatches()} fails, naming every mismatch and the line that fixes it, when:
+ *
+ * <ul>
+ *   <li>a name in the file is not answered: no registered class has it as its name or as an alias.
+ *       Rows and entries stored under it would not be read. A class renamed without its stored name
+ *       kept is the usual cause: pin the stored name ({@code CommandNames.name} or {@code
+ *       registerCommand(name, Class)} for a command, {@code registerEvent(name, Class)} for an
+ *       event) or keep it as an alias;
+ *   <li>a canonical name the registry writes is not in the file: a name is new. Add its line when
+ *       the class is new; when it was renamed, the other mismatch of the same kind names the stored
+ *       name to pin.
+ * </ul>
+ *
+ * <p>Only the kinds given are compared: a file may hold the lines of other kinds.
+ */
+public final class StoredNamesAssertion {
+
+  private static final String COMMAND = "command";
+  private static final String EVENT = "event";
+  private static final String STATE = "state";
+
+  private final Path namesFile;
+  private CommandTypeRegistry commands;
+  private EventTypeRegistry events;
+
+  private StoredNamesAssertion(Path namesFile) {
+    this.namesFile = Objects.requireNonNull(namesFile, "namesFile is required");
+  }
+
+  /**
+   * An assertion against the names file at {@code namesFile}.
+   *
+   * @param namesFile the committed names file
+   * @return the assertion; give it the registries to compare
+   */
+  public static StoredNamesAssertion of(Path namesFile) {
+    return new StoredNamesAssertion(namesFile);
+  }
+
+  /**
+   * Compares the command names: those of a command bus's {@code commandTypes()}.
+   *
+   * @param commandTypes the registry the command bus names its commands through
+   * @return this assertion
+   */
+  public StoredNamesAssertion commands(CommandTypeRegistry commandTypes) {
+    this.commands = Objects.requireNonNull(commandTypes, "commandTypes is required");
+    return this;
+  }
+
+  /**
+   * Compares the event and snapshot state names of {@code eventTypes}, which must list its classes
+   * ({@link EventTypeRegistry#registeredTypes()}).
+   *
+   * @param eventTypes the registry the event store reads with
+   * @return this assertion
+   */
+  public StoredNamesAssertion events(EventTypeRegistry eventTypes) {
+    this.events = Objects.requireNonNull(eventTypes, "eventTypes is required");
+    return this;
+  }
+
+  /**
+   * The names file for the registries given, sorted by kind and name: the file to commit.
+   *
+   * @return the file's content
+   */
+  public String render() {
+    var lines = new StringBuilder("# Stored names: a line per name this application writes.\n");
+    current()
+        .forEach(
+            (kind, names) ->
+                names
+                    .keySet()
+                    .forEach(name -> lines.append(kind).append(' ').append(name).append('\n')));
+    return lines.toString();
+  }
+
+  /**
+   * Fails when the names file and the registries disagree, as the class description lists.
+   *
+   * @throws AssertionError naming every mismatch and the line that fixes it; or, when the file does
+   *     not exist, giving the content to commit
+   * @throws IllegalStateException if no registry was given
+   */
+  public void assertMatches() {
+    if (commands == null && events == null) {
+      throw new IllegalStateException("Give the registries to compare: commands(...), events(...)");
+    }
+    Map<String, List<String>> stored = read();
+    Map<String, Map<String, String>> current = current();
+    var problems = new ArrayList<String>();
+    current.forEach(
+        (kind, written) -> {
+          List<String> storedNames = stored.getOrDefault(kind, List.of());
+          var unanswered = storedNames.stream().filter(name -> !answers(kind, name)).toList();
+          var unlisted =
+              written.entrySet().stream().filter(e -> !storedNames.contains(e.getKey())).toList();
+          for (String name : unanswered) {
+            String fix =
+                unlisted.size() == 1
+                    ? pinLine(kind, name, unlisted.getFirst().getValue())
+                    : pinLine(kind, name, "<the class>");
+            problems.add(
+                ("%s name '%s' is in the names file and no registered class answers to it: what"
+                        + " is stored under it would not be read. If its class was renamed, keep"
+                        + " the stored name: %s")
+                    .formatted(capitalized(kind), name, fix));
+          }
+          for (var e : unlisted) {
+            problems.add(
+                ("%s name '%s' of %s is written and not in the names file: if the class is new,"
+                        + " add the line '%s %s'%s")
+                    .formatted(
+                        capitalized(kind),
+                        e.getKey(),
+                        e.getValue(),
+                        kind,
+                        e.getKey(),
+                        unanswered.isEmpty()
+                            ? ""
+                            : "; if it was renamed, pin its stored name (see above)"));
+          }
+        });
+    if (!problems.isEmpty()) {
+      throw new AssertionError(
+          "The stored names of "
+              + namesFile
+              + " do not match the registries:\n  - "
+              + String.join("\n  - ", problems));
+    }
+  }
+
+  private Map<String, List<String>> read() {
+    List<String> lines;
+    try {
+      lines = Files.readAllLines(namesFile, StandardCharsets.UTF_8);
+    } catch (NoSuchFileException missing) {
+      throw new AssertionError(
+          "The names file "
+              + namesFile
+              + " does not exist. Commit it with the names the registries write now:\n"
+              + render());
+    } catch (IOException e) {
+      throw new UncheckedIOException("Cannot read the names file " + namesFile, e);
+    }
+    var stored = new LinkedHashMap<String, List<String>>();
+    int number = 0;
+    for (String raw : lines) {
+      number++;
+      String line = raw.strip();
+      if (line.isEmpty() || line.startsWith("#")) {
+        continue;
+      }
+      String[] parts = line.split("\\s+");
+      if (parts.length != 2 || !List.of(COMMAND, EVENT, STATE).contains(parts[0])) {
+        throw new AssertionError(
+            "Line %d of %s is not '<command|event|state> <name>': %s"
+                .formatted(number, namesFile, line));
+      }
+      stored.computeIfAbsent(parts[0], _ -> new ArrayList<>()).add(parts[1]);
+    }
+    return stored;
+  }
+
+  /** Kind to canonical name to the class it is written for, sorted, for the kinds given. */
+  private Map<String, Map<String, String>> current() {
+    var current = new LinkedHashMap<String, Map<String, String>>();
+    if (commands != null) {
+      var names = new TreeMap<String, String>();
+      for (Class<?> type : commands.registeredTypes()) {
+        names.put(commands.commandTypeOf(type), classLiteral(type));
+      }
+      current.put(COMMAND, names);
+    }
+    if (events != null) {
+      var eventNames = new TreeMap<String, String>();
+      var stateNames = new TreeMap<String, String>();
+      for (Class<?> type : events.registeredTypes()) {
+        try {
+          eventNames.put(events.eventTypeOf(type).value(), classLiteral(type));
+        } catch (UnregisteredEventClassException notAnEvent) {
+          stateNames.put(events.stateTypeOf(type), classLiteral(type));
+        }
+      }
+      current.put(EVENT, eventNames);
+      current.put(STATE, stateNames);
+    }
+    return current;
+  }
+
+  private boolean answers(String kind, String name) {
+    try {
+      return switch (kind) {
+        case COMMAND -> commands.resolveCommandType(name).isPresent();
+        case EVENT -> events.resolveEventType(new EventType(name)) != null;
+        default -> events.resolveStateType(name) != null;
+      };
+    } catch (UnknownEventTypeException unknown) {
+      return false;
+    }
+  }
+
+  private static String pinLine(String kind, String name, String classLiteral) {
+    return switch (kind) {
+      case COMMAND ->
+          "CommandNames.name(\"%s\", %s), or CommandNames.alias(\"%s\", %s) beside its new name"
+              .formatted(name, classLiteral, name, classLiteral);
+      case EVENT ->
+          "registerEvent(\"%s\", %s), or registerEventAlias(\"%s\", %s) beside its new name"
+              .formatted(name, classLiteral, name, classLiteral);
+      default -> "registerState(\"%s\", %s)".formatted(name, classLiteral);
+    };
+  }
+
+  private static String classLiteral(Class<?> type) {
+    String canonical = type.getCanonicalName();
+    return (canonical != null ? canonical : type.getName()) + ".class";
+  }
+
+  private static String capitalized(String kind) {
+    return Character.toUpperCase(kind.charAt(0)) + kind.substring(1);
+  }
+}
