@@ -43,7 +43,7 @@ public interface EventTypeRegistry {
    * UnregisteredEventClassException}.
    *
    * <p>A command bus built with a decider asks its registry once, when it is built, to name a class
-   * of the bus's own that is no event of the application, and discards the answer; it refuses a
+   * of the bus's own that is no event of the application, and does not use the answer; it refuses a
    * registry that answers with {@link UnsupportedOperationException}.
    *
    * @param eventClass the class of the event to store
