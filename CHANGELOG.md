@@ -1184,11 +1184,14 @@ interface it decorates to the interface's default. See [API stability](README.md
   `org.junit.jupiter.api` and Jackson's `databind` and `core`. An application module makes the
   packages of its events, snapshot states, saga states, read-model rows and commands readable: it
   exports them (enough for public records), or opens them to `com.fasterxml.jackson.databind`,
-  which serializes them, and to `org.streamrune.crypto`, which reads their `@Encrypted` components;
-  a command package that is opened and not exported is opened to `org.streamrune.runtime` too, whose
-  dead-letter retry reads a command's components. Without that the first append fails with
-  `EventStoreException`, or with `CryptoMappingException` for an event with an `@Encrypted`
-  component, caused by an `InaccessibleObjectException` that names the module.
+  which serializes them, and to `org.streamrune.crypto`, which reads the subject id an `@Encrypted`
+  component names. Without that the first append fails with an `EventStoreException` whose cause
+  quotes the `InaccessibleObjectException` and the module that lacks the access (through a
+  `CryptoMappingException` when that module is `org.streamrune.crypto`). A command record that is
+  not public, or whose package is not exported, has its package opened to `org.streamrune.runtime`
+  as well: the dead-letter retry reads a command's components before it replays it, and it does not
+  replay a command with an `@Encrypted` component it cannot read (a `WARN` names the component, and
+  the attempt counts as failed).
 
 ### License
 
