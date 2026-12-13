@@ -94,19 +94,12 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
   /**
    * How long a start whose {@code VACUUM} froze nothing for want of an older snapshot goes on
    * trying before it reports the row. Replicas that start together on a new database wait for the
-   * Flyway lock of the one that creates the row and try it again every second; under READ COMMITTED
-   * each try takes a new snapshot, so the snapshots older than the row are gone about a second
-   * after the baseline commits.
+   * Flyway lock of the one that creates the row and try it again every second. The schema
+   * initialization runs at READ COMMITTED whatever the default isolation is ({@link
+   * ReadCommittedDataSource}), so each try takes a new snapshot, and the snapshots older than the
+   * row are gone about a second after the baseline commits.
    */
   static final long FREEZE_SETTLE_MILLIS = 3_000;
-
-  /**
-   * How young the event-store baseline is while a row the start could not freeze is logged at INFO
-   * rather than WARN: under REPEATABLE READ or SERIALIZABLE a replica waiting for the Flyway lock
-   * keeps one snapshot for its whole wait, about a second per replica ahead of it, and one of the
-   * replicas freezes the row once the last of them has migrated.
-   */
-  static final long YOUNG_BASELINE_SECONDS = 60;
 
   /** The pause between two tries of a start's {@code VACUUM} ({@link #FREEZE_SETTLE_MILLIS}). */
   static final long FREEZE_RETRY_PAUSE_MILLIS = 250;
@@ -130,17 +123,6 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
    * table; the crypto series is namespaced the same way.
    */
   static final String EVENT_STORE_HISTORY_TABLE = "flyway_schema_history_streamrune";
-
-  /**
-   * Whether the event-store baseline was applied less than {@link #YOUNG_BASELINE_SECONDS} ago, in
-   * the local time Flyway records it in. A session in another time zone than the migrating one
-   * reads a negative or a large age, and so a baseline that is not young.
-   */
-  static final String BASELINE_YOUNG =
-      "SELECT localtimestamp - installed_on BETWEEN interval '0' AND make_interval(secs => ?)"
-          + " FROM "
-          + EVENT_STORE_HISTORY_TABLE
-          + " WHERE version = '001' AND success";
 
   /** Flyway history table for the crypto series, namespaced like the event-store one. */
   static final String CRYPTO_HISTORY_TABLE = "flyway_schema_history_crypto";
@@ -281,23 +263,20 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
    * the row's {@code xmin}. A {@code VACUUM} that froze nothing without a warning of the server (so
    * the role may vacuum the table, and a snapshot held it back) is run again every {@value
    * #FREEZE_RETRY_PAUSE_MILLIS} ms for up to {@value #FREEZE_SETTLE_MILLIS} ms: replicas that start
-   * together on a new database hold such snapshots until their own Flyway run ends, and a peer that
-   * froze the row meanwhile ends the tries as well. A role that does not own the table gets the
-   * server's warning and is not made to wait. A row a snapshot still holds back while the baseline
-   * is younger than {@value #YOUNG_BASELINE_SECONDS} seconds is logged at INFO: under REPEATABLE
-   * READ or SERIALIZABLE the replicas that start together keep their snapshots for their whole wait
-   * for the Flyway lock, and the last of them freezes the row. A row the start did not freeze is
-   * tried again by every later start. Any start may meet appends of other instances queued on the
-   * row, so the {@code VACUUM} is bounded by {@value #FREEZE_BOUND_SECONDS} seconds. {@code VACUUM}
-   * cannot run inside a transaction, so the bound is the statement's JDBC query timeout, a cancel
-   * request, which a transaction pooler forwards to the server connection running it: the start
-   * sets nothing on the session, which a pooler would leave on a server connection that other
-   * clients use. A row still unfrozen, and any failure, the bound included, is logged at WARN with
-   * the statement to run, and never fails the start: the lane works with an unfrozen row. The bound
-   * is a cancel request the client sends, so a start that is killed while its {@code VACUUM} waits
-   * leaves the {@code VACUUM} on the server until the page is free for an instant; it then freezes
-   * the row and ends. The connection is put in autocommit for the {@code VACUUM} and given back
-   * with its own setting.
+   * together on a new database hold such snapshots for about a second after the baseline commits
+   * (see {@link #FREEZE_SETTLE_MILLIS}), and a peer that froze the row meanwhile ends the tries as
+   * well. A role that does not own the table gets the server's warning and is not made to wait. A
+   * row the start did not freeze is tried again by every later start. Any start may meet appends of
+   * other instances queued on the row, so the {@code VACUUM} is bounded by {@value
+   * #FREEZE_BOUND_SECONDS} seconds. {@code VACUUM} cannot run inside a transaction, so the bound is
+   * the statement's JDBC query timeout, a cancel request, which a transaction pooler forwards to
+   * the server connection running it: the start sets nothing on the session, which a pooler would
+   * leave on a server connection that other clients use. A row still unfrozen, and any failure, the
+   * bound included, is logged at WARN with the statement to run, and never fails the start: the
+   * lane works with an unfrozen row. The bound is a cancel request the client sends, so a start
+   * that is killed while its {@code VACUUM} waits leaves the {@code VACUUM} on the server until the
+   * page is free for an instant; it then freezes the row and ends. The connection is put in
+   * autocommit for the {@code VACUUM} and given back with its own setting.
    */
   private void freezeTheLane() {
     try (Connection conn = dataSource.getConnection()) {
@@ -306,29 +285,19 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       }
       boolean autoCommit = conn.getAutoCommit();
       conn.setAutoCommit(true);
-      Freeze outcome;
+      boolean frozen;
       try {
-        outcome = freezeWhileSnapshotsSettle(conn);
-        if (outcome == Freeze.HELD_BACK && baselineYoung(conn)) {
-          outcome = Freeze.HELD_BACK_BY_STARTING_PEERS;
-        }
+        frozen = freezeWhileSnapshotsSettle(conn);
       } finally {
         conn.setAutoCommit(autoCommit);
       }
-      switch (outcome) {
-        case FROZEN -> {}
-        case HELD_BACK_BY_STARTING_PEERS ->
-            log.info(
-                "The row of global_offset_lock is not frozen yet: the baseline was applied under a"
-                    + " minute ago, and another session holds an older snapshot, as instances"
-                    + " starting at the same moment do. One of them, or the next start, freezes it");
-        case HELD_BACK, SKIPPED ->
-            log.warn(
-                "The row of global_offset_lock is not frozen: VACUUM froze nothing, because the"
-                    + " role does not own the table or another session of the database holds an"
-                    + " older snapshot. The next start tries again; or run '{}' as the owner of the"
-                    + " table while no long transaction is open",
-                FREEZE_THE_LANE);
+      if (!frozen) {
+        log.warn(
+            "The row of global_offset_lock is not frozen: VACUUM froze nothing, because the role"
+                + " does not own the table or another session of the database holds an older"
+                + " snapshot. The next start tries again; or run '{}' as the owner of the table"
+                + " while no long transaction is open",
+            FREEZE_THE_LANE);
       }
     } catch (SQLException | RuntimeException e) {
       log.warn(
@@ -339,52 +308,20 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
     }
   }
 
-  /** How a start's freeze of the lane's row ended. */
-  private enum Freeze {
-    /** The row is frozen. */
-    FROZEN,
-    /** The server skipped the table with a warning: the role may not vacuum it. */
-    SKIPPED,
-    /** An older snapshot held the row back until the tries ended. */
-    HELD_BACK,
-    /**
-     * As {@link #HELD_BACK}, while the baseline is younger than {@link #YOUNG_BASELINE_SECONDS}.
-     */
-    HELD_BACK_BY_STARTING_PEERS
-  }
-
   /**
    * Runs {@link #FREEZE_THE_LANE} until the row is frozen, the server skipped the table with a
-   * warning, or {@link #FREEZE_SETTLE_MILLIS} have passed.
+   * warning, or {@link #FREEZE_SETTLE_MILLIS} have passed; whether the row is frozen.
    */
-  private static Freeze freezeWhileSnapshotsSettle(Connection conn) throws SQLException {
+  private static boolean freezeWhileSnapshotsSettle(Connection conn) throws SQLException {
     long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(FREEZE_SETTLE_MILLIS);
     while (true) {
       boolean skipped = vacuumTheLane(conn);
       if (laneFrozen(conn)) {
-        return Freeze.FROZEN;
+        return true;
       }
-      if (skipped) {
-        return Freeze.SKIPPED;
+      if (skipped || System.nanoTime() - deadline >= 0 || !pauseBeforeTheNextTry()) {
+        return false;
       }
-      if (System.nanoTime() - deadline >= 0 || !pauseBeforeTheNextTry()) {
-        return Freeze.HELD_BACK;
-      }
-    }
-  }
-
-  /**
-   * Whether the event-store baseline is younger than {@link #YOUNG_BASELINE_SECONDS} ({@link
-   * #BASELINE_YOUNG}); {@code false} when that cannot be read.
-   */
-  private static boolean baselineYoung(Connection conn) {
-    try (var ps = conn.prepareStatement(BASELINE_YOUNG)) {
-      ps.setLong(1, YOUNG_BASELINE_SECONDS);
-      try (var rs = ps.executeQuery()) {
-        return rs.next() && rs.getBoolean(1);
-      }
-    } catch (SQLException _) {
-      return false;
     }
   }
 

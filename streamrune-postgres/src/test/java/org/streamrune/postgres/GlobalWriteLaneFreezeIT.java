@@ -55,19 +55,14 @@ class GlobalWriteLaneFreezeIT {
     execute(admin, "CREATE EXTENSION IF NOT EXISTS pageinspect");
   }
 
-  private Level configuredLevel;
-
   @BeforeEach
   void captureLogs() {
     logs.start();
     factoryLog.addAppender(logs);
-    configuredLevel = factoryLog.getLevel();
-    factoryLog.setLevel(Level.INFO);
   }
 
   @AfterEach
   void releaseLogs() {
-    factoryLog.setLevel(configuredLevel);
     factoryLog.detachAppender(logs);
   }
 
@@ -84,11 +79,6 @@ class GlobalWriteLaneFreezeIT {
     assertThat(warnings()).isEmpty();
   }
 
-  /**
-   * A row an older snapshot keeps unfrozen: noted at INFO while the baseline is less than a minute
-   * old, as replicas starting together hold such snapshots; reported at WARN by a start after that;
-   * frozen by the next start once the snapshot is gone.
-   */
   @Test
   void aRowAnOlderSnapshotKeptUnfrozen_isReported_andFrozenByTheNextStart() throws SQLException {
     PGSimpleDataSource ds = schema("lane_held");
@@ -101,25 +91,10 @@ class GlobalWriteLaneFreezeIT {
       factory(ds).initializeSchema();
 
       assertThat(frozen("lane_held")).as("VACUUM froze nothing under the older snapshot").isFalse();
-      assertThat(warnings()).as("a baseline under a minute old").isEmpty();
-      assertThat(infos())
-          .singleElement()
-          .asString()
-          .startsWith("The row of global_offset_lock is not frozen yet");
-
-      execute(
-          admin,
-          "UPDATE lane_held.flyway_schema_history_streamrune"
-              + " SET installed_on = installed_on - interval '2 minutes'");
-      logs.list.clear();
-
-      factory(ds).initializeSchema();
-
-      assertThat(frozen("lane_held")).isFalse();
       assertThat(warnings())
           .singleElement()
           .asString()
-          .startsWith("The row of global_offset_lock is not frozen:")
+          .startsWith("The row of global_offset_lock is not frozen")
           .contains("VACUUM (FREEZE) global_offset_lock");
       held.rollback();
     }
@@ -276,14 +251,6 @@ class GlobalWriteLaneFreezeIT {
 
     assertThat(vacuums("lane_twice")).isEqualTo(vacuums);
     assertThat(warnings()).isEmpty();
-  }
-
-  private List<String> infos() {
-    return logs.list.stream()
-        .filter(e -> e.getLevel() == Level.INFO)
-        .map(ILoggingEvent::getFormattedMessage)
-        .filter(m -> m.contains("global_offset_lock"))
-        .toList();
   }
 
   private List<String> warnings() {
