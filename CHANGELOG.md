@@ -1052,10 +1052,10 @@ interface it decorates to the interface's default. See [API stability](README.md
   connection, `KafkaProducer.send`). Of its own tests, one runs on the Spring Boot BOM: it starts
   the Spring Boot application of the quick start on the versions above and places an order on
   PostgreSQL; the Kafka clients 4.x line is not exercised by it. An application that needs the
-  framework's version pins it, with `ext["flyway.version"] = "13.13.0"` (Gradle, `io.spring.dependency-management`) or
-  `<flyway.version>13.13.0</flyway.version>` (Maven, `spring-boot-starter-parent`) and the property
-  of each other library (`hikaricp.version`, `sqlite-jdbc.version`, `kafka.version`,
-  `caffeine.version`, `jackson-2-bom.version`).
+  framework's version pins it, with `ext["flyway.version"] = "13.13.0"` (Gradle,
+  `io.spring.dependency-management`) or `<flyway.version>13.13.0</flyway.version>` (Maven,
+  `spring-boot-starter-parent`) and the property of each other library (`hikaricp.version`,
+  `sqlite-jdbc.version`, `kafka.version`, `caffeine.version`, `jackson-2-bom.version`).
 - Outbox brokers: Kafka clients 3.9 (`streamrune-kafka-outbox`), RabbitMQ `amqp-client` 5.25
   (`streamrune-rabbitmq-outbox`), each an `api` dependency (Maven `compile` scope): the publisher's
   builder takes the application's `KafkaProducer` or `Channel`. Crypto backends: AWS SDK v2 KMS 2.57.3 (`streamrune-aws-kms-crypto`);
