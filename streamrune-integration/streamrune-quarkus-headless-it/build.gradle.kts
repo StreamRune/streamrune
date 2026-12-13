@@ -40,7 +40,7 @@ tasks.withType<Test>().configureEach {
     systemProperty("java.util.logging.manager", "org.jboss.logmanager.LogManager")
     // The SQLite driver loads its native library and the instance guard calls flock(2).
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    // The application writes its log here; the test reads what the start logged.
+    // The application writes its runtime log here; the test reads what the start logged.
     val startLog = layout.buildDirectory.file("headless-start.log")
     systemProperty("headless.start-log", startLog.get().asFile.absolutePath)
     doFirst { startLog.get().asFile.delete() }

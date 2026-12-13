@@ -17,7 +17,7 @@ import org.streamrune.core.EventStore;
  * the integration's optional extensions: no Quarkus REST (a headless worker), no Agroal (a HikariCP
  * pool the application produces) and no MicroProfile Health. The build runs Quarkus's checks over
  * the whole index, the start creates every bean the application uses, and neither may name a type
- * of an extension the application does not have.
+ * of an extension the application does not have: either failure fails the start of this test.
  */
 @QuarkusTest
 class HeadlessApplicationBootstrapTest {
@@ -43,16 +43,21 @@ class HeadlessApplicationBootstrapTest {
     assertThat(eventStore.getClass().getName()).contains("Sqlite");
   }
 
+  /**
+   * The runtime log of the start: the file handler starts with the application's runtime logging,
+   * so the file holds what the application logs once it runs, not what the build (augmentation)
+   * printed before. The readiness check's absence without MicroProfile Health is held by {@code
+   * QuarkusHealthCheckDiscoveryTest} in streamrune-quarkus, on real Arc with bean removal.
+   */
   @Test
-  void theStartLogsNothingAboutAMissingExtension() throws Exception {
+  void theRuntimeLogOfTheStartHasNoWarning() throws Exception {
     String log =
         Files.readString(Path.of(System.getProperty("headless.start-log")), StandardCharsets.UTF_8);
 
     assertThat(log).contains("started in");
     assertThat(log)
-        .doesNotContain("Unable to load removed bean")
         .doesNotContain("NoClassDefFoundError")
-        .doesNotContain("Failed to index")
-        .doesNotContain(" WARN ");
+        .doesNotContain(" WARN ")
+        .doesNotContain(" ERROR ");
   }
 }
