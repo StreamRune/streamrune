@@ -95,7 +95,9 @@ class SagaNamingQuarantineCrashPointTest {
     /** The refused command of the first delivery committed; the next one is not reached. */
     AFTER_REFUSED_COMMAND,
     /** Every command committed; the saga row did not record the event. */
-    BEFORE_EVENT_WRITE
+    BEFORE_EVENT_WRITE,
+    /** The saga row recorded the event (un-faulted); the entry is not discarded. */
+    AFTER_EVENT_WRITE
   }
 
   @ParameterizedTest
@@ -162,6 +164,8 @@ class SagaNamingQuarantineCrashPointTest {
           w.node(FIXED, crashOnCommand(ShipOrder.class, true), w.sagas, w.sagaDeadLetters);
       case BEFORE_EVENT_WRITE ->
           w.node(FIXED, bus -> bus, crashBeforeEventWrite(w.sagas), w.sagaDeadLetters);
+      case AFTER_EVENT_WRITE ->
+          w.node(FIXED, bus -> bus, crashAfterReplayedEventWrite(w.sagas), w.sagaDeadLetters);
     };
   }
 
@@ -203,6 +207,28 @@ class SagaNamingQuarantineCrashPointTest {
       public boolean markFaulted(SagaId sagaId, SagaType sagaType, long expectedVersion) {
         super.markFaulted(sagaId, sagaType, expectedVersion);
         throw new Crash("after markFaulted");
+      }
+    };
+  }
+
+  /** A store that stops after the first event write of a replay. */
+  static SagaStore crashAfterReplayedEventWrite(SagaStore store) {
+    return new ForwardingSagaStore(store) {
+      private boolean crashed;
+
+      @Override
+      public void applyEvent(
+          SagaId sagaId,
+          SagaType sagaType,
+          SagaState state,
+          SagaStatus status,
+          long expectedVersion,
+          AppliedEvent applied) {
+        super.applyEvent(sagaId, sagaType, state, status, expectedVersion, applied);
+        if (applied.replayRedrive() && !crashed) {
+          crashed = true;
+          throw new Crash("after applyEvent");
+        }
       }
     };
   }

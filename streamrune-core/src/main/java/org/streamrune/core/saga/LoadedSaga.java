@@ -116,7 +116,8 @@ import org.streamrune.core.types.EventId;
  * SagaStore#findTimedOut}): the creation instant, reset to the instant of the write that takes the
  * row from {@code FAULTED} back to {@code STARTED} or {@code RUNNING}, and left by every other
  * write. A quarantined saga that a replay brings back gets its whole {@link SagaDecider#timeout()}
- * again from the replay. On the store's own clock, as the other instants of the row.
+ * again from the replay. On the store's own clock, as the other instants of the row; never {@code
+ * null} on a row a store returns.
  *
  * @param <S> the saga state type
  */

@@ -82,11 +82,13 @@ import org.streamrune.core.types.SagaType;
  * forced resume of a stale compensation episode re-dispatches the episode's compensation commands
  * under their original keys, so any whose inbox dedup key was already pruned executes again — the
  * executor WARNs naming the saga and records {@link StreamRuneMetrics#recordSagaForcedStaleResume}.
- * The re-drive anchor ({@link SagaDeadLetterEntry#firstReplayStartedAt()}) is established
- * immediately before the first feed of an entry and never moves. A crash inside a forced resume,
- * after some compensation commands executed and before the terminal write, leaves the row FAULTED
- * over the same episode (the refusal re-arms for a plain rerun); a forced rerun re-dispatches under
- * the same keys, so the commands the crashed attempt committed dedup and only the rest run.
+ * The re-drive anchor ({@link SagaDeadLetterEntry#firstReplayStartedAt()}) is the event's timestamp
+ * for an entry the runner published for a poison raised after its step dispatched; for any other
+ * entry it is established immediately before the entry's first feed. It never moves. A crash inside
+ * a forced resume, after some compensation commands executed and before the terminal write, leaves
+ * the row FAULTED over the same episode (the refusal re-arms for a plain rerun); a forced rerun
+ * re-dispatches under the same keys, so the commands the crashed attempt committed dedup and only
+ * the rest run.
  *
  * <p><b>Stops.</b> {@code EVENT_NOT_FOUND}, {@code ENTRY_NOT_FOUND} and the {@code STALE_*}
  * refusals leave the row unchanged; the shield holds live correlated events while entries remain;
@@ -147,8 +149,9 @@ public final class SagaDeadLetterReplayer {
      */
     EVENT_NOT_FOUND,
     /**
-     * The entry's first replay attempt is older than the command-inbox retention window, so a
-     * re-drive could re-execute a committed forward command; reconcile, then {@code force}.
+     * The entry's anchor — its event's timestamp for a poison raised after dispatch, else its first
+     * replay attempt — is older than the command-inbox retention window, so a re-drive could
+     * re-execute a committed forward command; reconcile, then {@code force}.
      */
     STALE_REDRIVE_BLOCKED,
     /**
@@ -1226,11 +1229,12 @@ public final class SagaDeadLetterReplayer {
         && inboxRetentionMaxAge != null
         && Duration.between(anchor, clock.instant()).compareTo(inboxRetentionMaxAge) > 0) {
       LOG.warn(
-          "Refusing saga dead-letter re-drive for saga {} at offset {}: its first replay attempt"
-              + " ({}) is older than the command-inbox retention window ({}), so a prior"
-              + " attempt's forward command keys may already be pruned and a re-drive could"
-              + " re-execute a committed command. Verify which commands executed, reconcile, then"
-              + " replay(..., force=true) if it is safe.",
+          "Refusing saga dead-letter re-drive for saga {} at offset {}: the entry's anchor ({}),"
+              + " its event's timestamp for a poison raised after the step dispatched and its first"
+              + " replay attempt otherwise, is older than the command-inbox retention window ({}),"
+              + " so forward command keys written since then may already be pruned and a re-drive"
+              + " could re-execute a committed command. Verify which commands executed, reconcile,"
+              + " then replay(..., force=true) if it is safe.",
           LogSanitizer.sanitizeForLog(sagaId.value()),
           offset.value(),
           anchor,
@@ -1523,11 +1527,12 @@ public final class SagaDeadLetterReplayer {
      * SagaUnstampedCompensationEpisodeException} rather than measured from {@code updatedAt}). A
      * succeeded compensation's inbox dedup key may already have been pruned past that age, so a
      * resume could re-execute it (double refund). {@link ReplayOutcome#STALE_REDRIVE_BLOCKED}: a
-     * re-drive is refused once the entry's first replay attempt ({@link
-     * SagaDeadLetterEntry#firstReplayStartedAt()}) is older than this window. Operators SHOULD
-     * configure this to match their deployment's inbox retention so the guards are active; when
-     * {@code null} (the default) the replayer cannot reason about key staleness and both guards are
-     * inert.
+     * re-drive is refused once the entry's anchor ({@link
+     * SagaDeadLetterEntry#firstReplayStartedAt()}: its event's timestamp for a poison raised after
+     * the step dispatched, else its first replay attempt) is older than this window. Operators
+     * SHOULD configure this to match their deployment's inbox retention so the guards are active;
+     * when {@code null} (the default) the replayer cannot reason about key staleness and both
+     * guards are inert.
      *
      * <p><b>Zero/negative normalizes to inert</b>: that value means inbox pruning itself is
      * disabled — dedup keys are never swept, so they can never go stale and there is nothing for

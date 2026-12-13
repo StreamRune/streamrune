@@ -1172,9 +1172,23 @@ public final class SagaRunner<S extends SagaState> {
               : processCorrelatedEvent(target.sagaId(), event);
         } catch (SagaRowConflictException conflict) {
           rerunOrPropagate(target.sagaId(), event, attempt, conflict, /* replay= */ false);
+        } catch (SagaPoisonException poison) {
+          throw raisedAfterAnEarlierAttempt(poison, attempt);
         }
       }
     }
+  }
+
+  /**
+   * A poison of a step run again after its compare-and-swap was lost: the earlier attempt may have
+   * stored forward commands of the event before its event write lost, so the poison is one raised
+   * after dispatch ({@link SagaPoisonException#afterDispatch}) whatever raised it.
+   */
+  private static SagaPoisonException raisedAfterAnEarlierAttempt(
+      SagaPoisonException poison, int attempt) {
+    return attempt > 1 && !poison.afterDispatch()
+        ? SagaPoisonException.afterDispatch(poison.sagaId(), poison.getCause())
+        : poison;
   }
 
   /**
@@ -1234,6 +1248,8 @@ public final class SagaRunner<S extends SagaState> {
               new SagaTrigger.ForwardStep(event, startPath, true, true, operatorForced));
         } catch (SagaRowConflictException conflict) {
           rerunOrPropagate(sagaId, event, attempt, conflict, /* replay= */ true);
+        } catch (SagaPoisonException poison) {
+          throw raisedAfterAnEarlierAttempt(poison, attempt);
         }
       }
     } catch (SagaPoisonException poison) {
@@ -1961,7 +1977,9 @@ public final class SagaRunner<S extends SagaState> {
    * a poison raised after dispatch the entry's first-replay anchor is {@code event}'s timestamp:
    * forward commands of the event may already be keyed in the command inbox, and their rows age
    * from no earlier than that instant, so the replayer's key-age guard measures the inbox window
-   * from it. The stores keep a stored anchor on a re-quarantine.
+   * from it. A timestamp ahead of this runner's clock (an imported event, a writer on another
+   * clock) gives the runner's instant instead, so the guard is never pushed past the entry's life.
+   * The stores keep a stored anchor on a re-quarantine.
    */
   private SagaDeadLetterStore.SagaDeadLetterEntry entryOf(
       SagaId sagaId, EventEnvelope event, Throwable cause, boolean afterDispatch) {
@@ -1977,8 +1995,13 @@ public final class SagaRunner<S extends SagaState> {
         LogSanitizer.sanitizeFreeText(cause.getMessage()),
         now,
         now,
-        afterDispatch ? event.metadata().timestamp() : null,
+        afterDispatch ? earliest(event.metadata().timestamp(), now) : null,
         null);
+  }
+
+  /** The earlier of two instants. */
+  private static Instant earliest(Instant a, Instant b) {
+    return a.isBefore(b) ? a : b;
   }
 
   /**

@@ -563,11 +563,12 @@ public interface StreamRuneMetrics {
    * <p>A strict subset of {@link #recordSagaQuarantined(String)} — the entry genuinely is a
    * quarantine, so both fire — as is {@link #recordSagaEventHeld(String, String)}, which is what
    * makes {@code quarantined - skipped_while_faulted - event_held} the count of genuine poison
-   * quarantines (a NEW defect; apart from event-path {@code SagaStaleCompensationEpisodeException}
-   * refusals — see {@link org.streamrune.core.metrics.MetricNames#SAGA_SKIPPED_WHILE_FAULTED})
-   * while this series measures the blast radius of a fault that is already known. Called once per
-   * event recorded: a redelivery of an event already recorded keeps its entry and is not counted.
-   * See {@link org.streamrune.core.metrics.MetricNames#SAGA_SKIPPED_WHILE_FAULTED}.
+   * quarantines (a NEW defect, or a forward command quarantined for an event type name; apart from
+   * event-path {@code SagaStaleCompensationEpisodeException} refusals — see {@link
+   * org.streamrune.core.metrics.MetricNames#SAGA_SKIPPED_WHILE_FAULTED}) while this series measures
+   * the blast radius of a fault that is already known. Called once per event recorded: a redelivery
+   * of an event already recorded keeps its entry and is not counted. See {@link
+   * org.streamrune.core.metrics.MetricNames#SAGA_SKIPPED_WHILE_FAULTED}.
    *
    * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
    *     state's fully-qualified class name

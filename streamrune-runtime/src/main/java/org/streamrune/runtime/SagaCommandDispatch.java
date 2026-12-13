@@ -343,6 +343,25 @@ final class SagaCommandDispatch {
   }
 
   /**
+   * The classes of the naming and registration refusals: a failure of one of them anywhere in a
+   * forward command's cause chain quarantines its saga ({@link #forwardVerdict}), and a
+   * compensation command that fails with one is retried and counted ({@link #compensationVerdict}).
+   * The guide's verdict tables are held to this list.
+   */
+  static final List<Class<? extends Throwable>> NAMING_REFUSALS =
+      List.of(UnregisteredEventClassException.class, UnknownEventTypeException.class);
+
+  /** Whether {@code failure} itself is one of {@link #NAMING_REFUSALS}. */
+  private static boolean isNamingRefusal(Throwable failure) {
+    for (Class<? extends Throwable> refusal : NAMING_REFUSALS) {
+      if (refusal.isInstance(failure)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * The naming or registration refusal in {@code failure}'s cause chain (bounded), the outermost
    * one, or {@code null} when there is none: an {@link UnregisteredEventClassException} (the bus
    * has no name for an event class a decider returned, its registry cannot name the class — the bus
@@ -359,7 +378,7 @@ final class SagaCommandDispatch {
   static Throwable namingRefusal(Throwable failure) {
     Throwable c = failure;
     for (int depth = 0; c != null && depth < MAX_CAUSE_DEPTH; depth++, c = c.getCause()) {
-      if (c instanceof UnregisteredEventClassException || c instanceof UnknownEventTypeException) {
+      if (isNamingRefusal(c)) {
         return c;
       }
     }
@@ -405,25 +424,26 @@ final class SagaCommandDispatch {
    *       DomainException}.
    * </ul>
    *
-   * <p><b>The rule therefore proves only the direction that CHANGES behaviour.</b> A verdict of
-   * {@code false} is the framework's documented original contract, unchanged: claim {@code
+   * <p><b>Outside a quarantine the rule proves only the direction that CHANGES behaviour.</b> The
+   * {@link ForwardVerdict#COMPENSATE} verdict is the framework's documented contract: claim {@code
    * COMPENSATING} first, then compensate and terminalize — a halted, durable, operator-visible
-   * outcome that never wedges a subscription. Only provable retry-later evidence diverts to the new
-   * propagate branch. The whole cause chain is scanned (bounded, so a self-referential chain cannot
-   * spin) and PERMANENT evidence short-circuits, so mixed evidence always falls to the status quo:
+   * outcome that never wedges a subscription. Only provable retry-later evidence diverts to the
+   * propagate branch ({@link ForwardVerdict#RETRY_LATER}). The whole cause chain is scanned
+   * (bounded, so a self-referential chain cannot spin) and PERMANENT evidence outranks every
+   * retry-later marker, so mixed evidence without a naming refusal falls to {@code COMPENSATE}:
    *
    * <ol>
-   *   <li>{@link SubjectForgottenException} anywhere ⇒ <b>not</b> retry-later. The subject was
+   *   <li>{@link SubjectForgottenException} anywhere ⇒ {@code COMPENSATE}. The subject was
    *       crypto-shredded and the engine will refuse to re-encrypt until an operator calls {@code
    *       reinstate} — the same permanent verdict {@code DEFAULT_DLQ_ELIGIBLE} and {@link
    *       SagaStateConversion} already reach. Checked first because it surfaces wrapped, underneath
    *       infrastructure-looking frames.
-   *   <li>A {@link DomainException} or an {@link IllegalArgumentException} anywhere ⇒ <b>not</b>
-   *       retry-later. This is the ONE meaning of "a forward command failed" for which undoing the
+   *   <li>A {@link DomainException} or an {@link IllegalArgumentException} anywhere ⇒ {@code
+   *       COMPENSATE}. This is the ONE meaning of "a forward command failed" for which undoing the
    *       business flow is the correct answer, and it is exactly the set {@code
    *       DEFAULT_DLQ_ELIGIBLE} and {@code
    *       CircuitBreakerCommandInterceptor.INFRASTRUCTURE_FAILURES} both exclude.
-   *   <li>Otherwise, any of the following anywhere in the chain ⇒ <b>retry-later</b>. Every member
+   *   <li>Otherwise, any of the following anywhere in the chain ⇒ {@code RETRY_LATER}. Every member
    *       is a signal the framework ALREADY classifies as transient somewhere else, so this
    *       introduces no new judgement:
    *       <ul>
@@ -501,7 +521,7 @@ final class SagaCommandDispatch {
    *             failed delivery, until the saga's deadline claims it — or, for a saga that declares
    *             no timeout, until the cause is fixed.
    *       </ul>
-   *   <li>Anything else ⇒ <b>not</b> retry-later. Never divert a failure that could not be
+   *   <li>Anything else ⇒ {@code COMPENSATE}. Never divert a failure that could not be
    *       <em>proven</em> retriable onto an unbounded batch retry.
    * </ol>
    *
@@ -512,7 +532,7 @@ final class SagaCommandDispatch {
     boolean sawRetryLater = false;
     Throwable c = failure;
     for (int depth = 0; c != null && depth < MAX_CAUSE_DEPTH; depth++, c = c.getCause()) {
-      if (c instanceof UnregisteredEventClassException || c instanceof UnknownEventTypeException) {
+      if (isNamingRefusal(c)) {
         return ForwardVerdict.QUARANTINE; // a naming mistake outranks every other marker
       }
       if (c instanceof SubjectForgottenException

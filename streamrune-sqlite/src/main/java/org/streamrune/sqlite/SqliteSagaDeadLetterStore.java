@@ -95,13 +95,16 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
           + "ON CONFLICT (saga_id, saga_type, event_offset) ";
 
   // The named upsert, keyed by (saga_id, saga_type, event_offset): another type's row at the saga
-  // id and offset is another entry. first_faulted_at, first_replay_started_at and target_saga_id
-  // are not in the DO UPDATE set: on a conflict the stored values win.
+  // id and offset is another entry. first_faulted_at and target_saga_id are not in the DO UPDATE
+  // set: on a conflict the stored values win. first_replay_started_at is coalesced: a stored anchor
+  // wins, a stored NULL takes the published one.
   private static final String UPSERT =
       INSERT_NAMED
           + "DO UPDATE SET event_type = excluded.event_type, "
           + "error_type = excluded.error_type, error_message = excluded.error_message, "
-          + "faulted_at = excluded.faulted_at";
+          + "faulted_at = excluded.faulted_at, "
+          + "first_replay_started_at = coalesce(first_replay_started_at,"
+          + " excluded.first_replay_started_at)";
 
   // The hold's write: the entry stored at the key (a poison's cause, or an earlier hold) is kept
   // as it is. The row count tells the two apart: 1 = inserted, 0 = kept. Postgres writes the same

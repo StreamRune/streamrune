@@ -1,6 +1,7 @@
 package org.streamrune.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.streamrune.runtime.NamingQuarantineFixtures.BROKEN;
 import static org.streamrune.runtime.NamingQuarantineFixtures.FIXED;
 import static org.streamrune.runtime.NamingQuarantineFixtures.REFUND_UNNAMED;
@@ -14,6 +15,7 @@ import ch.qos.logback.core.read.ListAppender;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
@@ -22,6 +24,9 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
+import org.streamrune.core.StopSignal;
+import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry;
 import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.saga.SagaId;
@@ -40,6 +45,7 @@ import org.streamrune.runtime.NamingQuarantineFixtures.World;
 import org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome;
 import org.streamrune.runtime.SagaDeadLetterReplayer.ResumeOutcome;
 import org.streamrune.test.ForwardingCommandBus;
+import org.streamrune.test.ForwardingSagaDeadLetterStore;
 import org.streamrune.test.ForwardingSagaStore;
 
 /**
@@ -220,6 +226,99 @@ class SagaAfterDispatchPoisonTest {
     assertThat(fixed.replayer().resumeFaulted(sagaId("a"))).isEqualTo(ResumeOutcome.RESUMED);
     assertThat(w.row("a").status()).isEqualTo(SagaStatus.COMPENSATED);
     assertThat(w.stored(NamingQuarantineFixtures.PAYMENTS, "a")).containsExactly("PaymentRefunded");
+  }
+
+  /**
+   * The first delivery of a start event is an orchestrator poison (no anchor), and the process
+   * stops between the entry and the fault. The next release fixes the orchestrator and has a naming
+   * mistake: the redelivered step stores its first command, is refused at the second, and the
+   * poison raised after dispatch is published over the stored entry. The stored entry takes the
+   * anchor, so a replay past the inbox window from the event is refused and the stored command does
+   * not run again.
+   */
+  @Test
+  void aPoisonRaisedAfterDispatchAnchorsAnEntryStoredWithoutOne() {
+    World w = new World();
+    w.flow.handleFailure = new IllegalStateException("handle defect");
+    Node crashing = w.node(BROKEN, bus -> bus, w.sagas, crashAfterPublish(w.sagaDeadLetters));
+    crashing.place("a", true);
+    assertThatThrownBy(crashing::deliver).isInstanceOf(Crash.class);
+    assertThat(w.entries("a").getFirst().firstReplayStartedAt()).isNull();
+
+    w.flow.handleFailure = null;
+    w.node(BROKEN).deliver();
+    SagaDeadLetterEntry entry = w.entries("a").getFirst();
+    assertThat(entry.errorType()).isEqualTo(UnregisteredEventClassException.class.getName());
+    assertThat(entry.firstReplayStartedAt()).isEqualTo(w.placedAt("a"));
+
+    w.clock.advance(Duration.ofDays(8));
+    w.inbox.deleteProcessedBefore(Instant.now().plusSeconds(60), StopSignal.NEVER);
+    assertThat(w.node(FIXED).replayer().replayAll(sagaId("a")))
+        .containsExactly(ReplayOutcome.STALE_REDRIVE_BLOCKED);
+    assertThat(w.deciders.reserve.decisions).as("the stored command did not run again").hasValue(1);
+    assertThat(w.stored(NamingQuarantineFixtures.STOCK, "a")).containsExactly("StockReserved");
+  }
+
+  /**
+   * The write of an event whose step dispatched nothing (an evolve to a terminal status) fails its
+   * conversion: the poison is not raised after dispatch, the entry carries no anchor, and a replay
+   * later than the inbox window runs.
+   */
+  @Test
+  void aConversionFailureOfAWriteWithoutAForwardLoopIsNotAnchored() {
+    World w = new World();
+    AtomicBoolean failTerminalWrites = new AtomicBoolean();
+    SagaStore failing =
+        new ForwardingSagaStore(w.sagas) {
+          @Override
+          public void applyEvent(
+              SagaId sagaId,
+              SagaType sagaType,
+              SagaState state,
+              SagaStatus status,
+              long expectedVersion,
+              AppliedEvent applied) {
+            if (status == SagaStatus.COMPLETED && failTerminalWrites.get()) {
+              throw deterministicConversionFailure(sagaId);
+            }
+            super.applyEvent(sagaId, sagaType, state, status, expectedVersion, applied);
+          }
+        };
+    Node node = w.node(FIXED, bus -> bus, failing, w.sagaDeadLetters);
+    node.place("a", false);
+    node.deliver();
+    failTerminalWrites.set(true);
+    node.deliver();
+
+    SagaDeadLetterEntry entry =
+        w.entries("a").stream()
+            .filter(e -> e.eventType().value().equals("OrderShipped"))
+            .findFirst()
+            .orElseThrow();
+    assertThat(entry.firstReplayStartedAt()).isNull();
+
+    failTerminalWrites.set(false);
+    w.clock.advance(Duration.ofDays(8));
+    assertThat(node.replayer().replayAll(sagaId("a")))
+        .doesNotContain(ReplayOutcome.STALE_REDRIVE_BLOCKED);
+    assertThat(w.row("a").status()).isEqualTo(SagaStatus.COMPLETED);
+  }
+
+  /** A process stopping at a point. */
+  static final class Crash extends Error {
+    Crash(String point) {
+      super("crash " + point);
+    }
+  }
+
+  private static SagaDeadLetterStore crashAfterPublish(SagaDeadLetterStore store) {
+    return new ForwardingSagaDeadLetterStore(store) {
+      @Override
+      public void publishShielded(SagaDeadLetterEntry entry) {
+        super.publishShielded(entry);
+        throw new Crash("after publishShielded");
+      }
+    };
   }
 
   private static void assertPoisonAnchoredAtTheTrigger(World w, String errorType) {

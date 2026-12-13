@@ -266,7 +266,7 @@ final class NamingQuarantineFixtures {
   }
 
   /** The saga, as an orchestrator for its runner and as a decider for its timeout runner. */
-  static final class Flow implements SagaOrchestrator<FlowState>, SagaDecider<FlowState> {
+  static class Flow implements SagaOrchestrator<FlowState>, SagaDecider<FlowState> {
 
     /** When set, {@code handle} throws it for the start event: an orchestrator poison. */
     volatile RuntimeException handleFailure;
@@ -329,6 +329,31 @@ final class NamingQuarantineFixtures {
     }
   }
 
+  /**
+   * The saga with a correlated step: the start event dispatches {@link ReserveStock}; its reply
+   * {@link StockReserved} dispatches {@link NotifyCustomer} (index 0), {@link ShipOrder} (index 1)
+   * and {@link OpenShipment} (index 2); the shipping reply completes the saga.
+   */
+  static final class CorrelatedFlow extends Flow {
+    @Override
+    public List<SagaCommand> handle(FlowState state, EventEnvelope event) {
+      if (state.status() != SagaStatus.RUNNING) {
+        return List.of();
+      }
+      AggregateId id = AggregateId.of(state.id());
+      if (event.event() instanceof OrderPlaced) {
+        return List.of(SagaCommand.of(new ReserveStock(state.id()), id));
+      }
+      if (event.event() instanceof StockReserved) {
+        return List.of(
+            SagaCommand.of(new NotifyCustomer(state.id()), id),
+            SagaCommand.of(new ShipOrder(state.id(), state.express()), id),
+            SagaCommand.of(new OpenShipment(state.id()), id));
+      }
+      return List.of();
+    }
+  }
+
   /** The stores every process of a test shares, and the clock they all read. */
   static final class World {
     final MutableClock clock = MutableClock.startingAt(Instant.parse("2026-01-05T10:00:00Z"));
@@ -339,7 +364,7 @@ final class NamingQuarantineFixtures {
     final SwitchableRegistry storeNames;
     final EventStore events;
     final Deciders deciders = new Deciders();
-    final Flow flow = new Flow();
+    final Flow flow;
 
     /** The checkpoint of the saga's subscription: the last offset delivered to a runner. */
     long checkpoint;
@@ -349,6 +374,11 @@ final class NamingQuarantineFixtures {
     }
 
     World(EventTypeRegistry storeNames) {
+      this(storeNames, new Flow());
+    }
+
+    World(EventTypeRegistry storeNames, Flow flow) {
+      this.flow = flow;
       this.storeNames = new SwitchableRegistry(storeNames);
       this.events =
           new InMemoryEventStore(this.storeNames).withCommandInbox(inbox).withSagaStore(sagas);

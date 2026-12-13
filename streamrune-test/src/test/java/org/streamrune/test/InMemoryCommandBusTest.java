@@ -695,5 +695,24 @@ class InMemoryCommandBusTest {
     assertEquals(UnsupportedOperationException.class, failure.getCause().getClass());
     assertEquals(
         Version.initial(), store.load(StreamId.of(CART, AggregateId.of("cart-1"))).version());
+
+    var productionBus =
+        org.streamrune.runtime.VirtualThreadCommandBus.builder()
+            .eventStore(new InMemoryEventStore(TYPES))
+            .eventTypeRegistry(cannotNameCreateCart)
+            .register(
+                CART, CreateCartCmd.class, cmd -> AggregateId.of(cmd.cartId()), createCartDecider)
+            .build();
+    Throwable thrown =
+        assertThrows(
+            RuntimeException.class, () -> productionBus.execute(new CreateCartCmd("cart-2")));
+    Throwable refusal = thrown;
+    while (!(refusal instanceof UnregisteredEventClassException)) {
+      refusal = refusal.getCause();
+    }
+    assertEquals(
+        refusal.getMessage(),
+        failure.getMessage(),
+        "the test kit's bus refuses with the production bus's message");
   }
 }

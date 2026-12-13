@@ -34,8 +34,8 @@ import org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome;
  * the first ({@code ReserveStock}) committed: the bus has no name for the event it returns, the
  * store does not know the name the bus gives it, the registry cannot name its class, or the load of
  * the shipment meets a stored name the release does not resolve. The entry is anchored at the
- * trigger's timestamp, so the replay's key-age guard counts the inbox window from the step's first
- * run.
+ * trigger's timestamp, so the replay's key-age guard counts the inbox window from the event's
+ * timestamp.
  */
 class SagaNamingQuarantineTest {
 

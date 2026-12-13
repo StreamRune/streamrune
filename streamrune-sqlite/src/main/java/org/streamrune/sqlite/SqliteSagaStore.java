@@ -309,8 +309,8 @@ public final class SqliteSagaStore implements SagaStore {
 
   /**
    * Creates a store over {@code database} that serializes saga state with {@code objectMapper} and
-   * stamps {@code created_at}, {@code updated_at} and {@code episode_claimed_at} with {@code
-   * clock}.
+   * stamps {@code created_at}, {@code deadline_from}, {@code updated_at} and {@code
+   * episode_claimed_at} with {@code clock}.
    *
    * @param database the database whose {@code saga_state} table the store keeps
    * @param objectMapper the mapper for saga-state (de)serialization

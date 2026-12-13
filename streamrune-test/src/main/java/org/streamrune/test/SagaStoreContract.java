@@ -1092,7 +1092,7 @@ public abstract class SagaStoreContract {
   }
 
   // ===== findTimedOut serves two populations — forward timeouts (STARTED/RUNNING past their
-  // absolute deadline) and compensation re-picks (COMPENSATING rows idle past the cutoff) — each in
+  // deadline) and compensation re-picks (COMPENSATING rows idle past the cutoff) — each in
   // its own deadline order, and interleaves them, so a backlog in one can never fill the whole
   // batch while the other waits.
 
@@ -1194,7 +1194,7 @@ public abstract class SagaStoreContract {
     assertEquals(
         List.of(startedFirst),
         store.findTimedOut(TYPE, everythingTimedOut(), 1),
-        "the saga whose absolute deadline passed first is served first");
+        "the saga whose deadline passed first is served first");
   }
 
   @Test

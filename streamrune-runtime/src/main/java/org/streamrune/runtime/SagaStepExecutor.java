@@ -45,14 +45,15 @@ import org.streamrune.core.types.SagaType;
  * SagaCommandDispatch}.
  *
  * <p><b>Forward-command failures are classified, not blindly compensated.</b> A failed forward
- * command is routed by {@link SagaCommandDispatch#isRetryLater}: PROVEN retry-later evidence (an
+ * command is routed by {@link SagaCommandDispatch#forwardVerdict}: PROVEN retry-later evidence (an
  * OPEN circuit breaker, an interceptor veto, a lock not acquired, a JDBC blip, a key-store outage,
  * an aggregate holding an event stored at a schema version this replica does not read yet) leaves
- * the saga untouched and propagates for redelivery ({@link #forwardRetryLater}); a business
- * rejection — and any failure that cannot be PROVEN retriable — takes the unchanged claim-first
- * compensation branch ({@link #claimFirstAndCompensate}). The asymmetric default is deliberate:
- * compensating is halted and bounded, whereas an unbounded batch retry of a deterministic failure
- * wedges every listener on the subscription.
+ * the saga untouched and propagates for redelivery ({@link #forwardRetryLater}); a naming or
+ * registration refusal quarantines the event ({@link #forwardQuarantined}); a business rejection —
+ * and any failure that cannot be PROVEN retriable — takes the claim-first compensation branch
+ * ({@link #claimFirstAndCompensate}). The asymmetric default is deliberate: compensating is halted
+ * and bounded, whereas an unbounded batch retry of a deterministic failure wedges every listener on
+ * the subscription.
  *
  * <p>The two admission gates in that list — {@code CircuitBreakerOpenException} and {@code
  * SagaCommandVetoedException} — are the same event in two spellings (an interceptor's {@code
@@ -666,7 +667,15 @@ final class SagaStepExecutor<S extends SagaState> {
       }
     }
     if (evolvedStatus.isTerminal()) {
-      applyEvent(sagaId, type, state, evolvedStatus, rowVersion, fs, /* executedCommands= */ 0);
+      applyEvent(
+          sagaId,
+          type,
+          state,
+          evolvedStatus,
+          rowVersion,
+          fs,
+          /* executedCommands= */ 0,
+          /* afterForwardLoop= */ false);
       return evolvedStatus == SagaStatus.COMPLETED
           ? StepOutcome.COMPLETED
           : StepOutcome.FORWARD_PROGRESSED;
@@ -677,7 +686,15 @@ final class SagaStepExecutor<S extends SagaState> {
     if (dispatched.compensated() != null) {
       return dispatched.compensated();
     }
-    applyEvent(sagaId, type, state, evolvedStatus, rowVersion, fs, dispatched.executedCommands());
+    applyEvent(
+        sagaId,
+        type,
+        state,
+        evolvedStatus,
+        rowVersion,
+        fs,
+        dispatched.executedCommands(),
+        !commands.isEmpty());
     return StepOutcome.FORWARD_PROGRESSED;
   }
 
@@ -688,7 +705,15 @@ final class SagaStepExecutor<S extends SagaState> {
     S state = poison(sagaId, "evolve", () -> orchestrator.evolve(row.state(), event));
     SagaStatus evolvedStatus = poison(sagaId, "SagaState.status", state::status);
     if (evolvedStatus.isTerminal()) {
-      applyEvent(sagaId, type, state, evolvedStatus, row.version(), fs, /* executedCommands= */ 0);
+      applyEvent(
+          sagaId,
+          type,
+          state,
+          evolvedStatus,
+          row.version(),
+          fs,
+          /* executedCommands= */ 0,
+          /* afterForwardLoop= */ false);
       return evolvedStatus == SagaStatus.COMPLETED
           ? StepOutcome.COMPLETED
           : StepOutcome.FORWARD_PROGRESSED;
@@ -700,7 +725,14 @@ final class SagaStepExecutor<S extends SagaState> {
       return dispatched.compensated();
     }
     applyEvent(
-        sagaId, type, state, evolvedStatus, row.version(), fs, dispatched.executedCommands());
+        sagaId,
+        type,
+        state,
+        evolvedStatus,
+        row.version(),
+        fs,
+        dispatched.executedCommands(),
+        !commands.isEmpty());
     return StepOutcome.FORWARD_PROGRESSED;
   }
 
@@ -767,7 +799,7 @@ final class SagaStepExecutor<S extends SagaState> {
                 + " compensation episode and undoing the flow. A business rejection is the"
                 + " expected reason; any other failure type here is one the framework cannot"
                 + " prove transient, and terminalizing is preferred to retrying a batch that"
-                + " may never succeed — see SagaCommandDispatch.isRetryLater.",
+                + " may never succeed — see SagaCommandDispatch.forwardVerdict.",
             LogSanitizer.sanitizeForLog(sagaId.value()),
             sagaCommand.command().getClass().getSimpleName(),
             index,
@@ -840,7 +872,7 @@ final class SagaStepExecutor<S extends SagaState> {
         fs.event().globalOffset().value(),
         executedCommands);
     metrics.recordSagaForwardCommandFenced(sagaTypeTag());
-    Optional<LoadedSaga<S>> reloaded = reload(sagaId, type);
+    Optional<LoadedSaga<S>> reloaded = reloadAfterDispatch(sagaId, type);
     if (reloaded.isEmpty() || reloaded.get().version() < rowVersion) {
       recordCasConflict();
       throw new SagaRowConflictException(
@@ -899,7 +931,7 @@ final class SagaStepExecutor<S extends SagaState> {
 
   /**
    * A forward command failed with PROVEN retry-later evidence ({@link
-   * SagaCommandDispatch#isRetryLater}), so the saga is left exactly as it was and the failure is
+   * SagaCommandDispatch#forwardVerdict}), so the saga is left exactly as it was and the failure is
    * propagated for redelivery instead of compensating.
    *
    * <p><b>Why propagating is the correct "retry", and why the saga is not modified.</b> The forward
@@ -972,6 +1004,23 @@ final class SagaStepExecutor<S extends SagaState> {
    * timeout runner claim it; it ends as the saga's timeout, or, for a saga that declares none
    * ({@code SagaDecider.timeout()} empty), holds the saga subscription until the cause is fixed.
    */
+  private RuntimeException forwardBindingRefused(
+      SagaId sagaId, int index, SagaCommand sagaCommand, Exception failure) {
+    LOG.error(
+        "Saga {} forward command {} (index {}) was refused by the command bus for the bindings its"
+            + " dispatch made: a framework"
+            + " invariant failed, not the business. The saga is left untouched (no compensation"
+            + " claimed)"
+            + " and the failure propagates so the subscription delivers the event again; the"
+            + " forward commands already stored answer from the command inbox. The command bus's"
+            + " refusal line, logged just before, names the bindings it read.",
+        LogSanitizer.sanitizeForLog(sagaId.value()),
+        sagaCommand.command().getClass().getSimpleName(),
+        index,
+        failure);
+    return failure instanceof RuntimeException re ? re : new RuntimeException(failure);
+  }
+
   /**
    * The line {@link #forwardQuarantined} logs at {@code ERROR}: the saga id, the saga type, the
    * command's simple class name, its index, the trigger's offset, how many commands of the step
@@ -1027,23 +1076,6 @@ final class SagaStepExecutor<S extends SagaState> {
     return SagaPoisonException.afterDispatch(sagaId, failure);
   }
 
-  private RuntimeException forwardBindingRefused(
-      SagaId sagaId, int index, SagaCommand sagaCommand, Exception failure) {
-    LOG.error(
-        "Saga {} forward command {} (index {}) was refused by the command bus for the bindings its"
-            + " dispatch made: a framework"
-            + " invariant failed, not the business. The saga is left untouched (no compensation"
-            + " claimed)"
-            + " and the failure propagates so the subscription delivers the event again; the"
-            + " forward commands already stored answer from the command inbox. The command bus's"
-            + " refusal line, logged just before, names the bindings it read.",
-        LogSanitizer.sanitizeForLog(sagaId.value()),
-        sagaCommand.command().getClass().getSimpleName(),
-        index,
-        failure);
-    return failure instanceof RuntimeException re ? re : new RuntimeException(failure);
-  }
-
   /**
    * The event CAS ({@link SagaStore#applyEvent}): status, state, version+1, {@code
    * last_applied_offset = GREATEST(old, offset)}, {@code genesis_applied} when {@code startPath},
@@ -1057,6 +1089,8 @@ final class SagaStepExecutor<S extends SagaState> {
    * step ({@link #reportCompensationUnderForwardStep}).
    *
    * @param executedCommands how many forward commands the step's loop executed in this call
+   * @param afterForwardLoop whether the step ran a forward loop with at least one command, whose
+   *     commands may be stored: a conversion poison of the write is then one raised after dispatch
    */
   private void applyEvent(
       SagaId sagaId,
@@ -1065,12 +1099,14 @@ final class SagaStepExecutor<S extends SagaState> {
       SagaStatus status,
       long rowVersion,
       SagaTrigger.ForwardStep fs,
-      int executedCommands) {
+      int executedCommands,
+      boolean afterForwardLoop) {
     try {
       sagaStore.applyEvent(sagaId, type, state, status, rowVersion, appliedEvent(fs));
     } catch (SagaStateSerializationException conversionFailed) {
-      // After the forward loop: commands of the event may be stored.
-      throw SagaStateConversion.classifyAfterDispatch(sagaId, conversionFailed);
+      throw afterForwardLoop
+          ? SagaStateConversion.classifyAfterDispatch(sagaId, conversionFailed)
+          : SagaStateConversion.classify(sagaId, conversionFailed);
     } catch (OptimisticLockException conflict) {
       recordCasConflict();
       reportCompensationUnderForwardStep(
@@ -1233,6 +1269,18 @@ final class SagaStepExecutor<S extends SagaState> {
       return sagaStore.load(sagaId, type, orchestrator.stateType());
     } catch (SagaStateSerializationException conversionFailed) {
       throw SagaStateConversion.classify(sagaId, conversionFailed);
+    }
+  }
+
+  /**
+   * {@link #reload} for a read made after forward commands of the step may have been stored: a
+   * deterministic conversion failure is a poison raised after dispatch.
+   */
+  private Optional<LoadedSaga<S>> reloadAfterDispatch(SagaId sagaId, SagaType type) {
+    try {
+      return sagaStore.load(sagaId, type, orchestrator.stateType());
+    } catch (SagaStateSerializationException conversionFailed) {
+      throw SagaStateConversion.classifyAfterDispatch(sagaId, conversionFailed);
     }
   }
 

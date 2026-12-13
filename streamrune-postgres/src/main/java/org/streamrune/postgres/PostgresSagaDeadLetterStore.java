@@ -35,19 +35,20 @@ import org.streamrune.runtime.jdbc.StoredValues;
  *
  * <p>{@link #publish} is an idempotent upsert keyed by {@code (saga_id, saga_type, event_offset)}.
  * A second call with the same key updates the existing row — refreshing every column except the
- * immutable {@code first_faulted_at}, the immutable {@code first_replay_started_at} anchor and the
- * resolved-target hint {@code target_saga_id}, whose stored values always win on a conflict —
- * rather than inserting a duplicate; two saga types at the same saga id and offset keep two rows.
- * When {@code sagaId} is {@code null} (routing failure before a saga was identified), the UNIQUE
- * constraint uses the standard SQL treatment of NULL — multiple null-saga rows at distinct offsets
- * are independent entries; a re-published null-saga event at the same offset inserts a second row —
- * accepted, rare routing failure. Each such duplicate is BORN carrying the set's immutable evidence
- * — the oldest {@code first_faulted_at}, the oldest {@code first_replay_started_at} anchor, and the
- * newest resolved {@code target_saga_id} among type-matching null-saga rows at the offset: readers
- * surface the NEWEST row per entry, so an evidence-bare fresh row would launder a prior replay
- * attempt's anchor out of the replayer's key-age guard (re-opening the pruned-forward-key duplicate
- * execution), grant the set a fresh retention life per re-quarantine, or let the retention sweep
- * prune a TARGET_PENDING-resolved set out from under an operator mid-reconciliation.
+ * immutable {@code first_faulted_at}, the {@code first_replay_started_at} anchor (a stored value
+ * wins, a stored NULL takes the published one) and the resolved-target hint {@code target_saga_id},
+ * whose stored values always win on a conflict — rather than inserting a duplicate; two saga types
+ * at the same saga id and offset keep two rows. When {@code sagaId} is {@code null} (routing
+ * failure before a saga was identified), the UNIQUE constraint uses the standard SQL treatment of
+ * NULL — multiple null-saga rows at distinct offsets are independent entries; a re-published
+ * null-saga event at the same offset inserts a second row — accepted, rare routing failure. Each
+ * such duplicate is BORN carrying the set's immutable evidence — the oldest {@code
+ * first_faulted_at}, the oldest {@code first_replay_started_at} anchor, and the newest resolved
+ * {@code target_saga_id} among type-matching null-saga rows at the offset: readers surface the
+ * NEWEST row per entry, so an evidence-bare fresh row would launder a prior replay attempt's anchor
+ * out of the replayer's key-age guard (re-opening the pruned-forward-key duplicate execution),
+ * grant the set a fresh retention life per re-quarantine, or let the retention sweep prune a
+ * TARGET_PENDING-resolved set out from under an operator mid-reconciliation.
  *
  * <p>Failures are wrapped in {@link EventStoreException}.
  */
@@ -66,10 +67,11 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
   // target survives a re-quarantine, so a re-poison can never strip the retention protection an
   // earlier TARGET_PENDING resolution established. setResolvedTarget is its sole writer for
   // existing rows.
-  // first_replay_started_at is likewise EXCLUDED from the DO UPDATE set — the STORED
-  // first-attempt anchor survives a re-quarantine, exactly like first_faulted_at.
-  // establishFirstReplayAnchor's COALESCE is its sole writer for existing rows. There is no
-  // in-flight replay marker to exclude:
+  // first_replay_started_at is COALESCEd: a STORED anchor survives a re-quarantine, exactly like
+  // first_faulted_at, and a stored NULL takes the published anchor (a poison raised after its step
+  // dispatched, published over an entry an earlier poison wrote without one). Beside that,
+  // establishFirstReplayAnchor's COALESCE is its writer for existing rows. There is no in-flight
+  // replay marker to exclude:
   // first_replay_started_at is the only replay-related fact the entry keeps.
   // This statement serves NAMED entries only; a NULL saga_id goes through NULL_SAGA_INSERT below,
   // whose carry-forward subqueries give the always-inserting null-saga shape the same
@@ -85,7 +87,9 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
           + "ON CONFLICT (saga_id, saga_type, event_offset) DO UPDATE SET "
           + "event_type = EXCLUDED.event_type, "
           + "error_type = EXCLUDED.error_type, error_message = EXCLUDED.error_message, "
-          + "faulted_at = EXCLUDED.faulted_at";
+          + "faulted_at = EXCLUDED.faulted_at, "
+          + "first_replay_started_at = COALESCE(saga_dead_letters.first_replay_started_at,"
+          + " EXCLUDED.first_replay_started_at)";
 
   // The hold's write: UPSERT, except that a conflict updates nothing — the entry stored at the key
   // (a poison's cause, or an earlier hold) is kept as it is. The conflict arm still locks the
@@ -596,10 +600,9 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
       Instant firstFaultedAt =
           entry.firstFaultedAt() == null ? entry.faultedAt() : entry.firstFaultedAt();
       ps.setTimestamp(8, Timestamp.from(firstFaultedAt));
-      // The immutable first-replay-attempt anchor, normally null on a quarantine
-      // input. First-INSERT only — on a conflict the STORED value wins (excluded from the DO
-      // UPDATE set, mirroring first_faulted_at); establishFirstReplayAnchor's COALESCE is its
-      // sole writer for existing rows.
+      // The re-drive anchor: null on a quarantine input, or the event's timestamp for a poison
+      // raised after the step dispatched. On a conflict a STORED value wins and a stored NULL takes
+      // this one (the UPSERT's COALESCE); establishFirstReplayAnchor's COALESCE writes it too.
       if (entry.firstReplayStartedAt() == null) {
         ps.setNull(9, Types.TIMESTAMP_WITH_TIMEZONE);
       } else {
@@ -620,11 +623,11 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
    * value wins on conflict" is provided here by the {@code NULL_SAGA_INSERT} carry-forward
    * subqueries instead: the new row is born with the duplicate set's oldest {@code
    * first_faulted_at} (falling back to the entry's value normalized to {@code faultedAt}), the
-   * oldest {@code first_replay_started_at} (falling back to the entry's own value, normally null —
-   * a never-attempted set stays unanchored and its first-EVER replay is never refused), and the
-   * NEWEST resolved {@code target_saga_id} among the set (falling back to the entry's own value,
-   * normally null — so a refreshed null-saga entry keeps the target the drain folds on instead of
-   * losing the resolution on every re-quarantine).
+   * oldest {@code first_replay_started_at} (falling back to the entry's own value: null, or the
+   * event's timestamp for a poison raised after dispatch — a set without an anchor stays unanchored
+   * until its first replay stamps one), and the NEWEST resolved {@code target_saga_id} among the
+   * set (falling back to the entry's own value, normally null — so a refreshed null-saga entry
+   * keeps the target the drain folds on instead of losing the resolution on every re-quarantine).
    */
   private void publishNullSaga(SagaDeadLetterEntry entry) {
     try {
@@ -992,8 +995,8 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
 
   private SagaDeadLetterEntry decodedFromRow(ResultSet rs) throws SQLException {
     String sagaIdVal = rs.getString("saga_id");
-    // Nullable immutable first-replay-attempt anchor — NULL means no replay has been
-    // attempted yet; the replayer establishes it before the entry's first feed.
+    // Nullable re-drive anchor — NULL means neither a poison raised after dispatch nor a replay
+    // has set it yet; the replayer establishes it before the entry's first feed.
     Timestamp firstReplayStarted = rs.getTimestamp("first_replay_started_at");
     // Nullable replayer-resolved target of a null-saga entry.
     String targetSagaIdVal = rs.getString("target_saga_id");

@@ -139,13 +139,15 @@ public interface SagaDecider<S extends SagaState> {
   /**
    * Maximum duration a saga may remain in a non-terminal state before being considered timed out.
    *
-   * <p><b>Absolute, measured from the saga's start instant.</b> This is a wall-clock bound on the
-   * whole saga reaching a terminal state, NOT an inactivity window: a multi-step saga that keeps
-   * receiving correlated events still times out once it has been non-terminal for longer than this
-   * duration — activity does not reset the deadline. (The one exception is a {@code COMPENSATING}
-   * crash-resume episode, which the {@code SagaTimeoutRunner}/{@code SagaCompensationRetrySweeper}
-   * re-pick on last-write inactivity so re-drives are spaced out; see {@link
-   * SagaStore#findTimedOut}.)
+   * <p><b>Measured from the saga's deadline start.</b> This is a wall-clock bound on the whole saga
+   * reaching a terminal state, NOT an inactivity window: a multi-step saga that keeps receiving
+   * correlated events still times out once it has been non-terminal for longer than this duration —
+   * activity does not move the deadline. The deadline start is the saga's creation, and the instant
+   * a replay takes the saga out of {@code FAULTED} ({@link LoadedSaga#deadlineFrom()}), so time
+   * spent quarantined does not count and a replayed saga has its whole timeout again. (The one
+   * exception is a {@code COMPENSATING} crash-resume episode, which the {@code
+   * SagaTimeoutRunner}/{@code SagaCompensationRetrySweeper} re-pick on last-write inactivity so
+   * re-drives are spaced out; see {@link SagaStore#findTimedOut}.)
    *
    * <p>When a saga times out, {@code SagaTimeoutRunner} claims exclusive ownership of the
    * compensation episode (CAS to {@code SagaStatus#COMPENSATING}) and then calls {@link

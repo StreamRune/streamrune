@@ -144,6 +144,65 @@ public abstract class SagaDeadLetterStoreContract {
     assertEquals(A, e.targetSagaId());
   }
 
+  /** {@code entry(sagaId, offset, faultedAt)} carrying the first-replay anchor {@code anchor}. */
+  protected static SagaDeadLetterEntry anchored(
+      SagaId sagaId, long offset, Instant faultedAt, Instant anchor) {
+    return new SagaDeadLetterEntry(
+        sagaId,
+        TYPE,
+        GlobalOffset.of(offset),
+        EventType.of("Evt"),
+        "java.lang.RuntimeException",
+        "boom",
+        faultedAt,
+        faultedAt,
+        anchor,
+        null);
+  }
+
+  /** The first insert stores a published anchor, through either publish. */
+  @Test
+  public void publish_storesAPublishedAnchorOnTheFirstInsert() {
+    row(A, SagaStatus.RUNNING);
+    store.publish(anchored(A, 10L, T0.plusSeconds(60), T0));
+    store.publishShielded(anchored(A, 11L, T0.plusSeconds(60), T0.plusSeconds(1)));
+
+    assertEquals(T0, entryOf(A, TYPE, 10L).firstReplayStartedAt());
+    assertEquals(T0.plusSeconds(1), entryOf(A, TYPE, 11L).firstReplayStartedAt());
+  }
+
+  /** A stored anchor is not moved by a publish that carries another. */
+  @Test
+  public void publish_aStoredAnchorSurvivesAPublishCarryingAnother() {
+    row(A, SagaStatus.RUNNING);
+    store.publish(anchored(A, 10L, T0.plusSeconds(60), T0));
+    store.publishShielded(anchored(A, 10L, T0.plusSeconds(90), T0.plusSeconds(30)));
+    store.publish(entry(A, 10L, T0.plusSeconds(120)));
+
+    SagaDeadLetterEntry e = entryOf(A, TYPE, 10L);
+    assertEquals(T0, e.firstReplayStartedAt());
+    assertEquals(T0.plusSeconds(120), e.faultedAt());
+  }
+
+  /**
+   * An entry stored without an anchor takes the anchor a later publish carries (a poison raised
+   * after its step dispatched, over an entry an earlier poison wrote), and a publish after that
+   * does not move it.
+   */
+  @Test
+  public void publish_aStoredNullTakesAPublishedAnchor_andKeepsIt() {
+    row(A, SagaStatus.RUNNING);
+    store.publishShielded(entry(A, 10L, T0.plusSeconds(60)));
+    assertNull(entryOf(A, TYPE, 10L).firstReplayStartedAt());
+
+    store.publishShielded(anchored(A, 10L, T0.plusSeconds(90), T0));
+    assertEquals(T0, entryOf(A, TYPE, 10L).firstReplayStartedAt());
+
+    store.publish(anchored(A, 10L, T0.plusSeconds(120), T0.plusSeconds(100)));
+    store.establishFirstReplayAnchor(A, TYPE, GlobalOffset.of(10L), T0.plusSeconds(200));
+    assertEquals(T0, entryOf(A, TYPE, 10L).firstReplayStartedAt());
+  }
+
   @Test
   public void establishFirstReplayAnchor_storedValueWins() {
     store.publish(entry(A, 10L, T0));

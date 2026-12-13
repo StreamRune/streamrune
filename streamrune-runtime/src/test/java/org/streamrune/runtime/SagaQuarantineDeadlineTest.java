@@ -7,19 +7,24 @@ import static org.streamrune.runtime.NamingQuarantineFixtures.sagaId;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.Command;
 import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.NamingQuarantineFixtures.FlowState;
 import org.streamrune.runtime.NamingQuarantineFixtures.Node;
 import org.streamrune.runtime.NamingQuarantineFixtures.World;
 import org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome;
+import org.streamrune.test.ForwardingCommandBus;
 import org.streamrune.test.ForwardingSagaStore;
 
 /**
@@ -150,6 +155,58 @@ class SagaQuarantineDeadlineTest {
     assertThat(w.row("a").status()).isEqualTo(SagaStatus.RUNNING);
     assertThat(w.row("a").version()).isEqualTo(replayedVersion);
     assertThat(w.deciders.refund.decisions).as("the stale claim compensated nothing").hasValue(0);
+  }
+
+  /**
+   * A poll selects a saga past its deadline while it is forward; before the poll claims it, the
+   * saga is quarantined and replayed, which restarts its deadline. The poll leaves it alone.
+   */
+  @Test
+  void aSelectionMadeBeforeTheQuarantineIsNotClaimedAfterTheReplay() {
+    World w = new World();
+    Node stopped =
+        w.node(
+            BROKEN,
+            bus ->
+                new ForwardingCommandBus(bus) {
+                  @Override
+                  public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
+                    throw new SagaNamingQuarantineCrashPointTest.Crash("before " + command);
+                  }
+                },
+            w.sagas,
+            w.sagaDeadLetters);
+    stopped.place("a", true);
+    try {
+      stopped.deliver();
+    } catch (SagaNamingQuarantineCrashPointTest.Crash expected) {
+      // the process stopped before the step's first command: the genesis-pending row, RUNNING
+    }
+    assertThat(w.row("a").status()).isEqualTo(SagaStatus.RUNNING);
+    w.clock.advance(Duration.ofMinutes(10));
+
+    AtomicBoolean once = new AtomicBoolean(true);
+    SagaStore quarantinedAndReplayedAfterTheQuery =
+        new ForwardingSagaStore(w.sagas) {
+          @Override
+          public List<SagaId> findTimedOut(SagaType sagaType, Instant cutoff, int limit) {
+            List<SagaId> selected = super.findTimedOut(sagaType, cutoff, limit);
+            if (once.getAndSet(false)) {
+              w.node(BROKEN).deliver();
+              w.node(FIXED).replayer().replayAll(sagaId("a"));
+            }
+            return selected;
+          }
+        };
+    Node poll =
+        w.node(FIXED, bus -> bus, w.sagas, w.sagaDeadLetters, quarantinedAndReplayedAfterTheQuery);
+    poll.timeouts().pollCycle(cutoff(w));
+
+    assertThat(once).as("the poll's query selected the saga").isFalse();
+    assertThat(w.row("a").status()).isEqualTo(SagaStatus.RUNNING);
+    assertThat(w.deciders.refund.decisions).as("nothing compensated").hasValue(0);
+    poll.deliver();
+    assertThat(w.row("a").status()).isEqualTo(SagaStatus.COMPLETED);
   }
 
   /** The cutoff of a poll now: the saga's five-minute timeout before the clock. */
