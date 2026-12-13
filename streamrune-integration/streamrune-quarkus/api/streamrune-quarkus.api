@@ -129,7 +129,6 @@ public class org.streamrune.quarkus.StreamRuneDevServicesConfig
   public void onStartup(io.quarkus.runtime.StartupEvent)
 
 public class org.streamrune.quarkus.StreamRuneHealthCheck implements org.eclipse.microprofile.health.HealthCheck
-  protected <init>()
   public <init>(jakarta.enterprise.inject.Instance<javax.sql.DataSource>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.SubscriptionHealthContributor>, jakarta.enterprise.inject.Instance<org.streamrune.core.EventStore>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>)
   public org.eclipse.microprofile.health.HealthCheckResponse call()
 

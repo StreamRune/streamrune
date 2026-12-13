@@ -583,7 +583,8 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
 
   /**
    * Every class of the module's main sources, nested ones included, that Quarkus makes a bean: a
-   * scope annotation, a JAX-RS provider or a JAX-RS resource.
+   * scope annotation, a readiness check (a bean with the MicroProfile Health extension, which these
+   * tests model), a JAX-RS provider or a JAX-RS resource.
    */
   private static List<Class<?>> moduleBeanClasses() throws ClassNotFoundException {
     List<Class<?>> beanClasses = new ArrayList<>();
@@ -659,6 +660,7 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
             || type.isAnnotationPresent(Singleton.class)
             || type.isAnnotationPresent(Dependent.class)
             || type.isAnnotationPresent(RequestScoped.class)
+            || type.isAnnotationPresent(Readiness.class)
             || type.isAnnotationPresent(StreamRuneComponent.class)
             || type.isAnnotationPresent(Provider.class)
             || type.isAnnotationPresent(Path.class))) {

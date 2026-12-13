@@ -290,6 +290,42 @@ final class RealArcTestContainer implements AutoCloseable {
         syntheticBeans);
   }
 
+  /**
+   * As {@link #bootRemovingUnusedBeans(List, Map, Set)}, in an application with or without the
+   * Quarkus MicroProfile Health extension. Every other boot of this harness models one with it: the
+   * extension makes the health annotations ({@code @Readiness}, {@code @Liveness}, ...)
+   * bean-defining, with {@code @Singleton} as their default scope, so a class annotated with one of
+   * them is a bean only where the extension is present.
+   *
+   * @param beanClasses as {@link #boot(List)}
+   * @param buildTimeProperties as {@link #boot(List, Map)}
+   * @param entryPoints as {@link #bootRemovingUnusedBeans(List, List, Set)}
+   * @param healthExtension whether the application has the health extension
+   */
+  static RealArcTestContainer bootRemovingUnusedBeans(
+      List<Class<?>> beanClasses,
+      Map<String, String> buildTimeProperties,
+      Set<Class<?>> entryPoints,
+      boolean healthExtension)
+      throws Exception {
+    List<Class<?>> allBeanClasses = new ArrayList<>(beanClasses);
+    for (Class<?> entryPoint : entryPoints) {
+      if (!allBeanClasses.contains(entryPoint)) {
+        allBeanClasses.add(entryPoint);
+      }
+    }
+    return boot(
+        allBeanClasses,
+        buildTimeProperties,
+        List.of(),
+        Set.of(),
+        true,
+        new HashSet<>(entryPoints),
+        List.of(),
+        List.of(),
+        healthExtension);
+  }
+
   private static RealArcTestContainer boot(
       List<Class<?>> beanClasses,
       Map<String, String> buildTimeProperties,
@@ -299,6 +335,39 @@ final class RealArcTestContainer implements AutoCloseable {
       Set<Class<?>> unremovable,
       List<Class<?>> applicationClasses,
       List<SyntheticBean> syntheticBeans)
+      throws Exception {
+    return boot(
+        beanClasses,
+        buildTimeProperties,
+        restProviders,
+        isolatedPackages,
+        removeUnusedBeans,
+        unremovable,
+        applicationClasses,
+        syntheticBeans,
+        true);
+  }
+
+  /** The annotations the Quarkus MicroProfile Health extension makes bean-defining. */
+  private static final List<String> HEALTH_BEAN_DEFINING_ANNOTATIONS =
+      List.of(
+          "org.eclipse.microprofile.health.Liveness",
+          "org.eclipse.microprofile.health.Readiness",
+          "org.eclipse.microprofile.health.Startup",
+          "io.smallrye.health.api.HealthGroup",
+          "io.smallrye.health.api.HealthGroups",
+          "io.smallrye.health.api.Wellness");
+
+  private static RealArcTestContainer boot(
+      List<Class<?>> beanClasses,
+      Map<String, String> buildTimeProperties,
+      List<Class<?>> restProviders,
+      Set<String> isolatedPackages,
+      boolean removeUnusedBeans,
+      Set<Class<?>> unremovable,
+      List<Class<?>> applicationClasses,
+      List<SyntheticBean> syntheticBeans,
+      boolean healthExtension)
       throws Exception {
     Path genDir = Files.createTempDirectory("arc-gen");
 
@@ -370,6 +439,16 @@ final class RealArcTestContainer implements AutoCloseable {
             // presence/uniqueness directly.
             .setRemoveUnusedBeans(removeUnusedBeans)
             .setTransformUnproxyableClasses(true);
+    if (healthExtension) {
+      List<io.quarkus.arc.processor.BeanDefiningAnnotation> healthAnnotations = new ArrayList<>();
+      for (String annotation : HEALTH_BEAN_DEFINING_ANNOTATIONS) {
+        healthAnnotations.add(
+            new io.quarkus.arc.processor.BeanDefiningAnnotation(
+                DotName.createSimple(annotation),
+                DotName.createSimple(jakarta.inject.Singleton.class.getName())));
+      }
+      processorBuilder.setAdditionalBeanDefiningAnnotations(healthAnnotations);
+    }
     if (!unremovable.isEmpty()) {
       Set<DotName> unremovableNames = new HashSet<>();
       for (Class<?> c : unremovable) {
