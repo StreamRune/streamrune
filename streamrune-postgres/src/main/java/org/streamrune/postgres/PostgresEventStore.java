@@ -864,10 +864,11 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
    * Everything an append does before it waits for a permit and borrows a connection: the checks of
    * the outbox entries (their streams, and the values a backend stores: {@link
    * StorableJson#requireStorable(List)}), the check of the events' type names against the registry
-   * ({@link EventAppendSupport#requireReadableNames}), the check of every event against the rules
-   * of a stored value ({@link StorableJson}), the serialization of the events (Jackson, including
-   * any {@code @Encrypted} field KMS/Vault calls) and the audit entries. So a slow crypto round
-   * trip never holds what another append could use, and the store refuses what it can refuse
+   * ({@link EventAppendSupport#requireReadableNames}), the audit entries with the check that each
+   * entry's time can be bound ({@link PostgresEventAuditStore#requireBindable}), the check of every
+   * event against the rules of a stored value ({@link StorableJson}) and the serialization of the
+   * events (Jackson, including any {@code @Encrypted} field KMS/Vault calls). So a slow crypto
+   * round trip never holds what another append could use, and the store refuses what it can refuse
    * without the database. It runs on the caller's thread, also in group-commit mode, before the
    * append joins a batch: an append it refuses fails no other caller's append.
    *
@@ -888,6 +889,17 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
       outboxStore.requireStrictStreams(outboxEntries);
       StorableJson.requireStorable(outboxEntries);
     }
+    // Stream id and versions of the audit entries are derived from the append parameters exactly
+    // like those of the events — never trusted from the envelope — so audit rows always mirror what
+    // is written to event_stream even when a direct caller passes envelopes whose streamId/version
+    // fields diverge.
+    List<EventAuditEntry> audit =
+        eventAuditStore == null
+            ? List.of()
+            : EventAppendSupport.auditEntries(streamId, events, expectedVersion);
+    // An entry the flight could not bind fails this append here, not the batch it would join, and
+    // before any @Encrypted field of its events creates a subject key.
+    PostgresEventAuditStore.requireBindable(audit);
     List<EventRow> rows;
     try {
       rows =
@@ -899,14 +911,6 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
     } catch (JsonProcessingException e) {
       throw new EventStoreException("Failed to serialize event for stream: " + shownStream, e);
     }
-    // Stream id and versions of the audit entries are derived from the append parameters exactly
-    // like those of the events — never trusted from the envelope — so audit rows always mirror what
-    // is written to event_stream even when a direct caller passes envelopes whose streamId/version
-    // fields diverge.
-    List<EventAuditEntry> audit =
-        eventAuditStore == null
-            ? List.of()
-            : EventAppendSupport.auditEntries(streamId, events, expectedVersion);
     return new AppendFlight.Input(
         streamId, expectedVersion, rows, claim, forwardOf, outboxEntries, audit);
   }

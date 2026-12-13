@@ -720,9 +720,11 @@ class PostgresEventStorePlainAppendIT {
     assertStored(0, store);
   }
 
+  /** Refused on the caller's thread, before a connection is borrowed. */
   @Test
-  void anAuditTimeThatCannotBeStored() throws SQLException {
+  void anAuditTimeThatCannotBeStored_borrowsNothing() throws SQLException {
     PostgresEventStore store = wired(recorder);
+    recorder.clear();
     EventEnvelope event = event(X, 1, new TestEvent("v1"), Instant.MAX);
 
     Throwable thrown = catchThrowable(() -> store.append(X, List.of(event), Version.initial()));
@@ -731,10 +733,7 @@ class PostgresEventStorePlainAppendIT {
         .isExactlyInstanceOf(EventStoreException.class)
         .hasMessage("Failed to save event audit entries")
         .hasCauseExactlyInstanceOf(ArithmeticException.class);
-    assertThat(recorder.transcript())
-        .containsOnlyOnce("#1 rollback")
-        .doesNotContain("#1 commit")
-        .endsWith("#1 rollback", "#1 autoCommit=true", "#1 close");
+    assertThat(recorder.transcript()).isEmpty();
     assertStored(0, store);
   }
 

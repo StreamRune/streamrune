@@ -428,6 +428,8 @@ final class GroupCommitFlight {
    *     before the flight is sent, whatever becomes of the batch
    * @param items the batch's appends, in queue order; each of a shape this flight serves, the
    *     streams and the keys distinct
+   * @param handOver run once the batch is bound and the connection checked, just before the text is
+   *     executed: nothing of the batch was sent before it ran
    * @return the outcome of every append and the batch's last offset
    * @throws IllegalArgumentException if {@code items} is empty, has an append this flight does not
    *     serve, or two appends of one stream or of one key; nothing was sent
@@ -437,7 +439,7 @@ final class GroupCommitFlight {
    *     batch was committed; one for which {@link PostgresConnectionFailures#outcomeUnknown} holds
    *     does not
    */
-  Sent send(Connection conn, List<Input> items) throws SQLException {
+  Sent send(Connection conn, List<Input> items, Runnable handOver) throws SQLException {
     if (items.isEmpty()) {
       throw new IllegalArgumentException("a batch needs at least one append");
     }
@@ -462,6 +464,7 @@ final class GroupCommitFlight {
       // As in AppendFlight.send: a connection whose transaction another owner ends refuses this
       // before the flight would commit that owner's work.
       conn.commit();
+      handOver.run();
       sent = execute(ps, items.size());
       committed = true;
     } catch (SQLException | RuntimeException failure) {

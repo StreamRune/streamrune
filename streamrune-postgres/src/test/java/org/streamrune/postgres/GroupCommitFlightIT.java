@@ -100,6 +100,9 @@ class GroupCommitFlightIT {
 
   private static final StatementTimeout BOUND = StatementTimeout.of(Duration.ofSeconds(30));
 
+  /** The hand-over of a flight whose test does not look at it. */
+  private static final Runnable NO_HAND_OVER = () -> {};
+
   private static final AppendFlight.Shape EVENTS_ONLY =
       new AppendFlight.Shape(false, false, true, false, false);
 
@@ -610,7 +613,7 @@ class GroupCommitFlightIT {
         runningSagas(sagas);
         GroupCommitFlight flight = GroupCommitFlight.of(GroupCommitFlight.Shape.of(items), BOUND);
         long before = syncs.count();
-        Sent sent = flight.send(conn, items);
+        Sent sent = flight.send(conn, items, NO_HAND_OVER);
         assertEquals(1, syncs.count() - before, "send " + send);
         assertIdle(conn);
         assertThat(sent.items()).extracting(Decided::decision).containsOnly(STORED);
@@ -670,7 +673,7 @@ class GroupCommitFlightIT {
     try (Connection conn = connect()) {
       Sent sent =
           GroupCommitFlight.of(GroupCommitFlight.Shape.of(items), StatementTimeout.DISABLED)
-              .send(conn, items);
+              .send(conn, items, NO_HAND_OVER);
       assertEquals(OptionalLong.of(1), sent.last());
       assertIdle(conn);
     }
@@ -685,16 +688,19 @@ class GroupCommitFlightIT {
     GroupCommitFlight plainFlight =
         GroupCommitFlight.of(new GroupCommitFlight.Shape(false, false, false, false), BOUND);
     try (Connection conn = connect()) {
-      assertThrows(IllegalArgumentException.class, () -> plainFlight.send(conn, List.of()));
+      assertThrows(
+          IllegalArgumentException.class, () -> plainFlight.send(conn, List.of(), NO_HAND_OVER));
       for (Input outside :
           List.of(keyed, fenced, withParts(plain, true, false), withParts(plain, false, true))) {
         assertThrows(
-            IllegalArgumentException.class, () -> plainFlight.send(conn, List.of(outside)));
+            IllegalArgumentException.class,
+            () -> plainFlight.send(conn, List.of(outside), NO_HAND_OVER));
       }
       assertIdle(conn);
     }
     try (Connection conn = dataSource.getConnection()) {
-      assertThrows(IllegalStateException.class, () -> plainFlight.send(conn, List.of(plain)));
+      assertThrows(
+          IllegalStateException.class, () -> plainFlight.send(conn, List.of(plain), NO_HAND_OVER));
     }
     assertThat(column("SELECT count(*) FROM event_stream")).containsExactly(0L);
   }
@@ -748,7 +754,7 @@ class GroupCommitFlightIT {
       GroupCommitFlight flight = GroupCommitFlight.of(GroupCommitFlight.Shape.of(items), BOUND);
       assertEquals(
           OptionalLong.of(1),
-          flight.send(proxied(conn, Map.of("ps.close", failingClose)), items).last());
+          flight.send(proxied(conn, Map.of("ps.close", failingClose)), items, NO_HAND_OVER).last());
 
       Connection lost =
           proxied(
@@ -761,10 +767,52 @@ class GroupCommitFlightIT {
                     throw new SQLException("execute failed", "08006");
                   }));
       List<Input> next = List.of(plain(TestStreams.stream("close-2"), 0, rows(0, 1)));
-      SQLException failed = assertThrows(SQLException.class, () -> flight.send(lost, next));
+      SQLException failed =
+          assertThrows(SQLException.class, () -> flight.send(lost, next, NO_HAND_OVER));
       assertEquals("08006", failed.getSQLState());
       assertThat(failed.getSuppressed()).hasSize(1);
       assertTrue(PostgresConnectionFailures.outcomeUnknown(failed));
+      conn.rollback();
+    }
+  }
+
+  /**
+   * The batch is handed over once it is bound and the connection's {@code commit()} check passed,
+   * right before its text is executed; a refusal before that leaves it not handed over.
+   */
+  @Test
+  void theBatchIsHandedOverJustBeforeItsTextIsExecuted() throws SQLException {
+    try (Connection conn = connect()) {
+      List<String> steps = new ArrayList<>();
+      List<Input> items = List.of(plain(TestStreams.stream("hand-over"), 0, rows(0, 1)));
+      GroupCommitFlight flight = GroupCommitFlight.of(GroupCommitFlight.Shape.of(items), BOUND);
+      Connection watched =
+          proxied(
+              conn,
+              Map.of(
+                  "ps.execute",
+                  () -> {
+                    steps.add("execute");
+                    throw new SQLException("execute failed", "08006");
+                  }));
+      assertThatThrownBy(() -> flight.send(watched, items, () -> steps.add("hand-over")))
+          .hasMessage("execute failed");
+      assertThat(steps).containsExactly("hand-over", "execute");
+      conn.rollback();
+
+      steps.clear();
+      Connection refusing =
+          proxied(
+              conn,
+              Map.of(
+                  "commit",
+                  () -> {
+                    throw new SQLException("commit refused", "08003");
+                  }));
+      assertThatThrownBy(() -> flight.send(refusing, items, () -> steps.add("hand-over")))
+          .isInstanceOf(SQLException.class)
+          .hasMessage("commit refused");
+      assertThat(steps).isEmpty();
       conn.rollback();
     }
   }
@@ -775,13 +823,13 @@ class GroupCommitFlightIT {
       List<Input> first = List.of(plain(TestStreams.stream("cut"), 0, rows(0, 1)));
       GroupCommitFlight flight = GroupCommitFlight.of(GroupCommitFlight.Shape.of(first), BOUND);
       Connection noCommitResult = proxied(conn, Map.of("ps.getUpdateCount", () -> -1));
-      assertThatThrownBy(() -> flight.send(noCommitResult, first))
+      assertThatThrownBy(() -> flight.send(noCommitResult, first, NO_HAND_OVER))
           .isInstanceOf(SQLException.class)
           .hasMessageContaining("COMMIT")
           .satisfies(e -> assertTrue(PostgresConnectionFailures.outcomeUnknown((SQLException) e)));
       List<Input> second = List.of(plain(TestStreams.stream("cut-2"), 0, rows(0, 1)));
       Connection noDecisions = proxied(conn, Map.of("ps.getMoreResults", () -> false));
-      assertThatThrownBy(() -> flight.send(noDecisions, second))
+      assertThatThrownBy(() -> flight.send(noDecisions, second, NO_HAND_OVER))
           .isInstanceOf(SQLException.class)
           .hasMessageContaining("decisions");
       conn.rollback();
@@ -1311,7 +1359,8 @@ class GroupCommitFlightIT {
   // ---------------------------------------------------------------- sending
 
   private static Sent send(Connection conn, List<Input> items) throws SQLException {
-    return GroupCommitFlight.of(GroupCommitFlight.Shape.of(items), BOUND).send(conn, items);
+    return GroupCommitFlight.of(GroupCommitFlight.Shape.of(items), BOUND)
+        .send(conn, items, NO_HAND_OVER);
   }
 
   /**

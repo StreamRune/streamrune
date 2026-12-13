@@ -411,6 +411,96 @@ class SqliteDatabaseTest {
         .hasCauseInstanceOf(SQLException.class);
   }
 
+  /**
+   * The driver could not load its native library because the JVM denies native access: the borrow
+   * fails with the guard's exception, which names the option, whether the driver's failure arrives
+   * as an {@link SQLException} or wrapped by a pool in an unchecked exception.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void deniedNativeAccessOfTheDriver_failsWithTheGuardsExceptionNamingTheOption(boolean checked) {
+    IllegalCallerException denied =
+        new IllegalCallerException("Illegal native access from: unnamed module");
+    SQLException driver = new SQLException("Error opening connection", denied);
+    DataSource broken =
+        dataSource(
+            (proxy, method, args) -> {
+              if (checked) {
+                throw driver;
+              }
+              throw new IllegalStateException("pool initialization failed", driver);
+            });
+
+    for (var start :
+        List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
+            () -> SqliteDatabase.open(broken), () -> new SqliteBackend().verify(broken))) {
+      assertThatThrownBy(start)
+          .isExactlyInstanceOf(SqliteGuardException.class)
+          .hasMessageContaining("--enable-native-access=ALL-UNNAMED")
+          .hasMessageContaining("cannot load its native library")
+          .hasMessageContaining(denied.getMessage())
+          .hasRootCause(denied);
+    }
+  }
+
+  /**
+   * The driver tries to load its library once per JVM; after that failed, a connection fails with
+   * an {@link UnsatisfiedLinkError} of its {@code NativeDB}, which gets the guard's exception too.
+   * Another {@code UnsatisfiedLinkError} propagates as it is.
+   */
+  @Test
+  void aDriverLibraryThatDidNotLoadEarlier_failsWithTheGuardsExceptionNamingTheOption() {
+    UnsatisfiedLinkError notLoaded =
+        new UnsatisfiedLinkError("'void org.sqlite.core.NativeDB._open_utf8(byte[], int)'");
+    DataSource broken =
+        dataSource(
+            (proxy, method, args) -> {
+              throw notLoaded;
+            });
+    UnsatisfiedLinkError other = new UnsatisfiedLinkError("no foo in java.library.path");
+    DataSource otherBroken =
+        dataSource(
+            (proxy, method, args) -> {
+              throw other;
+            });
+
+    for (var start :
+        List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
+            () -> SqliteDatabase.open(broken), () -> new SqliteBackend().verify(broken))) {
+      assertThatThrownBy(start)
+          .isExactlyInstanceOf(SqliteGuardException.class)
+          .hasMessageContaining("did not load in this JVM")
+          .hasMessageContaining("--enable-native-access=ALL-UNNAMED")
+          .hasCause(notLoaded);
+    }
+    assertThatThrownBy(() -> SqliteDatabase.open(otherBroken)).isSameAs(other);
+    assertThatThrownBy(() -> new SqliteBackend().verify(otherBroken)).isSameAs(other);
+  }
+
+  /** An {@link IllegalCallerException} that is not about native access is not taken for one. */
+  @Test
+  void anotherIllegalCallerOfTheDriver_isNotTakenForDeniedNativeAccess() {
+    SQLException driver =
+        new SQLException("Error opening connection", new IllegalCallerException("wrong caller"));
+    DataSource broken =
+        dataSource(
+            (proxy, method, args) -> {
+              throw driver;
+            });
+    IllegalStateException unchecked = new IllegalStateException("pool broken", driver);
+    DataSource brokenPool =
+        dataSource(
+            (proxy, method, args) -> {
+              throw unchecked;
+            });
+
+    assertThatThrownBy(() -> SqliteDatabase.open(broken))
+        .isExactlyInstanceOf(EventStoreException.class)
+        .hasCause(driver);
+    assertThatThrownBy(() -> SqliteDatabase.open(brokenPool)).isSameAs(unchecked);
+    assertThatThrownBy(() -> new SqliteBackend().verify(brokenPool)).isSameAs(unchecked);
+  }
+
   @Test
   void dataSourceOfAnotherDatabaseIsRejected() {
     Connection notSqlite =

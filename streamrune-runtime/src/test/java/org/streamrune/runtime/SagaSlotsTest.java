@@ -32,16 +32,21 @@ class SagaSlotsTest {
     }
   }
 
-  /** Takes a slot on a new thread, holds it until {@code release}, and completes when done. */
+  /**
+   * Takes a slot on a new thread, holds it until {@code release}, and completes once it has given
+   * the slot back, so that a test that waits for it sees the slot free.
+   */
   private static CompletableFuture<Void> holder(
       SagaSlots slots, CountDownLatch release, List<String> order, String name) {
     CompletableFuture<Void> done = new CompletableFuture<>();
     Thread.ofVirtual()
         .start(
             () -> {
-              try (var _ = slots.acquire()) {
-                order.add(name);
-                release.await();
+              try {
+                try (var _ = slots.acquire()) {
+                  order.add(name);
+                  release.await();
+                }
                 done.complete(null);
               } catch (Throwable t) {
                 done.completeExceptionally(t);

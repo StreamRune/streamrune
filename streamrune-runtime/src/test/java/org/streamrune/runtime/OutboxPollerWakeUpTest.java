@@ -639,6 +639,11 @@ class OutboxPollerWakeUpTest {
     signal.signal();
   }
 
+  /**
+   * Waits until every entry is delivered. An entry a test appends from the relay's own thread may
+   * not be stored yet when the wait begins: its absence is a failed assertion the wait polls past,
+   * not an exception that ends it.
+   */
   private void awaitDelivered(String... ids) {
     await()
         .atMost(PATIENCE)
@@ -646,9 +651,9 @@ class OutboxPollerWakeUpTest {
         .untilAsserted(
             () -> {
               for (String id : ids) {
-                assertThat(entries.findById(OutboxEntryId.of(id)).orElseThrow().status())
+                assertThat(entries.findById(OutboxEntryId.of(id)).map(OutboxEntry::status))
                     .as(id)
-                    .isEqualTo(OutboxStatus.DELIVERED);
+                    .contains(OutboxStatus.DELIVERED);
               }
             });
   }
