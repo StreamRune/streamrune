@@ -351,7 +351,7 @@ The details are:
   `start()` and unregisters on `close()`, and it records each page its listener throws on as a
   delivery error (`errorCount`, `DEGRADED`) and clears the errors when a page is delivered, so do
   not wrap the listener in `HealthTrackingEventListener` as well. Its `errorCount` also counts the
-  reads of the event stream that failed in a row, until a read succeeds. A standby subscription's run of errors ends with its lease: it reads `errorCount` 0 and counts afresh when it leads again. A projection runner's errors are the batches it dead-lettered or skipped, holes in the read model that standing by does not close: its entry keeps them, and stays `DEGRADED`, until it processes a clean batch. The integrations cannot find a subscription you build yourself
+  reads of the event stream that failed in a row, until a read succeeds. A standby subscription's run of errors ends with its lease: it reads `errorCount` 0 and counts afresh when it leads again. A projection runner's errors are the batches it dead-lettered or skipped, holes in the read model that standing by does not close: its entry keeps them, and stays `DEGRADED`, until it processes a clean batch. Its failed reads of the event stream count beside them, while it catches up, while it is live (through a live subscription that counts them) and in the drains of a scheduled projection; they end as a subscription's do, with a read that succeeds or with the lease. The integrations cannot find a subscription you build yourself
   otherwise.
 - `relay.<component>` — `status` (`UP` / `DEGRADED` / `DOWN`), `started`, `alive`,
   `consecutiveFailures`, one per background relay. A relay is `DOWN` when it was started but its

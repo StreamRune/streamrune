@@ -703,8 +703,10 @@ What the wiring has to get right:
 - **One health contributor, given to each.** A runner and a subscription built without
   `healthContributor(...)` have no health entry. `health.health()` lists both with their lag, their
   failed pages and failed reads (`errorCount`) and their status, and
-  `SubscriptionHealthContributor.overallStatus(...)` folds them into one, as the integrations' health
-  checks do.
+  `SubscriptionHealthContributor.overallStatus(...)` folds them into one: `DOWN` when an entry is
+  `DOWN`, otherwise `DEGRADED` when one is, otherwise `UP`. The integrations' health checks turn
+  `DOWN` on `DOWN` alone; `DEGRADED` is a detail to alert on, not a reason to take the process out
+  of service.
 - **The outbox claim lease.** `OutboxOptions` takes the lease and the ordering mode explicitly;
   `OutboxOptions.DEFAULT_CLAIM_LEASE` (4 minutes) is the value the integrations use.
 - **The projection's checkpoint target.** Register a projection that writes to the default store
