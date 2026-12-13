@@ -1,6 +1,7 @@
 package org.streamrune.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,7 +13,7 @@ class UnregisteredEventClassExceptionTest {
 
   @Test
   void anEventRefusalPointsAtEventRegistration() {
-    var e = new UnregisteredEventClassException("event", OrderState.class);
+    var e = UnregisteredEventClassException.forEvent(OrderState.class);
     assertEquals(OrderState.class, e.type());
     assertTrue(e.getMessage().contains("No event type name"), e.getMessage());
     assertTrue(e.getMessage().contains("registerEvent"), e.getMessage());
@@ -20,20 +21,27 @@ class UnregisteredEventClassExceptionTest {
 
   @Test
   void aStateRefusalPointsAtStateRegistration() {
-    var e = new UnregisteredEventClassException("state", OrderState.class);
+    var e = UnregisteredEventClassException.forState(OrderState.class);
     assertTrue(e.getMessage().contains("No state type name"), e.getMessage());
     assertTrue(e.getMessage().contains("registerState"), e.getMessage());
     assertTrue(e.getMessage().contains(OrderState.class.getName()), e.getMessage());
   }
 
   @Test
-  void refusesAKindThatIsNeitherEventNorState() {
+  void theFactoriesRefuseANullClass() {
+    assertThrows(NullPointerException.class, () -> UnregisteredEventClassException.forEvent(null));
+    assertThrows(NullPointerException.class, () -> UnregisteredEventClassException.forState(null));
     assertThrows(
-        IllegalArgumentException.class,
-        () -> new UnregisteredEventClassException("command", OrderState.class));
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> new UnregisteredEventClassException((String) null, OrderState.class));
+        NullPointerException.class, () -> new UnregisteredEventClassException(null, "message"));
+  }
+
+  @Test
+  void aCauseIsKeptWithTheCallersMessage() {
+    var cause = new UnsupportedOperationException("no write side");
+    var e = new UnregisteredEventClassException(OrderState.class, "cannot name it", cause);
+    assertEquals("cannot name it", e.getMessage());
+    assertSame(cause, e.getCause());
+    assertEquals(OrderState.class, e.type());
   }
 
   @Test
