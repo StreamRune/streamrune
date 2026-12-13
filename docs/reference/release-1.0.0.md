@@ -208,8 +208,9 @@ license.
   lock per file, which is also the saga forward fence; read-model queries return PostgreSQL's rows
   in PostgreSQL's order. There is no leadership, no statement timeout and no push subscription.
 - Native image: the backend classes, the schema scripts and the guard's foreign downcalls are
-  registered; end-to-end native verification on SQLite has not been done. See
-  [SQLite backend](../guide/sqlite.md).
+  registered, and on Quarkus the driver's constructor. A native image of a whole Quarkus
+  application on SQLite was built with GraalVM CE 25.0.1 and run; Spring Boot and Micronaut native
+  images on SQLite have not been built. See [SQLite backend](../guide/sqlite.md).
 
 ## Snapshots, schema evolution and upcasting
 

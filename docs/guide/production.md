@@ -133,7 +133,9 @@ are the points that matter in production:
   when set to `true`. Subscriptions poll, and each committed append wakes them
   ([Polling, woken by each append](sqlite.md#polling-woken-by-each-append)).
 - **Native access.** Start the JVM with `--enable-native-access=ALL-UNNAMED`: the instance guard and
-  the driver use native code. Native image support is registered, not yet verified end-to-end.
+  the driver use native code. A native image of a Quarkus application on SQLite was built and run
+  with GraalVM CE 25.0.1; Spring Boot and Micronaut native images on SQLite have not been built
+  ([Native access and native image](sqlite.md#native-access-and-native-image)).
 - **Shutdown waits for the batch in flight of each retention sweeper** that is mid-sweep: a
   sweeper's `close()` waits for its sweep so nothing writes after the guard is released. The
   store's retention delete consults the sweeper's `StopSignal` before every batch, so the wait
@@ -270,7 +272,7 @@ management.endpoint.health.group.readiness.include=readinessState,streamRune
 
 Spring Boot names a health contributor after its bean minus the `HealthIndicator` suffix, so the auto-configured `streamRuneHealthIndicator` bean is the `streamRune` check (Quarkus and Micronaut name theirs `streamrune`). Spring's `liveness` and `readiness` probe groups contain only `livenessState` and `readinessState` by default, and StreamRune adds its check to neither — without the `group.readiness.include` line above, the readiness probe below never sees a `DOWN` from StreamRune. Group members are matched by exact name and validated at startup (`management.endpoint.health.validate-group-membership` defaults to `true`), so a misspelled name fails the start instead of silently dropping the check.
 
-Quarkus: `StreamRuneHealthCheck` is an ordinary `@Readiness` bean, so `/q/health/ready` (and `/q/health`) lists it beside every other readiness check — the datasource check Quarkus registers by default, and your own — and a Kubernetes readiness probe on `/q/health/ready` sees its `DOWN`. To switch it off, set `quarkus.smallrye-health.check."org.streamrune.quarkus.StreamRuneHealthCheck".enabled=false`; to replace it, switch it off and declare your own `@Readiness` check.
+Quarkus: with `quarkus-smallrye-health`, `StreamRuneHealthCheck` is an ordinary `@Readiness` bean, so `/q/health/ready` (and `/q/health`) lists it beside every other readiness check — the datasource check Quarkus registers by default, and your own — and a Kubernetes readiness probe on `/q/health/ready` sees its `DOWN`. To switch it off, set `quarkus.smallrye-health.check."org.streamrune.quarkus.StreamRuneHealthCheck".enabled=false`; to replace it, switch it off and declare your own `@Readiness` check. `@Readiness` is its only bean-defining annotation (the extension gives it the `@Singleton` scope), so without the extension it is not a bean at all.
 
 Micronaut: `/health/readiness` runs every health indicator that is not annotated `@Liveness`, so the StreamRune indicator is part of readiness with no configuration, and `/health/liveness` does not run it.
 

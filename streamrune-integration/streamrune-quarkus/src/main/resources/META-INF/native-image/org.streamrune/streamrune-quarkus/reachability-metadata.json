@@ -32,6 +32,10 @@
       "type": { "proxy": ["java.sql.Connection"] }
     },
     {
+      "type": "org.sqlite.JDBC",
+      "methods": [{ "name": "<init>", "parameterTypes": [] }]
+    },
+    {
       "condition": { "typeReached": "org.streamrune.integration.BackendSelection" },
       "type": "org.streamrune.sqlite.SqliteBackend",
       "methods": [{ "name": "<init>", "parameterTypes": [] }]

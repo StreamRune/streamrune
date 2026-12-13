@@ -194,6 +194,7 @@ import org.streamrune.runtime.SseEventPublisher;
  * on Quarkus and the endpoint would keep streaming decrypted domain events.
  */
 @Path("/api/sse")
+@Blocking
 @ApplicationScoped
 @IfBuildProperty(name = "streamrune.sse.enabled", stringValue = "true")
 public class SseController {
@@ -568,13 +569,16 @@ public class SseController {
    * declared the payload is written as {@code text/plain}, which is the event's {@code toString()}.
    * Quarkus REST also names the element type in the {@code X-SSE-Content-Type} response header.
    *
-   * <p>{@code @Blocking} is what keeps the checks before the subscription off the Vert.x event
-   * loop. Quarkus REST treats a resource method that returns a {@link Multi} as non-blocking and
-   * calls it on the event-loop thread the request arrived on; the {@link SseAuthorizer} would run
-   * there, and an authorizer that decides by the ownership of a stream reads a database. With the
-   * annotation Quarkus REST dispatches the request to the worker pool before the request filters
-   * and the method run, as it does for every blocking endpoint. On that worker thread, in this
-   * order:
+   * <p>{@code @Blocking}, on the class, is what keeps the checks before the subscription off the
+   * Vert.x event loop. It sits on the class rather than on this method because Quarkus checks every
+   * {@code @Blocking} method of the index, bean or not, against the entry points its extensions
+   * declare, and only Quarkus REST declares resource methods: on a method, it fails the build of an
+   * application without Quarkus REST. Quarkus REST reads it from the class too. Quarkus REST treats
+   * a resource method that returns a {@link Multi} as non-blocking and calls it on the event-loop
+   * thread the request arrived on; the {@link SseAuthorizer} would run there, and an authorizer
+   * that decides by the ownership of a stream reads a database. With the annotation Quarkus REST
+   * dispatches the request to the worker pool before the request filters and the method run, as it
+   * does for every blocking endpoint. On that worker thread, in this order:
    *
    * <ol>
    *   <li>{@link StreamRuneRequestFilter} resolves the caller and the caller's roles and stores the
@@ -614,7 +618,6 @@ public class SseController {
   @Path("/{aggregateType}/{aggregateId}")
   @Produces(MediaType.SERVER_SENT_EVENTS)
   @RestStreamElementType(MediaType.APPLICATION_JSON)
-  @Blocking
   public Multi<OutboundSseEvent> stream(
       @PathParam("aggregateType") String aggregateType,
       @PathParam("aggregateId") String aggregateId,

@@ -36,7 +36,7 @@ final class ConnectionPoolSizes {
       return OptionalInt.empty();
     }
     if (AgroalTypes.isAgroal(pool.getClass())) {
-      return AgroalPools.maximumSize(pool);
+      return AgroalAccess.maximumSize(pool);
     }
     return ConnectionPools.maximumSize(pool);
   }
@@ -57,19 +57,5 @@ final class ConnectionPoolSizes {
         AgroalTypes.isAgroal(pool.getClass()) ? AGROAL_MAX_SIZE_SETTING : HIKARI_MAX_SIZE_SETTING;
     return BackendStartup.requireSqlitePoolSize(
         backend, pool, ConnectionPoolSizes::maximum, sizeSetting);
-  }
-
-  /** Touches Agroal types; loaded only for a {@code DataSource} that is an Agroal one. */
-  private static final class AgroalPools {
-    private AgroalPools() {}
-
-    static OptionalInt maximumSize(DataSource pool) {
-      int max =
-          ((io.agroal.api.AgroalDataSource) pool)
-              .getConfiguration()
-              .connectionPoolConfiguration()
-              .maxSize();
-      return max > 0 ? OptionalInt.of(max) : OptionalInt.empty();
-    }
   }
 }

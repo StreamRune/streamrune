@@ -6,7 +6,8 @@ plugins {
 
 description =
     "StreamRune Quarkus bootstrap tests: a real Quarkus application, built and started by the " +
-        "Quarkus Gradle plugin on streamrune-quarkus, Quarkus REST and Agroal, against PostgreSQL."
+        "Quarkus Gradle plugin on streamrune-quarkus, Quarkus REST, Agroal and MicroProfile Health, " +
+        "against PostgreSQL."
 
 // Test-only module: no main sources. The application under test is the test source set itself —
 // the Quarkus plugin augments it and @QuarkusTest starts it the way `quarkusBuild` and
@@ -23,6 +24,8 @@ dependencies {
     testImplementation(libs.quarkus.rest.jackson)
     // The data export ExportResource answers with, and the JSON a client must read.
     testImplementation(project(":streamrune-integration:streamrune-integration-tck"))
+    // The readiness check is a bean only with the MicroProfile Health extension.
+    testImplementation(libs.quarkus.smallrye.health)
     testImplementation(libs.quarkus.agroal)
     testImplementation(libs.quarkus.jdbc.postgresql)
     testImplementation(libs.quarkus.junit5)
@@ -51,4 +54,8 @@ tasks.withType<Test>().configureEach {
     systemProperty("streamrune.projections.legacy-feed.enabled", "false")
     // The application under test starts in the test JVM; JBoss LogManager is the Quarkus logging.
     systemProperty("java.util.logging.manager", "org.jboss.logmanager.LogManager")
+    // The applications write their runtime log here; a test reads what a start logged.
+    val startLog = layout.buildDirectory.file("quarkus-it-start.log")
+    systemProperty("quarkus-it.start-log", startLog.get().asFile.absolutePath)
+    doFirst { startLog.get().asFile.delete() }
 }

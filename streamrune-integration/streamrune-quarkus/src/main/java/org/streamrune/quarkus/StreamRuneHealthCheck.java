@@ -1,6 +1,5 @@
 package org.streamrune.quarkus;
 
-import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -19,6 +18,12 @@ import org.streamrune.runtime.SubscriptionHealthContributor;
  * /q/health/ready} (and {@code /q/health}) beside every other readiness check of the application,
  * such as the datasource check Quarkus registers by default.
  *
+ * <p>A bean only in an application with the Quarkus MicroProfile Health extension ({@code
+ * quarkus-smallrye-health}): {@code @Readiness} is its only bean-defining annotation, and the
+ * extension makes it one, with {@code @Singleton} as the scope. Without the extension Arc does not
+ * discover the class, so an application without MicroProfile Health on its classpath never loads
+ * it.
+ *
  * <p>Deliberately not {@code @DefaultBean}: SmallRye Health collects its checks through an {@code
  * Instance<HealthCheck>}, and Arc resolves that iteration like a single injection point — a
  * {@code @DefaultBean} candidate is dropped as soon as any other readiness check exists, which
@@ -26,22 +31,21 @@ import org.streamrune.runtime.SubscriptionHealthContributor;
  * quarkus.smallrye-health.check."org.streamrune.quarkus.StreamRuneHealthCheck".enabled=false}; to
  * replace it, turn it off and declare your own {@code @Readiness} check.
  *
- * <p>Reports UP when the PostgreSQL DataSource accepts connections, no subscription is DOWN and no
- * started background relay has lost its thread. A subscription is DOWN only when it is stopped or
- * terminally halted; one that is behind (lag) or failing (consecutive errors) is DEGRADED in the
- * response data and leaves the check UP. Lag is measured against the checkpoint all replicas share,
- * so a lag-driven DOWN would take every replica out of readiness during a catch-up or rebuild. The
- * DataSource is optional: a health check is unremovable, so a direct injection would fail the build
- * for applications that use a custom (non-JDBC) {@link EventStore} and have no DataSource bean at
- * all. When no DataSource exists the connectivity check is skipped and that is reported explicitly
- * in the response data.
+ * <p>Reports UP when the application's DataSource (PostgreSQL or SQLite) accepts connections, no
+ * subscription is DOWN and no started background relay has lost its thread. A subscription is DOWN
+ * only when it is stopped or terminally halted; one that is behind (lag) or failing (consecutive
+ * errors) is DEGRADED in the response data and leaves the check UP. Lag is measured against the
+ * checkpoint all replicas share, so a lag-driven DOWN would take every replica out of readiness
+ * during a catch-up or rebuild. The DataSource is optional: a health check is unremovable, so a
+ * direct injection would fail the build for applications that use a custom (non-JDBC) {@link
+ * EventStore} and have no DataSource bean at all. When no DataSource exists the connectivity check
+ * is skipped and that is reported explicitly in the response data.
  *
  * <p>A projection's entry also names the checkpoint target its checkpoint lives in ({@code
  * subscription.<name>.store}: the read-model store it is routed to, or {@code
  * subscription_checkpoint}); its lag is measured against that checkpoint.
  */
 @Readiness
-@ApplicationScoped
 public class StreamRuneHealthCheck implements HealthCheck {
 
   private static final String SUBSCRIPTION_DATA_PREFIX = "subscription.";
@@ -66,22 +70,6 @@ public class StreamRuneHealthCheck implements HealthCheck {
     this.eventStore = eventStoreInstance.isUnsatisfied() ? null : eventStoreInstance.get();
     this.relayHealthContributor =
         relayHealthContributor.isUnsatisfied() ? null : relayHealthContributor.get();
-  }
-
-  /**
-   * Client-proxy constructor. A normal-scoped bean needs a non-private no-arg constructor for its
-   * client proxy; Quarkus's build step adds one by bytecode transformation, which an application
-   * can switch off ({@code quarkus.arc.transform-unproxyable-classes=false}) and which a plain Arc
-   * container does not run, so the bean is proxyable as written. {@code protected} rather than
-   * package-private: the proxy is a generated subclass that may live in a different classloader (a
-   * different runtime package), where only protected access reaches a {@code super()} constructor.
-   * Never used for a real instance — the injecting constructor above is the one Arc calls.
-   */
-  protected StreamRuneHealthCheck() {
-    this.dataSource = null;
-    this.subscriptionHealthContributor = null;
-    this.eventStore = null;
-    this.relayHealthContributor = null;
   }
 
   @Override

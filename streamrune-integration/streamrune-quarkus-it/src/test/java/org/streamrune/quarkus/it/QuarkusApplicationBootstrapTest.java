@@ -77,6 +77,25 @@ class QuarkusApplicationBootstrapTest {
     assertThat(response.body()).isEqualTo("bootstrap-correlation\ngateway-user");
   }
 
+  /**
+   * The request identity validator checks the identity source only when the request filter is a
+   * bean, which it asks the {@code BeanManager} for by class name; that lookup is invisible to
+   * Arc's removal of unused beans, which is on here, as in every Quarkus application. Quarkus REST
+   * keeps the filter as a bean, so the validator ran its rule and logged the identity mode it found
+   * (trusted gateway, from {@code streamrune.security.trust-user-id-header=true}). Were the filter
+   * not found, the rule, which refuses a start whose authorization could never see an identity,
+   * would be skipped without a word.
+   */
+  @Test
+  void theIdentityValidatorFindsTheRequestFilterQuarkusRestRegistered() throws Exception {
+    String log =
+        java.nio.file.Files.readString(
+            java.nio.file.Path.of(System.getProperty("quarkus-it.start-log")),
+            java.nio.charset.StandardCharsets.UTF_8);
+
+    assertThat(log).contains("Request identity: TRUSTED_GATEWAY");
+  }
+
   /** Written by the JSON mapper quarkus-rest-jackson configures by default. */
   @Test
   void aResourceReturnsTheSubjectsDataOfASubjectExport() throws Exception {
