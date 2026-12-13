@@ -355,7 +355,8 @@ The plaintext of an `@Encrypted` field is held to the same rules, and so is the 
 text: the ciphertext in Base64, about a third longer than the plaintext's UTF-8 bytes, with the
 engine's bound of its overhead (a nonce, a tag, a header), checked against `maxStringLength` before
 anything is encrypted. With Jackson's default of 20,000,000 characters, an ASCII plaintext of about
-15 million characters is the most an encrypted field holds. Every event of the append is checked
+15 million characters is the most an encrypted field holds with the key-store engines and AWS KMS,
+and about 11 million with Vault transit, whose ciphertext is itself Base64 text. Every event of the append is checked
 before the first one is encrypted, so a refused append creates no subject key. A snapshot
 save applies the same rules to the state. The refusal is an `UnstorableValueException`, an
 `IllegalArgumentException`: the command bus neither retries it, nor dead-letters it, nor counts it

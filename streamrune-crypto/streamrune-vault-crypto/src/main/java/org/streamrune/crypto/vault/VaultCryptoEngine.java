@@ -265,7 +265,10 @@ public final class VaultCryptoEngine implements CryptoEngine {
    * The bound of transit's ciphertext, which this engine returns as its UTF-8 bytes: {@code
    * vault:v<key version>:} followed by the Base64 of the nonce, the ciphertext and the tag. The
    * bound allows 64 bytes of nonce and tag, beyond the 28 of {@code aes256-gcm96} and {@code
-   * chacha20-poly1305}, and a key version of ten digits.
+   * chacha20-poly1305}, and a key version of ten digits. The ciphertext is Base64 text, which the
+   * event store encodes in Base64 again: a field's stored text is about 16/9 of its plaintext, so
+   * under Jackson's default {@code maxStringLength} of 20,000,000 a field holds about 11.2 million
+   * bytes.
    */
   @Override
   public long maxCiphertextLength(long plaintextLength) {

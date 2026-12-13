@@ -1126,7 +1126,9 @@ license.
   `@JsonProperty` renames and `@JsonUnwrapped` prefixes/suffixes are supported (the latter needs
   jackson-databind 2.19+).
 - `CryptoEngine` SPI: `encrypt`, `decrypt`, `deleteKey` (terminal — GDPR Article 17), `reinstate`,
-  `isKeyAvailable`, `requiredCryptoTables`, and `afterErasure`, a best-effort clean-up of the
+  `isKeyAvailable`, `requiredCryptoTables`, `maxCiphertextLength` (an upper bound of the ciphertext
+  for a plaintext length, by which an event store refuses an `@Encrypted` field too long to store
+  before it encrypts anything; 1024 bytes of overhead by default), and `afterErasure`, a best-effort clean-up of the
   engine's storage that `ForgetSubjectService.forget` calls last (a no-op by default; the SQLite key
   store truncates its `-wal` file; a decorating engine forwards it). After `deleteKey`, `encrypt` throws
   `SubjectForgottenException` and `decrypt` of old ciphertext reads `[REDACTED]` on every shipped

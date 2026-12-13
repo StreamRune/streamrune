@@ -91,8 +91,10 @@ public interface CryptoEngine {
    * tag or a wrapped key; an engine whose ciphertext can be longer overrides it. Every engine
    * shipped with StreamRune returns a bound of its own format. With a bound below what {@code
    * encrypt} returns, an append whose stored text is too long is refused only after the field was
-   * encrypted, and the subject's key may have been created. Decorators (e.g. a caching wrapper)
-   * must delegate to the wrapped engine.
+   * encrypted, and the subject's key may have been created. The store refuses a field by this
+   * bound, also when the ciphertext would have been shorter: return the tightest bound the format
+   * allows, the same for every subject and key. Decorators (e.g. a caching wrapper) must delegate
+   * to the wrapped engine.
    *
    * @param plaintextLength the length of the plaintext in bytes; not negative
    * @return an upper bound on the length of the ciphertext in bytes

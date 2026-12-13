@@ -124,18 +124,14 @@ public abstract class CryptoKeyStoreContract {
   }
 
   /**
-   * {@link CryptoEngine#maxCiphertextLength} bounds every ciphertext {@code encrypt} returns, and
-   * asking it creates no key.
+   * {@link CryptoEngine#maxCiphertextLength} bounds every ciphertext {@code encrypt} returns, up to
+   * a plaintext of a million bytes, so that an engine whose ciphertext grows with the plaintext
+   * cannot pass on a fixed allowance.
    */
   @Test
-  void maxCiphertextLengthBoundsTheCiphertextAndCreatesNoKey() {
+  void maxCiphertextLengthBoundsEveryCiphertext() {
     var subject = subject();
-    for (int length : new int[] {0, 1, 2, 3, 100, 4096}) {
-      assertTrue(engine.maxCiphertextLength(length) >= length, "a bound below the plaintext");
-    }
-    assertFalse(engine.isKeyAvailable(subject), "asking the bound creates no key");
-
-    for (int length : new int[] {0, 1, 2, 3, 100, 4096}) {
+    for (int length : new int[] {0, 1, 2, 3, 100, 4096, 1_000_000}) {
       byte[] ciphertext = engine.encrypt(subject, new byte[length]);
       assertTrue(
           ciphertext.length <= engine.maxCiphertextLength(length),

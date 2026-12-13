@@ -331,7 +331,9 @@ public final class AwsKmsCryptoEngine implements CryptoEngine {
 
   /**
    * The envelope's length with the longest wrapped data key its two-byte length field can name: the
-   * header, the wrapped key, the nonce, the ciphertext (as long as the plaintext) and the tag.
+   * header, the wrapped key, the nonce, the ciphertext (as long as the plaintext) and the tag. The
+   * wrapped key KMS returns is about 184 bytes, so the bound is about 64 KiB above the ciphertext:
+   * a field within that margin of the store's string limit is refused although it would fit.
    */
   @Override
   public long maxCiphertextLength(long plaintextLength) {

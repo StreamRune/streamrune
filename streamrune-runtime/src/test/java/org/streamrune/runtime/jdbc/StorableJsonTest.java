@@ -484,6 +484,43 @@ class StorableJsonTest {
     assertThat(crypto.isKeyAvailable(SubjectId.of("subject-b"))).isFalse();
   }
 
+  /**
+   * The stored text of an encrypted field is the Base64 of the engine's ciphertext, the plaintext
+   * and 29 bytes with the in-memory engine: under a limit of 64 characters, 19 ASCII characters are
+   * stored as exactly 64, and 20 would take 68 and are refused before any key is created.
+   */
+  @Test
+  void anEncryptedFieldIsRefusedByTheLengthItsCiphertextIsStoredAs() throws Exception {
+    var crypto = new InMemoryCryptoEngine();
+    ObjectMapper small =
+        mapper(
+                JsonFactory.builder()
+                    .streamReadConstraints(
+                        StreamReadConstraints.builder().maxStringLength(64).build())
+                    .build())
+            .registerModule(new CryptoShreddingModule(crypto));
+    StorableJson storable = new StorableJson(small);
+
+    var refused =
+        assertThrows(
+            UnstorableValueException.class,
+            () ->
+                storable.checkEvents(
+                    SHOWN, List.of(envelope(new Secret("subject-b", "b".repeat(20))))));
+
+    assertThat(refused)
+        .hasMessageContaining(
+            "the string at /value is encrypted, and its ciphertext is stored as up to 68"
+                + " characters, more than the 64 the store's ObjectMapper reads"
+                + " (StreamReadConstraints.maxStringLength)")
+        .hasMessageNotContaining("bbbb");
+    assertThat(crypto.isKeyAvailable(SubjectId.of("subject-b"))).isFalse();
+
+    String stored = payloadOf(small, new Secret("subject-a", "a".repeat(19)));
+    assertThat(small.readTree(stored).get("value").asText()).hasSize(64);
+    assertThat(small.readValue(stored, Secret.class).value()).isEqualTo("a".repeat(19));
+  }
+
   @Test
   void anEncryptedEventIsWrittenAgainEncrypting_andItsPlaintextIsInNoText() throws Exception {
     var crypto = new InMemoryCryptoEngine();
