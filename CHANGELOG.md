@@ -1179,7 +1179,14 @@ interface it decorates to the interface's default. See [API stability](README.md
   name, so an application module that requires it alone reads them: `org.streamrune.crypto` brings
   `org.streamrune.core`, Jackson's `databind` and `core` and SLF4J; `org.streamrune.test` brings
   `org.streamrune.core`, `org.streamrune.runtime`, `org.streamrune.crypto`, JUnit's
-  `org.junit.jupiter.api` and Jackson's `databind` and `core`.
+  `org.junit.jupiter.api` and Jackson's `databind` and `core`. An application module makes the
+  packages of its events, snapshot states, saga states, read-model rows and commands readable: it
+  exports them (enough for public records), or opens them to `com.fasterxml.jackson.databind`,
+  which serializes them, and to `org.streamrune.crypto`, which reads their `@Encrypted` components;
+  a command package that is opened and not exported is opened to `org.streamrune.runtime` too, whose
+  dead-letter retry reads a command's components. Without that the first append fails with
+  `EventStoreException`, or with `CryptoMappingException` for an event with an `@Encrypted`
+  component, caused by an `InaccessibleObjectException` that names the module.
 
 ### License
 
