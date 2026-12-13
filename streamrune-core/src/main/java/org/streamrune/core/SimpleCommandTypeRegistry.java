@@ -91,17 +91,27 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
    * every other character is part of a Java identifier and not ignorable in one ({@link
    * Character#isJavaIdentifierPart(int)} and not {@link Character#isIdentifierIgnorable(int)}: no
    * control or format character, no zero-width or bidirectional control), or one of {@code .},
-   * {@code -} and {@code :}. Every simple name a Java compiler accepts in source passes; {@code /},
-   * whitespace and quotes do not, so a name is safe in a span name, a metric tag, a thread name and
-   * a log line. A name may not start with {@code GDPR_}, in any letter case: the framework's GDPR
-   * audit rows use that prefix in the same {@code audit_log} column. A refused name is an {@link
-   * IllegalArgumentException} naming the class.
+   * {@code -} and {@code :}. No character of a name, the first included, is a Unicode {@code
+   * Default_Ignorable_Code_Point}: a character that renders as nothing, such as a filler letter
+   * (U+3164), a variation selector (U+FE0F) or a combining grapheme joiner (U+034F), would make two
+   * names that look alike and differ. Every Java simple name without such invisible characters
+   * passes, non-ASCII letters included; {@code /}, whitespace and quotes do not, so a name is safe
+   * in a span name, a metric tag, a thread name and a log line. A name may not start with {@code
+   * GDPR_}, in any letter case: the framework's GDPR audit rows use that prefix in the same {@code
+   * audit_log} column. A refused name is an {@link IllegalArgumentException} naming the class.
    *
    * <p>A name is registered once, whether canonical or alias; a class has one canonical name; an
    * alias is never the canonical name of its own class. Each conflict is an {@link
    * IllegalStateException} naming both parties. Two classes given one <em>derived</em> name (by
    * {@link #registerCommand(Class)} or {@link #registerSealed}) are refused with a message that
-   * says which of the two takes an explicit name.
+   * says which of the two takes an explicit name, and how: {@link #registerCommand(String, Class)}
+   * for a class registered on its own, a naming function for a class of a hierarchy registered with
+   * {@link #registerSealed}, which cannot also be registered on its own.
+   *
+   * <p>A class is named only if a command can be an instance of exactly it: an interface or an
+   * abstract class is refused, sealed or not, and so is an enum whose constants have class bodies
+   * (each constant is an instance of its own anonymous class). A concrete sealed class is named
+   * like any other concrete class.
    */
   public static final class Builder {
 
@@ -119,7 +129,7 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
      *
      * @throws IllegalArgumentException if {@code type} has no simple name (an anonymous class), its
      *     simple name breaks the name rules, or no command is an instance of exactly {@code type}
-     *     (an interface, an abstract class or a sealed type)
+     *     (an interface, an abstract class, or an enum whose constants have class bodies)
      * @throws IllegalStateException if the simple name is already registered, or {@code type}
      *     already has a canonical name
      * @throws NullPointerException if {@code type} is {@code null}
@@ -136,7 +146,7 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
       }
       CommandNameRules.requireValid(name, type);
       requireNoCanonicalName(type, name);
-      requireNameFree(name, type, true, false);
+      requireNameFree(name, type, CommandNameRules.registerCommandRemedy(type), false);
       putCanonical(name, type, true);
       return this;
     }
@@ -146,8 +156,8 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
      * that class are stored under it, and rows stored under it are read as that class.
      *
      * @throws IllegalArgumentException if {@code name} breaks the name rules of this builder, or no
-     *     command is an instance of exactly {@code type} (an interface, an abstract class or a
-     *     sealed type)
+     *     command is an instance of exactly {@code type} (an interface, an abstract class, or an
+     *     enum whose constants have class bodies)
      * @throws IllegalStateException if {@code name} is already registered, or {@code type} already
      *     has a canonical name
      * @throws NullPointerException if either argument is {@code null}
@@ -158,7 +168,7 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
       requireDispatchable(type);
       CommandNameRules.requireValid(name, type);
       requireNoCanonicalName(type, name);
-      requireNameFree(name, type, false, false);
+      requireNameFree(name, type, null, false);
       putCanonical(name, type, false);
       return this;
     }
@@ -180,35 +190,40 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
       Objects.requireNonNull(type, "type is required");
       requireDispatchable(type);
       CommandNameRules.requireValid(formerName, type);
-      requireNameFree(formerName, type, false, true);
+      requireNameFree(formerName, type, null, true);
       classesByName.put(formerName, type);
       aliases.put(formerName, type);
       return this;
     }
 
     /**
-     * Registers every leaf of the sealed hierarchy under {@code sealedRoot} under its simple name
-     * ({@link Class#getSimpleName()}), as {@link #registerCommand(Class)} does for each. A leaf is
-     * a permitted subclass that is not sealed itself; the walk descends through every sealed level,
-     * and a sealed type is not registered itself. A permitted subclass added to the hierarchy is
-     * registered by the same call.
+     * Registers every concrete class of the sealed hierarchy under {@code sealedRoot} under its
+     * simple name ({@link Class#getSimpleName()}), as {@link #registerCommand(Class)} does for
+     * each. The walk descends through every sealed level. The classes it names, the leaves, are
+     * every permitted subclass that is not sealed, and every sealed class that is not abstract (it
+     * can be instantiated itself), {@code sealedRoot} included; a sealed interface or abstract
+     * class is not named. A permitted subclass added to the hierarchy is registered by the same
+     * call.
      *
      * <p>A leaf that is an interface or an abstract class (a {@code non-sealed} one) is neither
      * named nor refused: its implementations cannot be listed, so each is registered on its own
      * with {@link #registerCommand(String, Class)}, and one that is not has no name.
      *
      * <p>Two hierarchies whose leaves share simple names (two nested {@code Cancel} records)
-     * collide; give each a naming function with {@link #registerSealed(Class, Function)}.
+     * collide; give each a naming function with {@link #registerSealed(Class, Function)}. A leaf
+     * registered here cannot also be registered with {@link #registerCommand(String, Class)}: to
+     * give one leaf another name, the naming function returns it for that leaf.
      *
-     * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, or a leaf's simple name
-     *     breaks the name rules of this builder
+     * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, a leaf's simple name
+     *     breaks the name rules of this builder, or the hierarchy holds an enum whose constants
+     *     have class bodies
      * @throws IllegalStateException if a leaf's name is already registered, a leaf already has a
      *     canonical name, two leaves share a simple name, or a sealed type of the hierarchy reports
      *     no permitted subclasses (a GraalVM native image that did not register it for reflection)
      * @throws NullPointerException if {@code sealedRoot} is {@code null}
      */
     public Builder registerSealed(Class<?> sealedRoot) {
-      return registerSealed(sealedRoot, Class::getSimpleName);
+      return registerSealed(sealedRoot, Class::getSimpleName, true);
     }
 
     /**
@@ -220,14 +235,19 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
      * @param sealedRoot a sealed class or interface
      * @param naming the canonical name of each leaf, for example {@code leaf -> "order." +
      *     leaf.getSimpleName()}
-     * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, or {@code naming}
-     *     returns for a leaf {@code null} or a name that breaks the name rules of this builder (the
-     *     message names the leaf)
+     * @throws IllegalArgumentException if {@code sealedRoot} is not sealed, the hierarchy holds an
+     *     enum whose constants have class bodies, or {@code naming} returns for a leaf {@code null}
+     *     or a name that breaks the name rules of this builder (the message names the leaf)
      * @throws IllegalStateException as {@link #registerSealed(Class)} describes, also when {@code
      *     naming} gives two leaves the same name
      * @throws NullPointerException if either argument is {@code null}
      */
     public Builder registerSealed(Class<?> sealedRoot, Function<Class<?>, String> naming) {
+      return registerSealed(sealedRoot, naming, false);
+    }
+
+    private Builder registerSealed(
+        Class<?> sealedRoot, Function<Class<?>, String> naming, boolean defaultNaming) {
       Objects.requireNonNull(sealedRoot, "sealedRoot is required");
       Objects.requireNonNull(naming, "naming is required");
       if (!sealedRoot.isSealed()) {
@@ -243,12 +263,13 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
       var named = new HashMap<String, Class<?>>();
       leaves.forEach(
           (leaf, name) -> {
+            var remedy = CommandNameRules.registerSealedRemedy(sealedRoot, leaf, defaultNaming);
             requireNoCanonicalName(leaf, name);
-            requireNameFree(name, leaf, true, false);
+            requireNameFree(name, leaf, remedy, false);
             var other = named.putIfAbsent(name, leaf);
             if (other != null) {
               throw new IllegalStateException(
-                  CommandNameRules.collisionMessage(name, other, leaf, true));
+                  CommandNameRules.collisionMessage(name, other, leaf, remedy));
             }
           });
       leaves.forEach((leaf, name) -> putCanonical(name, leaf, true));
@@ -281,7 +302,12 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
       }
     }
 
-    private void requireNameFree(String name, Class<?> type, boolean derived, boolean alias) {
+    /**
+     * Refuses a name already registered. {@code derivedRemedy} is the explicit-registry fix for a
+     * derived name, quoted when it collides with another derived name; {@code null} for an explicit
+     * name.
+     */
+    private void requireNameFree(String name, Class<?> type, String derivedRemedy, boolean alias) {
       var registered = classesByName.get(name);
       if (registered == null) {
         return;
@@ -289,9 +315,9 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
       if (registered == type && alias != aliases.containsKey(name)) {
         throw new IllegalStateException(CommandNameRules.aliasEqualsCanonicalMessage(name, type));
       }
-      if (derived && derivedNames.contains(name)) {
+      if (derivedRemedy != null && derivedNames.contains(name)) {
         throw new IllegalStateException(
-            CommandNameRules.collisionMessage(name, registered, type, true));
+            CommandNameRules.collisionMessage(name, registered, type, derivedRemedy));
       }
       throw new IllegalStateException(CommandNameRules.duplicateMessage(name, registered, type));
     }
@@ -306,7 +332,7 @@ public final class SimpleCommandTypeRegistry implements CommandTypeRegistry {
 
     private static void requireDispatchable(Class<?> type) {
       CommandNameRules.requireDispatchable(
-          type, "Register its leaves with registerSealed, or each with registerCommand");
+          type, "Register its concrete classes with registerSealed, or each with registerCommand");
     }
   }
 }

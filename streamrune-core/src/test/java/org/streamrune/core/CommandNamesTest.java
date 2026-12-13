@@ -1,7 +1,6 @@
 package org.streamrune.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -9,6 +8,7 @@ import java.lang.invoke.MethodHandles;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,6 +42,10 @@ class CommandNamesTest {
 
   record PlainCommand(String id) {}
 
+  static sealed class Charge permits Charge.Partial {
+    static final class Partial extends Charge {}
+  }
+
   record OtherCommand(String id) {}
 
   abstract static class AbstractCommand {}
@@ -52,7 +56,8 @@ class CommandNamesTest {
   void anEmptySetNamesNothing() {
     var names = CommandNames.builder().build();
     assertEquals(Map.of(), names.names());
-    assertEquals(Map.of(), names.namings());
+    assertEquals(Set.of(), names.namingRoots());
+    assertEquals(Optional.empty(), names.namingRootOf(PlainCommand.class));
     assertEquals(Map.of(), names.aliases());
     assertEquals(Optional.empty(), names.nameOf(PlainCommand.class));
   }
@@ -70,7 +75,7 @@ class CommandNamesTest {
     assertEquals(
         List.of(PlainCommand.class, OtherCommand.class), List.copyOf(names.names().keySet()));
     assertEquals("Plain", names.names().get(PlainCommand.class));
-    assertSame(naming, names.namings().get(OrderCommand.class));
+    assertEquals(List.of(OrderCommand.class), List.copyOf(names.namingRoots()));
     assertEquals(Map.of("FormerPlain", PlainCommand.class), names.aliases());
     assertThrows(
         UnsupportedOperationException.class, () -> names.names().put(CommandInterface.class, "X"));
@@ -128,6 +133,55 @@ class CommandNamesTest {
             .build();
     assertEquals(Optional.empty(), names.nameOf(OrderCommand.Extension.class));
     assertEquals(Optional.of("order.Custom"), names.nameOf(CustomOrderCommand.class));
+  }
+
+  @Test
+  void namingRootOfSaysWhichRootsFunctionGaveAName() {
+    var names =
+        CommandNames.builder()
+            .naming(OrderCommand.class, leaf -> "order." + leaf.getSimpleName())
+            .name("ShipOrder", OrderCommand.Ship.class)
+            .build();
+    assertEquals(Optional.of(OrderCommand.class), names.namingRootOf(OrderCommand.Place.class));
+    assertEquals(Optional.empty(), names.namingRootOf(OrderCommand.Ship.class));
+    assertEquals(Optional.empty(), names.namingRootOf(PlainCommand.class));
+    assertThrows(NullPointerException.class, () -> names.namingRootOf(null));
+  }
+
+  @Test
+  void aConcreteSealedClassCanBeNamedAndIsNamedByTheNamingOfItsRoot() {
+    var named = CommandNames.builder().name("FullCharge", Charge.class).build();
+    assertEquals(Optional.of("FullCharge"), named.nameOf(Charge.class));
+    var derived =
+        CommandNames.builder()
+            .naming(Charge.class, leaf -> "charge." + leaf.getSimpleName())
+            .build();
+    assertEquals(Optional.of("charge.Charge"), derived.nameOf(Charge.class));
+    assertEquals(Optional.of("charge.Partial"), derived.nameOf(Charge.Partial.class));
+  }
+
+  @Test
+  void theSuggestedFixOfACollisionWorks() {
+    var e =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                CommandNames.builder()
+                    .naming(OrdersCancel.class, leaf -> "Cancel")
+                    .naming(BillingCancel.class, leaf -> "Cancel")
+                    .build());
+    var fix =
+        "CommandNames.name(\"BillingCancelCancel\", "
+            + BillingCancel.Cancel.class.getCanonicalName()
+            + ".class)";
+    assertTrue(e.getMessage().contains(fix), e.getMessage());
+    var names =
+        CommandNames.builder()
+            .naming(OrdersCancel.class, leaf -> "Cancel")
+            .naming(BillingCancel.class, leaf -> "Cancel")
+            .name("BillingCancelCancel", BillingCancel.Cancel.class)
+            .build();
+    assertEquals(Optional.of("BillingCancelCancel"), names.nameOf(BillingCancel.Cancel.class));
   }
 
   // ── duplicates ────────────────────────────────────────────────────────────
@@ -345,7 +399,8 @@ class CommandNamesTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"", "Place Order", "Place‮Order", "Place\u0000Order", "1Place", "GDPR_X"})
+  @ValueSource(
+      strings = {"", "Place Order", "Place\u202eOrder", "Place\u0000Order", "1Place", "GDPR_X"})
   void aNameAndAnAliasAreHeldToTheNameRules(String name) {
     var builder = CommandNames.builder();
     assertThrows(IllegalArgumentException.class, () -> builder.name(name, PlainCommand.class));

@@ -3,9 +3,11 @@ package org.streamrune.core;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -34,9 +36,10 @@ import java.util.function.Function;
  *
  * <p><b>Precedence.</b> A class's name is its {@code name} entry; failing that, the name the {@code
  * naming} function of a root it is a leaf of gives it; failing that, the default rule of whoever
- * applies these names. {@link #nameOf} answers the first two. Aliases are read beside the canonical
- * name and never replace it. There is no alias form of {@code naming}: a change of a root's naming
- * writes one {@code alias} per leaf, for as long as rows stored under the former names exist.
+ * applies these names. {@link #nameOf} answers the first two, and {@link #namingRootOf} says which
+ * root's naming function gave a name. Aliases are read beside the canonical name and never replace
+ * it. There is no alias form of {@code naming}: a change of a root's naming writes one {@code
+ * alias} per leaf, for as long as rows stored under the former names exist.
  *
  * <p>Every name follows the rules of {@link SimpleCommandTypeRegistry.Builder}: they are checked at
  * the call that gives the name, and for the names of a naming function when {@link Builder#build()}
@@ -45,15 +48,18 @@ import java.util.function.Function;
 public final class CommandNames {
 
   private final Map<Class<?>, String> names;
-  private final Map<Class<?>, Function<Class<?>, String>> namings;
+  private final Set<Class<?>> namingRoots;
   private final Map<String, Class<?>> aliases;
   private final Map<Class<?>, String> resolved;
+  private final Map<Class<?>, Class<?>> namedByRoot;
 
-  private CommandNames(Builder builder, Map<Class<?>, String> resolved) {
+  private CommandNames(
+      Builder builder, Map<Class<?>, String> resolved, Map<Class<?>, Class<?>> namedByRoot) {
     this.names = Collections.unmodifiableMap(new LinkedHashMap<>(builder.names));
-    this.namings = Collections.unmodifiableMap(new LinkedHashMap<>(builder.namings));
+    this.namingRoots = Collections.unmodifiableSet(new LinkedHashSet<>(builder.namings.keySet()));
     this.aliases = Collections.unmodifiableMap(new LinkedHashMap<>(builder.aliases));
     this.resolved = Map.copyOf(resolved);
+    this.namedByRoot = Map.copyOf(namedByRoot);
   }
 
   /** Creates a new builder for constructing a {@link CommandNames}. */
@@ -71,13 +77,14 @@ public final class CommandNames {
   }
 
   /**
-   * The {@link Builder#naming naming} entries, sealed root to naming function, in the order they
-   * were given.
+   * The sealed roots given a {@link Builder#naming naming} function, in the order they were given.
+   * The names the functions gave are answered by {@link #nameOf}; the functions themselves are not
+   * exposed, so nothing applies them a second time.
    *
-   * @return an unmodifiable map; empty when none was given
+   * @return an unmodifiable set; empty when no naming function was given
    */
-  public Map<Class<?>, Function<Class<?>, String>> namings() {
-    return namings;
+  public Set<Class<?>> namingRoots() {
+    return namingRoots;
   }
 
   /**
@@ -100,6 +107,19 @@ public final class CommandNames {
   public Optional<String> nameOf(Class<?> commandClass) {
     Objects.requireNonNull(commandClass, "commandClass is required");
     return Optional.ofNullable(resolved.get(commandClass));
+  }
+
+  /**
+   * The root whose {@code naming} function gave {@code commandClass} its name.
+   *
+   * @param commandClass a command class
+   * @return the root, or empty when the class's name comes from a {@code name} entry or no entry
+   *     names it
+   * @throws NullPointerException if {@code commandClass} is {@code null}
+   */
+  public Optional<Class<?>> namingRootOf(Class<?> commandClass) {
+    Objects.requireNonNull(commandClass, "commandClass is required");
+    return Optional.ofNullable(namedByRoot.get(commandClass));
   }
 
   /**
@@ -126,8 +146,8 @@ public final class CommandNames {
      *     exactly
      * @return this builder
      * @throws IllegalArgumentException if {@code name} breaks the name rules, or no command is an
-     *     instance of exactly {@code commandClass}: an interface, an abstract class, or a sealed
-     *     type, which is never dispatched itself
+     *     instance of exactly {@code commandClass}: an interface or an abstract class (a sealed one
+     *     is never dispatched itself), or an enum whose constants have class bodies
      * @throws IllegalStateException if {@code commandClass} already has a {@code name} entry, or
      *     {@code name} is already given to another class or as an alias
      * @throws NullPointerException if either argument is {@code null}
@@ -155,7 +175,8 @@ public final class CommandNames {
 
     /**
      * Gives every leaf of the sealed hierarchy under {@code sealedRoot} the canonical name {@code
-     * naming} returns for it. The walk descends through every sealed level; a leaf that is an
+     * naming} returns for it: every concrete class of the hierarchy, as {@link
+     * SimpleCommandTypeRegistry.Builder#registerSealed(Class)} walks it. A leaf that is an
      * interface or an abstract class is not named (its implementations are named one by one with
      * {@link #name}), and a leaf with a {@code name} entry keeps it, so {@code naming} is not asked
      * for it.
@@ -220,7 +241,8 @@ public final class CommandNames {
      *
      * @return the command names
      * @throws IllegalArgumentException if a naming function returns for a leaf {@code null} or a
-     *     name that breaks the name rules (the message names the leaf and the root)
+     *     name that breaks the name rules (the message names the leaf and the root), or a hierarchy
+     *     holds an enum whose constants have class bodies
      * @throws IllegalStateException if two naming functions give one class two names (the message
      *     names both roots); if a name a naming function gives is also given to another class, or
      *     is an alias (two names derived for two classes are refused with a message that says which
@@ -263,7 +285,7 @@ public final class CommandNames {
             }
             throw new IllegalStateException(
                 derivedBy.containsKey(other) && derivedBy.containsKey(type)
-                    ? CommandNameRules.collisionMessage(name, other, type, false)
+                    ? CommandNameRules.collisionMessage(name, other, type, "")
                     : CommandNameRules.duplicateMessage(name, other, type));
           });
       aliases.forEach(
@@ -278,7 +300,7 @@ public final class CommandNames {
                   CommandNameRules.duplicateMessage(alias, other, type));
             }
           });
-      return new CommandNames(this, resolved);
+      return new CommandNames(this, resolved, derivedBy);
     }
 
     private void requireNameFree(String name, Class<?> type) {
@@ -290,7 +312,7 @@ public final class CommandNames {
 
     private static void requireDispatchable(Class<?> type) {
       CommandNameRules.requireDispatchable(
-          type, "Name its leaves with naming(...), or each with name(...)");
+          type, "Name its concrete classes with naming(...), or each with name(...)");
     }
   }
 }

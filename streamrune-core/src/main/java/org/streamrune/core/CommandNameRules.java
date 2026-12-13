@@ -17,13 +17,41 @@ import org.streamrune.core.types.LogSanitizer;
  * Character#isJavaIdentifierStart(int)}); every other character is either part of a Java identifier
  * and not ignorable in one ({@link Character#isJavaIdentifierPart(int)} and not {@link
  * Character#isIdentifierIgnorable(int)}: no control or format character), or one of {@code .},
- * {@code -} and {@code :}. A name may not start with {@value #RESERVED_PREFIX} in any letter case:
- * the framework's GDPR audit rows use that prefix in the same column.
+ * {@code -} and {@code :}. No character of it, the first included, is a Unicode {@code
+ * Default_Ignorable_Code_Point}: a character that renders as nothing, such as a filler letter
+ * (U+3164), a variation selector (U+FE0F) or a combining grapheme joiner (U+034F), would make two
+ * names that look alike and differ. A name may not start with {@value #RESERVED_PREFIX} in any
+ * letter case: the framework's GDPR audit rows use that prefix in the same column.
  */
 final class CommandNameRules {
 
   /** The prefix of the framework's GDPR audit rows in {@code audit_log.command_type}. */
   static final String RESERVED_PREFIX = "GDPR_";
+
+  /**
+   * The Unicode {@code Default_Ignorable_Code_Point} property as ranges of code points, from {@code
+   * DerivedCoreProperties.txt} of Unicode 16.0. Many of them are control or format characters that
+   * the identifier rules already refuse; the rest are letters and marks that render as nothing.
+   */
+  private static final int[][] DEFAULT_IGNORABLE = {
+    {0x00AD, 0x00AD},
+    {0x034F, 0x034F},
+    {0x061C, 0x061C},
+    {0x115F, 0x1160},
+    {0x17B4, 0x17B5},
+    {0x180B, 0x180F},
+    {0x200B, 0x200F},
+    {0x202A, 0x202E},
+    {0x2060, 0x206F},
+    {0x3164, 0x3164},
+    {0xFE00, 0xFE0F},
+    {0xFEFF, 0xFEFF},
+    {0xFFA0, 0xFFA0},
+    {0xFFF0, 0xFFF8},
+    {0x1BCA0, 0x1BCA3},
+    {0x1D173, 0x1D17A},
+    {0xE0000, 0xE0FFF},
+  };
 
   private CommandNameRules() {}
 
@@ -48,10 +76,10 @@ final class CommandNameRules {
               .formatted(type.getName(), length, CommandInbox.MAX_COMMAND_TYPE_LENGTH));
     }
     int first = name.codePointAt(0);
-    if (!Character.isJavaIdentifierStart(first)) {
+    if (!Character.isJavaIdentifierStart(first) || isDefaultIgnorable(first)) {
       throw new IllegalArgumentException(
-          ("Command name '%s' of %s starts with %s: a command name starts with a character a Java"
-                  + " identifier can start with")
+          ("Command name '%s' of %s starts with %s: a command name starts with a visible character"
+                  + " a Java identifier can start with")
               .formatted(render(name), type.getName(), describe(first)));
     }
     int index = 1;
@@ -60,8 +88,9 @@ final class CommandNameRules {
       if (!allowedAfterFirst(codePoint)) {
         throw new IllegalArgumentException(
             ("Command name '%s' of %s contains %s at position %d: after its first character a"
-                    + " command name holds only characters of a Java identifier, without control"
-                    + " or format characters, and '.', '-' or ':'")
+                    + " command name holds only visible characters of a Java identifier, without"
+                    + " control, format or other default-ignorable characters, and '.', '-' or"
+                    + " ':'")
                 .formatted(render(name), type.getName(), describe(codePoint), index));
       }
       i += Character.charCount(codePoint);
@@ -77,10 +106,21 @@ final class CommandNameRules {
 
   private static boolean allowedAfterFirst(int codePoint) {
     return (Character.isJavaIdentifierPart(codePoint)
-            && !Character.isIdentifierIgnorable(codePoint))
+            && !Character.isIdentifierIgnorable(codePoint)
+            && !isDefaultIgnorable(codePoint))
         || codePoint == '.'
         || codePoint == '-'
         || codePoint == ':';
+  }
+
+  /** True when {@code codePoint} has the Unicode {@code Default_Ignorable_Code_Point} property. */
+  static boolean isDefaultIgnorable(int codePoint) {
+    for (int[] range : DEFAULT_IGNORABLE) {
+      if (codePoint >= range[0] && codePoint <= range[1]) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static String describe(int codePoint) {
@@ -115,19 +155,24 @@ final class CommandNameRules {
   }
 
   /**
-   * Refuses a class that no dispatched command is an instance of exactly: an interface, an abstract
-   * class, or a sealed type (its leaves are dispatched, never the type itself).
+   * Refuses a class that no dispatched command is an instance of exactly: an interface or an
+   * abstract class, sealed or not, and an enum whose constants have class bodies (and the anonymous
+   * class of such a constant). A concrete class passes, sealed or not: a sealed class that is not
+   * abstract can be instantiated itself.
    *
+   * @param sealedRemedy the registration that names the classes of a sealed interface or abstract
+   *     class, quoted in its refusal
    * @throws IllegalArgumentException if {@code type} is such a class
    */
   static void requireDispatchable(Class<?> type, String sealedRemedy) {
-    if (type.isSealed()) {
-      throw new IllegalArgumentException(
-          ("%s is sealed and is never dispatched itself: only its leaves are, so it cannot have a"
-                  + " command name. %s")
-              .formatted(type.getName(), sealedRemedy));
-    }
+    requireNoConstantBodyEnum(type);
     if (type.isInterface() || Modifier.isAbstract(type.getModifiers())) {
+      if (type.isSealed()) {
+        throw new IllegalArgumentException(
+            ("%s is a sealed interface or abstract class and is never dispatched itself: only its"
+                    + " concrete classes are, so it cannot have a command name. %s")
+                .formatted(type.getName(), sealedRemedy));
+      }
       throw new IllegalArgumentException(
           ("%s is an interface or an abstract class: no command is an instance of exactly it, so it"
                   + " cannot have a command name. Name each of its implementations")
@@ -136,10 +181,47 @@ final class CommandNameRules {
   }
 
   /**
-   * The leaves of the sealed hierarchy under {@code root} that can be named, each once, in walk
-   * order. The walk descends through every sealed level; a leaf that is an interface or an abstract
-   * class is skipped, since its implementations cannot be listed.
+   * Refuses an enum whose constants have class bodies, and the anonymous class of such a constant:
+   * each constant is an instance of its own anonymous class, which no source can name.
+   */
+  private static void requireNoConstantBodyEnum(Class<?> type) {
+    Class<?> enumType = constantBodyEnumOf(type);
+    if (enumType != null) {
+      throw new IllegalArgumentException(constantBodyEnumMessage(enumType));
+    }
+  }
+
+  /**
+   * The enum whose constants have class bodies that {@code type} is, or is the anonymous class of a
+   * constant of; {@code null} for any other class.
+   */
+  static Class<?> constantBodyEnumOf(Class<?> type) {
+    Class<?> enumType =
+        type.isEnum()
+            ? type
+            : type.getSuperclass() != null && type.getSuperclass().isEnum()
+                ? type.getSuperclass()
+                : null;
+    return enumType != null && enumType.isSealed() ? enumType : null;
+  }
+
+  /** Why an enum whose constants have class bodies cannot be named, and the fix. */
+  static String constantBodyEnumMessage(Class<?> enumType) {
+    return ("%s is an enum whose constants have class bodies: each constant is an instance of its"
+            + " own anonymous class, which cannot be named in source. Remove the constant bodies"
+            + " (move their behaviour into a method of the enum), then name the enum itself")
+        .formatted(enumType.getName());
+  }
+
+  /**
+   * The classes of the sealed hierarchy under {@code root} that can be named, each once, in walk
+   * order: every concrete class of it, {@code root} included. That is every leaf that is not an
+   * interface or an abstract class, and every sealed class that is not abstract (it can be
+   * instantiated itself); the walk descends through every sealed level. A non-sealed interface or
+   * abstract class is skipped, since its implementations cannot be listed.
    *
+   * @throws IllegalArgumentException if the hierarchy holds an enum whose constants have class
+   *     bodies
    * @throws IllegalStateException if a sealed type of the hierarchy reports no permitted subclasses
    */
   static Set<Class<?>> nameableLeaves(Class<?> root) {
@@ -149,13 +231,13 @@ final class CommandNameRules {
   }
 
   private static void collectLeaves(Class<?> type, Set<Class<?>> leaves) {
+    requireNoConstantBodyEnum(type);
+    if (!type.isInterface() && !Modifier.isAbstract(type.getModifiers())) {
+      leaves.add(type);
+    }
     for (Class<?> permitted :
         SealedHierarchy.permittedSubclasses(type, "command type registration")) {
-      if (permitted.isSealed()) {
-        collectLeaves(permitted, leaves);
-      } else if (!permitted.isInterface() && !Modifier.isAbstract(permitted.getModifiers())) {
-        leaves.add(permitted);
-      }
+      collectLeaves(permitted, leaves);
     }
   }
 
@@ -165,13 +247,11 @@ final class CommandNameRules {
    * @param name the derived name
    * @param first the class that received the name first
    * @param newcomer the class that received it second, used in the example fix
-   * @param explicitRegistry whether the collision met an explicit registry, whose own registration
-   *     method the message names beside {@code CommandNames.name}
+   * @param explicitRegistryRemedy the fix on an explicit registry, appended to the {@code
+   *     CommandNames.name} example, or the empty string where a {@code CommandNames} applies
    */
   static String collisionMessage(
-      String name, Class<?> first, Class<?> newcomer, boolean explicitRegistry) {
-    String suggested = suggestedName(newcomer);
-    String literal = classLiteral(newcomer);
+      String name, Class<?> first, Class<?> newcomer, String explicitRegistryRemedy) {
     String rendered = render(name);
     return ("Command name '%s' is derived for both %s and %s. Give the explicit name to the class"
             + " that has never been stored under '%s' (normally the one you are adding), e.g."
@@ -183,13 +263,35 @@ final class CommandNameRules {
             first.getName(),
             newcomer.getName(),
             rendered,
-            suggested,
-            literal,
-            explicitRegistry
-                ? ", or registerCommand(\"%s\", %s) on an explicit registry"
-                    .formatted(suggested, literal)
-                : "",
+            suggestedName(newcomer),
+            classLiteral(newcomer),
+            explicitRegistryRemedy,
             rendered);
+  }
+
+  /** The explicit-registry fix for a newcomer registered with {@code registerCommand(Class)}. */
+  static String registerCommandRemedy(Class<?> newcomer) {
+    return ", or registerCommand(\"%s\", %s) on an explicit registry"
+        .formatted(suggestedName(newcomer), classLiteral(newcomer));
+  }
+
+  /**
+   * The explicit-registry fix for a newcomer named by {@code registerSealed}: a class of a
+   * registered hierarchy cannot also be registered on its own, so its hierarchy's naming function
+   * gives it the name.
+   *
+   * @param root the root of the {@code registerSealed} call
+   * @param newcomer the class of that hierarchy that collided
+   * @param defaultNaming whether the call used the simple-name default rather than a function
+   */
+  static String registerSealedRemedy(Class<?> root, Class<?> newcomer, boolean defaultNaming) {
+    String suggested = suggestedName(newcomer);
+    return defaultNaming
+        ? ", or registerSealed(%s, leaf -> leaf == %s ? \"%s\" : leaf.getSimpleName()) on an explicit registry"
+            .formatted(classLiteral(root), classLiteral(newcomer), suggested)
+        : (", or on an explicit registry a naming function for registerSealed(%s, naming) that"
+                + " returns \"%s\" for %s")
+            .formatted(classLiteral(root), suggested, classLiteral(newcomer));
   }
 
   /** The message for a name already registered for another class. */
