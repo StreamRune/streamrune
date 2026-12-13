@@ -28,6 +28,7 @@ import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.SnapshotMigrationChain;
 import org.streamrune.core.StoreBusyException;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.audit.EventAuditEntry;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.core.outbox.OutboxEntry;
 import org.streamrune.core.outbox.OutboxEventMapper;
@@ -497,11 +498,12 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * The append: check the outbox entries' values, the events' type names against the registry and
-   * every event against the rules of a stored value ({@link StorableJson}), then serialize (any
-   * {@code @Encrypted} field encrypted) before a connection is borrowed, then one write transaction
-   * that reserves the offsets, checks the head, inserts the rows, writes the outbox entries and the
-   * event audit rows, and commits.
+   * The append: check the outbox entries (the strict channel's stream, their values) and the event
+   * audit rows' times ({@link #refuseBeforeEncrypting}), the events' type names against the
+   * registry and every event against the rules of a stored value ({@link StorableJson}), then
+   * serialize (any {@code @Encrypted} field encrypted) before a connection is borrowed, then one
+   * write transaction that reserves the offsets, checks the head, inserts the rows, writes the
+   * outbox entries and the event audit rows, and commits.
    *
    * @param traced whether the append runs inside its span, so its serialization starts a child
    */
@@ -525,7 +527,8 @@ public final class SqliteEventStore implements EventStore {
       return noOp.get();
     }
     String shownStream = LogSanitizer.sanitizeForLog(streamId.value());
-    StorableJson.requireStorable(outboxEntries);
+    List<EventAuditEntry> audit =
+        refuseBeforeEncrypting(streamId, events, expectedVersion, outboxEntries);
     List<EventRow> rows;
     try {
       rows =
@@ -557,7 +560,7 @@ public final class SqliteEventStore implements EventStore {
                   if (!outboxEntries.isEmpty()) {
                     outboxStore.saveAll(outboxEntries, conn);
                   }
-                  writeAuditEntries(conn, streamId, events, expectedVersion);
+                  writeAuditEntries(conn, audit);
                   var result =
                       new AppendResult(
                           List.copyOf(offsets),
@@ -654,18 +657,43 @@ public final class SqliteEventStore implements EventStore {
   }
 
   /**
-   * Writes the event audit rows of {@code events} on {@code conn}, inside the append's open write
-   * transaction; nothing without an event audit store or without events. The stream and the
-   * versions are the append's arguments, as the inserted events' are, never the envelope's, so the
-   * audit rows mirror event_stream even when a caller's envelopes name another stream or version.
+   * The refusals an append makes before its events are serialized, as the PostgreSQL store makes
+   * them: serializing encrypts every {@code @Encrypted} field, which can create the subject's key,
+   * a write of its own that no rollback of the append undoes. Checked are the strict channel's
+   * stream of every outbox entry, the values of the outbox entries and the time of every event
+   * audit row.
+   *
+   * @return the event audit rows of {@code events}: none without an event audit store or without
+   *     events. The stream and the versions are the append's arguments, as the inserted events'
+   *     are, never the envelope's, so the audit rows mirror event_stream even when a caller's
+   *     envelopes name another stream or version.
    */
-  private void writeAuditEntries(
-      Connection conn, StreamId streamId, List<EventEnvelope> events, Version expectedVersion) {
-    if (eventAuditStore == null || events.isEmpty()) {
-      return;
+  private List<EventAuditEntry> refuseBeforeEncrypting(
+      StreamId streamId,
+      List<EventEnvelope> events,
+      Version expectedVersion,
+      List<OutboxEntry> outboxEntries) {
+    if (!outboxEntries.isEmpty()) {
+      outboxStore.requireStrictStreams(outboxEntries);
+      StorableJson.requireStorable(outboxEntries);
     }
-    eventAuditStore.saveAll(
-        EventAppendSupport.auditEntries(streamId, events, expectedVersion), conn);
+    if (eventAuditStore == null || events.isEmpty()) {
+      return List.of();
+    }
+    List<EventAuditEntry> audit =
+        EventAppendSupport.auditEntries(streamId, events, expectedVersion);
+    SqliteEventAuditStore.requireStorable(audit);
+    return audit;
+  }
+
+  /**
+   * Writes the event audit rows {@code audit} on {@code conn}, inside the append's open write
+   * transaction; nothing when there are none.
+   */
+  private void writeAuditEntries(Connection conn, List<EventAuditEntry> audit) {
+    if (!audit.isEmpty()) {
+      eventAuditStore.saveAll(audit, conn);
+    }
   }
 
   /**
@@ -682,9 +710,10 @@ public final class SqliteEventStore implements EventStore {
       SagaOrigin forwardOf) {}
 
   /**
-   * The keyed append: the check of the events' type names against the registry, the checks of the
-   * values ({@link StorableJson}) and the serialization first, before the key is claimed, so a
-   * repetition whose names or values are refused fails with that refusal also when its key is
+   * The keyed append: the checks of the outbox entries and the event audit rows ({@link
+   * #refuseBeforeEncrypting}), the check of the events' type names against the registry, the checks
+   * of the values ({@link StorableJson}) and the serialization first, before the key is claimed, so
+   * a repetition whose names or values are refused fails with that refusal also when its key is
    * recorded; then claim, fence, events, backfill, outbox entries, event audit rows, commit, in one
    * write transaction.
    *
@@ -712,7 +741,8 @@ public final class SqliteEventStore implements EventStore {
         mappedOutboxEntries != null
             ? mappedOutboxEntries
             : EventAppendSupport.outboxEntriesOf(events, outboxStore != null, outboxEventMapper);
-    StorableJson.requireStorable(outboxEntries);
+    List<EventAuditEntry> audit =
+        refuseBeforeEncrypting(streamId, events, expectedVersion, outboxEntries);
     List<EventRow> rows;
     try {
       rows =
@@ -758,7 +788,7 @@ public final class SqliteEventStore implements EventStore {
                   if (!outboxEntries.isEmpty()) {
                     outboxStore.saveAll(outboxEntries, conn);
                   }
-                  writeAuditEntries(conn, streamId, events, expectedVersion);
+                  writeAuditEntries(conn, audit);
                   var committed =
                       new IdempotentAppendResult(List.copyOf(offsets), finalVersion, false);
                   transaction.commit();
