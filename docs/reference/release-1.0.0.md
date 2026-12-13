@@ -911,7 +911,7 @@ license.
   re-drove in the cycle just before; a cycle that re-drives nothing (standby, a failed store read)
   leaves no such evidence, so after a restart, a store outage or a standby period longer than the
   horizon every due saga gets one real re-drive before it can be faulted.
-- `SagaTimeoutRunner` serves forward timeouts (by start instant) and `COMPENSATING` re-picks (by last
+- `SagaTimeoutRunner` serves forward timeouts (by deadline start) and `COMPENSATING` re-picks (by last
   write) as two populations interleaved in each batch, retries a failing poll with capped exponential
   backoff (up to one minute, jittered), and refuses at `build()` a decider without a `timeout()`, a
   non-positive `pollInterval` and a non-positive `batchSize`. It is `AutoCloseable`: `start()` begins
@@ -930,7 +930,10 @@ license.
   `FAULTED` with its `pre_fault_status`, and the batch continues. The entry and the shield are one
   write and the fault write follows it, so a process that stops between them leaves a state the
   redelivery completes: the saga ends `FAULTED` with the poison's own entry. Store and
-  dead-letter-store infrastructure failures propagate and the batch is retried.
+  dead-letter-store infrastructure failures propagate and the batch is retried. A forward command
+  refused for an event type name (`UnregisteredEventClassException`, `UnknownEventTypeException`)
+  takes the same path, nothing compensated; its entry is anchored at the event's timestamp, and the
+  replay that takes the saga out of `FAULTED` restarts its forward deadline (`deadline_from`).
 - Held events: a correlated event its saga cannot consume yet is recorded under the saga, never
   dropped, and drained oldest-first by `replayAll`. A hold never replaces an entry already recorded
   at the event's offset and never records an event the saga has applied by the time it writes

@@ -48,6 +48,11 @@ class TypeNamesDocLintTest {
 
   private static final String PAGE = "docs/guide/advanced/type-names.md";
 
+  private static final String SAGA_GUIDE = "docs/guide/advanced/saga.md";
+
+  private static final String SAGA_QUARANTINE_HEADER =
+      "| Evidence anywhere in the cause chain | Why it is quarantined |";
+
   private static final String TABLE_HEADER =
       "| Failure | Request command | Saga forward command | Saga compensation command |"
           + " What the operator sees | Remedy |";
@@ -154,13 +159,12 @@ class TypeNamesDocLintTest {
   @Test
   void everyClassAndMethodThePageNamesExists() {
     List<String> problems = new ArrayList<>();
-    Matcher matcher = BACKTICKED.matcher(String.join("\n", read(PAGE)));
+    List<String> spans = inlineSpans(PAGE, problems);
     Pattern method =
         Pattern.compile("([A-Z]\\w*(?:\\.[A-Z]\\w*)*)(?:#|\\.)([a-z]\\w*)(?:\\(.*\\))?");
     Pattern simpleClass = Pattern.compile("[A-Z][a-z]\\w*(?:\\.[A-Z]\\w*)*");
     Pattern qualified = Pattern.compile("(?:[a-z]\\w*\\.)+[A-Z]\\w*");
-    while (matcher.find()) {
-      String name = matcher.group(1);
+    for (String name : spans) {
       Matcher m;
       if ((m = method.matcher(name)).matches()) {
         Optional<Class<?>> type = classNamed(m.group(1));
@@ -182,6 +186,71 @@ class TypeNamesDocLintTest {
       }
     }
     assertNoProblems("problem(s) with the names " + PAGE + " uses", problems);
+  }
+
+  /**
+   * The backticked spans of {@code relative}'s prose, read line by line outside its fenced blocks,
+   * so a fence's backticks cannot pair with an inline span's. A prose line with an odd number of
+   * backticks is reported: its spans cannot be read.
+   */
+  private static List<String> inlineSpans(String relative, List<String> problems) {
+    List<String> spans = new ArrayList<>();
+    boolean fenced = false;
+    int lineNumber = 0;
+    for (String line : read(relative)) {
+      lineNumber++;
+      if (line.startsWith("```")) {
+        fenced = !fenced;
+        continue;
+      }
+      if (fenced) {
+        continue;
+      }
+      if (line.chars().filter(c -> c == '`').count() % 2 != 0) {
+        problems.add(relative + ":" + lineNumber + " has an unpaired backtick");
+      }
+      Matcher span = BACKTICKED.matcher(line);
+      while (span.find()) {
+        spans.add(span.group(1));
+      }
+    }
+    assertFalse(fenced, relative + " ends inside a fenced block");
+    return spans;
+  }
+
+  /**
+   * Every naming refusal the classifiers quarantine has a row in the page's table, and the saga
+   * guide's table of quarantine evidence lists exactly those classes.
+   */
+  @Test
+  void everyNamingRefusalHasItsRowsInTheGuides() {
+    List<String> problems = new ArrayList<>();
+    Set<String> keys = new TreeSet<>();
+    for (List<String> row : rows(TABLE_HEADER)) {
+      Matcher first = BACKTICKED.matcher(row.getFirst());
+      if (first.find()) {
+        keys.add(first.group(1));
+      }
+    }
+    Set<String> evidence = new TreeSet<>();
+    for (List<String> row : rows(SAGA_GUIDE, SAGA_QUARANTINE_HEADER)) {
+      Matcher first = BACKTICKED.matcher(row.getFirst());
+      if (first.find()) {
+        evidence.add(first.group(1));
+      }
+    }
+    Set<String> refusals = new TreeSet<>();
+    for (Class<? extends Throwable> refusal : SagaCommandDispatch.NAMING_REFUSALS) {
+      refusals.add(refusal.getSimpleName());
+      if (!keys.contains(refusal.getSimpleName())) {
+        problems.add(PAGE + " has no row for " + refusal.getSimpleName());
+      }
+    }
+    if (!evidence.equals(refusals)) {
+      problems.add(
+          SAGA_GUIDE + " lists " + evidence + " as quarantine evidence, the code " + refusals);
+    }
+    assertNoProblems("problem(s) with the naming-refusal tables", problems);
   }
 
   private static List<String> requestVerdict(String key, String cell, Throwable failure) {
@@ -298,7 +367,15 @@ class TypeNamesDocLintTest {
 
   /** The cells of the data rows of the page's table whose header is {@code header}. */
   private static List<List<String>> rows(String header) {
-    List<String> lines = read(PAGE);
+    return rows(PAGE, header);
+  }
+
+  /**
+   * The cells of the data rows of {@code relative}'s table whose header is {@code header}, which
+   * may be indented (a table inside a list item).
+   */
+  private static List<List<String>> rows(String relative, String header) {
+    List<String> lines = read(relative).stream().map(String::strip).toList();
     int start = lines.indexOf(header);
     assertTrue(start >= 0, "no table with the header " + header);
     List<List<String>> rows = new ArrayList<>();

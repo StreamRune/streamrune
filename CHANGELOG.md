@@ -936,7 +936,7 @@ Unreleased changes to event type names (Changed):
   the command inbox. The entry of a poison raised after forward commands of its event may have been
   stored — this quarantine, a fence refusal the step cannot route, a state-conversion failure of the
   event write or of the compensation claim — carries the event's timestamp as its first-replay
-  anchor, so the replay's key-age guard counts the inbox window from the step's first run. A
+  anchor, so the replay's key-age guard counts the inbox window from the event's timestamp. A
   compensation command that fails with either exception is re-driven and counted toward the
   give-up horizon, logged at `ERROR` with the remedy.
 - **A replay restarts a saga's forward deadline.** `saga_state.deadline_from` (both baselines,

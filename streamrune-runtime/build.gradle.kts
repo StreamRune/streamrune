@@ -104,9 +104,13 @@ tasks.named<Test>("docLintTest") {
         )
         .withPropertyName("healthDocs")
         .withPathSensitivity(PathSensitivity.RELATIVE)
-    // TypeNamesDocLintTest reads the type-names guide page against the classifiers.
+    // TypeNamesDocLintTest reads the type-names guide page and the saga guide's quarantine table
+    // against the classifiers.
     inputs
-        .file(rootDir.resolve("docs/guide/advanced/type-names.md"))
+        .files(
+            rootDir.resolve("docs/guide/advanced/type-names.md"),
+            rootDir.resolve("docs/guide/advanced/saga.md"),
+        )
         .withPropertyName("typeNamesDocs")
         .withPathSensitivity(PathSensitivity.RELATIVE)
 }

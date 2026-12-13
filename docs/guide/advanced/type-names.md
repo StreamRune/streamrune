@@ -9,7 +9,7 @@ and what each component does when a name and a class do not match.
 | Stored name | Where | Written from | Read by | When the class is moved to another package | When the class is renamed |
 |---|---|---|---|---|---|
 | Event type | `event_stream.event_type` | `EventTypeRegistry#eventTypeOf` of the event's class: the name passed to `registerEvent`, the simple class name by default | every load, subscription page and projection, through `EventTypeRegistry#resolveEventType` | nothing changes | the default name changes with the class: register the stored name explicitly, or the new name as canonical and the stored one with `registerEventAlias` |
-| Snapshot state type | `snapshot_store.state_type` | `EventTypeRegistry#stateTypeOf` of the state's class: the name passed to `registerState` | the load of an aggregate, through `EventTypeRegistry#resolveStateType` | nothing changes | as for an event type; a snapshot whose stored name does not resolve is discarded and the stream rebuilt from its events |
+| Snapshot state type | `snapshot_store.state_type` | `EventTypeRegistry#stateTypeOf` of the state's class: the name passed to `registerState`, the simple class name by default | the load of an aggregate, through `EventTypeRegistry#resolveStateType` | nothing changes | as for an event type; a snapshot whose stored name does not resolve is discarded and the stream rebuilt from its events |
 | Command type | `command_inbox.command_type`, `dead_letter_queue.command_type` | the command bus: the command's fully qualified class name | the idempotency-key binding of the inbox and the bus, and `DeadLetterRetryRunner` | the name changes: a re-sent key is refused, and a dead-letter entry under the old name does not replay | the name changes, as for a move |
 | Audited command type | `audit_log.command_type` | `CommandInterceptor.CommandContext#commandType`: the simple class name | `CommandAuditQuery`, the compliance reports | nothing changes | the history splits under two names: a query names both |
 | Saga type | `saga_state.saga_type`, `saga_dead_letters.saga_type`, the `sagaOrigin` of every event a saga's command stores | `SagaType.fromClass` of the saga's state class | every saga store read, the runners, the replies routed by origin | the name changes: rows under the old name are not found | as for a move |
@@ -20,12 +20,14 @@ event shipped in two releases is described in the production guide
 ([Rolling out an event-schema change](../production.md#rolling-out-an-event-schema-change),
 procedure 2b).
 
-The `command.type` metric tag, the `command/<name>` span and the `saga.type` metric tag carry the
-same names as the table, so a dashboard or an alert written against them follows a rename.
+The `command.type` metric tag and the `command/<name>` span carry the simple class name of the
+command, as the audited command type does, and the `saga.type` metric tag carries the saga type,
+so a dashboard or an alert written against them follows a rename.
 
 Names this page does not cover: the name of a projection's read-model table and checkpoint (the
-name given to its constructor), subscription names (`SubscriptionName`), and aggregate types
-(`AggregateType`), which the application writes out in full.
+name given to its constructor, see [Read-model stores](../read-model-stores.md)), subscription
+names (`SubscriptionName`, see [Subscription lifecycle](subscription-lifecycle.md)), and aggregate
+types (`AggregateType`, see [Concepts](../concepts.md)), which the application writes out in full.
 
 ## Troubleshooting: a name the running release cannot match
 
@@ -41,6 +43,10 @@ replay instead of undoing anything:
 | `UnregisteredEventClassException`: the registry has no name for an event class a decider returned, or the event store's registry reads the name back as another class | **dead-lettered**, not counted by the circuit breaker | **quarantined**: the saga is `FAULTED`, the event a saga dead-letter entry | **retried**, counted toward the give-up horizon | a request: a dead-letter entry whose error type is `org.streamrune.core.UnregisteredEventClassException`. A saga: the `ERROR` line below, a `FAULTED` saga, and a saga dead-letter entry with that error type | register the class (`SimpleEventTypeRegistry.Builder#registerEvent`), deploy, then replay |
 | `UnregisteredEventClassException` caused by `UnsupportedOperationException`: the registry cannot name the event class | **dead-lettered**, not counted by the circuit breaker | **quarantined**: the saga is `FAULTED`, the event a saga dead-letter entry | **retried**, counted toward the give-up horizon | as above; the message names the registry and the class | implement `EventTypeRegistry#eventTypeOf` for the class, deploy, then replay |
 | `UnknownEventTypeException`: a stored event of the command's aggregate carries a name this release does not resolve (a missing alias, a removed name, a type a newer release wrote), or the event store's registry does not know the name the command bus gave an event | **dead-lettered**, not counted by the circuit breaker | **quarantined**: the saga is `FAULTED`, the event a saga dead-letter entry | **retried**, counted toward the give-up horizon | as above, with the error type `org.streamrune.core.UnknownEventTypeException`; the message names the name | register the name (`SimpleEventTypeRegistry.Builder#registerEventAlias` for a former name), or build the command bus and the event store with the same registry; deploy, then replay |
+
+The error type of the entry is the class of the failure the command bus raised: the refusal itself,
+unless a decorator of the bus wraps it in another exception, whose class and message the entry then
+carries. The saga is quarantined either way: the classifier reads the whole cause chain.
 
 A request's command is replayed from the dead-letter queue by `DeadLetterRetryRunner` once the fix
 is deployed.
@@ -68,12 +74,13 @@ state with `SagaDeadLetterReplayer.compensateFaulted`.
 **Past the inbox window.** The commands that ran before the refusal are recorded in the command
 inbox, which prunes a row once it is older than `streamrune.inbox.retention-max-age` (7 days by
 default). The dead-letter entry of such a quarantine is anchored at the time of the triggering
-event, when those commands ran, and the anchor stays when a later replay poisons the entry for
+event, no earlier than which those commands ran, and the anchor stays when a later replay poisons the entry for
 another reason. Past the window from the anchor a replay answers `STALE_REDRIVE_BLOCKED` and
 dispatches nothing, because a command whose inbox row is gone would run again. First check which of
 the step's commands stored their events (the events carry the saga's id in their `sagaOrigin`).
-Then either replay with `force` set (`replayAll(sagaId, true)`): every such command runs again, and
-each either repeats its effect or is rejected by its decider — a rejection compensates the saga, so
+Then either replay with `force` set (`replayAll(sagaId, true)`): each such command whose inbox row
+was pruned runs again (the others answer from the inbox), and each either repeats its effect or is
+rejected by its decider — a rejection compensates the saga, so
 the step may not complete; or give up with `discard` and `compensateFaulted`. A
 quarantine met while a subscription catches up on a backlog older than the window is in that
 position at once.
