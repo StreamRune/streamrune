@@ -1051,8 +1051,8 @@ interface it decorates to the interface's default. See [API stability](README.md
   calls only the basic API of each (Flyway's `configure()...migrate()`, a HikariCP pool, a JDBC
   connection, `KafkaProducer.send`). Of its own tests, one runs on the Spring Boot BOM: it starts
   the Spring Boot application of the quick start on the versions above and places an order on
-  PostgreSQL; the Kafka clients 4.x line is not exercised by them. An application that needs the framework's version
-  pins it, with `ext["flyway.version"] = "13.13.0"` (Gradle, `io.spring.dependency-management`) or
+  PostgreSQL; the Kafka clients 4.x line is not exercised by it. An application that needs the
+  framework's version pins it, with `ext["flyway.version"] = "13.13.0"` (Gradle, `io.spring.dependency-management`) or
   `<flyway.version>13.13.0</flyway.version>` (Maven, `spring-boot-starter-parent`) and the property
   of each other library (`hikaricp.version`, `sqlite-jdbc.version`, `kafka.version`,
   `caffeine.version`, `jackson-2-bom.version`).
