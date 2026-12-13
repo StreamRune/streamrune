@@ -9,8 +9,10 @@ package org.streamrune.runtime;
  *
  * <p>{@link PollingEventSubscription} and {@code HybridEventSubscription} implement it, and so do
  * the health entries of the projection runners: a {@link ContinuousProjectionRunner}'s counts the
- * failed reads of its catch-up and, once it is live, those of its live subscription; a {@link
- * ScheduledProjectionRunner}'s counts those of its drains, across the retries of a drain.
+ * failed reads of its catch-up and, once it is live, those of a live subscription that counts them
+ * (the polling subscription the runner builds, a {@code HybridEventSubscription}, or a
+ * factory-built one that implements this interface); a {@link ScheduledProjectionRunner}'s counts
+ * those of its drains, across the retries of a drain.
  */
 public interface ReadFailureAware {
 

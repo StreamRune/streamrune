@@ -124,8 +124,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
   // Per projection: the reads of the event stream that failed in a row, transient and poison
   // alike, across the drains that retry them. A successful read and a standby tick remove the
   // entry. The projection's health view reports it (ReadFailureAware).
-  private final ConcurrentHashMap<ProjectionName, Integer> consecutiveReadFailures =
-      new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<ProjectionName, Integer> failedReads = new ConcurrentHashMap<>();
   // Per projection: tells a commit rejection the next tick's re-read resolves from one that repeats
   // at an unchanged checkpoint (see CommitRejectionTracker).
   private final ConcurrentHashMap<ProjectionName, CommitRejectionTracker> commitRejections =
@@ -277,7 +276,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
 
     @Override
     public int consecutiveReadFailures() {
-      return consecutiveReadFailures.getOrDefault(name, 0);
+      return failedReads.getOrDefault(name, 0);
     }
 
     @Override
@@ -364,7 +363,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
               "Projection '{}' is STANDBY — another instance holds leadership; skipping this tick",
               reg.name().value());
           // A standby reads nothing: its run of failed reads ended with its lease.
-          consecutiveReadFailures.remove(reg.name());
+          failedReads.remove(reg.name());
           setState(reg.name(), ScheduledProjectionState.SLEEPING);
           continue;
         }
@@ -655,12 +654,14 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
         events = eventStore.readGlobalStream(currentOffset, fetchSize);
         // A successful read clears any accumulated read-poison streak and the run of failed reads.
         readPoisonFailures.remove(reg.name());
-        consecutiveReadFailures.remove(reg.name());
+        failedReads.remove(reg.name());
       } catch (RuntimeException readError) {
         // Counted in the health entry (ScheduledSubscriptionView): a projection that cannot read
         // its next page has stopped advancing, as one whose chunks fail has. drainWithRetry
-        // records it as the status's lastError too.
-        consecutiveReadFailures.merge(reg.name(), 1, Integer::sum);
+        // records it as the status's lastError too. A read that stop() cut short is no failure.
+        if (!stopping.get()) {
+          failedReads.merge(reg.name(), 1, Integer::sum);
+        }
         // Distinguish a deterministic read/deserialization POISON (unregistered event type,
         // corrupt/schema-incompatible payload) from a genuine TRANSIENT infra blip. A
         // poison read fails identically every tick; left as "transient" it retries forever and the
@@ -1244,7 +1245,7 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
     // Same rationale for the read-poison streak: a restart re-reads from the committed
     // offset, so a stale in-memory poison count must not carry into the fresh run.
     readPoisonFailures.clear();
-    consecutiveReadFailures.clear();
+    failedReads.clear();
     // A restart re-reads from the committed offset, so a rejection seen by the previous run says
     // nothing about this one.
     commitRejections.clear();
