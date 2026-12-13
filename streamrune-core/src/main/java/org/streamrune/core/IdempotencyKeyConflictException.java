@@ -24,11 +24,14 @@ import org.streamrune.core.types.StreamId;
  * A conflict no bus re-examined, such as one an event store raises itself, is {@link
  * RecordedName#UNSTAMPED}.
  */
-public class IdempotencyKeyConflictException extends IllegalArgumentException {
+public final class IdempotencyKeyConflictException extends IllegalArgumentException {
 
   /** What the command bus found the recorded command type to be. */
   public enum RecordedName {
-    /** The recorded command type is a name of another command class this release registers. */
+    /**
+     * The recorded command type resolves to a command class this release registers: another class,
+     * or the presenting class on another stream.
+     */
     KNOWN,
     /** No command class this release registers answers to the recorded command type. */
     UNKNOWN,
@@ -93,15 +96,22 @@ public class IdempotencyKeyConflictException extends IllegalArgumentException {
 
   /**
    * Returns a copy of this conflict stamped with what the recorded command type is to the bus that
-   * re-examined it. The copy keeps every field, the stack trace and the cause; its message adds
-   * what the stamp means.
+   * re-examined it. The copy keeps every field, the stack trace, the cause and the suppressed
+   * exceptions; its message adds what the stamp means. A stamped conflict may be stamped again: the
+   * bus that re-examines it last is the authority on its own registry.
    *
-   * @param recordedName what the recorded command type is to the bus's registry
+   * @param recordedName what the recorded command type is to the bus's registry: {@link
+   *     RecordedName#KNOWN} or {@link RecordedName#UNKNOWN}
    * @return the stamped copy
+   * @throws IllegalArgumentException if {@code recordedName} is {@link RecordedName#UNSTAMPED}
    * @throws NullPointerException if {@code recordedName} is {@code null}
    */
   public IdempotencyKeyConflictException withRecordedName(RecordedName recordedName) {
     Objects.requireNonNull(recordedName, "recordedName is required");
+    if (recordedName == RecordedName.UNSTAMPED) {
+      throw new IllegalArgumentException(
+          "A stamp says what the recorded command type is: KNOWN or UNKNOWN, not UNSTAMPED");
+    }
     var stamped =
         new IdempotencyKeyConflictException(
             key,
@@ -113,6 +123,9 @@ public class IdempotencyKeyConflictException extends IllegalArgumentException {
     stamped.setStackTrace(getStackTrace());
     if (getCause() != null) {
       stamped.initCause(getCause());
+    }
+    for (Throwable suppressed : getSuppressed()) {
+      stamped.addSuppressed(suppressed);
     }
     return stamped;
   }
@@ -138,7 +151,10 @@ public class IdempotencyKeyConflictException extends IllegalArgumentException {
             + " — keys must not be reused across commands";
     return switch (recordedName) {
       case UNSTAMPED -> conflict;
-      case KNOWN -> conflict + "; the recorded command type names another command class";
+      case KNOWN ->
+          conflict
+              + "; the recorded command type names a registered command class: another class, or"
+              + " this class on another stream";
       case UNKNOWN ->
           conflict
               + "; no command class answers to the recorded command type: if the command class"
