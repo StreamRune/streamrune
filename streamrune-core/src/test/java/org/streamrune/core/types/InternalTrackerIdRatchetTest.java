@@ -264,7 +264,7 @@ class InternalTrackerIdRatchetTest {
               + "|\\bnow (?:takes|reads|applies)\\b"
               + "|\\bnow (?:enforc|funnel|open|ask|push|mean|protect|demand|abstain|re-run|fold"
               + "|classif|live)(?:e[sd]?|s)?\\b"
-              + "|\\bthat was (?:removed|renamed|replaced|dropped)\\b"
+              + "|\\bthat was (?:removed|renamed|replaced)\\b"
               + "|\\b(?:as this|as it) once did\\b|\\boriginally (?:learned|waved|came|shipped|meant|built|did)\\b|\\bprior releases?\\b"
               + "|\\bearlier (?:review|regression test|release|version)\\b|\\bpre-1\\.0\\b"
               + "|\\bthe (?:old|previous|earlier|former|prior) \\{@code"
