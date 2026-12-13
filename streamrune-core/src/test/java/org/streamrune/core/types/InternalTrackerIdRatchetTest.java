@@ -265,9 +265,9 @@ class InternalTrackerIdRatchetTest {
               + "|\\bnow (?:enforc|funnel|open|ask|push|mean|protect|demand|abstain|re-run|fold"
               + "|classif|live)(?:e[sd]?|s)?\\b"
               + "|\\bthat was (?:removed|renamed|replaced)\\b"
-              + "|\\b(?:as this|as it) once did\\b|\\boriginally (?:learned|waved|came|shipped|meant|built|did)\\b|\\bprior releases?\\b"
-              + "|\\bearlier (?:review|regression test|release|version)\\b|\\bpre-1\\.0\\b"
-              + "|\\bthe (?:old|previous|earlier|former|prior) \\{@code"
+              + "|\\b(?:as this|as it) once did\\b|\\boriginally (?:learned|waved|shipped|meant|did)\\b|\\bevery prior release\\b|\\bprior releases? (?:shipped|had|did)\\b"
+              + "|\\bearlier (?:review|regression test)\\b|\\bpre-1\\.0\\b"
+              + "|\\bthe (?:old|former) \\{@code"
               + "|\\bprevious shape\\b"
               + "|\\b(?:the )?(?:old|previous|earlier|former|prior) (?:unconditional|body"
               + "|reasoning|default|fallback|remedy|binning|three-minute)\\b"
@@ -813,6 +813,10 @@ class InternalTrackerIdRatchetTest {
             "an originalLimit field",
             "the old value of the offset",
             "the release before the prior one",
+            "the previous {@code version} of the stream",
+            "the prior {@code Event} in the stream",
+            "JDKs earlier than 25 and earlier versions",
+            "a value that originally came from the request",
             "the pre-10 versions")) {
       assertFalse(FORBIDDEN.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(CRASH_POINT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);

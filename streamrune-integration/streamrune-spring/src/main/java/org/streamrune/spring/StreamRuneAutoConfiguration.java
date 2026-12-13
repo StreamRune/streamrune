@@ -141,18 +141,18 @@ public class StreamRuneAutoConfiguration {
    * dependency) is absent.
    *
    * <p><strong>Why nesting, when {@code @ConditionalOnWebApplication(SERVLET)} is already
-   * present.</strong> A condition only suppresses bean REGISTRATION. The failure happens earlier
-   * and unconditionally: {@code Class#getDeclaredMethods} on the configuration class resolves every
-   * declared method's return and parameter types, so creating the {@code Method} object for {@code
-   * scopedValueFilter()} links {@link ScopedValueFilter}, whose direct superinterface {@code
-   * jakarta.servlet.Filter} cannot be resolved without the servlet API — {@code
-   * NoClassDefFoundError} → {@code IllegalStateException: Failed to introspect Class
-   * [StreamRuneAutoConfiguration]} → context refresh fails before any condition runs. A WebFlux app
-   * (spring-boot-starter-webflux ships no servlet API) or a headless HA worker would therefore not
-   * boot at all. Same mechanism as the OpenTelemetry nesting documented elsewhere in this class,
-   * same remedy. {@code FilteredClassLoader} cannot reproduce it, because it delegates class
-   * DEFINITION to a parent whose classpath still has servlet-api; {@code
-   * OptionalDependencyAbsentTest} runs on a genuinely stripped classpath instead.
+   * present.</strong> A condition only suppresses bean REGISTRATION. Without the nesting the
+   * failure would happen earlier and unconditionally: {@code Class#getDeclaredMethods} on the
+   * configuration class resolves every declared method's return and parameter types, so creating
+   * the {@code Method} object for {@code scopedValueFilter()} on the enclosing class would link
+   * {@link ScopedValueFilter}, whose direct superinterface {@code jakarta.servlet.Filter} cannot be
+   * resolved without the servlet API — {@code NoClassDefFoundError} → {@code IllegalStateException:
+   * Failed to introspect Class [StreamRuneAutoConfiguration]} → context refresh would fail before
+   * any condition runs. A WebFlux app (spring-boot-starter-webflux ships no servlet API) or a
+   * headless HA worker would therefore not boot at all. Same mechanism as the OpenTelemetry nesting
+   * documented elsewhere in this class, same remedy. {@code FilteredClassLoader} cannot reproduce
+   * it, because it delegates class DEFINITION to a parent whose classpath still has servlet-api;
+   * {@code OptionalDependencyAbsentTest} runs on a genuinely stripped classpath instead.
    */
   @Configuration(proxyBeanMethods = false)
   @ConditionalOnClass(name = "jakarta.servlet.Filter")

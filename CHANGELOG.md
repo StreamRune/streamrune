@@ -210,7 +210,7 @@ Unreleased changes to read-model storage:
   (`ProjectionProcessorResolution`) and the factory's separate projection-repository method are
   removed.
 
-The schema: the event-store checkpoint table is
+Schema: the event-store checkpoint table is
 `subscription_checkpoint`, and `streamrune-postgres` ships a separate read-model migration series
 (`classpath:db/readmodel-migration`, its own Flyway history) that creates `readmodel_checkpoint`.
 The unique key of `saga_dead_letters` is `(saga_id, saga_type, event_offset)`, and

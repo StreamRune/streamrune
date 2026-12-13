@@ -41,8 +41,8 @@ import org.streamrune.runtime.gdpr.ForgetResult;
  *   <li>{@link #jsonValueTypesInCorePackage()} — every {@code @JsonValue} value-type record in
  *       {@code org.streamrune.core.types}, discovered by scanning the package on the classpath. A
  *       subset of the exhaustive scan; kept because it states the value-type invariant
- *       independently (value types such as {@code SubjectId} and {@code ProjectionName} are the
- *       likeliest to be left unregistered).
+ *       independently (a value type that no registry reaches is the case it guards, such as {@code
+ *       SubjectId} and {@code ProjectionName}).
  *   <li>Every GDPR result type — the public records and enums of {@code
  *       org.streamrune.runtime.gdpr}, nested ones included: what a controller returns to a data
  *       subject.
