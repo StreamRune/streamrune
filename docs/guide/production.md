@@ -1621,8 +1621,11 @@ cleanup lock on its page, which the appends queued on the row keep pinned: under
 idles that vacuum waits. `initializeSchema()` therefore freezes the row once, right after the
 baseline created it (`VACUUM (FREEZE) global_offset_lock`, outside the migration's transaction),
 and checks that the row is frozen: a `VACUUM` run by a role that does not own the table, or while
-another session holds an older snapshot, freezes nothing. Then a WARN names the statement, and
-every later start tries again. Each start's `VACUUM` is bounded by two seconds, since appends of
+another session holds an older snapshot, freezes nothing. A start held back by a snapshot tries
+again for up to three seconds, since replicas that start together on a new database hold such
+snapshots while they wait for the Flyway lock of the one that creates the row; one whose role does
+not own the table does not wait. A row still unfrozen then gets a WARN that names the statement,
+and every later start tries again. Each start's `VACUUM` is bounded by two seconds, since appends of
 other instances may already be queued on the row: by its JDBC query timeout, a cancel request,
 because a `VACUUM` cannot run inside a transaction and a session-level `statement_timeout` would
 stay on a pooler's server connection.

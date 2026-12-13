@@ -5,6 +5,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -89,6 +90,17 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
    * the statement's JDBC query timeout.
    */
   static final int FREEZE_BOUND_SECONDS = 2;
+
+  /**
+   * How long a start whose {@code VACUUM} froze nothing for want of an older snapshot goes on
+   * trying before it reports the row: replicas that start together on a new database hold such a
+   * snapshot while they wait for the Flyway lock of the one that creates the row, and let it go
+   * once their own Flyway run ends, about a second later.
+   */
+  static final long FREEZE_SETTLE_MILLIS = 3_000;
+
+  /** The pause between two tries of a start's {@code VACUUM} ({@link #FREEZE_SETTLE_MILLIS}). */
+  static final long FREEZE_RETRY_PAUSE_MILLIS = 250;
 
   /**
    * What a connection's network timeout must exceed the statement bound by: the append's {@code
@@ -246,15 +258,20 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
    * <p>{@code VACUUM} succeeds without freezing anything when the role does not own the table (it
    * only warns) or when another session of the database holds a snapshot older than the row, so the
    * row is checked before and after: it is frozen once the table's {@code relfrozenxid} has passed
-   * the row's {@code xmin}. A row the start did not freeze is tried again by every later start. Any
-   * start may meet appends of other instances queued on the row, so the {@code VACUUM} is bounded
-   * by {@value #FREEZE_BOUND_SECONDS} seconds. {@code VACUUM} cannot run inside a transaction, so
-   * the bound is the statement's JDBC query timeout, a cancel request, which a transaction pooler
-   * forwards to the server connection running it: the start sets nothing on the session, which a
-   * pooler would leave on a server connection that other clients use. A row still unfrozen, and any
-   * failure, the bound included, is logged at WARN with the statement to run, and never fails the
-   * start: the lane works with an unfrozen row. The connection is put in autocommit for the {@code
-   * VACUUM} and given back with its own setting.
+   * the row's {@code xmin}. A {@code VACUUM} that froze nothing without a warning of the server (so
+   * the role may vacuum the table, and a snapshot held it back) is run again every {@value
+   * #FREEZE_RETRY_PAUSE_MILLIS} ms for up to {@value #FREEZE_SETTLE_MILLIS} ms: replicas that start
+   * together on a new database hold such snapshots until their own Flyway run ends, and a peer that
+   * froze the row meanwhile ends the tries as well. A role that does not own the table gets the
+   * server's warning and is not made to wait. A row the start did not freeze is tried again by
+   * every later start. Any start may meet appends of other instances queued on the row, so the
+   * {@code VACUUM} is bounded by {@value #FREEZE_BOUND_SECONDS} seconds. {@code VACUUM} cannot run
+   * inside a transaction, so the bound is the statement's JDBC query timeout, a cancel request,
+   * which a transaction pooler forwards to the server connection running it: the start sets nothing
+   * on the session, which a pooler would leave on a server connection that other clients use. A row
+   * still unfrozen, and any failure, the bound included, is logged at WARN with the statement to
+   * run, and never fails the start: the lane works with an unfrozen row. The connection is put in
+   * autocommit for the {@code VACUUM} and given back with its own setting.
    */
   private void freezeTheLane() {
     try (Connection conn = dataSource.getConnection()) {
@@ -263,13 +280,13 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
       }
       boolean autoCommit = conn.getAutoCommit();
       conn.setAutoCommit(true);
-      try (var st = conn.createStatement()) {
-        st.setQueryTimeout(FREEZE_BOUND_SECONDS);
-        st.execute(FREEZE_THE_LANE);
+      boolean frozen;
+      try {
+        frozen = freezeWhileSnapshotsSettle(conn);
       } finally {
         conn.setAutoCommit(autoCommit);
       }
-      if (!laneFrozen(conn)) {
+      if (!frozen) {
         log.warn(
             "The row of global_offset_lock is not frozen: VACUUM froze nothing, because the role"
                 + " does not own the table or another session of the database holds an older"
@@ -283,6 +300,47 @@ public final class PostgresEventStoreFactory implements EventStoreFactory {
               + " '{}' once as the owner of the table",
           LogSanitizer.sanitizeFreeText(e.toString()),
           FREEZE_THE_LANE);
+    }
+  }
+
+  /**
+   * Runs {@link #FREEZE_THE_LANE} until the row is frozen, the server skipped the table with a
+   * warning, or {@link #FREEZE_SETTLE_MILLIS} have passed; whether the row is frozen.
+   */
+  private static boolean freezeWhileSnapshotsSettle(Connection conn) throws SQLException {
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(FREEZE_SETTLE_MILLIS);
+    while (true) {
+      boolean skipped = vacuumTheLane(conn);
+      if (laneFrozen(conn)) {
+        return true;
+      }
+      if (skipped || System.nanoTime() - deadline >= 0 || !pauseBeforeTheNextTry()) {
+        return false;
+      }
+    }
+  }
+
+  /**
+   * Runs {@link #FREEZE_THE_LANE} on {@code conn}, in autocommit, bounded by {@link
+   * #FREEZE_BOUND_SECONDS}; whether the server warned, as it does when it skips the table because
+   * the role does not own it.
+   */
+  private static boolean vacuumTheLane(Connection conn) throws SQLException {
+    try (var st = conn.createStatement()) {
+      st.setQueryTimeout(FREEZE_BOUND_SECONDS);
+      st.execute(FREEZE_THE_LANE);
+      return st.getWarnings() != null;
+    }
+  }
+
+  /** Waits {@link #FREEZE_RETRY_PAUSE_MILLIS}; {@code false} if the thread was interrupted. */
+  private static boolean pauseBeforeTheNextTry() {
+    try {
+      Thread.sleep(FREEZE_RETRY_PAUSE_MILLIS);
+      return true;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
     }
   }
 
