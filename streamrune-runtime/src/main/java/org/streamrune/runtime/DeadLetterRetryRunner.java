@@ -1473,16 +1473,16 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // re-published as a fresh DLQ entry (retry storm); attempts are tracked on this entry.
     ScopedValue.Carrier carrier =
         ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, Boolean.TRUE);
-    // The replayed command and its entry's stream, so the bus refuses this command, and no command
-    // it dispatches while it runs, when it targets another stream than the entry: a name reused
-    // for another class, or pinned on the wrong one, cannot replay one aggregate's command against
-    // another.
-    if (entry.streamId() != null) {
-      carrier =
-          carrier.where(
-              VirtualThreadCommandBus.DLQ_REPLAY_ENTRY,
-              new VirtualThreadCommandBus.ReplayedEntry(command, entry.streamId()));
-    }
+    // The replayed command, its entry's stream and the replay's key. The bus tells by them the
+    // replayed command from every command it dispatches while it runs: only the replayed one is
+    // exempt from a second dead-letter entry and may run under the dlq-replay system principal,
+    // and only it is refused when it targets another stream than the entry (a name reused for
+    // another class, or pinned on the wrong one, cannot replay one aggregate's command against
+    // another).
+    carrier =
+        carrier.where(
+            VirtualThreadCommandBus.DLQ_REPLAY_ENTRY,
+            new VirtualThreadCommandBus.ReplayedEntry(command, entry.streamId(), key));
     // Rebind the original request context persisted on the entry. Without it the replay runs
     // anonymous: events lose correlation and fail-closed authorization rejects @RequireRole
     // commands that originally passed. A context is bound only when the entry carries a
@@ -2388,8 +2388,8 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
 
     /**
-     * The registry the runner reads stored command types with: the bus's, the one given, or the one
-     * given after it was compared with the bus's.
+     * The registry the runner reads stored command types with: the bus's when it can read one (a
+     * given registry is then only compared with it), otherwise the one given.
      */
     private CommandTypeRegistry resolveCommandTypes() {
       CommandTypeRegistry busTypes =

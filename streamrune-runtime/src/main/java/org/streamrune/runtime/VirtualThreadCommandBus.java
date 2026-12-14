@@ -115,9 +115,18 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   /**
    * Marker for command executions that replay an existing dead-letter-queue entry. DLQ retry
    * infrastructure (e.g. {@link DeadLetterRetryRunner}) binds this to {@code true} around {@code
-   * execute(...)}: while bound, a failing execution is NOT published to the DLQ again — the retry
-   * infrastructure already tracks attempts on the original entry, and republishing would create a
-   * new entry on every retry cycle (unbounded entry multiplication).
+   * execute(...)}, beside {@link #DLQ_REPLAY_ENTRY}: the replayed command's failure is NOT
+   * published to the DLQ again — the retry infrastructure already tracks attempts on the original
+   * entry, and republishing would create a new entry on every retry cycle (unbounded entry
+   * multiplication) — and an authorization interceptor whose resolver needs a request may complete
+   * it under the {@code dlq-replay} system principal.
+   *
+   * <p>The marker belongs to the replayed command alone. Every dispatch re-binds it for its own
+   * run: {@code true} for the replayed command ({@link ReplayedEntry#isOf}), {@code false} for any
+   * command dispatched while it runs (from an interceptor, an inline projection, a listener on the
+   * same thread, an asynchronous dispatch). Such a command is a dispatch like any other: its
+   * failure is dead-lettered, and it is authorized as the user the replay binds, with no system
+   * principal.
    *
    * <p>Bound by the runtime only; application code does not bind it.
    *
@@ -126,15 +135,16 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   @Internal public static final ScopedValue<Boolean> DLQ_REPLAY = ScopedValue.newInstance();
 
   /**
-   * The command a dead-letter replay re-dispatches and the stream of its entry, bound beside {@link
-   * #DLQ_REPLAY} by {@link DeadLetterRetryRunner}. The bus refuses that command, and only that
-   * instance, when its registration and id extractor give another stream than the entry's, before
-   * the inbox lookup and the interceptors: the entry's stream is its second discriminator, as the
-   * stream of an inbox row is, and a command name reused for another class over time, or a name
-   * pinned on the wrong class, targets another stream whenever the two classes target different
-   * aggregate types or ids. A command the replayed one dispatches while it runs (from an
-   * interceptor, an inline projection, a listener on the same thread) is another instance and is
-   * not compared: it targets its own stream by design.
+   * The command a dead-letter replay re-dispatches, the stream of its entry and the key it replays
+   * under, bound beside {@link #DLQ_REPLAY} by {@link DeadLetterRetryRunner}. It tells the replayed
+   * command from the commands dispatched while it runs ({@link ReplayedEntry#isOf}). The bus
+   * refuses the replayed command when its registration and id extractor give another stream than
+   * the entry's, before the inbox lookup and the interceptors: the entry's stream is its second
+   * discriminator, as the stream of an inbox row is, and a command name reused for another class
+   * over time, or a name pinned on the wrong class, targets another stream whenever the two classes
+   * target different aggregate types or ids. A command the replayed one dispatches while it runs
+   * (from an interceptor, an inline projection, a listener on the same thread) is not compared: it
+   * targets its own stream by design.
    *
    * <p>Bound by the runtime only; application code does not bind it.
    *
@@ -144,18 +154,40 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   public static final ScopedValue<ReplayedEntry> DLQ_REPLAY_ENTRY = ScopedValue.newInstance();
 
   /**
-   * The command a dead-letter replay re-dispatches, as the runner deserialized it, and the stream
-   * its entry was stored for.
+   * The command a dead-letter replay re-dispatches, as the runner deserialized it, the stream its
+   * entry was stored for, and the key the replay runs under.
    *
    * @param command the replayed command instance
-   * @param streamId the entry's stream
+   * @param streamId the entry's stream, or {@code null} when the entry has none
+   * @param key the key the replay runs under: the entry's own, or {@code dlq-replay:<commandId>}
    * @hidden
    */
   @Internal
-  public record ReplayedEntry(Command command, StreamId streamId) {
+  public record ReplayedEntry(Command command, StreamId streamId, IdempotencyKey key) {
+    /**
+     * Checks the arguments.
+     *
+     * @throws NullPointerException if {@code command} or {@code key} is {@code null}
+     */
     public ReplayedEntry {
       Objects.requireNonNull(command, "command is required");
-      Objects.requireNonNull(streamId, "streamId is required");
+      Objects.requireNonNull(key, "key is required");
+    }
+
+    /**
+     * Whether a dispatch of {@code candidate} under {@code candidateKey} is the replay of this
+     * entry: the instance the runner handed the bus, an equal command (a decorator between the
+     * runner and the bus that copies it), or any command presented under the replay's key (one that
+     * rebuilds it). A command dispatched while the replay runs presents neither.
+     *
+     * @param candidate the command being dispatched
+     * @param candidateKey the key it is dispatched under, or {@code null}
+     * @return whether it is the replayed command
+     */
+    public boolean isOf(Command candidate, IdempotencyKey candidateKey) {
+      return candidate == command
+          || command.equals(candidate)
+          || (candidateKey != null && key.equals(candidateKey));
     }
   }
 
@@ -524,6 +556,31 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   private <C extends Command> CommandResult executeCounted(
       C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
+    if (!Boolean.TRUE.equals(ScopedValueReads.valueOrNull(DLQ_REPLAY))) {
+      return executeCountedAsDispatched(command, key, dispatched);
+    }
+    // A dead-letter replay is in progress on this thread. The replay marker belongs to the
+    // replayed command alone: bound to this instance for it, and unbound for every command it
+    // dispatches while it runs, so that such a command is dead-lettered and authorized like any
+    // other.
+    ReplayedEntry replayed = ScopedValueReads.valueOrNull(DLQ_REPLAY_ENTRY);
+    if (replayed == null) {
+      // Marked as a replay with no entry (a caller of its own): this dispatch is the replay.
+      replayed =
+          new ReplayedEntry(
+              command, null, key != null ? key : new IdempotencyKey("dlq-replay:unidentified"));
+    } else if (!replayed.isOf(command, key)) {
+      return ScopedValue.where(DLQ_REPLAY, Boolean.FALSE)
+          .call(() -> executeCountedAsDispatched(command, key, dispatched));
+    } else if (replayed.command() != command) {
+      replayed = new ReplayedEntry(command, replayed.streamId(), replayed.key());
+    }
+    return ScopedValue.where(DLQ_REPLAY_ENTRY, replayed)
+        .call(() -> executeCountedAsDispatched(command, key, dispatched));
+  }
+
+  private <C extends Command> CommandResult executeCountedAsDispatched(
+      C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
     if (BoundCorrelationId.inEffect() != null) {
       return executeCountedUnderItsCorrelationId(command, key, dispatched);
     }
@@ -731,7 +788,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       return;
     }
     ReplayedEntry replayed = ScopedValueReads.valueOrNull(DLQ_REPLAY_ENTRY);
-    if (replayed == null || replayed.command() != command) {
+    if (replayed == null || replayed.command() != command || replayed.streamId() == null) {
       return;
     }
     StreamId entryStream = replayed.streamId();
@@ -1564,6 +1621,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             ? ScopedValueReads.valueOrNull(StreamRuneContext.CURRENT)
             : requestContextOfAnUnboundCaller();
     var capturedDlqReplay = ScopedValueReads.valueOrNull(DLQ_REPLAY);
+    var capturedReplayedEntry = ScopedValueReads.valueOrNull(DLQ_REPLAY_ENTRY);
     var capturedSagaOwned = ScopedValueReads.valueOrNull(StreamRuneContext.SAGA_OWNED);
     var capturedCause = ScopedValueReads.valueOrNull(StreamRuneContext.CAUSE);
     // The slot is freed BEFORE the future completes, on success and failure alike: a stage chained
@@ -1593,6 +1651,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           carrier == null
               ? ScopedValue.where(DLQ_REPLAY, capturedDlqReplay)
               : carrier.where(DLQ_REPLAY, capturedDlqReplay);
+    }
+    // The replayed entry crosses with the marker, so that a command dispatched asynchronously
+    // while a replay runs is told from the replayed command, and is not taken for it.
+    if (capturedReplayedEntry != null) {
+      carrier =
+          carrier == null
+              ? ScopedValue.where(DLQ_REPLAY_ENTRY, capturedReplayedEntry)
+              : carrier.where(DLQ_REPLAY_ENTRY, capturedReplayedEntry);
     }
     if (capturedSagaOwned != null) {
       carrier =
