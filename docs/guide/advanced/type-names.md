@@ -25,13 +25,17 @@ audit row, `CommandInterceptor.CommandContext#commandType`, the `command.type` m
 `command/<name>` span and the thread an asynchronous command runs on. A dashboard or an alert
 written against the tag or the span follows a name change. `audit_log.command_type` keeps the name
 of its time: aliases do not apply to `CommandAuditQuery#findByCommandType` or to the compliance
-report, so a history that crosses a name change is read under both names. The `saga.type` metric
+report, so a history that crosses a name change is read under both names. The column also holds
+the simple class names of audited queries, which follow none of these rules: a renamed query class
+splits its audit history, a query class may start with "GDPR_", and
+`CommandAuditQuery#findByCommandType` returns a command and a query of one name together (a query's
+row has no `audit_log.command_id`). The `saga.type` metric
 tag carries the saga type, so a dashboard written against it follows a rename too.
 
 One saga has one name wherever it is stored or shown: its rows and its saga dead-letter entries,
 the `sagaOrigin` of the events its commands produce, its correlation id
-(`streamrune:saga:<saga type>:<saga id>`, also in the dead-letter queue, the audit log, outbox
-messages and log lines), its idempotency keys (`saga:<saga type>:<saga id>:<offset>:<index>`
+(`streamrune:saga:<saga type>:<saga id>`, also in the audit log and log lines, and in an outbox
+message whose mapper copies the event's correlation id), its idempotency keys (`saga:<saga type>:<saga id>:<offset>:<index>`
 forward, `saga:<saga type>:<saga id>:episode:<version>:comp:<index>` for a compensation), its lease
 (`saga:<saga type>`), the `saga.type` metric tag and its health components. The origin, the
 correlation id and the keys are written once and never rewritten, which is why a saga's name is
@@ -173,7 +177,11 @@ Give the bus that registers the class a `CommandNames` of its own, with no bean,
 `CommandTypeRegistry` bean that names the commands of every bus — an explicit registry may name
 classes a bus does not route — and build every bus with it. With two buses, keep one of them the container's default and give the other a
 qualifier of its own: on Quarkus, two default command buses refuse the start of the dead-letter
-retry runner, which could not choose the bus to replay on.
+retry runner, which could not choose the bus to replay on. The integration's runner replays what
+its own bus routes: an entry the other bus dead-lettered is replayed by it without counting an
+attempt (`NOT_ROUTED`, or `UNKNOWN_COMMAND_TYPE` when the buses keep names of their
+own), so an application whose second bus dead-letters builds a `DeadLetterRetryRunner` for that bus
+(see the retry guide, [Commands another bus routes](retry-and-resilience.md#commands-another-bus-routes)).
 
 The dead-letter retry runner reads stored names with the registry of the bus it replays on. Over a
 bus it cannot read the registry from — a `CommandBus` bean that decorates the
@@ -245,7 +253,7 @@ it, merged with the property's current value:
 ```text
 The saga stores hold sagas that are not over, or saga dead letters, of saga types no SagaRunner of this application drives:
   <type>: <status>=<count>; saga dead letters
-No other process holds the lease saga:<type> of these types live. No SagaRunner of this application delivers their replies, compensates them or replays their dead letters. If a saga was renamed or removed, drain it first with the release that drives it: see the section "Changing a stored name" of docs/guide/advanced/type-names.md. If another service, or another release during a rollout or a rollback, drives these types over the same database, list them; add this line to the configuration:
+No other process holds the lease saga:<type> of these types live. No SagaRunner of this application delivers their replies, compensates them or replays their dead letters. If a saga was renamed or removed, drain it first with the release that drives it: see the section "Changing a stored name" of docs/guide/advanced/type-names.md. In a rollback across a rename of a saga of this application, first restore the saga's subscription name of the release rolled back to (the rename renames the subscription with the saga): on the other release's subscription this application would read past the replies of their sagas. If another service, another release during a rollout, or a rollback on its own subscription drives these types over the same database, list them; add this line to the configuration:
   streamrune.saga.other-service-types=<types>
 (a hand-wired application passes [<types>] as otherServiceTypes to SagaTypeOwnership.requireNoUnclaimedRows).
 ```
@@ -321,7 +329,9 @@ name to the class that has **never been stored** under the colliding name, norma
 added, with `CommandNames.Builder#name` (see the example below). The other keeps the name its
 inbox rows and dead-letter entries are stored under. Giving the override to the class already in
 production instead hands those rows to the newcomer: a keyed re-send of an old command is answered
-as the newcomer's, and an old dead-letter entry replays as the newcomer. An alias cannot repair
+as the newcomer's, and an old dead-letter entry replays as the newcomer — and, under a resolver that
+needs a request, it replays under the dead-letter replay's system principal without the newcomer's role
+check, although only the old command passed authorization when it was submitted. An alias cannot repair
 it, because an alias of one class cannot be the canonical name of another.
 
 On an explicit registry the same fix is a name for the newcomer: `registerCommand` with its name
@@ -379,12 +389,21 @@ CommandNames.builder().name("ShipOrder", DispatchOrder.class) // class renamed, 
 or `registerCommand("ShipOrder", DispatchOrder.class)` on an explicit registry. The test kit's
 `StoredNamesAssertion` compares the names a bus writes with a names file the application commits
 and fails with the pin or alias line that fixes a forgotten one. In production the dead-letter
-runner names, at `ERROR` when it starts, every stored name no registered command answers to.
+runner names, at `ERROR` when it starts, every name stored in the dead-letter queue that no
+registered command answers to; it does not read the command inbox, so a forgotten pin whose
+commands are only in the inbox is named by nothing at start.
+
+The pin is the repair only in the release that renames. Once a release has run without the pin, it
+has stored inbox rows and dead-letter entries under the new default name, and a pin would make
+those unknown in turn. Then keep the new name and add the stored one as an alias
+(`CommandNames.Builder#alias`): both answer. Or pin the stored
+name **and** add the interim name as an alias. A pin alone leaves the rows of the release that ran
+without it unanswered; an alias alone leaves none.
 
 Renaming or moving a saga's state class, its orchestrator or its decider changes nothing stored:
 the saga's name is what it returns from `sagaType()`, and a saga in flight across the rename
 completes. Give `StoredNamesAssertion` the sagas too (`StoredNamesAssertion#sagas` for the
-orchestrators, `StoredNamesAssertion#timeoutDeciders` for the deciders), so that a changed
+orchestrators, `StoredNamesAssertion#sagaDeciders` for the deciders), so that a changed
 `sagaType()` fails a test.
 
 ## Changing a stored name
@@ -418,11 +437,22 @@ for it, and no alias can name one.
 
 A saga's name has no alias. Its origins in event metadata, its correlation ids and its idempotency
 keys are written once under the name, so a saga changes its name only once no saga of the old name
-is in flight. With every replica stopped (step 1), the startup check refuses a release that skips a
-step: the release that drives the new name finds sagas of the old name that are not over, and no
-runner of it. Deployed as a rolling update instead, the new release starts on the old release's
-live lease and the sagas of the old name are stranded once the old release stops: the health
-component `saga-types` reports it, and the next start is refused.
+is in flight. **Rename the saga's subscription with the saga**: each name then reads its replies
+behind a checkpoint of its own. A release that ran the subscription under the other saga name would
+route the replies of the other name's sagas nowhere (their origin names another saga type) and move
+the checkpoint past them: those sagas never receive them, and their deadline compensates them
+although every step succeeded.
+
+With every replica stopped (step 1) and their leases gone — a clean stop ends a replica's lease, a
+killed replica's lease lives for `streamrune.subscription.single-active-consumer.lease-ttl` (15
+seconds by default) — the startup check refuses a release that skips a step: the release that
+drives the new name finds sagas of the old name that are not over, and no runner of it. A start
+inside a killed replica's lease passes with a `WARN`, and the strand is the watch's to report.
+Deployed as a rolling update instead, the new release starts on the old release's live lease and
+the sagas of the old name are stranded once the old release stops: the health component
+`saga-types` reports it, and the next start is refused. On a subscription the two names share, the
+new release has also read past the replies of the old name's sagas; starting the old release again
+does not complete them, it times them out.
 
 0. Stop the saga's start events — a release that does not start it, or the producer held — and
    let the release that drives the old name drain it: in-flight sagas end only while a runner of
@@ -448,10 +478,10 @@ UPDATE saga_state SET saga_type = 'new-name' WHERE saga_type = 'old-name';
 UPDATE saga_dead_letters SET saga_type = 'new-name' WHERE saga_type = 'old-name';
 ```
 
-4. Move the checkpoint of the saga's subscription to the head of the event stream: it matters when
-   the subscription's name changes with the saga's, as a new subscription starts at offset 0 and
-   reads every old start event. With every replica stopped, write the subscription's row of the
-   checkpoint table with the event store's last global offset:
+4. Give the saga's subscription its new name, and move its checkpoint to the head of the event
+   stream: a subscription of a new name starts at offset 0 and reads every old start event. With
+   every replica stopped, write the subscription's row of the checkpoint table with the event
+   store's last global offset:
 
 ```sql
 INSERT INTO subscription_checkpoint (projection_name, last_offset)
@@ -463,6 +493,17 @@ ON CONFLICT (projection_name) DO UPDATE SET last_offset = EXCLUDED.last_offset;
 
 Never change the name in the release that fixes a quarantined naming mistake: its `FAULTED` sagas
 are not over under the old name, and the startup check refuses exactly that.
+
+**Rolling back a name change.** A rollback to the release of the old name is a drain-and-switch in
+the other direction, done with the release of the new name: drain the new name's sagas, then
+retype. If that release cannot run, roll back with the saga's subscription under the old name, at
+its own checkpoint — the rename renamed it, so the old release reads where it stopped — and add the
+line the startup refusal prints: the new name's sagas then wait behind their own subscription's
+checkpoint, untouched, and complete when the new release returns. The old release quarantines a
+start event of the new name's sagas that it meets as a collision with their row, which runs
+nothing. Never run the old release on the new name's subscription: it would read past the replies
+of the new name's sagas, and they would be compensated at their deadline on the new release's
+return.
 
 **Adding a saga type.** Release N+1 adds the saga "refund". During the rollout a replica of N that
 restarts starts, because a replica of N+1 holds the lease `saga:refund` live. Without leadership,
@@ -498,16 +539,19 @@ mistake.
 | `UnknownEventTypeException`: a stored event of the command's aggregate carries a name this release does not resolve (a missing alias, a removed name, a type a newer release wrote), or the event store's registry does not know the name the command bus gave an event | **dead-lettered**, not counted by the circuit breaker | **quarantined**: the saga is `FAULTED`, the event a saga dead-letter entry | **retried**, counted toward the give-up horizon | as above, with the error type `org.streamrune.core.UnknownEventTypeException`; the message names the name | register the name (`SimpleEventTypeRegistry.Builder#registerEventAlias` for a former name), or build the command bus and the event store with the same registry; deploy, then replay |
 | `UnregisteredCommandClassException`: the command bus has no name for the command's class (an implementation of a non-sealed root nobody named, a registry that cannot name the class) | **rejected** before anything is written, not counted by the circuit breaker: nothing is dead-lettered, as it has no name to be stored under | **quarantined**: the saga is `FAULTED`, the event a saga dead-letter entry | **retried**, counted toward the give-up horizon | a request: the exception, with the message of [An explicit registry](#an-explicit-registry-non-sealed-and-non-final-roots). A saga: the `ERROR` line below, a `FAULTED` saga, and a saga dead-letter entry with that error type | name the class (`CommandNames.Builder#name`, or `registerCommand` on an explicit registry), deploy, then replay |
 | `NoDeciderException`: no decider is registered for the command's class | **rejected**, not counted by the circuit breaker | **quarantined**: the saga is `FAULTED`, the event a saga dead-letter entry | **retried**, counted toward the give-up horizon | as above, with the error type `org.streamrune.core.NoDeciderException` | register the decider, deploy, then replay |
-| `IdempotencyKeyConflictException` stamped `UNKNOWN`: the key is recorded on the command's own stream under a name no command class of this release answers to (a renamed command without a pin or an alias, an alias removed too early) | **rejected**, not counted by the circuit breaker: the caller sees an `IllegalArgumentException` | **quarantined**: the saga is `FAULTED`, the event a saga dead-letter entry | **retried**, counted toward the give-up horizon | the message names the key, both names and both streams, and says no command class answers to the recorded name | pin the stored name or keep it as an alias ([Renaming or moving a class](#renaming-or-moving-a-class)), deploy, then replay |
+| `IdempotencyKeyConflictException` stamped `UNKNOWN`: the key is recorded on the command's own stream under a name no command class of this release answers to (a renamed command without a pin or an alias, an alias removed too early) | **rejected**, not counted by the circuit breaker: the caller sees an `IllegalArgumentException` | **quarantined**: the saga is `FAULTED`, the event a saga dead-letter entry | **retried**, counted toward the give-up horizon | the message names the key, both names and both streams, and says no command class answers to the recorded name | in the release that renames, pin the stored name; once a release has stored the new name, add the stored one as an alias ([Renaming or moving a class](#renaming-or-moving-a-class)); deploy, then replay |
 | `IdempotencyKeyConflictException` on another stream, or stamped `KNOWN` or `UNSTAMPED`: the key is recorded for another command — another stream, or a name of another registered class (a saga whose `handle` returns other commands for the same event than it did) | **rejected**, not counted by the circuit breaker | **compensated** | **failed**: the compensation is abandoned | a request: the exception. A saga: a `COMPENSATED` saga (forward) or a `FAILED` one (compensation) | not a naming mistake: a key is reused for another command. Fix the caller, or make the saga's `handle` return the same commands for the same event |
 
 The error type of the entry is the class of the failure the command bus raised: the refusal itself,
 unless a decorator of the bus wraps it in another exception, whose class and message the entry then
 carries. The saga is quarantined either way: the classifier reads the whole cause chain.
 
-A request's command is replayed from the dead-letter queue by `DeadLetterRetryRunner` once the fix
-is deployed. A request's command refused for its own name or key is not dead-lettered: the caller
-sends it again after the fix.
+A request's command is replayed from the dead-letter queue by `DeadLetterRetryRunner`. Each replay
+that fails with `UnregisteredEventClassException` or `UnknownEventTypeException` before the fix is
+deployed counts an attempt, so an entry can be exhausted by the ladder (five attempts, about a
+quarter of an hour by default) and dropped under `discardAfterMaxRetries`; after that it takes an
+operator's `DeadLetterRetryRunner#retry`. A request's command refused for its own name or key is
+not dead-lettered: the caller sends it again after the fix.
 
 **Unknown command type in the dead-letter queue.** The first symptom of a missing pin or alias in
 production is usually the dead-letter runner: when it starts, it logs at `ERROR` every stored
@@ -515,8 +559,10 @@ command type no registered command answers to; on every poll that meets such an 
 `streamrune.dlq.unknown_command_type`, tagged by the stored name, and logs one `WARN` naming the
 unknown names. The entry counts no attempt: it is never exhausted, and never dropped under
 `discardAfterMaxRetries`, for a failure that is not the command's — a missing pin, a rollback to an
-older release, an older replica holding the runner's lease during a rolling deployment. Pin the
-name or add the alias; the entry then replays under its key, and the inbox deduplicates a replay
+older release, an older replica holding the runner's lease during a rolling deployment; the
+dead-letter retention sweep still deletes it by its age (`streamrune.dead-letter.retention-max-age`,
+seven days by default). Pin the name in the release that renames, or add the stored name as an
+alias once a release has stored the new one; the entry then replays under its key, and the inbox deduplicates a replay
 two replicas race on. A replay runs only on the stream the entry was stored for: a command the
 current release routes to another stream is refused, and the refusal is counted as a failed
 attempt.
@@ -528,7 +574,7 @@ compensated, the other sagas of the type keep running, and the timeout runner do
 `FAULTED` saga. The step logs at `ERROR`:
 
 ```text
-Saga <saga id> of type <saga type>: forward command <command> (index <index>) of the event at offset <offset> was refused for a type name or a registration: an event or command class has no registered name, a command class has no decider, or a stored name is not known to the registry that reads it. <count> command(s) of the step ran before it in this delivery. Nothing is compensated: the event is quarantined as a saga dead-letter entry and the saga is FAULTED; the other sagas go on. Register the class or the name (a renamed command keeps its stored name as a pin or an alias), deploy, then run SagaDeadLetterReplayer.replayAll for the saga: the step runs again under the same keys and the commands already stored answer from the command inbox.
+Saga <saga id> of type <saga type>: forward command <command> (index <index>) of the event at offset <offset> was refused for a type name or a registration: an event or command class has no registered name, a command class has no decider, or a stored name is not known to the registry that reads it. <count> command(s) of the step ran before it in this delivery. Nothing is compensated: the event is quarantined as a saga dead-letter entry and the saga is FAULTED; the other sagas go on. Register the class or the name (a command renamed in this release pins its stored name; once a release has stored its new name, it keeps that name and adds the stored one as an alias), deploy, then run SagaDeadLetterReplayer.replayAll for the saga: the step runs again under the same keys and the commands already stored answer from the command inbox.
 ```
 
 After the fix, `SagaDeadLetterReplayer.replayAll(sagaId)` feeds the event again: the saga evolves it
