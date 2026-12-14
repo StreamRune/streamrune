@@ -895,6 +895,9 @@ stability policy, requirements, known limitations and license.
 
 ### Fixed
 
+- **A back-dated span ends on its own clock.** A span the tracing starts at a given instant (a
+  read, a lock wait) ends on the same wall clock, on success and on failure, so it never records
+  a negative duration under an OpenTelemetry SDK that ends a span on its parent's clock.
 - **Projection keys in a file or a system property.** `streamrune.projections.<name>.enabled`,
   `streamrune.projections.<name>.error-strategy` and `streamrune.projections.auto-discovery.enabled`
   are accepted in `application.properties` and as a `-D` system property, without SmallRye's
