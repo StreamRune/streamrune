@@ -243,21 +243,23 @@ class InternalTrackerIdRatchetTest {
    * punctuation mark, "this wave" (the unit of the work that changed the code), "before this"
    * followed by fix, change, release or rule, and "before this" or "exactly as before" closing a
    * clause; the time before a part of the code existed ("until this hook existed", "before it
-   * existed", "before the backend existed"), "before this" followed by check, hook, guard, view or
-   * type unless a verb of run time follows ("before this check runs"), "the old" followed by up to
-   * three words and a part of the code that was replaced (check, catch, branch, prefix, binning or
-   * sentinel), "the old" followed by a quoted value and sentinel, check, default or behaviour, "the
-   * original" followed by version, code or implementation, "once had", "change from the old", and
-   * "now driven" or "now one-shot"). Rejected outside test sources ({@link #isTestSource}) and
-   * outside code samples (a fenced block of a guide, a {@code <pre>} block of a javadoc), which
-   * quote code as it is written; read on into the next line ({@link #ruleBrokenBy}). Write the
-   * state as it is: "cannot" or "is not" for a state that ends at run time, "the recorded result"
-   * for a result recorded earlier, "the clock that computes" for a purpose. Left alone: {@code used
-   * to} after a form of "be", directly or with one word between ("is used to look up", "is not used
-   * to gate", "is also used to compute", "was successfully used to rehydrate"), the passive of
-   * "use"; "this wave of" ("replicas that join this wave of appends"), a state at run time; "before
-   * this" without the comma ("before this call returns"); and "exactly as before" followed by an
-   * article or a determiner ("exactly as before the reinstate"), a state at run time.
+   * existed", "before the backend existed"; not a run-time object such as "before the subscription
+   * existed"), "before this" followed by check, hook, guard, view or type and, within a few words,
+   * a past-tense verb ("before this check a conflict was detected"), "the old" followed by up to
+   * two modifiers and a replaced check, catch, binning or sentinel ("the old collision-scan check";
+   * not "the old value to check"), "the old" followed by a quoted value and sentinel, check,
+   * default or behaviour, "the original version" followed by a past-tense verb, "the original"
+   * followed by code or implementation, "once had", "change from the old", and "now driven" or "now
+   * one-shot"). Rejected outside test sources ({@link #isTestSource}) and outside code samples (a
+   * fenced block of a guide, a {@code <pre>} block of a javadoc), which quote code as it is
+   * written; read on into the next line ({@link #ruleBrokenBy}). Write the state as it is: "cannot"
+   * or "is not" for a state that ends at run time, "the recorded result" for a result recorded
+   * earlier, "the clock that computes" for a purpose. Left alone: {@code used to} after a form of
+   * "be", directly or with one word between ("is used to look up", "is not used to gate", "is also
+   * used to compute", "was successfully used to rehydrate"), the passive of "use"; "this wave of"
+   * ("replicas that join this wave of appends"), a state at run time; "before this" without the
+   * comma ("before this call returns"); and "exactly as before" followed by an article or a
+   * determiner ("exactly as before the reinstate"), a state at run time.
    */
   private static final Pattern HISTORY_NARRATION =
       Pattern.compile(
@@ -280,11 +282,15 @@ class InternalTrackerIdRatchetTest {
               + "|\\bthe (?:old|previous|earlier|former) (?:code|rule|implementation|behaviou?r)\\b"
               + "|(?<!\\b(?:is|are|was|were|be|been|being)(?: [a-z]{1,20})? )used to)\\b"
               + "|\\bbefore this,"
-              + "|\\b(?:until|before) (?:it|this|that|they|the)(?: [a-z-]+){0,3} existed\\b"
-              + "|\\bbefore this (?:check|hook|guard|view|type)\\b"
-              + "(?! (?:runs|returns|ran|is|fires|completes|commits)\\b)"
-              + "|\\bthe old (?:\\S+ ){0,3}?(?:check|catch|branch|prefix|binning|sentinel)\\b"
-              + "|\\bthe original (?:version|code|implementation)\\b"
+              + "|\\b(?:until|before) (?:it|they|these|those) existed\\b"
+              + "|\\b(?:until|before) (?:this|that|the) (?:hook|view|backend|type|check|guard)"
+              + " existed\\b"
+              + "|\\bbefore this (?:check|hook|guard|view|type),? (?:[\\w-]+ ){1,4}?(?:was|were|had|did)\\b"
+              + "|\\bthe old (?:(?!(?:to|of|and|or|the|then|a|an|is|was|for|in|on|with|value|values"
+              + "|key|keys|head|one|ones|name|offset|version|row|rows|state|epoch)\\b)"
+              + "(?:[\\w/-]*\\{@code [^}]*\\}|[\\w/-]+) ){0,2}(?:check|catch|binning|sentinel)\\b"
+              + "|\\bthe original version (?:always|read|appended|did|used)\\b"
+              + "|\\bthe original (?:code|implementation)\\b"
               + "|\\bthe old \"[^\"]{1,80}\" (?:sentinel|check|default|behaviou?r)\\b"
               + "|\\bonce had\\b|\\bchange from the old\\b|\\bnow (?:driven|one-shot)\\b"
               + "|\\bexactly as before\\b"
@@ -662,11 +668,9 @@ class InternalTrackerIdRatchetTest {
             "built before the backend exi" + "sted, with the same arguments",
             "before they exi" + "sted nothing registered them",
             "Before this che" + "ck a conflict was detected late",
-            "the OLD bra" + "nch halted on the first failure",
             "the old collision-scan che" + "ck did",
             "escaped the old cat" + "ch raw",
             "the old null/negative/zero che" + "ck let through",
-            "The old pre" + "fix truncated the closure",
             "the old TRANSPORT binn" + "ing risked duplicates",
             "under the old bare-{@code RuntimeException} ENTRY binn" + "ing",
             "never the old sentin" + "el",
@@ -891,7 +895,17 @@ class InternalTrackerIdRatchetTest {
             "the original request",
             "the cutoff (now - lease)",
             "the thread's (now empty) set",
-            "keep the old \"OrderPlaced\" name as an alias")) {
+            "keep the old \"OrderPlaced\" name as an alias",
+            "events appended before the subscription existed are not replayed",
+            "returns empty until the stream existed",
+            "compares the old value to check against the stored one",
+            "the old head of the branch is returned",
+            "the old value of the branch",
+            "the old key and a prefix",
+            "the upcaster receives the original version of the payload",
+            "before this guard can fire",
+            "before this check, the bus rejects the command",
+            "before this check runs, the lock is taken")) {
       assertFalse(FORBIDDEN.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(CRASH_POINT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(SHORT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);

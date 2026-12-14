@@ -1284,12 +1284,11 @@ public final class InMemoryEventStore implements EventStore {
     } catch (IOException | RuntimeException e) {
       // Parity with PostgresEventStore: wider than JsonProcessingException, mirroring
       // PostgresEventStore's snapshot deserialize catch — a ROOT-level failure (corrupt @Encrypted
-      // Base64, a bare CryptoOperationException, or the deterministic CryptoMappingException from
-      // a constructor rejecting the post-forget [REDACTED] tombstone) propagates out of readValue
+      // Base64, a bare CryptoOperationException, or the deterministic CryptoMappingException from a
+      // constructor rejecting the post-forget [REDACTED] tombstone) propagates out of readValue
       // unwrapped, which a narrower catch would let escape raw. The frame is typed with the same
-      // two-way crypto
-      // routing; propagate-vs-discard is decided by the caller (resolveSnapshot), which rethrows
-      // any crypto-caused EventStoreException (fail-closed) and discards the rest.
+      // two-way crypto routing; propagate-vs-discard is decided by the caller (resolveSnapshot),
+      // which rethrows any crypto-caused EventStoreException (fail-closed) and discards the rest.
       if (hasTransientCryptoCause(e)) {
         throw new EventStoreException("Failed to deserialize snapshot state", e);
       }

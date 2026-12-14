@@ -187,9 +187,9 @@ public class StreamRuneBenchmark {
     // Appending at Version.initial() every time would succeed only on the very FIRST invocation of
     // a JMH iteration -- every subsequent call in that iteration would re-target the same
     // already-populated stream at version 0 and fail the strict head check with
-    // OptimisticLockException. Track this state's own append head instead of assuming
-    // the stream is empty, and rotate onto a fresh stream periodically (see MAX_STREAM_EVENTS) to
-    // keep each individual stream's backing list small.
+    // OptimisticLockException. Track this state's own append head instead of assuming the stream
+    // is empty, and rotate onto a fresh stream periodically (see MAX_STREAM_EVENTS) to keep each
+    // individual stream's backing list small.
     if (state.eventsSinceRotation >= EventStoreState.MAX_STREAM_EVENTS) {
       state.rotateAppendStream();
     }
@@ -208,9 +208,9 @@ public class StreamRuneBenchmark {
   public void eventStoreLoad(EventStoreState state, Blackhole bh) {
     // Not state.streamId, which EventStoreState.setup() never appends anything to -- reading it
     // would measure the cost of loading an always-empty stream, not the cost of loading batchSize
-    // events. loadStreamId is populated with exactly batchSize events in
-    // setup(); load() is a pure read, so repeating it across every invocation of an iteration is
-    // safe (unlike eventStoreAppend, there is nothing here for repetition to conflict with).
+    // events. loadStreamId is populated with exactly batchSize events in setup(); load() is a pure
+    // read, so repeating it across every invocation of an iteration is safe (unlike
+    // eventStoreAppend, there is nothing here for repetition to conflict with).
     bh.consume(state.store.load(state.loadStreamId));
   }
 

@@ -1549,10 +1549,11 @@ public class StreamRuneProducers {
    * SnapshotPolicy.everyNEvents(streamrune.snapshot-every-n-events)} at snapshot schema version 1.
    * An application {@link SnapshotPolicy} bean replaces it wholesale — that is the ONLY way to bump
    * the snapshot schema version or to switch snapshots off. Without such a bean the version stays
-   * at 1, and a registered {@code SnapshotMigration} bean is never applied (the store migrates or
-   * discards a snapshot only on a version mismatch). It is deliberately a bean rather than a
-   * property — the version must track the application's state-class schema, so it belongs next to
-   * that code and is released with it.
+   * at 1, so a registered {@code SnapshotMigration} bean is applied only to a stored snapshot whose
+   * version is not 1 and from which the registered migrations reach 1 (a stored snapshot at version
+   * 1 is used as it is, and one that no chain brings to 1 is discarded and replayed from events).
+   * It is deliberately a bean rather than a property — the version must track the application's
+   * state-class schema, so it belongs next to that code and is released with it.
    *
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code

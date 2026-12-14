@@ -848,7 +848,7 @@ Interval guidance:
 
 Always set `snapshotVersion = 1` initially. Increment only when your state class changes.
 
-> **Both of those are reached through a `SnapshotPolicy` bean, not a property.** `streamrune.snapshot-every-n-events` only feeds the framework's *default* policy — `everyNEvents(n)` at snapshot schema version 1 — and it is validated `> 0`, so it can neither bump the schema version nor turn snapshots off. Define a `SnapshotPolicy` bean (Spring `@Bean`, Quarkus `@Produces`, Micronaut `@Singleton` on a `@Factory`) and it replaces the default wholesale; see [snapshot versioning](advanced/snapshot-versioning.md#configuration). Without such a bean the version stays at 1 on all three integrations, and a registered `SnapshotMigration` is never applied.
+> **Both of those are reached through a `SnapshotPolicy` bean, not a property.** `streamrune.snapshot-every-n-events` only feeds the framework's *default* policy — `everyNEvents(n)` at snapshot schema version 1 — and it is validated `> 0`, so it can neither bump the schema version nor turn snapshots off. Define a `SnapshotPolicy` bean (Spring `@Bean`, Quarkus `@Produces`, Micronaut `@Singleton` on a `@Factory`) and it replaces the default wholesale; see [snapshot versioning](advanced/snapshot-versioning.md#configuration). Without such a bean the version stays at 1 on all three integrations, so a registered `SnapshotMigration` is applied only to a stored snapshot whose version is not 1 and from which the registered migrations reach 1.
 
 Monitor `streamrune.snapshots.created` and `streamrune.snapshots.loaded` metrics. `created`
 rises each time the policy fires and the store accepts the write; `loaded` rises each time an
