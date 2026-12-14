@@ -19,6 +19,8 @@ import org.streamrune.core.LockException;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.ReservedCorrelationIdException;
 import org.streamrune.core.StreamRuneContext;
+import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.crypto.CryptoMappingException;
 import org.streamrune.core.crypto.CryptoOperationException;
 import org.streamrune.core.crypto.SubjectForgottenException;
@@ -318,9 +320,87 @@ final class SagaCommandDispatch {
   }
 
   /**
-   * The FORWARD dispatch classifier: whether a failed forward saga command is a proven
-   * <b>retry-later</b> signal, meaning the saga must be left alone (nothing written, failure
-   * propagated so the subscription redelivers) rather than compensated.
+   * The verdict of the FORWARD dispatch classifier ({@link #forwardVerdict}) on a failed forward
+   * saga command.
+   */
+  enum ForwardVerdict {
+    /**
+     * Proven retriable: the saga is left alone (nothing written) and the failure propagates, so the
+     * subscription delivers the event again.
+     */
+    RETRY_LATER,
+    /**
+     * A naming or registration mistake of the running release ({@link #namingRefusal}): the event
+     * becomes a saga dead-letter entry and the saga is {@code FAULTED}, through the runner's poison
+     * path, raised after dispatch ({@link SagaPoisonException#afterDispatch}): the entry is
+     * anchored at the event's timestamp. Nothing is compensated and the other sagas of the type go
+     * on; {@code SagaDeadLetterReplayer.replayAll} completes the step on the same keys after the
+     * fix.
+     */
+    QUARANTINE,
+    /** Anything else: claim the compensation episode and undo the flow. */
+    COMPENSATE
+  }
+
+  /**
+   * The classes of the naming and registration refusals: a failure of one of them anywhere in a
+   * forward command's cause chain quarantines its saga ({@link #forwardVerdict}), and a
+   * compensation command that fails with one is retried and counted ({@link #compensationVerdict}).
+   * The guide's verdict tables are held to this list.
+   */
+  static final List<Class<? extends Throwable>> NAMING_REFUSALS =
+      List.of(UnregisteredEventClassException.class, UnknownEventTypeException.class);
+
+  /** Whether {@code failure} itself is one of {@link #NAMING_REFUSALS}. */
+  private static boolean isNamingRefusal(Throwable failure) {
+    for (Class<? extends Throwable> refusal : NAMING_REFUSALS) {
+      if (refusal.isInstance(failure)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The naming or registration refusal in {@code failure}'s cause chain (bounded), the outermost
+   * one, or {@code null} when there is none: an {@link UnregisteredEventClassException} (the bus
+   * has no name for an event class a decider returned, its registry cannot name the class — the bus
+   * raises the registry's {@code UnsupportedOperationException} as this exception — or the store's
+   * registry reads the name back as another class) or an {@link UnknownEventTypeException} (a
+   * stored name of the command's aggregate that this release does not resolve, or a name the
+   * store's registry does not know on the append). Each is a deterministic mistake of the running
+   * release's registration or wiring, never an answer about the business, and each is raised before
+   * the command's events and inbox row are written: a redelivery meets it again, and a replay after
+   * the fix completes the command.
+   *
+   * @param failure the exception a saga command dispatch threw (never null)
+   */
+  static Throwable namingRefusal(Throwable failure) {
+    Throwable c = failure;
+    for (int depth = 0; c != null && depth < MAX_CAUSE_DEPTH; depth++, c = c.getCause()) {
+      if (isNamingRefusal(c)) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The FORWARD dispatch classifier: what a failed forward saga command means for its saga — a
+   * proven <b>retry-later</b> signal (the saga is left alone, nothing written, the failure
+   * propagated so the subscription redelivers), a naming mistake to <b>quarantine</b> (the event
+   * becomes a saga dead-letter entry and the saga {@code FAULTED}), or a failure to
+   * <b>compensate</b>. The cause chain is walked once (bounded, so a self-referential chain cannot
+   * spin).
+   *
+   * <p><b>Quarantine first.</b> A naming refusal anywhere in the chain ({@link #namingRefusal}) is
+   * {@link ForwardVerdict#QUARANTINE}, whatever else the chain carries. The command is valid and a
+   * replay succeeds once a deployment registers the class or the name, so undoing the flow would
+   * compensate a step that did not fail; holding the event for redelivery would stop every saga of
+   * the subscription until the fix, and the saga's deadline would compensate it anyway. The
+   * quarantine stops one saga, leaves the rest running and keeps the event for {@code
+   * SagaDeadLetterReplayer.replayAll}. The rest of this description is about the two other
+   * verdicts.
    *
    * <p><b>Why the forward path needs its OWN predicate rather than {@link
    * VirtualThreadCommandBus#DEFAULT_DLQ_ELIGIBLE}, which {@link #compensateAndClassify} uses one
@@ -344,25 +424,26 @@ final class SagaCommandDispatch {
    *       DomainException}.
    * </ul>
    *
-   * <p><b>The rule therefore proves only the direction that CHANGES behaviour.</b> A verdict of
-   * {@code false} is the framework's documented original contract, unchanged: claim {@code
+   * <p><b>Outside a quarantine the rule proves only the direction that CHANGES behaviour.</b> The
+   * {@link ForwardVerdict#COMPENSATE} verdict is the framework's documented contract: claim {@code
    * COMPENSATING} first, then compensate and terminalize — a halted, durable, operator-visible
-   * outcome that never wedges a subscription. Only provable retry-later evidence diverts to the new
-   * propagate branch. The whole cause chain is scanned (bounded, so a self-referential chain cannot
-   * spin) and PERMANENT evidence short-circuits, so mixed evidence always falls to the status quo:
+   * outcome that never wedges a subscription. Only provable retry-later evidence diverts to the
+   * propagate branch ({@link ForwardVerdict#RETRY_LATER}). The whole cause chain is scanned
+   * (bounded, so a self-referential chain cannot spin) and PERMANENT evidence outranks every
+   * retry-later marker, so mixed evidence without a naming refusal falls to {@code COMPENSATE}:
    *
    * <ol>
-   *   <li>{@link SubjectForgottenException} anywhere ⇒ <b>not</b> retry-later. The subject was
+   *   <li>{@link SubjectForgottenException} anywhere ⇒ {@code COMPENSATE}. The subject was
    *       crypto-shredded and the engine will refuse to re-encrypt until an operator calls {@code
    *       reinstate} — the same permanent verdict {@code DEFAULT_DLQ_ELIGIBLE} and {@link
    *       SagaStateConversion} already reach. Checked first because it surfaces wrapped, underneath
    *       infrastructure-looking frames.
-   *   <li>A {@link DomainException} or an {@link IllegalArgumentException} anywhere ⇒ <b>not</b>
-   *       retry-later. This is the ONE meaning of "a forward command failed" for which undoing the
+   *   <li>A {@link DomainException} or an {@link IllegalArgumentException} anywhere ⇒ {@code
+   *       COMPENSATE}. This is the ONE meaning of "a forward command failed" for which undoing the
    *       business flow is the correct answer, and it is exactly the set {@code
    *       DEFAULT_DLQ_ELIGIBLE} and {@code
    *       CircuitBreakerCommandInterceptor.INFRASTRUCTURE_FAILURES} both exclude.
-   *   <li>Otherwise, any of the following anywhere in the chain ⇒ <b>retry-later</b>. Every member
+   *   <li>Otherwise, any of the following anywhere in the chain ⇒ {@code RETRY_LATER}. Every member
    *       is a signal the framework ALREADY classifies as transient somewhere else, so this
    *       introduces no new judgement:
    *       <ul>
@@ -416,11 +497,11 @@ final class SagaCommandDispatch {
    *             compensating would undo a flow in which nothing failed. It is the framework's
    *             retry-later verdict in {@code CommandFailureClassification}, {@code
    *             ReadPoisonClassifier} and {@code ProjectionErrorClassifier} as well. An {@link
-   *             org.streamrune.core.UnknownEventTypeException} stays out of this set: a stored type
-   *             the reader does not register is deterministic read poison by design, because
-   *             nothing stored tells a newer release's type apart from a forgotten registration,
-   *             and propagating it would wedge the subscription for good. Deploying the readers of
-   *             a new event type before any writer emits it keeps a saga's forward commands from
+   *             UnknownEventTypeException} is not in this set: a stored type the reader does not
+   *             register is deterministic, because nothing stored tells a newer release's type
+   *             apart from a forgotten registration, and propagating it would wedge the
+   *             subscription for good. It is quarantined instead (see above). Deploying the readers
+   *             of a new event type before any writer emits it keeps a saga's forward commands from
    *             meeting it.
    *         <li>A plain {@link CryptoOperationException} (i.e. NOT a {@link
    *             CryptoMappingException}) — an engine-raised backend or key-level failure: a
@@ -440,22 +521,25 @@ final class SagaCommandDispatch {
    *             failed delivery, until the saga's deadline claims it — or, for a saga that declares
    *             no timeout, until the cause is fixed.
    *       </ul>
-   *   <li>Anything else ⇒ <b>not</b> retry-later. Never divert a failure that could not be
+   *   <li>Anything else ⇒ {@code COMPENSATE}. Never divert a failure that could not be
    *       <em>proven</em> retriable onto an unbounded batch retry.
    * </ol>
    *
    * @param failure the exception a forward saga command dispatch threw (never null)
    */
-  static boolean isRetryLater(Throwable failure) {
+  static ForwardVerdict forwardVerdict(Throwable failure) {
+    boolean sawPermanent = false;
     boolean sawRetryLater = false;
     Throwable c = failure;
     for (int depth = 0; c != null && depth < MAX_CAUSE_DEPTH; depth++, c = c.getCause()) {
+      if (isNamingRefusal(c)) {
+        return ForwardVerdict.QUARANTINE; // a naming mistake outranks every other marker
+      }
       if (c instanceof SubjectForgottenException
           || c instanceof DomainException
           || c instanceof IllegalArgumentException) {
-        return false; // permanent evidence outranks every retry-later marker
-      }
-      if (c instanceof CircuitBreakerOpenException
+        sawPermanent = true; // permanent evidence outranks every retry-later marker
+      } else if (c instanceof CircuitBreakerOpenException
           || c instanceof SagaCommandVetoedException
           || c instanceof CommandBusClosedException
           || c instanceof CommandBusOverloadedException
@@ -470,7 +554,16 @@ final class SagaCommandDispatch {
         sawRetryLater = true;
       }
     }
-    return sawRetryLater;
+    return sawRetryLater && !sawPermanent ? ForwardVerdict.RETRY_LATER : ForwardVerdict.COMPENSATE;
+  }
+
+  /**
+   * Whether {@link #forwardVerdict} is {@link ForwardVerdict#RETRY_LATER} for {@code failure}.
+   *
+   * @param failure the exception a forward saga command dispatch threw (never null)
+   */
+  static boolean isRetryLater(Throwable failure) {
+    return forwardVerdict(failure) == ForwardVerdict.RETRY_LATER;
   }
 
   /**
@@ -637,44 +730,19 @@ final class SagaCommandDispatch {
         // costs a bounded dwell and then actually issues the refund, whereas terminalizing
         // abandoned the undo permanently for a gate that lifts in minutes. What is unchanged is the
         // guarantee that a veto is never COMPENSATED.
-        if (isBindingRefusal(e)) {
-          // The bus refused the bindings this dispatch made: a framework invariant failed, and the
-          // refusal is no answer about the undo. It is retried like a transient failure and counted
-          // as an attempt, so a refusal that persists is faulted for an operator past the sweeper's
-          // give-up horizon instead of being re-driven without end.
-          hadTransientFailure = true;
-          hadAttemptedTransientFailure = true;
-          log.error(
-              "Saga {} compensation command {} (index {}) was refused by the command bus for the"
-                  + " bindings this dispatch made: a framework invariant failed, not the"
-                  + " compensation. The"
-                  + " episode stays COMPENSATING and is re-driven; a refusal that persists is"
-                  + " faulted for an operator once the compensation-retry give-up horizon has"
-                  + " passed. The command bus's refusal line, logged just before, names the"
-                  + " bindings it read.",
-              LogSanitizer.sanitizeForLog(origin.sagaId().value()),
-              compensations.get(i).command().getClass().getSimpleName(),
-              i,
-              e);
-        } else if (VirtualThreadCommandBus.DEFAULT_DLQ_ELIGIBLE.test(e)) {
-          hadTransientFailure = true;
-          // A refused admission attempted nothing, and neither did a load the store refused on a
-          // replica behind the stored schema; only a failure that actually reached the command
-          // counts as an attempt for the sweeper's give-up bookkeeping.
-          if (!attemptedNothing(e)) {
-            hadAttemptedTransientFailure = true;
-          }
-          log.warn(
-              "Saga compensation command failed transiently (or was refused admission by an"
-                  + " interceptor veto); the episode will be retried (kept COMPENSATING), not"
-                  + " force-FAILED",
-              e);
-        } else {
+        CompensationOutcome verdict = compensationVerdict(e);
+        if (verdict == CompensationOutcome.FAILED) {
           hadPermanentFailure = true;
           log.warn(
               "Saga compensation command failed deterministically; terminalizing the episode"
                   + " FAILED",
               e);
+        } else {
+          hadTransientFailure = true;
+          if (verdict == CompensationOutcome.RETRY) {
+            hadAttemptedTransientFailure = true;
+          }
+          logRetriedCompensation(log, origin, compensations.get(i), i, e);
         }
       } finally {
         scope.close();
@@ -689,6 +757,93 @@ final class SagaCommandDispatch {
     return hadAttemptedTransientFailure
         ? CompensationOutcome.RETRY
         : CompensationOutcome.RETRY_REFUSED;
+  }
+
+  /**
+   * The COMPENSATION dispatch classifier: what one failed compensation command means for its
+   * episode — {@link CompensationOutcome#FAILED} (a deterministic, business failure: the episode
+   * terminalizes {@code FAILED}), {@link CompensationOutcome#RETRY} (the episode stays {@code
+   * COMPENSATING} and is re-driven, and the re-drive counts toward the compensation-retry sweeper's
+   * give-up) or {@link CompensationOutcome#RETRY_REFUSED} (re-driven, and not counted: the command
+   * attempted nothing, {@link #attemptedNothing}).
+   *
+   * <p>It reuses the bus's dead-letter split: a business rejection ({@code DomainException}, {@code
+   * IllegalArgumentException}) can never succeed on a retry, so it fails the episode; everything
+   * else (an {@code EventStoreException}, a connection or pool failure, any other infrastructure
+   * failure) is retried, so the undo is never dropped on a momentary blip.
+   *
+   * <p>An interceptor VETO ({@link SagaCommandVetoedException}) is deliberately NOT a {@code
+   * DomainException}, so it is retried: the episode stays {@code COMPENSATING} and the resume paths
+   * re-drive it. A re-drive whose every failure is such a refusal attempts nothing, so {@code
+   * SagaCompensationRetrySweeper} does not count it toward its give-up: the episode waits for an
+   * admitted re-drive or for the key-age guard to fault it. Terminalizing {@code FAILED} on the
+   * argument that "a veto is deterministic, re-driving would spin forever" would be wrong: a veto
+   * is a load-shedding GATE, and the two ways it can be wrong are not symmetric: staying {@code
+   * COMPENSATING} through a maintenance window costs a bounded dwell and then actually issues the
+   * refund, whereas terminalizing abandons the undo permanently for a gate that lifts in minutes. A
+   * veto is never {@code COMPENSATED} either.
+   *
+   * <p>Two refusals are not answers about the undo and are retried and counted ({@code RETRY}),
+   * whatever the dead-letter split says of them: the bus's refusal of the bindings the dispatch
+   * made ({@link #isBindingRefusal}), and a naming refusal ({@link #namingRefusal}: an event class
+   * with no name, a name the store's registry does not know, a stored name this release does not
+   * resolve). Counted, a refusal that persists is faulted for an operator past the sweeper's
+   * give-up horizon instead of being re-driven without end, and {@code
+   * SagaDeadLetterReplayer.resumeFaulted} completes the episode after the fix.
+   *
+   * @param failure the exception a compensation command dispatch threw (never null)
+   */
+  static CompensationOutcome compensationVerdict(Throwable failure) {
+    if (isBindingRefusal(failure) || namingRefusal(failure) != null) {
+      return CompensationOutcome.RETRY;
+    }
+    if (!VirtualThreadCommandBus.DEFAULT_DLQ_ELIGIBLE.test(failure)) {
+      return CompensationOutcome.FAILED;
+    }
+    // A refused admission attempted nothing, and neither did a load the store refused on a replica
+    // behind the stored schema; only a failure that actually reached the command counts as an
+    // attempt for the sweeper's give-up bookkeeping.
+    return attemptedNothing(failure)
+        ? CompensationOutcome.RETRY_REFUSED
+        : CompensationOutcome.RETRY;
+  }
+
+  /** The log line of a compensation command {@link #compensationVerdict} retries. */
+  private static void logRetriedCompensation(
+      Logger log, SagaOrigin origin, SagaCommand command, int index, Exception failure) {
+    String commandName = command.command().getClass().getSimpleName();
+    if (isBindingRefusal(failure)) {
+      log.error(
+          "Saga {} compensation command {} (index {}) was refused by the command bus for the"
+              + " bindings this dispatch made: a framework invariant failed, not the"
+              + " compensation. The"
+              + " episode stays COMPENSATING and is re-driven; a refusal that persists is"
+              + " faulted for an operator once the compensation-retry give-up horizon has"
+              + " passed. The command bus's refusal line, logged just before, names the"
+              + " bindings it read.",
+          LogSanitizer.sanitizeForLog(origin.sagaId().value()),
+          commandName,
+          index,
+          failure);
+    } else if (namingRefusal(failure) != null) {
+      log.error(
+          "Saga {} compensation command {} (index {}) was refused for an event type name: an"
+              + " event class has no registered name, or a name is not known to the registry that"
+              + " reads it. The episode stays COMPENSATING and is re-driven; a refusal that"
+              + " persists is faulted for an operator once the compensation-retry give-up horizon"
+              + " has passed. Register the class or the name, deploy, then run"
+              + " SagaDeadLetterReplayer.resumeFaulted for a faulted episode.",
+          LogSanitizer.sanitizeForLog(origin.sagaId().value()),
+          commandName,
+          index,
+          failure);
+    } else {
+      log.warn(
+          "Saga compensation command failed transiently (or was refused admission by an"
+              + " interceptor veto); the episode will be retried (kept COMPENSATING), not"
+              + " force-FAILED",
+          failure);
+    }
   }
 
   /** Starts the span of the compensation command at {@code index} of {@code origin}'s saga. */

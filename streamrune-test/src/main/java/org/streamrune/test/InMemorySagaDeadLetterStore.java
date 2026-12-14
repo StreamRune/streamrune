@@ -187,10 +187,10 @@ public final class InMemorySagaDeadLetterStore implements SagaDeadLetterStore {
    * Mirrors PostgresSagaDeadLetterStore's UPSERT: a re-publish refreshes every column EXCEPT the
    * immutable first-fault instant — the stored firstFaultedAt always wins on a conflict, so a
    * failed-replay re-quarantine can never reset it. On a first insert a null input normalizes to
-   * faultedAt. The stored firstReplayStartedAt likewise wins on a conflict — the immutable
-   * first-attempt anchor (mirroring first_faulted_at) must survive a re-quarantine; only
-   * establishFirstReplayAnchor's FIRST stamp establishes it. The stored targetSagaId wins when
-   * present — a re-poison must not strip the retention protection an earlier TARGET_PENDING
+   * faultedAt. A stored firstReplayStartedAt likewise wins on a conflict — the anchor, once set,
+   * must survive a re-quarantine — and a stored null takes the published one (a poison raised after
+   * its step dispatched, over an entry written without an anchor). The stored targetSagaId wins
+   * when present — a re-poison must not strip the retention protection an earlier TARGET_PENDING
    * resolution established; setResolvedTarget is its sole writer for existing entries, falling back
    * to the incoming value only when nothing is stored yet. Callers hold {@link #entriesMonitor}.
    */
@@ -203,7 +203,9 @@ public final class InMemorySagaDeadLetterStore implements SagaDeadLetterStore {
             withTargetSagaId(
                 withFirstReplayStartedAt(
                     withFirstFaultedAt(incoming, existing.firstFaultedAt()),
-                    existing.firstReplayStartedAt()),
+                    existing.firstReplayStartedAt() != null
+                        ? existing.firstReplayStartedAt()
+                        : incoming.firstReplayStartedAt()),
                 existing.targetSagaId() != null
                     ? existing.targetSagaId()
                     : incoming.targetSagaId()));

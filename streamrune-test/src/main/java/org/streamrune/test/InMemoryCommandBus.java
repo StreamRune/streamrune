@@ -20,6 +20,7 @@ import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.NoDeciderException;
 import org.streamrune.core.StreamRuneContext;
+import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
@@ -27,6 +28,7 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
+import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
@@ -219,7 +221,7 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
               GlobalOffset.initial(),
               streamId,
               new Version(version),
-              eventTypeRegistry.eventTypeOf(event.getClass()),
+              eventTypeOf(event.getClass()),
               event,
               buildMetadata(commandId, correlationId)));
     }
@@ -283,6 +285,28 @@ public final class InMemoryCommandBus implements CommandBus, AutoCloseable {
    */
   static EventMetadata metadataUnderTheBoundDispatch(CommandId commandId) {
     return buildMetadata(commandId, correlationId());
+  }
+
+  /**
+   * The name of an event of {@code eventClass}, as {@code VirtualThreadCommandBus} names it: a
+   * registry that throws {@link UnsupportedOperationException} for the class fails the command with
+   * an {@link UnregisteredEventClassException} whose cause is the registry's exception, before
+   * anything is written.
+   */
+  private EventType eventTypeOf(Class<?> eventClass) {
+    try {
+      return eventTypeRegistry.eventTypeOf(eventClass);
+    } catch (UnsupportedOperationException cannotName) {
+      throw new UnregisteredEventClassException(
+          eventClass,
+          "The event type registry "
+              + eventTypeRegistry.getClass().getName()
+              + " cannot name "
+              + eventClass.getName()
+              + ": EventTypeRegistry#eventTypeOf(Class) threw UnsupportedOperationException."
+              + " Implement eventTypeOf(Class) for every event class the registry resolves",
+          cannotName);
+    }
   }
 
   /**

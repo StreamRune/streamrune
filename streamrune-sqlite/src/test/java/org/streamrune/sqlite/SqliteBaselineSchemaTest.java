@@ -255,8 +255,8 @@ class SqliteBaselineSchemaTest {
   void sagaEpisodeStampRuleIsEnforced() throws Exception {
     String insert =
         "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at, updated_at,"
-            + " episode_version, episode_claimed_at, episode_cause_event_id, pre_fault_status)"
-            + " VALUES ('%s', 't', '%s', '{}', 0, 0, %s, %s, %s, %s)";
+            + " deadline_from, episode_version, episode_claimed_at, episode_cause_event_id,"
+            + " pre_fault_status) VALUES ('%s', 't', '%s', '{}', 0, 0, 0, %s, %s, %s, %s)";
     execute(ds, insert.formatted("ok-running", "RUNNING", "NULL", "NULL", "NULL", "NULL"));
     execute(ds, insert.formatted("ok-comp", "COMPENSATING", "3", "10", "'ev'", "NULL"));
     execute(ds, insert.formatted("ok-faulted", "FAULTED", "NULL", "NULL", "NULL", "'RUNNING'"));
@@ -280,13 +280,13 @@ class SqliteBaselineSchemaTest {
                 execute(
                     ds,
                     "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at,"
-                        + " updated_at, genesis_applied) VALUES ('s', 't', 'RUNNING', '{}', 0, 0,"
-                        + " 2)"))
+                        + " updated_at, deadline_from, genesis_applied) VALUES ('s', 't',"
+                        + " 'RUNNING', '{}', 0, 0, 0, 2)"))
         .hasMessageContaining("CHECK constraint failed");
     execute(
         ds,
-        "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at, updated_at)"
-            + " VALUES ('s', 't', 'RUNNING', '{}', 0, 0)");
+        "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at, updated_at,"
+            + " deadline_from) VALUES ('s', 't', 'RUNNING', '{}', 0, 0, 0)");
     assertThat(
             query(
                 ds,

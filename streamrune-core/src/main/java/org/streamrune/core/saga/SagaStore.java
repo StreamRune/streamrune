@@ -119,6 +119,8 @@ public interface SagaStore {
    * so the episode it stamps records no cause ({@link LoadedSaga#episodeCauseEventId()} is {@code
    * null}).
    *
+   * <p>The deadline start ({@link LoadedSaga#deadlineFrom()}) is the insert's instant.
+   *
    * @param sagaId the saga identifier
    * @param sagaType the saga type (the framework derives it from the saga state's fully-qualified
    *     class name via {@link SagaType#fromClass(Class)})
@@ -159,6 +161,10 @@ public interface SagaStore {
    * episode_claimed_at = now}) unless the row already carries one; any other status leaves the
    * stamp exactly as it is — a terminal write never clears it. This method is given no event: an
    * episode it stamps records no cause, and a stamped row keeps the cause it has.
+   *
+   * <p>A write that lands {@code STARTED} or {@code RUNNING} on a {@code FAULTED} row sets the
+   * deadline start ({@link LoadedSaga#deadlineFrom()}) to its own instant, in the same statement;
+   * every other write leaves it.
    *
    * @param sagaId the saga identifier
    * @param sagaType the saga type (must match the type set at {@link #create} time)
@@ -205,6 +211,8 @@ public interface SagaStore {
    * delegating to {@code create}: that records an applied genesis for a start whose dispatch loop
    * never ran, so a redelivery dedup-skips it and the saga strands.
    *
+   * <p>The deadline start ({@link LoadedSaga#deadlineFrom()}) is the insert's instant.
+   *
    * @param deadLetterPending the shield the row is born with
    * @param episodeCause the id of the event whose evolve yielded {@code status}, recorded as the
    *     episode's cause when {@code status} is {@code COMPENSATING} and ignored otherwise; {@code
@@ -246,6 +254,8 @@ public interface SagaStore {
    * saga at {@code initialState} with its own dead-letter entry discarded, and {@code
    * dead_letter_pending = FALSE} would leave the saga's own live traffic unheld while that entry
    * sits unresolved.
+   *
+   * <p>The deadline start ({@link LoadedSaga#deadlineFrom()}) is the insert's instant.
    *
    * @throws org.streamrune.core.OptimisticLockException when a row already exists
    * @throws IllegalArgumentException if {@code sagaId}, {@code sagaType} or {@code initialState} is
@@ -351,6 +361,10 @@ public interface SagaStore {
    * a committed genesis keeps quarantining the saga's own live traffic as genesis-pending, and a
    * crash between a replay's CAS and its entry discard re-executes the same event (the replay
    * drain's feed→discard crash dedup).
+   *
+   * <p>A write that lands {@code STARTED} or {@code RUNNING} on a {@code FAULTED} row sets the
+   * deadline start ({@link LoadedSaga#deadlineFrom()}) to its own instant, in the same statement;
+   * every other write leaves it.
    *
    * @param applied the applied event's offset and delivery path: {@link AppliedEvent#live}, {@link
    *     AppliedEvent#liveStart}, {@link AppliedEvent#replayed} or {@link
@@ -580,14 +594,18 @@ public interface SagaStore {
    * Finds saga IDs of the given type that have exceeded their timeout as of {@code cutoff} ({@code
    * now - timeout}): one batch drawn from two populations, each served in its own deadline order.
    *
-   * <p><b>Forward timeouts — absolute from the start.</b> The timeout is "the maximum duration a
+   * <p><b>Forward timeouts — from the deadline start.</b> The timeout is "the maximum duration a
    * saga may remain in a non-terminal state" ({@link SagaDecider#timeout()}) — measured from the
-   * saga's <em>start instant</em>, not an inactivity window. A {@code STARTED}/{@code RUNNING} saga
-   * is selected when its <b>start instant</b> ({@code created_at}) is before {@code cutoff}: a
-   * multi-step saga that keeps receiving events (each bumping its last-write instant) must still
-   * time out once it has been non-terminal past its deadline — it cannot keep resetting the clock
-   * and blow its SLA without ever timing out. These are ordered by start instant, oldest first, so
-   * the earliest deadline is served first.
+   * saga's <em>deadline start</em> ({@link LoadedSaga#deadlineFrom()}, {@code deadline_from}), not
+   * an inactivity window. The deadline start is the creation instant, and the instant of the write
+   * that takes the row from {@code FAULTED} back to {@code STARTED} or {@code RUNNING} (the replay
+   * of a quarantined event): time spent quarantined does not count against the deadline, and a
+   * replayed saga gets its whole timeout again. No other write moves it. A {@code STARTED}/{@code
+   * RUNNING} saga is selected when its <b>deadline start</b> is before {@code cutoff}: a multi-step
+   * saga that keeps receiving events (each bumping its last-write instant) must still time out once
+   * it has been non-terminal past its deadline — it cannot keep resetting the clock and blow its
+   * SLA without ever timing out. These are ordered by deadline start, oldest first, so the earliest
+   * deadline is served first.
    *
    * <p><b>Compensation re-picks — inactivity.</b> A {@code COMPENSATING} saga is selected when its
    * <b>last-write instant</b> ({@code updated_at}) is before {@code cutoff}, so a crash-resume or
@@ -617,7 +635,7 @@ public interface SagaStore {
    *
    * <p>Implementors of third-party stores must replicate this precisely — exclude exactly the
    * statuses where {@link SagaStatus#isHalted()} is {@code true}, include {@code COMPENSATING},
-   * apply the start-instant (forward) vs last-write (compensation) split for both the filter and
+   * apply the deadline-start (forward) vs last-write (compensation) split for both the filter and
    * the order, and interleave the two populations as above — rather than re-deriving "non-terminal"
    * from {@link SagaStatus#isTerminal()} alone (which would incorrectly include {@code FAULTED}),
    * comparing only the last-write instant (which would let a multi-step saga never time out), or
@@ -627,7 +645,7 @@ public interface SagaStore {
    *
    * @param sagaType the saga type to filter by
    * @param cutoff {@code now - timeout}; select sagas timed out before this instant (measured from
-   *     the start instant for {@code STARTED}/{@code RUNNING}, from the last-write instant for
+   *     the deadline start for {@code STARTED}/{@code RUNNING}, from the last-write instant for
    *     {@code COMPENSATING})
    * @param limit maximum number of results — the timeout runner's batch size, and two more for each
    *     saga whose claim the runner defers (at most three times the batch size)

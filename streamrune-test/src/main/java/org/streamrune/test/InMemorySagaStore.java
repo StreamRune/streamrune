@@ -33,9 +33,10 @@ import org.streamrune.core.types.SagaType;
  * In-memory {@link SagaStore} for unit tests. Thread-safe, but not suitable for production use.
  * Stores objects by identity — no JSON serialization.
  *
- * <p>{@code createdAt} and {@code updatedAt} (compared by {@link #findTimedOut}) are stamped from
- * the injected {@link Clock} — pass a {@link MutableClock} to test saga timeouts without sleeping.
- * The no-arg constructor uses {@link Clock#systemUTC()}.
+ * <p>{@code createdAt}, {@code deadlineFrom} and {@code updatedAt} ({@code deadlineFrom} and {@code
+ * updatedAt} are compared by {@link #findTimedOut}) are stamped from the injected {@link Clock} —
+ * pass a {@link MutableClock} to test saga timeouts without sleeping. The no-arg constructor uses
+ * {@link Clock#systemUTC()}.
  *
  * <p>Every operation rejects a {@code null} argument — the id, the type, the state, the status, the
  * applied event, the state class, a query's cutoff — with {@link IllegalArgumentException} naming
@@ -77,7 +78,8 @@ public final class InMemorySagaStore implements SagaStore {
       SagaStatus preFaultStatus,
       boolean deadLetterPending,
       Long lastAppliedOffset,
-      Long lastReplayedOffset) {
+      Long lastReplayedOffset,
+      Instant deadlineFrom) {
 
     LoadedSaga<SagaState> toLoaded() {
       return new LoadedSaga<>(
@@ -92,7 +94,8 @@ public final class InMemorySagaStore implements SagaStore {
           preFaultStatus,
           deadLetterPending,
           lastAppliedOffset,
-          lastReplayedOffset);
+          lastReplayedOffset,
+          deadlineFrom);
     }
   }
 
@@ -175,7 +178,8 @@ public final class InMemorySagaStore implements SagaStore {
                 null,
                 deadLetterPending,
                 null,
-                null));
+                null,
+                now));
     if (prior != null) {
       if (!prior.sagaType().equals(sagaType)) {
         throw new SagaTypeCollisionException(sagaId, prior.sagaType(), sagaType);
@@ -262,10 +266,11 @@ public final class InMemorySagaStore implements SagaStore {
             throw staleView(id, expectedVersion);
           }
           long newVersion = entry.version() + 1;
+          Instant now = clock.instant();
           boolean entersEpisode =
               status == SagaStatus.COMPENSATING && entry.episodeVersion() == null;
           Long episodeVersion = entersEpisode ? Long.valueOf(newVersion) : entry.episodeVersion();
-          Instant episodeClaimedAt = entersEpisode ? clock.instant() : entry.episodeClaimedAt();
+          Instant episodeClaimedAt = entersEpisode ? now : entry.episodeClaimedAt();
           EventId episodeCauseEventId = entersEpisode ? episodeCause : entry.episodeCauseEventId();
           Long lastApplied = entry.lastAppliedOffset();
           Long lastReplayed = entry.lastReplayedOffset();
@@ -278,12 +283,19 @@ public final class InMemorySagaStore implements SagaStore {
             }
             genesisApplied = genesisApplied || applied.startPath();
           }
+          // The deadline restart: the write that takes the row from FAULTED back to a forward
+          // status restarts the forward deadline; every other write leaves it.
+          Instant deadlineFrom =
+              entry.status() == SagaStatus.FAULTED
+                      && (status == SagaStatus.STARTED || status == SagaStatus.RUNNING)
+                  ? now
+                  : entry.deadlineFrom();
           return new SagaEntry(
               entry.sagaType(),
               state,
               status,
               entry.createdAt(),
-              clock.instant(),
+              now,
               newVersion,
               episodeVersion,
               episodeClaimedAt,
@@ -292,7 +304,8 @@ public final class InMemorySagaStore implements SagaStore {
               null,
               entry.deadLetterPending(),
               lastApplied,
-              lastReplayed);
+              lastReplayed,
+              deadlineFrom);
         });
   }
 
@@ -347,7 +360,8 @@ public final class InMemorySagaStore implements SagaStore {
               preFault,
               entry.deadLetterPending(),
               entry.lastAppliedOffset(),
-              entry.lastReplayedOffset());
+              entry.lastReplayedOffset(),
+              entry.deadlineFrom());
         });
     return transitioned[0];
   }
@@ -383,7 +397,8 @@ public final class InMemorySagaStore implements SagaStore {
                     entry.preFaultStatus(),
                     pending,
                     entry.lastAppliedOffset(),
-                    entry.lastReplayedOffset())
+                    entry.lastReplayedOffset(),
+                    entry.deadlineFrom())
                 : entry);
   }
 
@@ -506,14 +521,15 @@ public final class InMemorySagaStore implements SagaStore {
 
   /**
    * The instant {@link #findTimedOut} compares against the cutoff and orders by. A {@code
-   * STARTED}/{@code RUNNING} saga is timed out on its ABSOLUTE start instant ({@code createdAt}),
-   * so a multi-step saga that keeps receiving events still times out once it has been non-terminal
-   * past its deadline. A {@code COMPENSATING} saga uses {@code updatedAt} (inactivity) so a freshly
+   * STARTED}/{@code RUNNING} saga is timed out on its deadline start ({@code deadlineFrom}: the
+   * creation, or the write that took it from {@code FAULTED} back to a forward status), so a
+   * multi-step saga that keeps receiving events still times out once it has been non-terminal past
+   * its deadline. A {@code COMPENSATING} saga uses {@code updatedAt} (inactivity) so a freshly
    * claimed crash-resume episode is spaced out until it ages past the cutoff — matching {@code
    * PostgresSagaStore.SELECT_TIMED_OUT}.
    */
   private static Instant timeoutReference(SagaEntry entry) {
-    return entry.status() == SagaStatus.COMPENSATING ? entry.updatedAt() : entry.createdAt();
+    return entry.status() == SagaStatus.COMPENSATING ? entry.updatedAt() : entry.deadlineFrom();
   }
 
   @Override

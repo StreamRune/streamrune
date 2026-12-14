@@ -60,11 +60,13 @@ class RowRecordsToStringTest {
                 SagaStatus.RUNNING,
                 false,
                 9L,
-                8L))
+                8L,
+                at.plusSeconds(2)))
         .hasToString(
             "StoredRow[status=FAULTED, version=5, updatedAt=2026-01-01T00:00:00Z,"
                 + " episodeVersion=4, episodeClaimedAt=2026-01-01T00:00:01Z, episodeCause=evt -1,"
                 + " genesisApplied=true, preFaultStatus=RUNNING, deadLetterPending=false,"
-                + " lastAppliedOffset=9, lastReplayedOffset=8]");
+                + " lastAppliedOffset=9, lastReplayedOffset=8,"
+                + " deadlineFrom=2026-01-01T00:00:02Z]");
   }
 }

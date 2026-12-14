@@ -94,6 +94,22 @@ final class SagaStateConversion {
     return new SagaPoisonException(sagaId != null ? sagaId : failure.sagaId(), failure);
   }
 
+  /**
+   * {@link #classify}, for a write made after forward commands of the triggering event may already
+   * have been stored: a deterministic failure is a poison {@linkplain
+   * SagaPoisonException#afterDispatch raised after dispatch}.
+   *
+   * @param sagaId the saga in scope at the call site
+   * @param failure the store's conversion failure (never null)
+   */
+  static RuntimeException classifyAfterDispatch(
+      SagaId sagaId, SagaStateSerializationException failure) {
+    if (!isDeterministic(failure)) {
+      return failure;
+    }
+    return SagaPoisonException.afterDispatch(sagaId != null ? sagaId : failure.sagaId(), failure);
+  }
+
   /** Whether {@code failure}'s cause chain proves the conversion can never succeed on a retry. */
   static boolean isDeterministic(Throwable failure) {
     boolean sawMappingRefusal = false;

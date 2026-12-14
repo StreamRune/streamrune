@@ -1092,7 +1092,7 @@ public abstract class SagaStoreContract {
   }
 
   // ===== findTimedOut serves two populations — forward timeouts (STARTED/RUNNING past their
-  // absolute deadline) and compensation re-picks (COMPENSATING rows idle past the cutoff) — each in
+  // deadline) and compensation re-picks (COMPENSATING rows idle past the cutoff) — each in
   // its own deadline order, and interleaves them, so a backlog in one can never fill the whole
   // batch while the other waits.
 
@@ -1181,7 +1181,7 @@ public abstract class SagaStoreContract {
   }
 
   @Test
-  public void findTimedOut_forwardTimeoutsAreServedInStartOrder_notLastWriteOrder() {
+  public void findTimedOut_forwardTimeoutsAreServedInDeadlineOrder_notLastWriteOrder() {
     SagaId startedFirst = SagaId.of("started-first");
     SagaId startedSecond = SagaId.of("started-second");
     store.create(startedFirst, TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -1194,7 +1194,7 @@ public abstract class SagaStoreContract {
     assertEquals(
         List.of(startedFirst),
         store.findTimedOut(TYPE, everythingTimedOut(), 1),
-        "the saga whose absolute deadline passed first is served first");
+        "the saga whose deadline passed first is served first");
   }
 
   @Test
@@ -1214,6 +1214,101 @@ public abstract class SagaStoreContract {
         List.of(claimedSecond, claimedFirst),
         store.findTimedOut(TYPE, everythingTimedOut(), 2),
         "the episode idle longest is re-picked first");
+  }
+
+  // ===== deadlineFrom: the instant the forward deadline runs from. Set by every create, reset by
+  // the write that takes a row from FAULTED back to STARTED or RUNNING, left by every other write.
+
+  @Test
+  public void deadlineFrom_isSetByEveryCreate() {
+    store.create(SagaId.of("created"), TYPE, EVOLVED, SagaStatus.RUNNING);
+    store.createGenesisPending(SagaId.of("genesis"), TYPE, EVOLVED, SagaStatus.RUNNING, false);
+    store.createFaulted(SagaId.of("faulted"), TYPE, INITIAL);
+
+    for (String id : List.of("created", "genesis", "faulted")) {
+      LoadedSaga<ContractState> row =
+          store.load(SagaId.of(id), TYPE, ContractState.class).orElseThrow();
+      assertNotNull(row.deadlineFrom(), id);
+      assertEquals(row.updatedAt(), row.deadlineFrom(), id + ": the creation instant");
+    }
+  }
+
+  @Test
+  public void deadlineFrom_isResetByTheUnfaultWriteOnly() {
+    store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
+    Instant created = row().deadlineFrom();
+    tick();
+    store.update(ID, TYPE, EVOLVED, SagaStatus.RUNNING, 1L);
+    assertEquals(created, row().deadlineFrom(), "forward progress leaves it");
+    tick();
+    store.markFaulted(ID, TYPE, 2L);
+    assertEquals(created, row().deadlineFrom(), "the fault leaves it");
+    tick();
+    store.markFaulted(ID, TYPE, 3L);
+    assertEquals(created, row().deadlineFrom(), "a refreshed fault leaves it");
+    tick();
+    store.applyEvent(
+        ID, TYPE, EVOLVED, SagaStatus.RUNNING, 4L, AppliedEvent.replayed(GlobalOffset.of(7)));
+    LoadedSaga<ContractState> unfaulted = row();
+    assertTrue(unfaulted.deadlineFrom().isAfter(created), "the un-fault restarts it");
+    assertEquals(unfaulted.updatedAt(), unfaulted.deadlineFrom(), "at the un-fault's instant");
+    tick();
+    store.applyEvent(
+        ID, TYPE, EVOLVED, SagaStatus.RUNNING, 5L, AppliedEvent.live(GlobalOffset.of(8)));
+    assertEquals(unfaulted.deadlineFrom(), row().deadlineFrom(), "a later event leaves it");
+
+    SagaId viaUpdate = SagaId.of("unfaulted-by-update");
+    store.create(viaUpdate, TYPE, EVOLVED, SagaStatus.STARTED);
+    Instant before = store.load(viaUpdate, TYPE, ContractState.class).orElseThrow().deadlineFrom();
+    store.markFaulted(viaUpdate, TYPE, 1L);
+    tick();
+    store.update(viaUpdate, TYPE, INITIAL, SagaStatus.STARTED, 2L);
+    assertTrue(
+        store
+            .load(viaUpdate, TYPE, ContractState.class)
+            .orElseThrow()
+            .deadlineFrom()
+            .isAfter(before),
+        "an update that un-faults restarts it as well");
+  }
+
+  @Test
+  public void deadlineFrom_isLeftByAFaultedRowEnteringItsCompensationEpisode() {
+    store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING);
+    Instant created = row().deadlineFrom();
+    store.markFaulted(ID, TYPE, 1L);
+    tick();
+    store.claimCompensating(ID, TYPE, EVOLVED, 2L);
+    assertEquals(created, row().deadlineFrom(), "COMPENSATING is not a forward status");
+    tick();
+    store.update(ID, TYPE, EVOLVED, SagaStatus.COMPENSATED, 3L);
+    assertEquals(created, row().deadlineFrom(), "nor is a terminal one");
+  }
+
+  @Test
+  public void findTimedOut_measuresTheForwardDeadlineFromTheUnfault() {
+    SagaId replayed = SagaId.of("replayed-after-a-quarantine");
+    SagaId other = SagaId.of("started-later");
+    store.create(replayed, TYPE, EVOLVED, SagaStatus.RUNNING);
+    store.markFaulted(replayed, TYPE, 1L);
+    tick();
+    store.create(other, TYPE, EVOLVED, SagaStatus.RUNNING);
+    Instant otherStart = store.load(other, TYPE, ContractState.class).orElseThrow().deadlineFrom();
+    tick();
+    store.applyEvent(
+        replayed, TYPE, EVOLVED, SagaStatus.RUNNING, 2L, AppliedEvent.replayed(GlobalOffset.of(3)));
+    Instant restarted =
+        store.load(replayed, TYPE, ContractState.class).orElseThrow().deadlineFrom();
+    assertTrue(restarted.isAfter(otherStart));
+
+    assertEquals(
+        List.of(other, replayed),
+        store.findTimedOut(TYPE, everythingTimedOut(), 2),
+        "ordered by the deadline start, not by creation");
+    assertEquals(
+        List.of(other),
+        store.findTimedOut(TYPE, restarted, 2),
+        "a cutoff at the un-fault does not select the replayed saga");
   }
 
   /**

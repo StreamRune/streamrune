@@ -412,9 +412,9 @@ public final class MetricNames {
    * <p><b>A strict subset of {@link #SAGA_QUARANTINED}</b>, which counts every dead-letter entry
    * written regardless of cause. Subtract this series AND {@link #SAGA_EVENT_HELD} (the other
    * holds, equally not defects) from it to get the genuine poison quarantines — the ones that
-   * indicate a NEW orchestrator defect — with one cause that is not a defect and that the entry's
-   * error type identifies: an event-path refusal to resume a compensation episode older than the
-   * command-inbox retention window ({@code
+   * indicate a NEW orchestrator defect, or a forward command quarantined for an event type name —
+   * with one cause that is not a defect and that the entry's error type identifies: an event-path
+   * refusal to resume a compensation episode older than the command-inbox retention window ({@code
    * org.streamrune.runtime.SagaStaleCompensationEpisodeException}), which is recorded through the
    * same poison handler. This one instead measures the <em>blast radius</em> of a fault that is
    * already known: a rising rate means business events are piling up behind a halted saga, so it

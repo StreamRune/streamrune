@@ -1074,39 +1074,47 @@ class PostgresSagaDeadLetterStoreTest {
   }
 
   @Test
-  void publish_reQuarantine_keepsFirstReplayAnchor_andConflictNeverForgesOne() {
-    // The STORED anchor survives a re-quarantine, and an incoming publish input can
-    // never SET one on an existing row — establishFirstReplayAnchor is the sole writer for
-    // existing rows.
+  void publish_reQuarantine_keepsAStoredAnchor_andFillsAMissingOne() {
+    // A STORED anchor survives a re-quarantine; a stored NULL takes the anchor an incoming
+    // publish carries (a poison raised after its step dispatched), and keeps it from then on.
     var sid = SagaId.of("saga-first-anchor-keep");
     var type = SagaType.of("T");
     store.publish(entry(sid, type, 1L, "boom", Instant.now()));
     Instant first = Instant.now().truncatedTo(ChronoUnit.MICROS);
     store.establishFirstReplayAnchor(sid, type, GlobalOffset.of(1L), first);
 
-    store.publish(entry(sid, type, 1L, "still poison", Instant.now())); // re-quarantine
+    store.publish(anchored(sid, type, 1L, first.plusSeconds(60))); // re-quarantine
 
     assertThat(store.findBySaga(sid).getFirst().firstReplayStartedAt())
         .as("the re-quarantine upsert must keep the stored anchor")
         .isCloseTo(first, org.assertj.core.api.Assertions.within(1, ChronoUnit.SECONDS));
 
-    var sid2 = SagaId.of("saga-first-anchor-no-forge");
+    var sid2 = SagaId.of("saga-first-anchor-fill");
     store.publish(entry(sid2, type, 2L, "boom", Instant.now()));
-    store.publish(
-        new SagaDeadLetterStore.SagaDeadLetterEntry(
-            sid2,
-            type,
-            GlobalOffset.of(2L),
-            EventType.of("E"),
-            "java.lang.RuntimeException",
-            "boom again",
-            Instant.now(),
-            null,
-            Instant.now(), // incoming anchor must be ignored on conflict
-            null));
-    assertNull(
+    assertNull(store.findBySaga(sid2).getFirst().firstReplayStartedAt());
+    Instant trigger = Instant.parse("2026-01-05T10:00:00Z");
+    store.publish(anchored(sid2, type, 2L, trigger));
+    assertEquals(trigger, store.findBySaga(sid2).getFirst().firstReplayStartedAt());
+    store.publish(anchored(sid2, type, 2L, trigger.plusSeconds(30)));
+    assertEquals(
+        trigger,
         store.findBySaga(sid2).getFirst().firstReplayStartedAt(),
-        "an upsert conflict must keep the STORED anchor (null here) — publish never stamps");
+        "a filled anchor is kept like any stored one");
+  }
+
+  private static SagaDeadLetterStore.SagaDeadLetterEntry anchored(
+      SagaId sagaId, SagaType type, long offset, Instant anchor) {
+    return new SagaDeadLetterStore.SagaDeadLetterEntry(
+        sagaId,
+        type,
+        GlobalOffset.of(offset),
+        EventType.of("E"),
+        "java.lang.RuntimeException",
+        "boom again",
+        Instant.now(),
+        null,
+        anchor,
+        null);
   }
 
   // --- The first-fault anchor and the saga type are never NULL in storage ---

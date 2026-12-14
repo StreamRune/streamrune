@@ -647,4 +647,72 @@ class InMemoryCommandBusTest {
     assertEquals(
         Version.initial(), store.load(StreamId.of(CART, AggregateId.of("cart-1"))).version());
   }
+
+  @Test
+  void aRegistryThatCannotNameAnEventClassFailsTheCommandAsAnUnnamedEvent() {
+    EventTypeRegistry cannotNameCreateCart =
+        new EventTypeRegistry() {
+          @Override
+          public Class<?> resolveEventType(EventType eventType) {
+            return TYPES.resolveEventType(eventType);
+          }
+
+          @Override
+          public Class<?> resolveStateType(String stateType) {
+            return TYPES.resolveStateType(stateType);
+          }
+
+          @Override
+          public EventType eventTypeOf(Class<?> eventClass) {
+            if (eventClass == CreateCart.class) {
+              throw new UnsupportedOperationException("no write side for " + eventClass);
+            }
+            return TYPES.eventTypeOf(eventClass);
+          }
+
+          @Override
+          public java.util.Collection<Class<?>> registeredTypes() {
+            return TYPES.registeredTypes();
+          }
+        };
+    var store = new InMemoryEventStore(TYPES);
+    var bus =
+        InMemoryCommandBus.builder()
+            .eventStore(store)
+            .eventTypeRegistry(cannotNameCreateCart)
+            .register(
+                new InMemoryCommandBus.DeciderRegistration<>(
+                    CART,
+                    CreateCartCmd.class,
+                    cmd -> AggregateId.of(cmd.cartId()),
+                    createCartDecider))
+            .build();
+
+    UnregisteredEventClassException failure =
+        assertThrows(
+            UnregisteredEventClassException.class, () -> bus.execute(new CreateCartCmd("cart-1")));
+    assertEquals(CreateCart.class, failure.type());
+    assertEquals(UnsupportedOperationException.class, failure.getCause().getClass());
+    assertEquals(
+        Version.initial(), store.load(StreamId.of(CART, AggregateId.of("cart-1"))).version());
+
+    var productionBus =
+        org.streamrune.runtime.VirtualThreadCommandBus.builder()
+            .eventStore(new InMemoryEventStore(TYPES))
+            .eventTypeRegistry(cannotNameCreateCart)
+            .register(
+                CART, CreateCartCmd.class, cmd -> AggregateId.of(cmd.cartId()), createCartDecider)
+            .build();
+    Throwable thrown =
+        assertThrows(
+            RuntimeException.class, () -> productionBus.execute(new CreateCartCmd("cart-2")));
+    Throwable refusal = thrown;
+    while (!(refusal instanceof UnregisteredEventClassException)) {
+      refusal = refusal.getCause();
+    }
+    assertEquals(
+        refusal.getMessage(),
+        failure.getMessage(),
+        "the test kit's bus refuses with the production bus's message");
+  }
 }

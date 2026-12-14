@@ -142,7 +142,7 @@ import org.streamrune.core.types.SagaType;
  * their waits overlap, at a limit of 1 they add up.
  *
  * <p><b>Fair batches:</b> each batch takes up to {@code batchSize} sagas from {@link
- * SagaStore#findTimedOut}, which serves forward timeouts (oldest start first) and {@code
+ * SagaStore#findTimedOut}, which serves forward timeouts (oldest deadline start first) and {@code
  * COMPENSATING} re-picks (idle longest first) as two populations interleaved by rank. A backlog of
  * episodes whose compensation keeps failing transiently — each re-drive writes nothing, so they
  * stay the oldest rows by last write — therefore cannot hold the whole batch: forward timeouts keep
@@ -606,8 +606,10 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * poll interval: batch after batch of timed-out sagas while each comes back full and made
    * progress ({@link #pollCycle(Instant)}). Each batch computes its timeout cutoff from the
    * injected {@link Clock}: the cutoff is {@code now - timeout}; a {@code STARTED}/{@code RUNNING}
-   * saga whose <em>start instant</em> is before the cutoff has exceeded its (absolute) timeout,
-   * while a {@code COMPENSATING} crash-resume episode is re-picked on last-write inactivity — see
+   * saga whose <em>deadline start</em> is before the cutoff has exceeded its timeout — the creation
+   * instant, or the instant a replay took the saga out of {@code FAULTED} ({@link
+   * org.streamrune.core.saga.LoadedSaga#deadlineFrom()}), so time spent quarantined does not count
+   * — while a {@code COMPENSATING} crash-resume episode is re-picked on last-write inactivity — see
    * {@link org.streamrune.core.saga.SagaStore#findTimedOut}. A failure propagates to the caller.
    *
    * <p>A runner built with {@link Builder#sagaRunner} follows that runner's lease: while this
@@ -672,12 +674,15 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     // The sagas the previous poll passed over are read past from the first query on.
     int readPast = Math.min(deferredClaims.size(), batchSize);
     int batches = 1;
+    // The cutoff of the cycle's latest query: the sagas to wait for are claimed against it.
+    Instant lastCutoff = null;
     int postponed = 0;
     boolean budgetReached = false;
     boolean goesOn = true;
     try {
       while (true) {
-        Batch batch = processBatch(cutoffs.get(), seen, toWaitFor, readPast, batches == 1);
+        lastCutoff = cutoffs.get();
+        Batch batch = processBatch(lastCutoff, seen, toWaitFor, readPast, batches == 1);
         postponed += batch.postponed();
         if (!batch.full() || batch.acted() == 0) {
           break;
@@ -709,7 +714,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     }
     // The sagas to wait for run as one page: at a limit above 1 their bounded waits overlap
     // instead of adding up.
-    PageCounts waited = claimPage(toWaitFor, new AtomicBoolean());
+    PageCounts waited = claimPage(toWaitFor, new AtomicBoolean(), lastCutoff);
     claimsDeferredPastTheWait = waited.deferred();
     reportPostponed(postponed + waited.postponed());
   }
@@ -809,8 +814,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    *
    * <p>A saga the poll has to wait for ({@value #DEFERRALS_BEFORE_WAITING} polls in a row passed it
    * over) is counted as passed over when it is read and tried after every other saga of the cycle,
-   * so its wait delays no other claim. Nothing here starves it: it stays selected, by its start
-   * instant, and is tried on every poll.
+   * so its wait delays no other claim. Nothing here starves it: it stays selected, by its deadline
+   * start, and is tried on every poll.
    *
    * @param seen the sagas read earlier in the cycle; this batch adds the ones it reads
    * @param toWaitFor the sagas to wait for; this batch adds the ones it finds
@@ -859,7 +864,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
           toClaim.add(sagaId);
         }
       }
-      PageCounts page = claimPage(toClaim, slotsStayedHeld);
+      PageCounts page = claimPage(toClaim, slotsStayedHeld, cutoff);
       passedOver += page.deferred();
       acted += page.acted();
       postponed += page.postponed();
@@ -892,8 +897,11 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    *
    * @param slotsStayedHeld set by the first claim that waited its whole claim wait for a slot and
    *     got none; read by the later claims of a saga not waited for, which then ask once
+   * @param cutoff the cutoff of the query that selected the page's sagas: a forward row whose
+   *     deadline start is not before it is left alone ({@link #deadlineRestartedSinceSelection})
    */
-  private PageCounts claimPage(List<SagaId> sagaIds, AtomicBoolean slotsStayedHeld) {
+  private PageCounts claimPage(
+      List<SagaId> sagaIds, AtomicBoolean slotsStayedHeld, Instant cutoff) {
     if (sagaIds.isEmpty()) {
       return PageCounts.NONE;
     }
@@ -904,7 +912,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
             sagaIds,
             Function.identity(),
             parallelism,
-            sagaId -> outcomes.put(sagaId, actInASlot(sagaId, slotsStayedHeld)),
+            sagaId -> outcomes.put(sagaId, actInASlot(sagaId, slotsStayedHeld, cutoff)),
             NEVER_STOPS,
             PageObserver.NONE);
     if (result.failure() instanceof Error error) {
@@ -978,7 +986,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * is postponed like any other: nothing is left to wait for, and the saga competes for a slot from
    * the next poll on.
    */
-  private ClaimOutcome actInASlot(SagaId sagaId, AtomicBoolean slotsStayedHeld) {
+  private ClaimOutcome actInASlot(SagaId sagaId, AtomicBoolean slotsStayedHeld, Instant cutoff) {
     Thread self = Thread.currentThread();
     claimThreads.add(self);
     try {
@@ -989,7 +997,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       }
       long claimDeadline = System.nanoTime() + claimWait.toNanos();
       if (slots == null) {
-        return timeOutOne(sagaId, claimDeadline, false);
+        return timeOutOne(sagaId, claimDeadline, false, cutoff);
       }
       boolean waitsForTheStep = deferredClaims.getOrDefault(sagaId, 0) >= DEFERRALS_BEFORE_WAITING;
       if (!waitsForTheStep && stepLock.heldNow(sagaType, sagaId)) {
@@ -1030,10 +1038,10 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
               LogSanitizer.sanitizeForLog(sagaId.value()));
           return ClaimOutcome.POSTPONED;
         }
-        return timeOutOne(sagaId, claimDeadline, true);
+        return timeOutOne(sagaId, claimDeadline, true, cutoff);
       }
       try (slot) {
-        return timeOutOne(sagaId, claimDeadline, false);
+        return timeOutOne(sagaId, claimDeadline, false, cutoff);
       }
     } finally {
       claimThreads.remove(self);
@@ -1058,7 +1066,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    *     this process: nothing was written, and the saga holds no slot of the batch
    */
   boolean processTimedOutSaga(SagaId sagaId) {
-    return timeOutOne(sagaId, System.nanoTime() + claimWait.toNanos(), false)
+    return timeOutOne(sagaId, System.nanoTime() + claimWait.toNanos(), false, null)
         == ClaimOutcome.DEFERRED;
   }
 
@@ -1093,7 +1101,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * @param slotless whether the claim holds no slot: a saga the poll waited for, for which no slot
    *     freed within the claim wait; it acts only while a step of the saga is in flight
    */
-  private ClaimOutcome timeOutOne(SagaId sagaId, long claimDeadline, boolean slotless) {
+  private ClaimOutcome timeOutOne(
+      SagaId sagaId, long claimDeadline, boolean slotless, Instant cutoff) {
     try {
       // Type-scoped load so a row owned by a different saga type (a cross-type SagaId collision)
       // reads as "no saga for this type" — never deserialized, routed, or compensated from —
@@ -1102,10 +1111,12 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       // HALTED GUARD: skip terminal | FAULTED before routing. The executor's ClaimTimeout case
       // guards only isEmpty(), and update() does not terminal-guard FAULTED, so a halted row
       // routed there would be CAS'd back to COMPENSATING and re-compensated.
-      if (selected.isEmpty() || selected.get().status().isHalted()) {
+      if (selected.isEmpty()
+          || selected.get().status().isHalted()
+          || deadlineRestartedSinceSelection(sagaId, selected.get(), cutoff)) {
         return ClaimOutcome.ACTED;
       }
-      return timeOut(sagaId, selected.get(), claimDeadline, slotless);
+      return timeOut(sagaId, selected.get(), claimDeadline, slotless, cutoff);
     } catch (Exception e) {
       LOG.warn(
           "Failed to process timed-out saga: {}", LogSanitizer.sanitizeForLog(sagaId.value()), e);
@@ -1124,7 +1135,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * postponed otherwise.
    */
   private ClaimOutcome timeOut(
-      SagaId sagaId, LoadedSaga<S> selected, long claimDeadline, boolean slotless) {
+      SagaId sagaId, LoadedSaga<S> selected, long claimDeadline, boolean slotless, Instant cutoff) {
     SagaTimeoutException cause =
         new SagaTimeoutException(sagaId, decider.timeout().orElse(Duration.ZERO));
     if (selected.status() == SagaStatus.COMPENSATING) {
@@ -1152,7 +1163,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       }
       return ClaimOutcome.ACTED;
     }
-    return claimAtTheDeadline(sagaId, cause, claimDeadline, slotless);
+    return claimAtTheDeadline(sagaId, cause, claimDeadline, slotless, cutoff);
   }
 
   /**
@@ -1196,8 +1207,8 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    *
    * <p>The lock is asked for once. While a step of the saga is in flight in this process the claim
    * is not made: nothing is read under the lock, nothing is written, and {@link #claimDeferred}
-   * counts the poll. Nothing marks the saga as handled — it is selected by its start instant, which
-   * no write here touches — so the next poll comes back to it. From the poll after {@value
+   * counts the poll. Nothing marks the saga as handled — it is selected by its deadline start,
+   * which no write here touches — so the next poll comes back to it. From the poll after {@value
    * #DEFERRALS_BEFORE_WAITING} such polls in a row the claim waits for the step, for at most the
    * claim wait and in arrival order: a delivery that arrives while the claim waits goes after it. A
    * step that lasts longer than the wait is not waited out: the claim is made by a poll that finds
@@ -1229,7 +1240,11 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * @param slotless whether the claim holds no slot
    */
   private ClaimOutcome claimAtTheDeadline(
-      SagaId sagaId, SagaTimeoutException cause, long claimDeadline, boolean slotless) {
+      SagaId sagaId,
+      SagaTimeoutException cause,
+      long claimDeadline,
+      boolean slotless,
+      Instant cutoff) {
     int passedOver = deferredClaims.getOrDefault(sagaId, 0);
     boolean waits = passedOver >= DEFERRALS_BEFORE_WAITING;
     Duration wait =
@@ -1251,7 +1266,7 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       }
       TraceScope scope = startTimeoutSpan(sagaId);
       try {
-        claimUnderneathTheStep(sagaId, passedOver, cause, slotless);
+        claimUnderneathTheStep(sagaId, passedOver, cause, slotless, cutoff);
         scope.recordSuccess();
       } catch (Throwable t) {
         scope.recordError(t);
@@ -1281,7 +1296,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
         scope = startTimeoutSpan(sagaId);
         deferredClaims.remove(sagaId);
         Optional<LoadedSaga<S>> current = sagaStore.load(sagaId, sagaType, decider.stateType());
-        if (current.isEmpty() || current.get().status().isHalted()) {
+        if (current.isEmpty()
+            || current.get().status().isHalted()
+            || deadlineRestartedSinceSelection(sagaId, current.get(), cutoff)) {
           scope.recordSuccess();
           return ClaimOutcome.ACTED;
         }
@@ -1323,10 +1340,12 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    * @param slotless whether the claim holds no slot: no slot freed within its claim wait
    */
   private void claimUnderneathTheStep(
-      SagaId sagaId, int passedOver, SagaTimeoutException cause, boolean slotless) {
+      SagaId sagaId, int passedOver, SagaTimeoutException cause, boolean slotless, Instant cutoff) {
     deferredClaims.remove(sagaId);
     Optional<LoadedSaga<S>> current = sagaStore.load(sagaId, sagaType, decider.stateType());
-    if (current.isEmpty() || current.get().status().isHalted()) {
+    if (current.isEmpty()
+        || current.get().status().isHalted()
+        || deadlineRestartedSinceSelection(sagaId, current.get(), cutoff)) {
       return;
     }
     if (current.get().status() == SagaStatus.COMPENSATING) {
@@ -1348,6 +1367,31 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
         passedOver,
         claimWait);
     executor.execute(sagaId, current, new SagaTrigger.ClaimTimeout(cause));
+  }
+
+  /**
+   * Whether {@code row} is a forward row whose deadline start is not before {@code cutoff}, the
+   * cutoff of the query that selected it: the poll selected the saga past its deadline, and since
+   * then the saga was faulted and a replay took it back to a forward status, which restarts its
+   * deadline ({@link LoadedSaga#deadlineFrom()}). Such a row is left alone; the claim
+   * compare-and-swap at the version read covers a replay that comes after this read. Each poll
+   * cycle hands its own cutoff down with its pages, so cycles that overlap do not share it. Outside
+   * a poll cycle ({@link #processTimedOutSaga}) there is no cutoff and nothing is left.
+   */
+  private boolean deadlineRestartedSinceSelection(
+      SagaId sagaId, LoadedSaga<S> row, Instant cutoff) {
+    if (cutoff == null
+        || row.status() == SagaStatus.COMPENSATING
+        || row.deadlineFrom() == null
+        || row.deadlineFrom().isBefore(cutoff)) {
+      return false;
+    }
+    LOG.debug(
+        "Saga {} was selected past its deadline and its deadline restarted since ({}); it is not"
+            + " claimed",
+        LogSanitizer.sanitizeForLog(sagaId.value()),
+        row.deadlineFrom());
+    return true;
   }
 
   /**

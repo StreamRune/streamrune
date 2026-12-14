@@ -78,7 +78,9 @@ public final class SchemaValidator {
                   "pre_fault_status",
                   "dead_letter_pending",
                   "last_applied_offset",
-                  "last_replayed_offset")),
+                  "last_replayed_offset",
+                  // The forward timeout query and every saga load read it.
+                  "deadline_from")),
           Map.entry(
               "outbox_events",
               Set.of(
@@ -148,8 +150,9 @@ public final class SchemaValidator {
                   // replayer on TARGET_PENDING, and joined by the retention sweep so a null-saga
                   // entry whose resolved target saga is still FAULTED is never pruned.
                   "target_saga_id",
-                  // first_replay_started_at is read by every SELECT, established
-                  // once by establishFirstReplayAnchor before an entry's first replay feed, and
+                  // first_replay_started_at is read by every SELECT, set by the publish of a
+                  // poison raised after dispatch or by establishFirstReplayAnchor before an
+                  // entry's first replay feed, and
                   // anchors the re-drive key-age guard (STALE_REDRIVE_BLOCKED) — a missing column
                   // silently disarms the duplicate-forward-dispatch refusal.
                   "first_replay_started_at")),

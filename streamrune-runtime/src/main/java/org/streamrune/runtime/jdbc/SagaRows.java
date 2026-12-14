@@ -64,6 +64,7 @@ public final class SagaRows {
    * @param deadLetterPending whether the saga owns a dead-letter entry
    * @param lastAppliedOffset the highest applied event offset, or {@code null}
    * @param lastReplayedOffset the last replayed event offset, or {@code null}
+   * @param deadlineFrom the instant the forward deadline is measured from
    * @hidden
    */
   @Internal
@@ -79,7 +80,8 @@ public final class SagaRows {
       SagaStatus preFaultStatus,
       boolean deadLetterPending,
       Long lastAppliedOffset,
-      Long lastReplayedOffset) {
+      Long lastReplayedOffset,
+      Instant deadlineFrom) {
 
     /** The row without the saga's state. */
     @Override
@@ -107,6 +109,8 @@ public final class SagaRows {
               + lastAppliedOffset
               + ", lastReplayedOffset="
               + lastReplayedOffset
+              + ", deadlineFrom="
+              + deadlineFrom
               + "]");
     }
 
@@ -114,8 +118,8 @@ public final class SagaRows {
      * Decodes the row {@code rs} is positioned on. It reads {@code state_json}, {@code status},
      * {@code version}, {@code updated_at} (required), {@code episode_version}, {@code
      * episode_claimed_at} (nullable), {@code episode_cause_event_id}, {@code genesis_applied},
-     * {@code pre_fault_status}, {@code dead_letter_pending}, {@code last_applied_offset} and {@code
-     * last_replayed_offset}, in that order.
+     * {@code pre_fault_status}, {@code dead_letter_pending}, {@code last_applied_offset}, {@code
+     * last_replayed_offset} and {@code deadline_from} (required), in that order.
      *
      * @param rs the caller's result set, positioned on a row
      * @param codec the backend's timestamp and flag decoding
@@ -142,6 +146,7 @@ public final class SagaRows {
       boolean deadLetterPending = codec.readFlag(rs, "dead_letter_pending");
       Long lastAppliedOffset = nullableLong(rs, "last_applied_offset");
       Long lastReplayedOffset = nullableLong(rs, "last_replayed_offset");
+      Instant deadlineFrom = codec.readInstant(rs, "deadline_from");
       return new StoredRow(
           stateJson,
           status,
@@ -154,7 +159,8 @@ public final class SagaRows {
           preFaultStatus,
           deadLetterPending,
           lastAppliedOffset,
-          lastReplayedOffset);
+          lastReplayedOffset,
+          deadlineFrom);
     }
   }
 
@@ -345,7 +351,8 @@ public final class SagaRows {
         row.preFaultStatus(),
         row.deadLetterPending(),
         row.lastAppliedOffset(),
-        row.lastReplayedOffset());
+        row.lastReplayedOffset(),
+        row.deadlineFrom());
   }
 
   /**

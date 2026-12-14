@@ -60,7 +60,8 @@ class SagaRowsTest {
                 + " version INTEGER, updated_at INTEGER, episode_version INTEGER,"
                 + " episode_claimed_at INTEGER, episode_cause_event_id TEXT, genesis_applied"
                 + " INTEGER, pre_fault_status TEXT, dead_letter_pending INTEGER,"
-                + " last_applied_offset INTEGER, last_replayed_offset INTEGER)");
+                + " last_applied_offset INTEGER, last_replayed_offset INTEGER,"
+                + " deadline_from INTEGER NOT NULL DEFAULT 0)");
   }
 
   // ---- rules ----
@@ -336,7 +337,8 @@ class SagaRowsTest {
                 SagaStatus.RUNNING,
                 true,
                 41L,
-                40L));
+                40L,
+                Instant.EPOCH));
   }
 
   @Test
@@ -439,7 +441,8 @@ class SagaRowsTest {
             "required updated_at",
             "nullable episode_claimed_at",
             "flag genesis_applied",
-            "flag dead_letter_pending");
+            "flag dead_letter_pending",
+            "required deadline_from");
 
     codec.reads.clear();
     readOne(
@@ -541,7 +544,7 @@ class SagaRowsTest {
     return readOne(
         "SELECT state_json, status, version, updated_at, episode_version, episode_claimed_at,"
             + " episode_cause_event_id, genesis_applied, pre_fault_status, dead_letter_pending,"
-            + " last_applied_offset, last_replayed_offset FROM saga_state",
+            + " last_applied_offset, last_replayed_offset, deadline_from FROM saga_state",
         rs -> SagaRows.StoredRow.of(rs, codec));
   }
 

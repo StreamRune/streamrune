@@ -120,14 +120,20 @@ class PostgresSagaStoreCharacterizationTest {
           + "episode_cause_event_id = CASE WHEN ? AND saga_state.episode_version IS NULL"
           + " THEN CAST(? AS TEXT) ELSE saga_state.episode_cause_event_id END ";
   private static final String UPDATE_CAS =
-      "UPDATE saga_state SET status = ?, state_json = ?::jsonb, "
+      "UPDATE saga_state SET deadline_from = CASE WHEN saga_state.status = 'FAULTED'"
+          + " AND CAST(? AS TEXT) IN ('STARTED', 'RUNNING') THEN NOW()"
+          + " ELSE saga_state.deadline_from END, "
+          + "status = ?, state_json = ?::jsonb, "
           + "version = saga_state.version + 1, updated_at = NOW(), "
           + "pre_fault_status = NULL, "
           + EPISODE_STAMP_SET
           + "WHERE saga_id = ? AND saga_type = ? AND version = ?"
           + " AND status NOT IN ('COMPLETED', 'COMPENSATED', 'FAILED')";
   private static final String APPLY_EVENT =
-      "UPDATE saga_state SET status = ?, state_json = ?::jsonb, "
+      "UPDATE saga_state SET deadline_from = CASE WHEN saga_state.status = 'FAULTED'"
+          + " AND CAST(? AS TEXT) IN ('STARTED', 'RUNNING') THEN NOW()"
+          + " ELSE saga_state.deadline_from END, "
+          + "status = ?, state_json = ?::jsonb, "
           + "version = saga_state.version + 1, updated_at = NOW(), "
           + "pre_fault_status = NULL, "
           + "genesis_applied = saga_state.genesis_applied OR ?, "
@@ -156,23 +162,23 @@ class PostgresSagaStoreCharacterizationTest {
   private static final String SELECT_BY_TYPE =
       "SELECT state_json, status, version, updated_at, episode_version, episode_claimed_at, "
           + "episode_cause_event_id, genesis_applied, pre_fault_status, dead_letter_pending, "
-          + "last_applied_offset, last_replayed_offset"
+          + "last_applied_offset, last_replayed_offset, deadline_from"
           + " FROM saga_state WHERE saga_id = ? AND saga_type = ?";
   private static final String SELECT_ROW_FACTS =
       "SELECT status, dead_letter_pending, last_applied_offset FROM saga_state"
           + " WHERE saga_id = ? AND saga_type = ?";
   private static final String SELECT_TIMED_OUT =
       "WITH forward_timeouts AS ("
-          + "SELECT saga_id, created_at FROM saga_state "
-          + "WHERE saga_type = ? AND status IN ('STARTED', 'RUNNING') AND created_at < ? "
-          + "ORDER BY created_at ASC LIMIT ? FOR UPDATE SKIP LOCKED), "
+          + "SELECT saga_id, deadline_from FROM saga_state "
+          + "WHERE saga_type = ? AND status IN ('STARTED', 'RUNNING') AND deadline_from < ? "
+          + "ORDER BY deadline_from ASC LIMIT ? FOR UPDATE SKIP LOCKED), "
           + "compensation_repicks AS ("
           + "SELECT saga_id, updated_at FROM saga_state "
           + "WHERE saga_type = ? AND status = 'COMPENSATING' AND updated_at < ? "
           + "ORDER BY updated_at ASC LIMIT ? FOR UPDATE SKIP LOCKED) "
           + "SELECT saga_id FROM ("
           + "SELECT saga_id, 0 AS population, "
-          + "row_number() OVER (ORDER BY created_at ASC) AS slot FROM forward_timeouts "
+          + "row_number() OVER (ORDER BY deadline_from ASC) AS slot FROM forward_timeouts "
           + "UNION ALL "
           + "SELECT saga_id, 1 AS population, "
           + "row_number() OVER (ORDER BY updated_at ASC) AS slot FROM compensation_repicks) batch "
@@ -1939,7 +1945,8 @@ class PostgresSagaStoreCharacterizationTest {
                 SagaStatus.COMPENSATING,
                 true,
                 9L,
-                7L));
+                7L,
+                instantValue("SELECT deadline_from FROM saga_state WHERE saga_id = 's'")));
     assertThat(store.loadRowFacts(S, TYPE)).contains(new RowFacts(SagaStatus.FAULTED, true, 9L));
 
     // Genesis pending and shielded: the two flags apart.
@@ -1959,7 +1966,8 @@ class PostgresSagaStoreCharacterizationTest {
                 null,
                 true,
                 null,
-                null));
+                null,
+                instantValue("SELECT deadline_from FROM saga_state WHERE saga_id = 'pending'")));
     assertThat(store.loadRowFacts(pending, TYPE))
         .contains(new RowFacts(SagaStatus.RUNNING, true, null));
 
@@ -1979,7 +1987,8 @@ class PostgresSagaStoreCharacterizationTest {
                 null,
                 false,
                 null,
-                null));
+                null,
+                instantValue("SELECT deadline_from FROM saga_state WHERE saga_id = 'plain'")));
     assertThat(store.loadRowFacts(plain, TYPE))
         .contains(new RowFacts(SagaStatus.RUNNING, false, null));
     assertThat(store.loadRowFacts(SagaId.of("absent"), TYPE)).isEmpty();

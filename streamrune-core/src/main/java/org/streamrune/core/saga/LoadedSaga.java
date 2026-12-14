@@ -112,6 +112,13 @@ import org.streamrune.core.types.EventId;
  * entry discard re-feeds the same event, which this offset lets the executor recognize and skip
  * rather than re-apply.
  *
+ * <p>{@code deadlineFrom} is the instant the saga's forward deadline is measured from ({@link
+ * SagaStore#findTimedOut}): the creation instant, reset to the instant of the write that takes the
+ * row from {@code FAULTED} back to {@code STARTED} or {@code RUNNING}, and left by every other
+ * write. A quarantined saga that a replay brings back gets its whole {@link SagaDecider#timeout()}
+ * again from the replay. On the store's own clock, as the other instants of the row; never {@code
+ * null} on a row a store returns.
+ *
  * @param <S> the saga state type
  */
 public record LoadedSaga<S extends SagaState>(
@@ -126,7 +133,8 @@ public record LoadedSaga<S extends SagaState>(
     SagaStatus preFaultStatus,
     boolean deadLetterPending,
     Long lastAppliedOffset,
-    Long lastReplayedOffset) {
+    Long lastReplayedOffset,
+    Instant deadlineFrom) {
 
   /**
    * The status a step resumes from: the recorded {@link #preFaultStatus()} while FAULTED, the

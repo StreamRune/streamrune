@@ -254,7 +254,7 @@ class CommandFailureClassificationTest {
 
   @Test
   void anUnregisteredEventClassIsDeadLetteredAndNotCountedByTheBreaker() {
-    var error = new UnregisteredEventClassException("event", String.class);
+    var error = UnregisteredEventClassException.forEvent(String.class);
     assertFalse(CommandFailureClassification.PERMANENT_REJECTION.test(error));
     assertTrue(CommandFailureClassification.DLQ_ELIGIBLE.test(error));
     assertFalse(CommandFailureClassification.BREAKER_ELIGIBLE.test(error));
