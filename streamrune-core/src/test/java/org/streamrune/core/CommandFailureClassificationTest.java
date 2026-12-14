@@ -266,4 +266,39 @@ class CommandFailureClassificationTest {
         new RuntimeException(new UnregisteredEventClassException(String.class, "wrapped refusal"));
     assertTrue(CommandFailureClassification.isDeterministicPerAggregate(error));
   }
+
+  @Test
+  void anUnregisteredCommandClassIsAPermanentRejectionLikeAMissingDecider() {
+    var error = UnregisteredCommandClassException.forCommand(String.class);
+    assertTrue(CommandFailureClassification.isPermanentRejection(error));
+    assertFalse(CommandFailureClassification.DLQ_ELIGIBLE.test(error));
+    assertFalse(CommandFailureClassification.BREAKER_ELIGIBLE.test(error));
+    assertFalse(CommandFailureClassification.isDeterministicPerAggregate(error));
+  }
+
+  @Test
+  void anUnregisteredCommandClassIsRecognisedAtTheTopLevelOnly() {
+    var wrapped = new RuntimeException(UnregisteredCommandClassException.forCommand(String.class));
+    assertFalse(CommandFailureClassification.isPermanentRejection(wrapped));
+  }
+
+  @Test
+  void anIdempotencyKeyConflictIsAPermanentRejectionWhateverItsStamp() {
+    var stream =
+        new org.streamrune.core.types.StreamId(
+            new org.streamrune.core.types.AggregateType("order"),
+            new org.streamrune.core.types.AggregateId("42"));
+    var conflict =
+        new IdempotencyKeyConflictException(
+            new org.streamrune.core.types.IdempotencyKey("k"), "ShipOrder", stream, "Ship", stream);
+    for (var stamp : IdempotencyKeyConflictException.RecordedName.values()) {
+      var error =
+          stamp == IdempotencyKeyConflictException.RecordedName.UNSTAMPED
+              ? conflict
+              : conflict.withRecordedName(stamp);
+      assertTrue(CommandFailureClassification.isPermanentRejection(error), stamp.name());
+      assertFalse(CommandFailureClassification.DLQ_ELIGIBLE.test(error), stamp.name());
+      assertFalse(CommandFailureClassification.BREAKER_ELIGIBLE.test(error), stamp.name());
+    }
+  }
 }
