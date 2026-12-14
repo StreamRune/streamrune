@@ -788,6 +788,7 @@ class TypeNamesDocLintTest {
             SagaDeadLetterReplayer.ResumeOutcome.class,
             IdempotencyKeyConflictException.RecordedName.class,
             BackgroundRelayHealthContributor.Status.class,
+            DeadLetterRetryRunner.RetryOutcome.class,
             org.slf4j.event.Level.class)) {
       for (Enum<?> value : type.getEnumConstants()) {
         if (value.name().equals(name)) {

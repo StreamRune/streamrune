@@ -35,7 +35,7 @@ class SagaCommandNameVerdictTest {
   private static IdempotencyKeyConflictException conflict(StreamId presented, RecordedName stamp) {
     var conflict =
         new IdempotencyKeyConflictException(
-            IdempotencyKey.of("saga:s:1:0"), "ShipOrder", ORDER, "Dispatch", presented);
+            new IdempotencyKey("saga:s:1:0"), "ShipOrder", ORDER, "Dispatch", presented);
     return stamp == RecordedName.UNSTAMPED ? conflict : conflict.withRecordedName(stamp);
   }
 

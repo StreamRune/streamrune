@@ -551,8 +551,8 @@ public interface StreamRuneMetrics {
    * Records one saga dead-letter entry written by the saga runner (a poison quarantine or a hold).
    * See {@link org.streamrune.core.metrics.MetricNames#SAGA_QUARANTINED}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaQuarantined(String sagaType) {}
 
@@ -561,8 +561,8 @@ public interface StreamRuneMetrics {
    * poison handler, the compensation-retry sweeper giving up, or the timeout runner. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_FAULTED}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaFaulted(String sagaType) {}
 
@@ -575,15 +575,15 @@ public interface StreamRuneMetrics {
    * <p>A strict subset of {@link #recordSagaQuarantined(String)} — the entry genuinely is a
    * quarantine, so both fire — as is {@link #recordSagaEventHeld(String, String)}, which is what
    * makes {@code quarantined - skipped_while_faulted - event_held} the count of genuine poison
-   * quarantines (a NEW defect, or a forward command quarantined for an event type name; apart from
-   * event-path {@code SagaStaleCompensationEpisodeException} refusals — see {@link
+   * quarantines (a NEW defect, or a forward command quarantined for a type name or a registration;
+   * apart from event-path {@code SagaStaleCompensationEpisodeException} refusals — see {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_SKIPPED_WHILE_FAULTED}) while this series measures
    * the blast radius of a fault that is already known. Called once per event recorded: a redelivery
    * of an event already recorded keeps its entry and is not counted. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_SKIPPED_WHILE_FAULTED}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaSkippedWhileFaulted(String sagaType) {}
 
@@ -599,8 +599,8 @@ public interface StreamRuneMetrics {
    * once per event recorded: a redelivery of an event already recorded, or of one the saga has
    * applied, is not counted. See {@link org.streamrune.core.metrics.MetricNames#SAGA_EVENT_HELD}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    * @param reason the hold reason name
    */
   default void recordSagaEventHeld(String sagaType, String reason) {}
@@ -612,8 +612,8 @@ public interface StreamRuneMetrics {
    * {@link #recordSagaReplayed}. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_REPLAY_DEFERRED}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaReplayDeferred(String sagaType) {}
 
@@ -621,8 +621,8 @@ public interface StreamRuneMetrics {
    * Records a saga compensation attempt. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_COMPENSATION}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    * @param outcome the compensation outcome enum name
    */
   default void recordSagaCompensation(String sagaType, String outcome) {}
@@ -636,8 +636,8 @@ public interface StreamRuneMetrics {
    * #recordSagaCompensation(String, String)}. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_COMPENSATION_RETRIES}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaCompensationRetry(String sagaType) {}
 
@@ -645,8 +645,8 @@ public interface StreamRuneMetrics {
    * Records an optimistic-concurrency (CAS) conflict while persisting saga state. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_CAS_CONFLICTS}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaCasConflict(String sagaType) {}
 
@@ -656,8 +656,8 @@ public interface StreamRuneMetrics {
    * and one stored after it is undone by nothing. One call per such step. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_COMPENSATION_UNDER_FORWARD_STEP}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaCompensationUnderForwardStep(String sagaType) {}
 
@@ -667,8 +667,8 @@ public interface StreamRuneMetrics {
    * The command stored nothing. One call per refused command. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_FORWARD_COMMANDS_FENCED}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaForwardCommandFenced(String sagaType) {}
 
@@ -678,8 +678,8 @@ public interface StreamRuneMetrics {
    * call per re-run; the conflict itself is counted by {@link #recordSagaCasConflict}. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_DELIVERY_RETRIED}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaDeliveryRetried(String sagaType) {}
 
@@ -731,8 +731,8 @@ public interface StreamRuneMetrics {
    * gauge rather than a counter. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_COMPENSATING}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    * @param count the number of {@code COMPENSATING} sagas of this type (never negative)
    */
   default void recordSagaCompensatingBacklog(String sagaType, long count) {}
@@ -744,8 +744,8 @@ public interface StreamRuneMetrics {
    * gauge rather than a counter. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_TIMED_OUT}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    * @param count the number of sagas picked up this cycle (never negative)
    */
   default void recordSagaTimedOutBacklog(String sagaType, long count) {}
@@ -755,8 +755,8 @@ public interface StreamRuneMetrics {
    * was in flight in its process: one call for each saga past its deadline that a poll passes over.
    * See {@link org.streamrune.core.metrics.MetricNames#SAGA_TIMEOUT_CLAIMS_DEFERRED}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaTimeoutClaimDeferred(String sagaType) {}
 
@@ -784,8 +784,8 @@ public interface StreamRuneMetrics {
    * / give-up / compensate-poison quarantines — those write {@code FAULTED} with no entry. See
    * {@link org.streamrune.core.metrics.MetricNames#SAGA_FAULTED_ROWS}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    * @param count the number of {@code FAULTED} sagas of this type (never negative)
    */
   default void recordSagaFaultedRows(String sagaType, long count) {}
@@ -795,8 +795,8 @@ public interface StreamRuneMetrics {
    * deferral is not an attempt and is recorded through {@link #recordSagaReplayDeferred} instead.
    * See {@link org.streamrune.core.metrics.MetricNames#SAGA_REPLAYED}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    * @param outcome the replay outcome enum name
    */
   default void recordSagaReplayed(String sagaType, String outcome) {}
@@ -810,8 +810,8 @@ public interface StreamRuneMetrics {
    * — a forced feed or resume over a fresh episode is not counted. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_FORCED_STALE_RESUME}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    */
   default void recordSagaForcedStaleResume(String sagaType) {}
 
@@ -822,8 +822,8 @@ public interface StreamRuneMetrics {
    * refusal is recorded too. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_RESUME_FAULTED}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    * @param outcome the resume outcome enum name
    */
   default void recordSagaResumeFaulted(String sagaType, String outcome) {}
@@ -834,8 +834,8 @@ public interface StreamRuneMetrics {
    * (its poison entry was discarded). A refusal is recorded too. See {@link
    * org.streamrune.core.metrics.MetricNames#SAGA_COMPENSATE_FAULTED}.
    *
-   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga
-   *     state's fully-qualified class name
+   * @param sagaType the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name
+   *     the saga declares ({@code sagaType()})
    * @param outcome the compensate outcome enum name
    */
   default void recordSagaCompensateFaulted(String sagaType, String outcome) {}

@@ -651,7 +651,7 @@ class SagaUnclaimedTypesStartupCheckTest {
             SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(
                 List.of(runner(FULFILLMENT)),
                 List.of(stepLockTimeoutRunner(FULFILLMENT), stepLockTimeoutRunner(REFUND))))
-        .containsExactly("refund");
+        .containsExactly(REFUND);
     assertThat(warnings())
         .singleElement()
         .satisfies(w -> assertThat(w).contains("[refund] match no SagaRunner"));
@@ -660,7 +660,7 @@ class SagaUnclaimedTypesStartupCheckTest {
     assertThat(
             SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(
                 List.of(), List.of(stepLockTimeoutRunner(REFUND))))
-        .containsExactly("refund");
+        .containsExactly(REFUND);
     assertThat(warnings()).as("a process without saga runners logs its types at INFO").isEmpty();
     assertThat(appender.list)
         .anySatisfy(
@@ -796,6 +796,41 @@ class SagaUnclaimedTypesStartupCheckTest {
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(
                     List.of(), List.of(), List.of(), List.of(), null, List.of()))
+        .doesNotThrowAnyException();
+  }
+
+  /**
+   * A type a runner drives in one store is checked in a second store no runner of it reads: its
+   * sagas there wait for nothing in this process.
+   */
+  @Test
+  void aDrivenTypeWaitingInAStoreNoRunnerOfItReads_refusesTheStart() {
+    var otherStore = new InMemorySagaStore();
+    otherStore.create(
+        SagaId.of("f-9"), FULFILLMENT, new State(SagaStatus.RUNNING), SagaStatus.RUNNING);
+    row(FULFILLMENT, "f-1", SagaStatus.RUNNING);
+
+    assertThatThrownBy(
+            () ->
+                SagaTypeOwnership.requireNoUnclaimedRows(
+                    List.of(runner(FULFILLMENT)),
+                    List.of(),
+                    List.of(otherStore),
+                    List.of(),
+                    null,
+                    List.of()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("fulfillment: RUNNING=1\n");
+    assertThatCode(
+            () ->
+                SagaTypeOwnership.requireNoUnclaimedRows(
+                    List.of(runner(FULFILLMENT)),
+                    List.of(),
+                    List.of(store),
+                    List.of(),
+                    null,
+                    List.of()))
+        .as("the runner's own store")
         .doesNotThrowAnyException();
   }
 }

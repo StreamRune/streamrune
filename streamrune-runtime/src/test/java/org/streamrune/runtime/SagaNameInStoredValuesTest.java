@@ -82,7 +82,7 @@ class SagaNameInStoredValuesTest {
     for (int index = 0; index < 3; index++) {
       assertThat(
               world.inbox.find(
-                  IdempotencyKey.of("saga:flow-state:saga-o-1:" + trigger + ":" + index)))
+                  new IdempotencyKey("saga:flow-state:saga-o-1:" + trigger + ":" + index)))
           .as("forward command %d is keyed under the saga name", index)
           .isPresent();
     }

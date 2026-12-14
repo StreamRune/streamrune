@@ -34,6 +34,7 @@ import org.streamrune.core.types.SagaType;
  *       .commands(commandBus.commandTypes())
  *       .events(eventTypeRegistry)
  *       .sagas(List.of(new OrderFulfillmentSaga()))
+ *       .sagaDeciders(List.of(new RefundSaga()))
  *       .assertMatches();
  * }
  * }</pre>
@@ -57,6 +58,10 @@ import org.streamrune.core.types.SagaType;
  *       the class is new; when it was renamed, the other mismatch of the same kind names the stored
  *       name to pin.
  * </ul>
+ *
+ * <p>The file binds a name to no class: a stored name handed to another class (a pin on the wrong
+ * class) passes, and that class then answers the rows and replays the dead-letter entries stored
+ * under the name.
  *
  * <p>Only the kinds given are compared: a file may hold the lines of other kinds.
  */
@@ -112,7 +117,7 @@ public final class StoredNamesAssertion {
 
   /**
    * Compares the saga names: the {@code sagaType()} of each orchestrator. A call adds to the sagas
-   * of earlier calls and of {@link #timeoutDeciders}.
+   * of earlier calls and of {@link #sagaDeciders}.
    *
    * @param orchestrators the application's saga orchestrators
    * @return this assertion
@@ -131,16 +136,18 @@ public final class StoredNamesAssertion {
   }
 
   /**
-   * Compares the saga names the timeout deciders declare: the {@code sagaType()} of each. The
-   * orchestrator and the decider of one saga declare one name over one state class: one saga. A
-   * call adds to the sagas of earlier calls and of {@link #sagas}.
+   * Compares the saga names the saga deciders declare: the {@code sagaType()} of each — a decider a
+   * {@code SagaRunner} is built from ({@code SagaRunner.Builder#decider}), or the one a {@code
+   * SagaTimeoutRunner} times out. The orchestrator and the decider of one saga declare one name
+   * over one state class: one saga. A call adds to the sagas of earlier calls and of {@link
+   * #sagas}.
    *
    * @param deciders the application's saga deciders
    * @return this assertion
    * @throws IllegalArgumentException if an element is {@code null}, or two sagas declare one name
    *     over two state classes
    */
-  public StoredNamesAssertion timeoutDeciders(Collection<? extends SagaDecider<?>> deciders) {
+  public StoredNamesAssertion sagaDeciders(Collection<? extends SagaDecider<?>> deciders) {
     Objects.requireNonNull(deciders, "deciders is required");
     for (SagaDecider<?> decider : deciders) {
       if (decider == null) {

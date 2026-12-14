@@ -141,12 +141,10 @@ class SagaTimeoutRunnerTerminalizationTest {
   // Test setup
   // ======================================================================
 
-  // The stored saga_type must equal SagaType.fromClass(stateType): the SagaStepExecutor (which the
-  // timeout runner now routes through) derives its CAS-write saga_type from the state class, and
-  // InMemorySagaStore.update type-scopes the CAS. A human label like "TimeoutDecider"
-  // would make the executor's claim/terminal writes miss the seeded row. Mirrors
-  // SagaStepExecutorTest
-  // and SagaConcurrencyRaceTest.FULFILL_TYPE.
+  // The stored saga_type must equal the saga's declared sagaType(): the SagaStepExecutor (which the
+  // timeout runner routes through) writes under that name, and InMemorySagaStore.update
+  // type-scopes the CAS. Another name would make the executor's claim/terminal writes miss the
+  // seeded row. Mirrors SagaStepExecutorTest and SagaConcurrencyRaceTest.FULFILL_TYPE.
   static final SagaType SAGA_TYPE = SagaType.of("fake-saga-state");
 
   /** Far-future cutoff — every saga saved "now" is treated as timed out. */
@@ -550,7 +548,7 @@ class SagaTimeoutRunnerTerminalizationTest {
     assertThat(bus.keys)
         .as("compensation key must be scoped by episodeVersion=2 (the claim's resulting version)")
         .containsExactly(
-            IdempotencyKey.of("saga:fake-saga-state:" + sagaId.value() + ":episode:2:comp:0"));
+            new IdempotencyKey("saga:fake-saga-state:" + sagaId.value() + ":episode:2:comp:0"));
   }
 
   /**
@@ -581,7 +579,7 @@ class SagaTimeoutRunnerTerminalizationTest {
     assertThat(bus.keys)
         .as("resumed episode must reuse episodeVersion=2 (the version at which it was claimed)")
         .containsExactly(
-            IdempotencyKey.of("saga:fake-saga-state:" + sagaId.value() + ":episode:2:comp:0"));
+            new IdempotencyKey("saga:fake-saga-state:" + sagaId.value() + ":episode:2:comp:0"));
 
     var after =
         sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();

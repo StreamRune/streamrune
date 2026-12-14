@@ -126,7 +126,9 @@ public final class SagaTypeWatch {
               + " process holds their lease live, and {} does not list them, so no runner"
               + " delivers their replies, compensates them or replays their dead letters, and the"
               + " next start of this application is refused. Start the release that drives them"
-              + " and drain them, or list them in {}; see {}.",
+              + " and drain them, or list them in {} once this application runs the saga's"
+              + " subscription under its own name (a rename renames the subscription with the"
+              + " saga); see {}.",
           found,
           SagaTypeOwnership.OTHER_SERVICE_TYPES_PROPERTY,
           SagaTypeOwnership.OTHER_SERVICE_TYPES_PROPERTY,

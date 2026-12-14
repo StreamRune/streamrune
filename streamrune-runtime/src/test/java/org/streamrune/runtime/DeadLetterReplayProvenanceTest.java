@@ -160,7 +160,7 @@ class DeadLetterReplayProvenanceTest {
               correlationId == null ? null : CorrelationId.of(correlationId),
               userId == null ? null : UserId.of(userId),
               traceId == null ? null : TraceId.of(traceId),
-              key == null ? null : IdempotencyKey.of(key)));
+              key == null ? null : new IdempotencyKey(key)));
     }
 
     List<EventEnvelope> stored(String paymentId) {

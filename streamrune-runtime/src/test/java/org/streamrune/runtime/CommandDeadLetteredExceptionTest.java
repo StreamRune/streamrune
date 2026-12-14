@@ -212,7 +212,7 @@ class CommandDeadLetteredExceptionTest {
                     SagaOrigins.of("saga-1"),
                     null,
                     new Adjust("c-9", 5),
-                    IdempotencyKey.of("saga:saga-1:9:0"),
+                    new IdempotencyKey("saga:saga-1:9:0"),
                     false));
 
     assertThat(thrown).isSameAs(storeFailure.get());

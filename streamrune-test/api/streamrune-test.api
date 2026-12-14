@@ -1531,8 +1531,8 @@ public final class org.streamrune.test.StoredNamesAssertion
   public java.lang.String render()
   public org.streamrune.test.StoredNamesAssertion commands(org.streamrune.core.CommandTypeRegistry)
   public org.streamrune.test.StoredNamesAssertion events(org.streamrune.core.EventTypeRegistry)
+  public org.streamrune.test.StoredNamesAssertion sagaDeciders(java.util.Collection<? extends org.streamrune.core.saga.SagaDecider<?>>)
   public org.streamrune.test.StoredNamesAssertion sagas(java.util.Collection<? extends org.streamrune.core.saga.SagaOrchestrator<?>>)
-  public org.streamrune.test.StoredNamesAssertion timeoutDeciders(java.util.Collection<? extends org.streamrune.core.saga.SagaDecider<?>>)
   public static org.streamrune.test.StoredNamesAssertion of(java.nio.file.Path)
   public void assertMatches()
 

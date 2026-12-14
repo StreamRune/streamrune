@@ -1050,6 +1050,15 @@ abstract class SagaRunnerHoldTest {
             SagaRunner.errorTypeOf(
                 new SagaSkippedWhileFaultedException(sagaId, GlobalOffset.of(5L))))
         .isSameAs(SagaRunner.SKIPPED_WHILE_FAULTED_ERROR_TYPE);
+    assertThat(SagaRunner.COLLISION_ERROR_TYPE)
+        .isEqualTo(org.streamrune.core.saga.SagaTypeCollisionException.class.getName());
+    assertThat(
+            SagaRunner.errorTypeOf(
+                new org.streamrune.core.saga.SagaTypeCollisionException(
+                    sagaId,
+                    org.streamrune.core.types.SagaType.of("a"),
+                    org.streamrune.core.types.SagaType.of("b"))))
+        .isSameAs(SagaRunner.COLLISION_ERROR_TYPE);
     assertThat(SagaRunner.errorTypeOf(new IllegalStateException("x")))
         .isEqualTo(IllegalStateException.class.getName());
   }

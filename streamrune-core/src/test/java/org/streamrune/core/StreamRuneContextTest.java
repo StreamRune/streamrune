@@ -1142,7 +1142,7 @@ class StreamRuneContextTest {
   // The forward command of a saga in dispatch
   // ---------------------------------------------------------------------------------------------
 
-  private static final IdempotencyKey FORWARD_KEY = IdempotencyKey.of("saga:fwd-1:cmd:0");
+  private static final IdempotencyKey FORWARD_KEY = new IdempotencyKey("saga:fwd-1:cmd:0");
 
   @Test
   void sagaForwardOf_isNullWhenNothingIsBound() {
@@ -1159,7 +1159,7 @@ class StreamRuneContextTest {
               assertSame(ORIGIN, StreamRuneContext.sagaForwardOf(FORWARD_KEY));
               assertSame(
                   ORIGIN,
-                  StreamRuneContext.sagaForwardOf(IdempotencyKey.of(FORWARD_KEY.value())),
+                  StreamRuneContext.sagaForwardOf(new IdempotencyKey(FORWARD_KEY.value())),
                   "keys compare by value");
               assertNull(
                   StreamRuneContext.sagaForwardOf(IdempotencyKey.of("nested-command-key")),

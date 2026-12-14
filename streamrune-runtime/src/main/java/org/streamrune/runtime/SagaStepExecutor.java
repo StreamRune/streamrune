@@ -1083,8 +1083,9 @@ final class SagaStepExecutor<S extends SagaState> {
           + " command class has no decider, or a stored name is not known to the registry that"
           + " reads it. {} command(s) of the step ran before it in this delivery. Nothing is"
           + " compensated: the event is quarantined as a saga dead-letter entry and the saga is"
-          + " FAULTED; the other sagas go on. Register the class or the name (a renamed command"
-          + " keeps its stored name as a pin or an alias), deploy, then run"
+          + " FAULTED; the other sagas go on. Register the class or the name (a command renamed in"
+          + " this release pins its stored name; once a release has stored its new name, it keeps"
+          + " that name and adds the stored one as an alias), deploy, then run"
           + " SagaDeadLetterReplayer.replayAll for the saga: the step runs again under the same"
           + " keys and the commands already stored answer from the command inbox.";
 

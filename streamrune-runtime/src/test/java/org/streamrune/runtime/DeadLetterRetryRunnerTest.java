@@ -1770,7 +1770,7 @@ class DeadLetterRetryRunnerTest {
 
     runner().pollCycle();
 
-    verify(commandBus).execute(any(TestCmd.class), eq(IdempotencyKey.of("dlq-replay:cmd-1")));
+    verify(commandBus).execute(any(TestCmd.class), eq(new IdempotencyKey("dlq-replay:cmd-1")));
     verify(commandBus, never()).execute(any(Command.class));
     assertTrue(dlq.all().isEmpty());
   }
@@ -2614,7 +2614,7 @@ class DeadLetterRetryRunnerTest {
 
     runner.pollCycle();
 
-    verify(commandBus).execute(any(TestCmd.class), eq(IdempotencyKey.of("dlq-replay:due-1")));
+    verify(commandBus).execute(any(TestCmd.class), eq(new IdempotencyKey("dlq-replay:due-1")));
     assertTrue(
         queue.all().stream().noneMatch(e -> e.commandId().value().equals("due-1")),
         "the due entry must be retried and discarded, not starved behind the not-due head entries");

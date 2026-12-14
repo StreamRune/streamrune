@@ -969,7 +969,7 @@ class SagaStepInvariantTest {
 
     /** Pre-commits a key, modelling a command-inbox row written by an earlier episode run. */
     void preCommit(String key) {
-      committed.add(IdempotencyKey.of(key));
+      committed.add(new IdempotencyKey(key));
     }
 
     @Override

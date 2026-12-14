@@ -486,7 +486,7 @@ final class ReferenceApplication implements Application {
     List<SagaTimeoutRunner<?>> timeoutRunners =
         (List<SagaTimeoutRunner<?>>) (List<?>) beansOf(SagaTimeoutRunner.class);
     if (keeps(Rule.TIMEOUT_RUNNERS_COMPARED) && !runners.isEmpty()) {
-      List<String> unmatched =
+      List<org.streamrune.core.types.SagaType> unmatched =
           SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(runners, timeoutRunners);
       if (!unmatched.isEmpty()) {
         logLines.add(

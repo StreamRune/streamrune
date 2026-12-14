@@ -391,10 +391,8 @@ class SagaConcurrencyRaceTest {
   // Test-level wiring
   // ===========================================================================
 
-  // The SagaRunner derives the stored saga_type from the STATE class
-  // (SagaType.fromClass(stateType)), and both its type-scoped load and its CAS-update now enforce
-  // it, so a pre-seeded row must carry the SAME type the FulfillOrchestrator
-  // (stateType=FulfillState)
+  // The SagaRunner stores the saga's declared sagaType(), and both its type-scoped load and its
+  // CAS-update enforce it, so a pre-seeded row must carry the SAME type the FulfillOrchestrator
   // declares — another name would make the runner's load/update miss the row.
   static final SagaType FULFILL_TYPE = SagaType.of("fulfill-state");
   // Same rule for the timeout path: the executor claims and terminalizes under the saga type the

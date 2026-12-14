@@ -221,11 +221,12 @@ public static final class org.streamrune.runtime.DeadLetterRetryRunner$Builder
   public org.streamrune.runtime.DeadLetterRetryRunner$Builder pollInterval(java.time.Duration)
 
 public static enum org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome
-  constants REPLAYED, FAILED, ADMISSION_REFUSED, READER_BEHIND, UNKNOWN_COMMAND_TYPE, STALE_REPLAY_BLOCKED, NOT_DEDUPLICATED, NOT_FOUND
+  constants REPLAYED, FAILED, ADMISSION_REFUSED, READER_BEHIND, UNKNOWN_COMMAND_TYPE, NOT_ROUTED, STALE_REPLAY_BLOCKED, NOT_DEDUPLICATED, NOT_FOUND
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome ADMISSION_REFUSED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome FAILED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome NOT_DEDUPLICATED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome NOT_FOUND
+  public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome NOT_ROUTED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome READER_BEHIND
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome REPLAYED
   public static final org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome STALE_REPLAY_BLOCKED
@@ -533,6 +534,7 @@ public final class org.streamrune.runtime.SagaDeadLetterReplayer
   public boolean discard(org.streamrune.core.saga.SagaId, org.streamrune.core.types.GlobalOffset)
   public java.util.List<org.streamrune.runtime.SagaDeadLetterReplayer$ReplayOutcome> replayAll(org.streamrune.core.saga.SagaId)
   public java.util.List<org.streamrune.runtime.SagaDeadLetterReplayer$ReplayOutcome> replayAll(org.streamrune.core.saga.SagaId, boolean)
+  public org.streamrune.core.types.SagaType sagaType()
   public org.streamrune.runtime.SagaDeadLetterReplayer$CompensateOutcome compensateFaulted(org.streamrune.core.saga.SagaId)
   public org.streamrune.runtime.SagaDeadLetterReplayer$ReplayOutcome replay(org.streamrune.core.saga.SagaId, org.streamrune.core.types.GlobalOffset)
   public org.streamrune.runtime.SagaDeadLetterReplayer$ReplayOutcome replay(org.streamrune.core.saga.SagaId, org.streamrune.core.types.GlobalOffset, boolean)
@@ -675,7 +677,7 @@ public static final class org.streamrune.runtime.SagaTimeoutRunner$Builder<S ext
 
 public final class org.streamrune.runtime.SagaTypeOwnership
   public static final java.lang.String OTHER_SERVICE_TYPES_PROPERTY = "streamrune.saga.other-service-types"
-  public static java.util.List<java.lang.String> requireTimeoutRunnersMatchTheirSagas(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>)
+  public static java.util.List<org.streamrune.core.types.SagaType> requireTimeoutRunnersMatchTheirSagas(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>)
   public static org.streamrune.runtime.SagaTypeWatch watchUnclaimedRows(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>, java.util.Collection<? extends org.streamrune.core.saga.SagaStore>, java.util.Collection<? extends org.streamrune.core.saga.SagaDeadLetterStore>, org.streamrune.core.subscription.SubscriptionLeadership, java.util.Collection<java.lang.String>)
   public static void requireNoUnclaimedRows(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>, java.util.Collection<? extends org.streamrune.core.saga.SagaStore>, java.util.Collection<? extends org.streamrune.core.saga.SagaDeadLetterStore>, org.streamrune.core.subscription.SubscriptionLeadership, java.util.Collection<java.lang.String>)
   public static void requireOneRunnerPerSagaType(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>)

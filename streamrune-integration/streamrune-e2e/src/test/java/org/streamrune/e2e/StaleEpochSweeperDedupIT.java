@@ -63,9 +63,9 @@ import org.streamrune.test.TestEventTypes;
  *       for the sweeper).
  *   <li>The <b>leader</b> replica's real {@link SagaCompensationRetrySweeper} (NOOP leadership =
  *       always leader) re-drives it: it dispatches {@code CancelOrder} under {@code
- *       saga:<id>:episode:1:comp:0} through the shared inbox → the compensation executes once (one
- *       {@code OrderCancelled} appended, the episode key recorded once) → the saga terminalizes
- *       {@code COMPENSATED}.
+ *       saga:<type>:<id>:episode:1:comp:0} through the shared inbox → the compensation executes
+ *       once (one {@code OrderCancelled} appended, the episode key recorded once) → the saga
+ *       terminalizes {@code COMPENSATED}.
  *   <li>The <b>stale</b> replica (one that slipped past the lease gate) re-drives the <em>same</em>
  *       episode. Its sweep dispatches the compensation under the <em>same</em> {@code
  *       episodeCompensationKey}; the command inbox returns the prior result ({@link
@@ -325,7 +325,7 @@ class StaleEpochSweeperDedupIT extends E2ETestBase {
     // to SagaCommandDispatch.episodeCompensationKey(SagaId.of(sagaId), V=1, index=0). It is
     // the seam B.5 relies on: same episode key ⇒ command-inbox dedup.
     IdempotencyKey episodeKey =
-        IdempotencyKey.of("saga:order-saga-state:" + sagaId + ":episode:1:comp:0");
+        new IdempotencyKey("saga:order-saga-state:" + sagaId + ":episode:1:comp:0");
 
     // 2. LEADER re-drive via the real SagaCompensationRetrySweeper (NOOP leadership = always
     // leader).

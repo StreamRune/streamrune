@@ -112,22 +112,22 @@ final class SagaCommandDispatch {
    * is intact) and never terminal {@code FAILED}.
    *
    * <p><b>The context built here is a RECONSTRUCTION, not an ingress.</b> The correlation id is
-   * {@code origin.correlationId()} — the reserved prefix, then the saga id verbatim — and every
-   * background entry point (timeout runner, compensation sweeper, dead-letter replayer) got that
-   * {@code SagaId} out of {@code saga_state} / {@code saga_dead_letters} via {@code
-   * PostgresSagaStore}; the trace/user fields are copied from an ambient context that may itself be
-   * a reconstruction. So this uses the plain {@code RequestContext} constructor and NOT {@code
-   * RequestContext.fromRequest} — the {@code IdConstraints} bound and the refusal of the reserved
-   * prefix belong only where an unauthenticated header first enters the system. Through {@code
-   * fromRequest} no saga could dispatch at all: the door refuses the very prefix this method binds,
-   * and the reserved form of a saga id longer than 239 characters exceeds its length bound.
-   * Enforcing it here threw before the bus was ever called, which the forward classifier reads as
-   * permanent evidence ({@link #isRetryLater} is {@code false} for {@code
-   * IllegalArgumentException}) → claim-first compensation → every compensation dispatch fails
-   * identically at the identical point → terminal {@code FAILED} with the undo never dispatched.
-   * {@code SagaId}s are business ids chosen by application code and are not bound by {@code
-   * IdConstraints} (a saga id may carry a control character), so any such saga would take exactly
-   * that path.
+   * {@code origin.correlationId()} — the reserved prefix, then the saga type and the saga id
+   * verbatim — and every background entry point (timeout runner, compensation sweeper, dead-letter
+   * replayer) got that {@code SagaId} out of {@code saga_state} / {@code saga_dead_letters} via
+   * {@code PostgresSagaStore}; the trace/user fields are copied from an ambient context that may
+   * itself be a reconstruction. So this uses the plain {@code RequestContext} constructor and NOT
+   * {@code RequestContext.fromRequest} — the {@code IdConstraints} bound and the refusal of the
+   * reserved prefix belong only where an unauthenticated header first enters the system. Through
+   * {@code fromRequest} no saga could dispatch at all: the door refuses the very prefix this method
+   * binds, and the reserved form of a saga id longer than 255 minus 17 minus the length of the saga
+   * type exceeds its length bound. Enforcing it here threw before the bus was ever called, which
+   * the forward classifier reads as permanent evidence ({@link #isRetryLater} is {@code false} for
+   * {@code IllegalArgumentException}) → claim-first compensation → every compensation dispatch
+   * fails identically at the identical point → terminal {@code FAILED} with the undo never
+   * dispatched. {@code SagaId}s are business ids chosen by application code and are not bound by
+   * {@code IdConstraints} (a saga id may carry a control character), so any such saga would take
+   * exactly that path.
    *
    * <p>Note also why "sanitize instead of reject" would have been the worse answer here: {@link
    * #forwardKey} and {@link #episodeCompensationKey} both embed {@code sagaId.value()} verbatim, so

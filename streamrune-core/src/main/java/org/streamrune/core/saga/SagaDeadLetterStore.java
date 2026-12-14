@@ -662,10 +662,10 @@ public interface SagaDeadLetterStore {
    *     event can have been keyed in the command inbox: the timestamp of the triggering event (or
    *     the instant of publication, if earlier) when the runner published the entry for a poison
    *     raised after forward commands of that event may already have been stored (a forward command
-   *     refused for an event type name, a store fence refusal it cannot route or a failed read
-   *     after it, a state-conversion failure after the forward loop, a poison of a step run again
-   *     after a lost compare-and-swap); otherwise the instant a replay attempt was FIRST attempted
-   *     on this entry, established by {@link #establishFirstReplayAnchor} — <b>the only
+   *     refused for a type name or a registration, a store fence refusal it cannot route or a
+   *     failed read after it, a state-conversion failure after the forward loop, a poison of a step
+   *     run again after a lost compare-and-swap); otherwise the instant a replay attempt was FIRST
+   *     attempted on this entry, established by {@link #establishFirstReplayAnchor} — <b>the only
    *     replay-related fact the entry keeps</b> (no in-flight marker is needed: the executor's
    *     atomic create-first/CAS writes keep the saga row {@code FAULTED} for an attempt's whole
    *     duration, so the ordinary owner shield — {@code FAULTED} or {@code dead_letter_pending} on

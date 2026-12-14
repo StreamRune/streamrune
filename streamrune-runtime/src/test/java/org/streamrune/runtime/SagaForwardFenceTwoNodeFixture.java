@@ -289,10 +289,10 @@ final class SagaForwardFenceTwoNodeFixture implements AutoCloseable {
 
   /**
    * The rule of the invariant every scenario asserts, read from the shared command inbox: the
-   * forward commands of the order's saga (key {@code saga:<id>:<offset>:<index>}) whose last stored
-   * event lies after the first stored event of one of its compensation commands (key {@code
-   * saga:<id>:episode:<version>:comp:<index>}). The keys are looked up for every offset of the
-   * stream and every index and episode version a scenario can produce.
+   * forward commands of the order's saga (key {@code saga:<type>:<id>:<offset>:<index>}) whose last
+   * stored event lies after the first stored event of one of its compensation commands (key {@code
+   * saga:<type>:<id>:episode:<version>:comp:<index>}). The keys are looked up for every offset of
+   * the stream and every index and episode version a scenario can produce.
    */
   List<LateForwardCommand> forwardCommandsStoredAfterACompensation(String orderId) {
     SagaId sagaId = SagaStepLockFixture.sagaOf(orderId);

@@ -383,9 +383,9 @@ class SagaForwardDispatchClassificationTest {
 
   /**
    * The propagate branch is only correct because redelivery converges: {@code forwardKey} is {@code
-   * saga:<id>:<triggerOffset>:<index>} and nothing durable was written, so the rerun re-evolves the
-   * SAME row to the SAME command list, index 0 dedups in the command inbox, and only the failed
-   * index re-runs.
+   * saga:<type>:<id>:<triggerOffset>:<index>} and nothing durable was written, so the rerun
+   * re-evolves the SAME row to the SAME command list, index 0 dedups in the command inbox, and only
+   * the failed index re-runs.
    */
   @Test
   void afterAPropagatedTransientFailure_redeliveryDedupsIndexZeroAndConverges() {

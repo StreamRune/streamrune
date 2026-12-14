@@ -286,7 +286,7 @@ class SagaCommandClassRenameTest {
   }
 
   private org.streamrune.core.types.IdempotencyKey forwardKeyOfShip() {
-    return org.streamrune.core.types.IdempotencyKey.of(
+    return new org.streamrune.core.types.IdempotencyKey(
         "saga:flow-state:saga-r:" + startEvent.globalOffset().value() + ":0");
   }
 

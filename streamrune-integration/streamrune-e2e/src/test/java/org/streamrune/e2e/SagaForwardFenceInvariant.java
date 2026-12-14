@@ -21,10 +21,10 @@ import org.streamrune.core.types.GlobalOffset;
  *
  * <ul>
  *   <li>{@link #lateForwardCommands}: from {@code command_inbox} and {@code event_stream}. A
- *       forward command of a saga (key {@code saga:<id>:<offset>:<index>}) whose last stored event
- *       lies after the first stored event of one of the saga's compensation commands (key {@code
- *       saga:<id>:episode:<version>:comp:<index>}). The saga ids of these tests contain no {@code
- *       :}, and every command of them stores an event.
+ *       forward command of a saga (key {@code saga:<type>:<id>:<offset>:<index>}) whose last stored
+ *       event lies after the first stored event of one of the saga's compensation commands (key
+ *       {@code saga:<type>:<id>:episode:<version>:comp:<index>}). The saga ids of these tests
+ *       contain no {@code :}, and every command of them stores an event.
  *   <li>{@link #sagasWithAForwardEventAfterACompensationEvent}: from {@code event_stream}, read
  *       through {@link EventStore#readGlobalStream}. The events a saga's commands stored carry the
  *       saga in {@code metadata.sagaOrigin}; no {@code Reserved} or {@code Shipped} may follow the

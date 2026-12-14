@@ -1937,6 +1937,7 @@ public final record org.streamrune.core.types.IdempotencyKey
   public final int hashCode()
   public java.lang.String toString()
   public java.lang.String value()
+  public static final java.util.List<java.lang.String> RESERVED_PREFIXES
   public static org.streamrune.core.types.IdempotencyKey of(java.lang.String)
   public static org.streamrune.core.types.IdempotencyKey scopedTo(java.lang.String, java.lang.String)
 

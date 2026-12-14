@@ -163,7 +163,7 @@ class SagaStoredControlCharacterCorrelationIdTest {
                     SagaOrigins.of(CONTROL_CHAR_SAGA_ID),
                     null,
                     new ReserveStock("step-1"),
-                    IdempotencyKey.of("saga:test-saga:control-char:1:0"),
+                    new IdempotencyKey("saga:test-saga:control-char:1:0"),
                     false))
         .doesNotThrowAnyException();
     assertThat(captured.get())
@@ -199,7 +199,7 @@ class SagaStoredControlCharacterCorrelationIdTest {
                     SagaOrigins.of(longest),
                     null,
                     new ReserveStock("step-1"),
-                    IdempotencyKey.of("saga:test-saga:longest:1:0"),
+                    new IdempotencyKey("saga:test-saga:longest:1:0"),
                     false))
         .doesNotThrowAnyException();
     assertThat(captured.get().value())
@@ -249,7 +249,7 @@ class SagaStoredControlCharacterCorrelationIdTest {
                                 SagaOrigins.of(CONTROL_CHAR_SAGA_ID),
                                 null,
                                 new ReserveStock("step-1"),
-                                IdempotencyKey.of("saga:test-saga:control-char:1:0"),
+                                new IdempotencyKey("saga:test-saga:control-char:1:0"),
                                 false)))
         .doesNotThrowAnyException();
     assertThat(bus.count("step-1")).isEqualTo(1);

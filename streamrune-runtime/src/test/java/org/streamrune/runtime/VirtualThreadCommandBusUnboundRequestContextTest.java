@@ -202,7 +202,7 @@ class VirtualThreadCommandBusUnboundRequestContextTest {
           ORIGIN,
           EventId.of("evt-1"),
           new Touch("t-s1"),
-          IdempotencyKey.of("saga:1:0"),
+          new IdempotencyKey("saga:1:0"),
           false);
     }
 
@@ -228,7 +228,7 @@ class VirtualThreadCommandBusUnboundRequestContextTest {
                       ORIGIN,
                       EventId.of("evt-2"),
                       new Touch("t-s2"),
-                      IdempotencyKey.of("saga:1:1"),
+                      new IdempotencyKey("saga:1:1"),
                       false));
     }
 
@@ -244,7 +244,7 @@ class VirtualThreadCommandBusUnboundRequestContextTest {
           ORIGIN,
           EventId.of("evt-3"),
           new Touch("t-s3"),
-          IdempotencyKey.of("saga:1:2"),
+          new IdempotencyKey("saga:1:2"),
           false);
     }
 

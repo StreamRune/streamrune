@@ -172,7 +172,7 @@ class VirtualThreadCommandBusForwardFenceTest {
   void theMarkerReachesTheStoreForItsOwnKeyOnly() {
     var store = new RecordingEventStore();
     var bus = bus(store, new ShipDecider()).build();
-    var own = IdempotencyKey.of("saga:saga-1:cmd:0");
+    var own = new IdempotencyKey("saga:saga-1:cmd:0");
     var other = IdempotencyKey.of("nested-1");
 
     ScopedValue.where(StreamRuneContext.SAGA_FORWARD, forward(own))
@@ -191,7 +191,7 @@ class VirtualThreadCommandBusForwardFenceTest {
   void aKeyedZeroEventCommandCarriesTheMarker() {
     var store = new RecordingEventStore();
     var bus = bus(store, new ShipDecider()).build();
-    var key = IdempotencyKey.of("saga:saga-1:cmd:1");
+    var key = new IdempotencyKey("saga:saga-1:cmd:1");
 
     ScopedValue.where(StreamRuneContext.SAGA_FORWARD, forward(key))
         .run(() -> bus.execute(new Ship("s-3", false), key));
@@ -209,8 +209,8 @@ class VirtualThreadCommandBusForwardFenceTest {
   void aSagasUnfencedCommandIsNotFenced_whateverForwardMarkerIsBoundAroundItsDispatch() {
     var store = new RecordingEventStore();
     var bus = bus(store, new ShipDecider()).build();
-    var withEvent = IdempotencyKey.of("saga:saga-1:cmd:2");
-    var zeroEvent = IdempotencyKey.of("saga:saga-1:cmd:3");
+    var withEvent = new IdempotencyKey("saga:saga-1:cmd:2");
+    var zeroEvent = new IdempotencyKey("saga:saga-1:cmd:3");
 
     ScopedValue.where(StreamRuneContext.SAGA_FORWARD, forward(withEvent))
         .run(
@@ -244,14 +244,14 @@ class VirtualThreadCommandBusForwardFenceTest {
         ORIGIN,
         EventId.of("evt-4"),
         new Ship("s-7", true),
-        IdempotencyKey.of("saga:saga-1:cmd:4"),
+        new IdempotencyKey("saga:saga-1:cmd:4"),
         true);
     SagaCommandDispatch.dispatch(
         bus,
         ORIGIN,
         EventId.of("evt-5"),
         new Ship("s-8", false),
-        IdempotencyKey.of("saga:saga-1:cmd:5"),
+        new IdempotencyKey("saga:saga-1:cmd:5"),
         true);
 
     assertEquals(List.of(ORIGIN, ORIGIN), store.forwardOf);
@@ -324,7 +324,7 @@ class VirtualThreadCommandBusForwardFenceTest {
             .build();
 
     for (int i = 0; i < 100; i++) {
-      var key = IdempotencyKey.of("saga:saga-1:cmd:" + i);
+      var key = new IdempotencyKey("saga:saga-1:cmd:" + i);
       var command = new Ship("s-" + i, true);
       var refusal =
           assertThrows(
@@ -388,7 +388,7 @@ class VirtualThreadCommandBusForwardFenceTest {
             .withSagaStore(rows)
             .withTracing(tracing);
     var bus = bus(store, new ShipDecider()).commandInbox(inbox).tracing(tracing).build();
-    var key = IdempotencyKey.of("saga:saga-1:cmd:fenced");
+    var key = new IdempotencyKey("saga:saga-1:cmd:fenced");
 
     assertThrows(
         SagaForwardFencedException.class,

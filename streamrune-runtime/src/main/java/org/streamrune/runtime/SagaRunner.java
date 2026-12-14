@@ -1983,7 +1983,7 @@ public final class SagaRunner<S extends SagaState> {
    */
   private void quarantineCollision(SagaTypeCollisionException collision, EventEnvelope event) {
     var recorded = sagaDeadLetterStore.findNullSagaEntry(sagaType, event.globalOffset());
-    if (recorded.isPresent() && recorded.get().errorType().equals(errorTypeOf(collision))) {
+    if (recorded.isPresent() && recorded.get().errorType().equals(COLLISION_ERROR_TYPE)) {
       // The collision is recorded: the entry is kept and nothing new is written, unless its
       // target names another saga id.
       if (!collision.sagaId().equals(recorded.get().targetSagaId())) {
@@ -2015,6 +2015,13 @@ public final class SagaRunner<S extends SagaState> {
       "org.streamrune.runtime.SagaSkippedWhileFaultedException";
 
   /**
+   * The error type of the entry of a start event that met another saga type's row ({@link
+   * SagaTypeCollisionException}). Pinned as text, as {@link #HELD_ERROR_TYPE}: a redelivery or a
+   * replay compares a stored entry's error type with it to find the collision already recorded.
+   */
+  static final String COLLISION_ERROR_TYPE = "org.streamrune.core.saga.SagaTypeCollisionException";
+
+  /**
    * The error types of the entries a hold writes: {@link #HELD_ERROR_TYPE} and {@link
    * #SKIPPED_WHILE_FAULTED_ERROR_TYPE}. An entry with any other error type was written by the
    * poison handler ({@link #isUnfinishedPoison}), and {@link #recordHold} refuses a cause outside
@@ -2032,6 +2039,7 @@ public final class SagaRunner<S extends SagaState> {
     return switch (cause) {
       case SagaEventHeldException _ -> HELD_ERROR_TYPE;
       case SagaSkippedWhileFaultedException _ -> SKIPPED_WHILE_FAULTED_ERROR_TYPE;
+      case SagaTypeCollisionException _ -> COLLISION_ERROR_TYPE;
       default -> cause.getClass().getName();
     };
   }

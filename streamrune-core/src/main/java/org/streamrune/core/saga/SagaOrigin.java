@@ -77,9 +77,9 @@ public record SagaOrigin(SagaType sagaType, SagaId sagaId, int hop) {
    * IdConstraints#RESERVED_PREFIX}). Saga dispatch binds it around every command the saga sends,
    * and the command bus writes it into every event that carries this origin, at any hop. It is a
    * function of the saga type and the saga id alone: the hop takes no part in it. A sink that
-   * carries no origin (a log line, a dead-letter entry, an audit row, an outbox message) therefore
-   * still says which saga caused the work, and two sagas of different types over one business id
-   * have two correlation ids.
+   * carries no origin (a log line, an audit row, an outbox message whose mapper copies the event's
+   * correlation id) therefore still says which saga caused the work, and two sagas of different
+   * types over one business id have two correlation ids.
    *
    * <p>The form is reserved: the request edge refuses a client value that starts with the prefix,
    * so this value never comes from a request. It is tracing data all the same — a saga runner

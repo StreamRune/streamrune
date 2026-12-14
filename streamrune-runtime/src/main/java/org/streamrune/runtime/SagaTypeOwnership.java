@@ -289,7 +289,7 @@ public final class SagaTypeOwnership {
    * @return the saga types of the timeout runners no saga runner drives, in name order
    * @throws IllegalStateException if two of them declare one name over two state classes
    */
-  public static List<String> requireTimeoutRunnersMatchTheirSagas(
+  public static List<SagaType> requireTimeoutRunnersMatchTheirSagas(
       Collection<? extends SagaRunner<?>> sagaRunners,
       Collection<? extends SagaTimeoutRunner<?>> timeoutRunners) {
     Map<String, Class<?>> stateClasses = new TreeMap<>();
@@ -352,7 +352,7 @@ public final class SagaTypeOwnership {
           unmatched,
           runnerTypes);
     }
-    return List.copyOf(unmatched);
+    return unmatched.stream().map(SagaType::of).toList();
   }
 
   /** Whether two stores are one instance, or say they keep the same rows. */
@@ -414,7 +414,26 @@ public final class SagaTypeOwnership {
    * #keepTheSameRows}) and the saga dead-letter stores (one per instance). A store given is read in
    * place of a driver's store that keeps the same rows.
    */
-  record Stores(List<SagaStore> sagaStores, List<SagaDeadLetterStore> deadLetterStores) {
+  record Stores(
+      List<SagaStore> sagaStores,
+      List<SagaDeadLetterStore> deadLetterStores,
+      Map<SagaStore, Set<String>> drivenIn) {
+
+    /**
+     * Stores with no record of which types are driven in which store: the types driven anywhere.
+     */
+    Stores(List<SagaStore> sagaStores, List<SagaDeadLetterStore> deadLetterStores) {
+      this(sagaStores, deadLetterStores, Map.of());
+    }
+
+    /**
+     * Whether a driver of {@code type} reads {@code store}'s rows; for a store the drivers were not
+     * recorded for, whether a driver of the process drives the type at all.
+     */
+    boolean drives(SagaStore store, String type, Set<String> drivenAnywhere) {
+      Set<String> here = drivenIn.get(store);
+      return here != null ? here.contains(type) : drivenAnywhere.contains(type);
+    }
 
     static Stores of(
         Collection<? extends SagaRunner<?>> sagaRunners,
@@ -444,7 +463,32 @@ public final class SagaTypeOwnership {
           }
         }
       }
-      return new Stores(List.copyOf(sagas), List.copyOf(deadLetters));
+      Map<SagaStore, Set<String>> drivenIn = new java.util.IdentityHashMap<>();
+      boolean timeoutRunnersDrive = typesOf(sagaRunners).isEmpty();
+      for (SagaStore store : sagas) {
+        Set<String> here = new TreeSet<>();
+        if (sagaRunners != null) {
+          for (SagaRunner<?> runner : sagaRunners) {
+            if (runner != null && keepTheSameRows(store, runner.sagaStore())) {
+              here.add(runner.sagaType().value());
+            }
+          }
+        }
+        if (timeoutRunnersDrive && timeoutRunners != null) {
+          for (SagaTimeoutRunner<?> timeoutRunner : timeoutRunners) {
+            if (timeoutRunner != null
+                && timeoutRunner.builtWithStepLock()
+                && keepTheSameRows(store, timeoutRunner.sagaStore())) {
+              here.add(timeoutRunner.sagaType().value());
+            }
+          }
+        }
+        drivenIn.put(store, here);
+      }
+      return new Stores(
+          List.copyOf(sagas),
+          List.copyOf(deadLetters),
+          java.util.Collections.unmodifiableMap(drivenIn));
     }
 
     private static void addSagaStore(List<SagaStore> stores, SagaStore store) {
@@ -500,7 +544,19 @@ public final class SagaTypeOwnership {
     Map<String, String> ledElsewhere = new TreeMap<>();
     Set<String> endedOnly = new TreeSet<>();
     for (String type : stored) {
-      if (driven.contains(type) || listed.contains(type)) {
+      if (listed.contains(type)) {
+        continue;
+      }
+      // A type a driver drives is checked in the stores no driver of it reads: its sagas there
+      // wait for nothing in this process.
+      boolean drivenAnywhere = driven.contains(type);
+      List<SagaStore> unread = new ArrayList<>();
+      for (SagaStore store : holders.getOrDefault(type, List.of())) {
+        if (!stores.drives(store, type, driven)) {
+          unread.add(store);
+        }
+      }
+      if (drivenAnywhere && unread.isEmpty()) {
         continue;
       }
       if (type == null || !SagaType.SYNTAX.matcher(type).matches()) {
@@ -512,12 +568,14 @@ public final class SagaTypeOwnership {
         continue;
       }
       Map<SagaStatus, Long> notOver = new EnumMap<>(SagaStatus.class);
-      for (SagaStore store : holders.getOrDefault(type, List.of())) {
+      for (SagaStore store : unread) {
         notOverCounts(store, SagaType.of(type)).forEach((s, n) -> notOver.merge(s, n, Long::sum));
       }
-      boolean deadLetters = withDeadLetters.contains(type);
+      boolean deadLetters = !drivenAnywhere && withDeadLetters.contains(type);
       if (notOver.isEmpty() && !deadLetters) {
-        endedOnly.add(type);
+        if (!drivenAnywhere) {
+          endedOnly.add(type);
+        }
         continue;
       }
       String waiting = describe(notOver) + (deadLetters ? "; saga dead letters" : "");
@@ -654,8 +712,13 @@ public final class SagaTypeOwnership {
                 + " with the release that drives it: see ")
         .append(RUNBOOK)
         .append(
-            ". If another service, or another release during a rollout or a rollback, drives these"
-                + " types over the same database, list them; add this line to the configuration:\n  ")
+            ". In a rollback across a rename of a saga of this application, first restore the"
+                + " saga's subscription name of the release rolled back to (the rename renames the"
+                + " subscription with the saga): on the other release's subscription this"
+                + " application would read past the replies of their sagas. If another service,"
+                + " another release during a rollout, or a rollback on its own subscription drives"
+                + " these types over the same database, list them; add this line to the"
+                + " configuration:\n  ")
         .append(OTHER_SERVICE_TYPES_PROPERTY)
         .append('=')
         .append(list)

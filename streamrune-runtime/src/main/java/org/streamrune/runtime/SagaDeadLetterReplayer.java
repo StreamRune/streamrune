@@ -1453,7 +1453,11 @@ public final class SagaDeadLetterReplayer {
     return sagaRunner.stateType();
   }
 
-  private SagaType sagaType() {
+  /**
+   * The saga type this replayer replays the dead letters of: the name its runner's saga declares,
+   * as every saga driver reports it ({@link SagaRunner#sagaType()}).
+   */
+  public SagaType sagaType() {
     return sagaRunner.sagaType();
   }
 

@@ -276,13 +276,13 @@ class StoredNamesAssertionTest {
   @Test
   void theSagaNamesAreRenderedAndMatched() throws IOException {
     var sagas = java.util.List.of(new NamedSaga(SagaType.of("order-fulfillment")));
-    String rendered = StoredNamesAssertion.of(dir.resolve("x")).timeoutDeciders(sagas).render();
+    String rendered = StoredNamesAssertion.of(dir.resolve("x")).sagaDeciders(sagas).render();
 
     assertEquals(
         "# Stored names: a line per name this application writes.\n" + "saga order-fulfillment\n",
         rendered);
     Path names = file(rendered);
-    assertDoesNotThrow(() -> StoredNamesAssertion.of(names).timeoutDeciders(sagas).assertMatches());
+    assertDoesNotThrow(() -> StoredNamesAssertion.of(names).sagaDeciders(sagas).assertMatches());
   }
 
   /** A saga whose sagaType() changed fails, naming the stored name to return again. */
@@ -295,7 +295,7 @@ class StoredNamesAssertionTest {
             AssertionError.class,
             () ->
                 StoredNamesAssertion.of(names)
-                    .timeoutDeciders(java.util.List.of(new NamedSaga(SagaType.of("fulfillment"))))
+                    .sagaDeciders(java.util.List.of(new NamedSaga(SagaType.of("fulfillment"))))
                     .assertMatches());
 
     assertTrue(
@@ -343,7 +343,7 @@ class StoredNamesAssertionTest {
         assertThrows(
             IllegalArgumentException.class,
             () ->
-                assertion.timeoutDeciders(
+                assertion.sagaDeciders(
                     java.util.List.of(
                         new NamedSaga(SagaType.of("a")), new NamedRefund(SagaType.of("a")))));
     org.junit.jupiter.api.Assertions.assertTrue(
@@ -353,7 +353,7 @@ class StoredNamesAssertionTest {
         twoSagas.getMessage());
     assertThrows(
         IllegalArgumentException.class,
-        () -> assertion.timeoutDeciders(java.util.Arrays.asList((NamedSaga) null)));
+        () -> assertion.sagaDeciders(java.util.Arrays.asList((NamedSaga) null)));
   }
 
   /** The orchestrator and the timeout decider of one saga declare one name over one state class. */
@@ -361,7 +361,7 @@ class StoredNamesAssertionTest {
   void twoObjectsOfOneSagaListOneName() {
     String rendered =
         StoredNamesAssertion.of(dir.resolve("x"))
-            .timeoutDeciders(
+            .sagaDeciders(
                 java.util.List.of(new NamedSaga(SagaType.of("a")), new NamedSaga(SagaType.of("a"))))
             .render();
     org.junit.jupiter.api.Assertions.assertEquals(
@@ -417,7 +417,7 @@ class StoredNamesAssertionTest {
     String rendered =
         StoredNamesAssertion.of(dir.resolve("x"))
             .sagas(java.util.List.of(new NamedOrchestrator(SagaType.of("a"))))
-            .timeoutDeciders(java.util.List.of(new NamedSaga(SagaType.of("a"))))
+            .sagaDeciders(java.util.List.of(new NamedSaga(SagaType.of("a"))))
             .render();
     assertEquals("# Stored names: a line per name this application writes.\nsaga a\n", rendered);
     assertThrows(

@@ -297,7 +297,8 @@ public final class AnnotationAuthorizationInterceptor implements CommandIntercep
     LOG.warn(
         "Authorization check SKIPPED for {} ({}): executing under the '{}' system principal because"
             + " resolver {} requires a request context and this replay runs on the dead-letter"
-            + " retry thread. The command already passed authorization when it was submitted; the"
+            + " retry thread. The command stored under this name passed authorization when it was"
+            + " submitted; the"
             + " replay runs as the user its dead-letter entry recorded, which the events and the"
             + " audit row (when auditing is on) of command {} carry. No fresh per-user check was"
             + " made now."

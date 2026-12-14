@@ -351,7 +351,7 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
                 .correlationId(),
             Instant.now(),
             Map.of());
-    var key = org.streamrune.core.types.IdempotencyKey.of("saga:k:1:0");
+    var key = new org.streamrune.core.types.IdempotencyKey("saga:k:1:0");
 
     try (Guarded guarded = Guarded.create()) {
       var thrown = new java.util.concurrent.atomic.AtomicReference<Throwable>();

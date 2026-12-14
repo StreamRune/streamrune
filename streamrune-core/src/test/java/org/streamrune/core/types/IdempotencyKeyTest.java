@@ -15,19 +15,19 @@ class IdempotencyKeyTest {
 
   @Test
   void of_returnsValueWithCorrectValue() {
-    var key = IdempotencyKey.of("saga:order-1:42:0");
+    var key = new IdempotencyKey("saga:order-1:42:0");
     assertEquals("saga:order-1:42:0", key.value());
   }
 
   @Test
   void toString_returnsValue() {
-    var key = IdempotencyKey.of("saga:order-1:42:0");
+    var key = new IdempotencyKey("saga:order-1:42:0");
     assertEquals("saga:order-1:42:0", key.toString());
   }
 
   @Test
   void jsonRoundTrip() throws Exception {
-    var key = IdempotencyKey.of("saga:order-1:42:0");
+    var key = new IdempotencyKey("saga:order-1:42:0");
     assertEquals("\"saga:order-1:42:0\"", mapper.writeValueAsString(key));
     assertEquals(key, mapper.readValue("\"saga:order-1:42:0\"", IdempotencyKey.class));
   }
@@ -212,5 +212,27 @@ class IdempotencyKeyTest {
 
   private static String hex(char c) {
     return String.format("U+%04X", (int) c);
+  }
+
+  /**
+   * The ingress doors refuse the prefixes of the keys the framework derives, so a caller cannot
+   * record a saga's next key, or a replay's, for a command of its own; the decode door keeps them.
+   */
+  @Test
+  void theIngressDoorsRefuseTheFrameworksKeyPrefixes() {
+    for (String reserved :
+        java.util.List.of("saga:order:o-1:7:0", "dlq-replay:c-1", "saga:", "dlq-replay:")) {
+      var refused = assertThrows(IllegalArgumentException.class, () -> IdempotencyKey.of(reserved));
+      assertTrue(refused.getMessage().contains("scopedTo"), refused.getMessage());
+      assertThrows(
+          IllegalArgumentException.class, () -> IdempotencyKey.scopedTo(reserved, "client-key"));
+      assertEquals(reserved, new IdempotencyKey(reserved).value());
+    }
+    assertEquals(
+        "tenant-1|saga:order:o-1:7:0",
+        IdempotencyKey.scopedTo("tenant-1", "saga:order:o-1:7:0").value(),
+        "a scoped key cannot start with a reserved prefix, whatever the client's part says");
+    assertEquals("sagas:1", IdempotencyKey.of("sagas:1").value());
+    assertEquals(java.util.List.of("saga:", "dlq-replay:"), IdempotencyKey.RESERVED_PREFIXES);
   }
 }

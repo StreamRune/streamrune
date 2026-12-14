@@ -76,7 +76,7 @@ class SagaCommandDispatchTest {
         origin("saga-corr-x"),
         EventId.of("evt-7"),
         new Cmd("c"),
-        IdempotencyKey.of("saga:x:1:0"),
+        new IdempotencyKey("saga:x:1:0"),
         false);
 
     assertThat(bound.get().correlationId())
@@ -98,7 +98,7 @@ class SagaCommandDispatchTest {
         origin("saga-corr-x"),
         null,
         new Cmd("c"),
-        IdempotencyKey.of("saga:x:1:0"),
+        new IdempotencyKey("saga:x:1:0"),
         false);
 
     assertThat(bound.get().cause())
@@ -116,7 +116,7 @@ class SagaCommandDispatchTest {
                     null,
                     EventId.of("evt-7"),
                     new Cmd("c"),
-                    IdempotencyKey.of("saga:x:1:0"),
+                    new IdempotencyKey("saga:x:1:0"),
                     false))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("origin is required");
@@ -332,7 +332,7 @@ class SagaCommandDispatchTest {
                     origin("saga-1"),
                     null,
                     new Cmd("c"),
-                    IdempotencyKey.of("saga:x:1:0"),
+                    new IdempotencyKey("saga:x:1:0"),
                     false))
         .isInstanceOf(SagaCommandVetoedException.class)
         // Classification contract: a veto is deliberately NOT a DomainException. It
@@ -362,7 +362,7 @@ class SagaCommandDispatchTest {
                     origin("saga-1"),
                     null,
                     new Cmd("c"),
-                    IdempotencyKey.of("saga:x:1:0"),
+                    new IdempotencyKey("saga:x:1:0"),
                     false))
         .doesNotThrowAnyException();
   }
@@ -380,7 +380,7 @@ class SagaCommandDispatchTest {
     CommandBus.CommandResult storedNothing =
         new CommandBus.CommandResult(
             List.of(), StreamId.of(TYPE, AggregateId.of("s1")), Version.initial(), List.of());
-    IdempotencyKey key = IdempotencyKey.of("saga:x:1:0");
+    IdempotencyKey key = new IdempotencyKey("saga:x:1:0");
 
     assertThat(
             SagaCommandDispatch.dispatch(

@@ -307,7 +307,7 @@ class VirtualThreadCommandBusKeyedDuplicateTest {
     var bus = bus(store, inbox, locker, decider, interceptor);
 
     var cmd = new ConfirmOrder("o-1");
-    var key = IdempotencyKey.of("saga:s-1:7:0");
+    var key = new IdempotencyKey("saga:s-1:7:0");
 
     CommandResult first;
     CommandResult second;
@@ -384,7 +384,7 @@ class VirtualThreadCommandBusKeyedDuplicateTest {
     var bus = bus(store, inbox, NON_SERIALIZING, decider);
 
     var cmd = new ConfirmOrder("o-2");
-    var key = IdempotencyKey.of("saga:s-2:9:0");
+    var key = new IdempotencyKey("saga:s-2:9:0");
 
     CommandResult first;
     CommandResult second;
@@ -442,7 +442,7 @@ class VirtualThreadCommandBusKeyedDuplicateTest {
     var decider = new ConfirmDecider();
     var bus = bus(store, inbox, new LocalStripedLocker(16), decider);
 
-    CommandResult result = bus.execute(new ConfirmOrder("o-3"), IdempotencyKey.of("saga:s-3:1:0"));
+    CommandResult result = bus.execute(new ConfirmOrder("o-3"), new IdempotencyKey("saga:s-3:1:0"));
 
     assertTrue(result.idempotentReplay(), "the retried attempt returns the recorded outcome");
     assertEquals(1, decider.decisions.get(), "no second decider run on the retry");
@@ -462,7 +462,7 @@ class VirtualThreadCommandBusKeyedDuplicateTest {
     var bus = bus(store, inbox, new LocalStripedLocker(16), decider);
 
     bus.execute(new ConfirmOrder("o-4")); // unkeyed: confirmed, nothing recorded in the inbox
-    var key = IdempotencyKey.of("saga:s-4:3:0");
+    var key = new IdempotencyKey("saga:s-4:3:0");
 
     assertThrows(DomainException.class, () -> bus.execute(new ConfirmOrder("o-4"), key));
     assertTrue(inbox.find(key).isEmpty(), "a rejection records nothing");
@@ -484,7 +484,7 @@ class VirtualThreadCommandBusKeyedDuplicateTest {
     var bus = bus(store, failingAfterRejection, new LocalStripedLocker(16), decider);
 
     bus.execute(new ConfirmOrder("o-5")); // confirmed, unkeyed
-    var key = IdempotencyKey.of("saga:s-5:4:0");
+    var key = new IdempotencyKey("saga:s-5:4:0");
 
     EventStoreException failure =
         assertThrows(EventStoreException.class, () -> bus.execute(new ConfirmOrder("o-5"), key));
