@@ -1000,6 +1000,22 @@ Unreleased changes to event type names (Changed):
 - **`StoredNamesAssertion` and `CommandNamesContract` in the test kit.** The assertion compares a
   bus's `commandTypes()` and an `EventTypeRegistry` with a names file the application commits, and
   names the pin or alias line that fixes a mismatch.
+- **`CommandContext.commandType()` is the registered name.** An interceptor reads the name the
+  command is stored under — the simple class name unless the application names the command
+  otherwise — not a name derived from the class on its own.
+- **The integrations take the application's command names.** Spring, Quarkus and Micronaut hand a
+  `CommandNames` bean, or an explicit `CommandTypeRegistry` bean, to the command bus they build; the
+  dead-letter runner reads with the bus's registry, and over a bus it cannot read (a decorator) with
+  the registry of the `VirtualThreadCommandBus` bean, else the `CommandTypeRegistry` bean. A
+  start-up validator in each (`StreamRuneCommandNamesValidator`) refuses two `CommandNames` beans,
+  two `CommandTypeRegistry` beans, one of each, a bean that a `VirtualThreadCommandBus` bean was not
+  built with (a bus the application builds itself takes the integration's place, so the bean would
+  be unused; beans are compared by instance), and two buses that name one command class
+  differently. `DeadLetterRetryRunner.commandTypes()` returns the registry a runner reads with. The
+  integration TCK states these rules.
+- **The documented query for the GDPR audit rows escapes its underscore.** In a `LIKE` pattern an
+  unescaped `_` matches any character, so the javadoc of `GdprAuditWriter` and the audit guide give
+  `LIKE 'GDPR\_%' ESCAPE '\'`.
 
 ### Modules
 

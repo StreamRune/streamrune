@@ -1553,6 +1553,21 @@ Choose the procedure by the kind of change:
    release A as in release B and in every later schema bump: rows under a name without an upcaster
    are written and read at version 1, and a row stored above that is refused with
    `EventSchemaAheadException`.
+
+   **2c. A command class is moved, renamed or given another name.** A command is stored in the
+   command inbox, the dead-letter queue and the audit log under its registered name: its simple
+   class name unless `CommandNames` or an explicit `CommandTypeRegistry` names it otherwise. A
+   move to another package changes nothing. A rename changes the default name, so pin the name as
+   stored (`CommandNames.builder().name("ShipOrder", DispatchOrder.class)`) in the release that
+   renames the class. A changed name ships in two releases, as an event name does: release A keeps
+   writing the old name and reads the new one as an alias, release B writes the new name and keeps
+   the old one as an alias for at least the inbox retention window
+   (`streamrune.inbox.retention-max-age`) and while dead-letter entries are stored under it. Before
+   a command type is removed, replay or discard its dead-letter entries. A replica that meets a
+   name it does not answer to refuses a keyed re-send (a saga's forward command is quarantined
+   instead), and its dead-letter runner counts the entry as an unknown command type and replays it
+   without counting an attempt once a replica that knows the name holds its lease. See
+   [Event, command and saga names](advanced/type-names.md).
 3. **The aggregate's state class changes shape: bump `snapshotVersion`.** A snapshot is bound
    strictly too, but a field the state class gained binds as `null` from a snapshot the previous
    release wrote, and that snapshot then stands in for the events it covers. Raise the

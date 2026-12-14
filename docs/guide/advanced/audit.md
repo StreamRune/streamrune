@@ -20,7 +20,9 @@ In `after(ctx)`: writes `AuditEntry` with `AuditOutcome.SUCCESS` and `eventCount
 
 In `onError(ctx, error)`: writes `AuditEntry` with `AuditOutcome.FAILURE`, `errorMessage = LogSanitizer.sanitizeFreeText(error.getMessage())`, and `eventCount = 0`. The veto text is sanitized the same way (see the notes below).
 
-`AuditEntry` fields: `commandId` (`CommandId`), `commandType` (simple class name), `aggregateType` (`AggregateType`, nullable — `null` for query-origin and subject entries), `aggregateId` (`AggregateId`), `userId` (`UserId`, nullable), `occurredAt` (`Instant`), `outcome` (`AuditOutcome`), `errorMessage` (nullable), `eventCount` (int), `correlationId` (`CorrelationId`, nullable — ties the row to the originating request flow).
+`AuditEntry` fields: `commandId` (`CommandId`), `commandType` (the command's registered name, see below), `aggregateType` (`AggregateType`, nullable — `null` for query-origin and subject entries), `aggregateId` (`AggregateId`), `userId` (`UserId`, nullable), `occurredAt` (`Instant`), `outcome` (`AuditOutcome`), `errorMessage` (nullable), `eventCount` (int), `correlationId` (`CorrelationId`, nullable — ties the row to the originating request flow).
+
+`commandType` is the name the command is stored under everywhere, as in the command inbox and the dead-letter queue: its simple class name unless the application names the command otherwise (see [Event, command and saga names](type-names.md)). The rows of the GDPR services carry `GDPR_<action>`.
 
 **Which correlation id a row carries.** The one the dispatch ran under, which is the one the command bus writes into the events of the same command: the bound request context's, or — whenever a saga origin is bound — that origin's reserved one, `streamrune:saga:<sagaId>`, whatever context the application bound around a nested command. A command dispatched with neither bound — a startup task, a scheduler, a listener's plain `commandBus.execute` — has the correlation id `VirtualThreadCommandBus` generates for it before its interceptors run: its row and its events carry that id, and a command executed inside it with nothing bound gets an id of its own. A command row and the events of its command, in `event_stream` and in `event_audit_log`, therefore never name different correlation ids: the correlation id of an event, as `EventAuditQuery.findByCorrelationId` takes it, is the `correlation_id` of the `audit_log` row of the command that stored it. The row of an `@Auditable` query dispatched with neither bound names none: a query stores no event.
 
@@ -116,7 +118,15 @@ WHERE outcome = 'FAILURE' AND occurred_at > NOW() - INTERVAL '1 hour';
 
 -- Event production rate by command type
 SELECT command_type, SUM(event_count) FROM audit_log GROUP BY command_type;
+
+-- The rows of the GDPR services. The underscore is escaped: in a LIKE pattern an unescaped _
+-- matches any character, so 'GDPR_%' would also match a name such as GDPRConsent.
+SELECT * FROM audit_log WHERE command_type LIKE 'GDPR\_%' ESCAPE '\';
 ```
+
+`command_type` holds the name of its time. A command renamed with an alias keeps its old rows under
+the old name: `CommandAuditQuery.findByCommandType` and the compliance report read the column as
+stored, so a history across a name change is read under both names.
 
 ## Configuration
 

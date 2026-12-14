@@ -1480,6 +1480,7 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   `StreamRuneMetrics` bean.
 - Startup validators, all fail-closed: `StreamRuneConfigValidator` (durations),
   `SagaRetentionValidator`, `SagaStateCryptoValidator`, `StreamRuneAuthorizationValidator`,
+  `StreamRuneCommandNamesValidator` (the command names every command bus stores),
   `StreamRuneRequestIdentityValidator`, the `@Encrypted`-without-engine check, and the JVM check
   (`GraalJitGuard`, see Operations; `streamrune.jvm.allow-graal-jit`). The validator the
   integrations share, `SagaRetentionValidator`, and `GraalJitGuard` are

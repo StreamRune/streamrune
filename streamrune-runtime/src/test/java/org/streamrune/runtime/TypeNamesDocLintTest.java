@@ -18,11 +18,25 @@ import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.streamrune.core.AggregateState;
+import org.streamrune.core.Command;
 import org.streamrune.core.CommandFailureClassification;
+import org.streamrune.core.CommandNames;
+import org.streamrune.core.DeciderFactory;
+import org.streamrune.core.DerivedCommandNaming;
 import org.streamrune.core.DomainEvent;
+import org.streamrune.core.IdempotencyKeyConflictException;
+import org.streamrune.core.IdempotencyKeyConflictException.RecordedName;
+import org.streamrune.core.NoDeciderException;
+import org.streamrune.core.SimpleCommandTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.UnknownEventTypeException;
+import org.streamrune.core.UnregisteredCommandClassException;
 import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.StreamId;
 import org.streamrune.runtime.SagaCommandDispatch.CompensationOutcome;
 import org.streamrune.runtime.SagaCommandDispatch.ForwardVerdict;
 
@@ -37,12 +51,15 @@ import org.streamrune.runtime.SagaCommandDispatch.ForwardVerdict;
  *       SagaCommandDispatch#compensationVerdict} (saga compensation); a row the test cannot build
  *       fails, and so does a failure the table leaves out;
  *   <li>every message the page quotes matches a message the code produces, with each {@code
- *       <placeholder>} standing for any text, and every such message is quoted;
+ *       <placeholder>} standing for any text, and every such message is quoted. The start-up
+ *       refusals of the framework integrations are read from the source of {@code
+ *       CommandNamesWiring} in {@code streamrune-integration-api}, which this module cannot depend
+ *       on: each message method's string literals, with any other expression standing for any text;
  *   <li>every class, and every method written {@code Class#method} or {@code Class.method(...)},
  *       that the page names exists.
  * </ul>
  *
- * <p>The page is declared as an input of this module's {@code docLintTest} task.
+ * <p>The page and that source are declared as inputs of this module's {@code docLintTest} task.
  */
 class TypeNamesDocLintTest {
 
@@ -69,30 +86,101 @@ class TypeNamesDocLintTest {
           "org.streamrune.core.saga.",
           "org.streamrune.core.types.",
           "org.streamrune.runtime.",
+          "org.streamrune.test.",
           "java.lang.");
+
+  /** The source the integrations' start-up refusals are read from. */
+  private static final String WIRING_SOURCE =
+      "streamrune-integration/streamrune-integration-api/src/main/java/org/streamrune/integration/"
+          + "CommandNamesWiring.java";
+
+  /** The message methods of {@code CommandNamesWiring} the page quotes. */
+  private static final List<String> WIRING_MESSAGES =
+      List.of("twoCommandNames", "bothDeclared", "ignoredCommandNames", "busesDisagree");
+
+  private static final Pattern STRING_LITERAL = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*)\"");
 
   /** An event class for the failures this test builds. */
   record Sample() implements DomainEvent {}
+
+  /** Command roots for the messages of the command names this test produces. */
+  sealed interface Orders extends Command {
+    record Create() implements Orders {}
+
+    record Cancel() implements Orders {}
+
+    non-sealed interface Extension extends Orders {}
+  }
+
+  /** A second root whose leaf shares a simple name with one of {@link Orders}. */
+  sealed interface Billing extends Command {
+    record Cancel() implements Billing {}
+  }
+
+  /** An implementation of the non-sealed leaf of {@link Orders} that nothing names. */
+  record Plugin() implements Orders.Extension {}
+
+  /** A command class no registration covers. */
+  record Unrelated() implements Command {}
+
+  /** The state of the sample deciders. */
+  record SampleState() implements AggregateState {}
 
   /**
    * Each row's failure as the classifiers receive it, keyed by the row's first cell up to its
    * colon.
    */
-  private static Map<String, Throwable> failures() {
-    Map<String, Throwable> failures = new LinkedHashMap<>();
+  private static Map<String, List<Throwable>> failures() {
+    Map<String, List<Throwable>> failures = new LinkedHashMap<>();
     failures.put(
         "`UnregisteredEventClassException`",
-        UnregisteredEventClassException.forEvent(Sample.class));
+        List.of(UnregisteredEventClassException.forEvent(Sample.class)));
     failures.put(
         "`UnregisteredEventClassException` caused by `UnsupportedOperationException`",
-        VirtualThreadCommandBus.unnamedEvent(
-            SimpleEventTypeRegistry.builder().build(),
-            Sample.class,
-            new UnsupportedOperationException("not implemented")));
+        List.of(
+            VirtualThreadCommandBus.unnamedEvent(
+                SimpleEventTypeRegistry.builder().build(),
+                Sample.class,
+                new UnsupportedOperationException("not implemented"))));
     failures.put(
         "`UnknownEventTypeException`",
-        new UnknownEventTypeException("event type", "Sample", List.of("Other")));
+        List.of(new UnknownEventTypeException("event type", "Sample", List.of("Other"))));
+    failures.put(
+        "`UnregisteredCommandClassException`",
+        List.of(UnregisteredCommandClassException.forCommand(Plugin.class)));
+    failures.put(
+        "`NoDeciderException`",
+        List.of(new NoDeciderException(Unrelated.class, List.of(Orders.class))));
+    StreamId stream = StreamId.of(AggregateType.of("order"), AggregateId.of("o-1"));
+    StreamId other = StreamId.of(AggregateType.of("order"), AggregateId.of("o-2"));
+    failures.put(
+        "`IdempotencyKeyConflictException` stamped `UNKNOWN`",
+        List.of(
+            conflict(stream, stream).withRecordedName(RecordedName.UNKNOWN),
+            conflict(stream, stream).withRecordedName(RecordedName.UNKNOWN)));
+    failures.put(
+        "`IdempotencyKeyConflictException` on another stream, or stamped `KNOWN` or `UNSTAMPED`",
+        List.of(
+            conflict(other, stream).withRecordedName(RecordedName.UNKNOWN),
+            conflict(other, stream).withRecordedName(RecordedName.KNOWN),
+            conflict(stream, stream).withRecordedName(RecordedName.KNOWN),
+            conflict(stream, stream)));
     return failures;
+  }
+
+  private static IdempotencyKeyConflictException conflict(StreamId recorded, StreamId presented) {
+    return new IdempotencyKeyConflictException(
+        IdempotencyKey.of("op-1"), "ShipOrder", recorded, "DispatchOrder", presented);
+  }
+
+  /** The message a call that refuses the names throws. */
+  private static String refusal(Runnable call) {
+    try {
+      call.run();
+    } catch (RuntimeException e) {
+      return e.getMessage();
+    }
+    throw new AssertionError("the call refuses nothing");
   }
 
   /** The messages the page quotes: those of the failures, and the saga step's quarantine line. */
@@ -106,12 +194,72 @@ class TypeNamesDocLintTest {
                 Sample.class,
                 new UnsupportedOperationException("not implemented"))
             .getMessage());
+    messages.add(
+        DerivedCommandTypes.from(
+                List.of(
+                    new DeciderRegistration<>(
+                        AggregateType.of("order"),
+                        Orders.class,
+                        command -> AggregateId.of("o-1"),
+                        DeciderFactory.<Orders, SampleState, DomainEvent>of(
+                            SampleState::new, (command, state) -> List.of(), (state, e) -> state))),
+                CommandNames.builder().name("order.Create", Orders.Create.class).build())
+            .describe());
+    messages.add(
+        refusal(
+            () ->
+                DerivedCommandNaming.derive(
+                    List.of(Orders.class, Billing.class), CommandNames.builder().build())));
+    messages.add(
+        refusal(
+            () ->
+                DerivedCommandNaming.derive(
+                    List.of(Orders.class),
+                    CommandNames.builder().name("Unrelated", Unrelated.class).build())));
+    messages.add(
+        DerivedCommandNaming.coverageMessage(
+            SimpleCommandTypeRegistry.builder().build(), List.of(Orders.Cancel.class)));
+    messages.add(UnregisteredCommandClassException.forCommand(Plugin.class).getMessage());
+    return messages;
+  }
+
+  /**
+   * The start-up refusals of the integrations the page quotes, each as a pattern: the string
+   * literals of its message method in {@code CommandNamesWiring}, any other expression of the
+   * method's {@code return} standing for any text.
+   */
+  private static Map<String, Pattern> wiringMessages() {
+    String source = String.join("\n", read(WIRING_SOURCE));
+    Map<String, Pattern> messages = new LinkedHashMap<>();
+    for (String method : WIRING_MESSAGES) {
+      Matcher body =
+          Pattern.compile(
+                  "public static String " + method + "\\([^)]*\\) \\{\\s*return (.*?);\\n  \\}",
+                  Pattern.DOTALL)
+              .matcher(source);
+      assertTrue(body.find(), WIRING_SOURCE + " has no message method " + method);
+      String expression = body.group(1);
+      StringBuilder regex = new StringBuilder();
+      Matcher literal = STRING_LITERAL.matcher(expression);
+      int from = 0;
+      while (literal.find()) {
+        if (!expression.substring(from, literal.start()).replaceAll("[\\s+]", "").isEmpty()) {
+          regex.append(".+?");
+        }
+        regex.append(Pattern.quote(literal.group(1).replace("\\\"", "\"")));
+        from = literal.end();
+      }
+      if (!expression.substring(from).replaceAll("[\\s+]", "").isEmpty()) {
+        regex.append(".+?");
+      }
+      messages.put(method, Pattern.compile(regex.toString(), Pattern.DOTALL));
+    }
     return messages;
   }
 
   @Test
   void theTroubleshootingTableStatesTheVerdictsOfTheClassifiers() {
-    Map<String, Throwable> failures = failures();
+    Map<String, List<Throwable>> failures = failures();
     List<String> problems = new ArrayList<>();
     Set<String> rows = new TreeSet<>();
     for (List<String> row : rows(TABLE_HEADER)) {
@@ -119,14 +267,16 @@ class TypeNamesDocLintTest {
       int colon = cell.indexOf(':');
       String key = colon < 0 ? cell : cell.substring(0, colon);
       rows.add(key);
-      Throwable failure = failures.get(key);
-      if (failure == null) {
+      List<Throwable> built = failures.get(key);
+      if (built == null) {
         problems.add("a row this test cannot build: " + cell);
         continue;
       }
-      problems.addAll(requestVerdict(key, row.get(1), failure));
-      problems.addAll(forwardVerdict(key, row.get(2), failure));
-      problems.addAll(compensationVerdict(key, row.get(3), failure));
+      for (Throwable failure : built) {
+        problems.addAll(requestVerdict(key, row.get(1), failure));
+        problems.addAll(forwardVerdict(key, row.get(2), failure));
+        problems.addAll(compensationVerdict(key, row.get(3), failure));
+      }
     }
     for (String key : failures.keySet()) {
       if (!rows.contains(key)) {
@@ -141,10 +291,12 @@ class TypeNamesDocLintTest {
     List<String> quoted = quotedLines();
     assertFalse(quoted.isEmpty(), PAGE + " quotes no message");
     List<String> produced = producedMessages();
+    Map<String, Pattern> wiring = wiringMessages();
     List<String> problems = new ArrayList<>();
     for (String line : quoted) {
       Pattern pattern = asPattern(line);
-      if (produced.stream().noneMatch(m -> pattern.matcher(m).matches())) {
+      if (produced.stream().noneMatch(m -> pattern.matcher(m).matches())
+          && wiring.values().stream().noneMatch(w -> w.matcher(line).matches())) {
         problems.add("quoted, and produced by no code: " + line);
       }
     }
@@ -153,6 +305,12 @@ class TypeNamesDocLintTest {
         problems.add("produced, and not quoted: " + message);
       }
     }
+    wiring.forEach(
+        (method, pattern) -> {
+          if (quoted.stream().noneMatch(q -> pattern.matcher(q).matches())) {
+            problems.add("CommandNamesWiring." + method + " is not quoted");
+          }
+        });
     assertNoProblems("problem(s) with the messages " + PAGE + " quotes", problems);
   }
 

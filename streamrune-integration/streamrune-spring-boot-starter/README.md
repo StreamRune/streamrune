@@ -30,8 +30,10 @@ implementation 'org.streamrune:streamrune-spring-boot-starter:1.0.0'
 
 The application declares its deciders as `DeciderRegistration` beans and, with them, one
 `EventTypeRegistry` bean that names every event the deciders return and every snapshot state; an
-application with a `DeciderRegistration` bean and no `EventTypeRegistry` bean does not start. See
-the [Spring integration](../streamrune-spring/README.md#overview) for both.
+application with a `DeciderRegistration` bean and no `EventTypeRegistry` bean does not start.
+Commands are stored under their simple class names unless a `CommandNames` (or an explicit
+`CommandTypeRegistry`) bean names them otherwise. See the
+[Spring integration](../streamrune-spring/README.md#overview) for all three.
 
 ## Requirements
 
