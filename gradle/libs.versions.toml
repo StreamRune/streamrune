@@ -53,7 +53,7 @@ rabbitmq = "5.25.0"
 aws-sdk = "2.57.3"
 
 # Observability
-opentelemetry = "1.47.0"
+opentelemetry = "1.69.0"
 # The Micrometer floor the framework is built against (1.16.x); Quarkus 3.40 manages 1.17.x and
 # Spring Boot 4.2 manages 1.18.x. An application gets the version its framework manages, because Maven
 # applies the application's BOM and Gradle takes the highest version requested. Declaring more than
