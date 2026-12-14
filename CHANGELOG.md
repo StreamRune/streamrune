@@ -1253,20 +1253,29 @@ interface it decorates to the interface's default. See [API stability](README.md
   module's own, or comes from a dependency the POM lists at `compile` scope (an `api` dependency of
   the Gradle build), so an application compiles every documented call with the StreamRune module
   alone. The one exception is an optional dependency that the application adds to use the feature
-  that names it, which the POM leaves out: Spring MVC, Spring Boot Actuator, the Servlet API, Spring
-  Security and OpenTelemetry in `streamrune-spring`; OpenTelemetry in `streamrune-runtime`
-  (`OpenTelemetryTracing.of(OpenTelemetry, TracingSettings)`); Quarkus REST, SmallRye Health, the
-  Quarkus Security extension (`io.quarkus:quarkus-security`) and Agroal in `streamrune-quarkus`;
-  Micronaut Management, Micronaut Security and OpenTelemetry in `streamrune-micronaut`. Two APIs of
-  such features reach the compile scope through other dependencies all the same: the Bean Validation API
-  through `streamrune-runtime` (the validation provider stays the application's), and the
-  `io.quarkus.security:quarkus-security` jar with `SecurityIdentity` through `quarkus-vertx`.
-  `check` holds every module to this (`verifyApiSurface`). So `streamrune-integration-api` brings
-  Micrometer (`micrometer-core`) at `compile` scope; `streamrune-spring` brings
-  `spring-boot-autoconfigure`, `streamrune-quarkus` brings `quarkus-core`, `quarkus-arc`,
-  `quarkus-vertx` and the OpenTelemetry API, and `streamrune-micronaut` brings `micronaut-runtime`,
-  `micronaut-inject`, `micronaut-serde-jackson` and Reactor, each at `compile` scope; and each of
-  the three integrations brings `streamrune-postgres` at `compile` scope.
+  that names it, which the POM leaves out. Each module accepts a fixed list of them, by the jar
+  whose types its public signatures name: the Servlet API (`jakarta.servlet-api`), Spring MVC
+  (`spring-webmvc`) and the health module of Spring Boot Actuator (`spring-boot-health`) in
+  `streamrune-spring`; OpenTelemetry (`opentelemetry-api`) in `streamrune-runtime`
+  (`OpenTelemetryTracing.of(OpenTelemetry, TracingSettings)`); Quarkus REST, by the Jakarta REST API
+  (`jakarta.ws.rs-api`), and SmallRye Health, by the MicroProfile Health API
+  (`microprofile-health-api`), in `streamrune-quarkus`; Micronaut Management
+  (`micronaut-management`) and Micronaut Security (`micronaut-security`) in `streamrune-micronaut`.
+  Spring Security and OpenTelemetry in `streamrune-spring`, the Quarkus Security extension and
+  Agroal in `streamrune-quarkus`, and OpenTelemetry in `streamrune-micronaut` are optional too, and
+  no public signature names their types. Two APIs of such features reach the compile scope through
+  other dependencies all the same: the Bean Validation API through `streamrune-runtime` (the
+  validation provider stays the application's), and the Quarkus Security API
+  (`io.quarkus.security:quarkus-security`, with `SecurityIdentity`) through `streamrune-quarkus`.
+  `check` holds every module to this (`verifyApiSurface`), and fails on an optional dependency a
+  signature names that the module's list leaves out, and on a listed one no signature names. So
+  `streamrune-integration-api` brings Micrometer (`micrometer-core`) at `compile` scope;
+  `streamrune-spring` brings `spring-boot-autoconfigure`, `streamrune-quarkus` brings `quarkus-core`,
+  `quarkus-arc`, the Quarkus Security API and the OpenTelemetry API, and `streamrune-micronaut`
+  brings `micronaut-runtime`, `micronaut-inject`, `micronaut-json-core` (the `JsonMapper` the SSE
+  controller takes) and Reactor, each at `compile` scope; each of the three integrations brings
+  `streamrune-postgres` at `compile` scope. `quarkus-vertx` (`streamrune-quarkus`) and
+  `micronaut-serde-jackson` (`streamrune-micronaut`) are at `runtime` scope.
 - Frameworks: Spring Boot 4.2.x (built and tested against 4.2.0, Spring Security 7.2.x), Quarkus
   3.40.x, Micronaut 5.2.x (Micronaut Security 5.4, Validation 5.2, Serde 3.2). Micrometer 1.16 or
   newer: the framework declares 1.16.3, the floor it is built against, and an application runs the

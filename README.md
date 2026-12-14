@@ -183,6 +183,15 @@ The files also list the integrations' `@Bean`, producer and factory methods and 
 their properties types, which are wiring, not API (see below): a change there is reviewed, and does
 not wait for a major version.
 
+`check` also holds every published module to two rules. Every decorator a module ships (a class
+that implements a StreamRune interface and holds an instance of it) declares every method of that
+interface, the `default` ones included, so a default added in a minor release never answers in
+place of the decorated instance; the few defaults a decorator keeps on purpose are listed in the
+build, each with its reason. And every type a public signature names is the JDK's, StreamRune's
+own, or comes from a dependency the published POM lists at `compile` scope or from one of the
+optional dependencies the module accepts (the CHANGELOG lists them), so an application compiles
+every documented call with the module alone.
+
 The `@Bean`, producer and factory methods of the Spring, Quarkus and Micronaut integrations are
 wiring that the container calls, not API: an application replaces a bean with one of its own, and
 does not call these methods. Their properties types (Spring's `StreamRuneProperties`,

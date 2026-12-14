@@ -25,7 +25,6 @@ dependencies {
     compileOnly(libs.jakarta.servlet.api)
     compileOnly(libs.opentelemetry.api)
     compileOnly(libs.spring.security.core)
-    compileOnly(libs.jakarta.validation.api)
 
     // Testing
     testImplementation(project(":streamrune-test"))

@@ -28,10 +28,11 @@ dependencies {
 
     implementation(libs.aws.kms)
     // api: public types take and implement Quarkus, CDI, MicroProfile Config, Mutiny and Quarkus
-    // Security types, which these bring.
+    // Security (SecurityIdentity) types, which these bring.
     api(libs.quarkus.core)
     api(libs.quarkus.arc)
-    api(libs.quarkus.vertx)
+    api(libs.quarkus.security.api)
+    implementation(libs.quarkus.vertx)
     compileOnly(libs.quarkus.rest)
     compileOnly(libs.quarkus.smallrye.health)
     // api: the tracing producer takes an OpenTelemetry instance.
@@ -46,8 +47,6 @@ dependencies {
     // builder provides them, so nothing is added to the application.
     compileOnly(libs.graalvm.nativeimage)
     testImplementation(libs.graalvm.nativeimage)
-    implementation(libs.jakarta.validation.api)
-    implementation(libs.micrometer.core)
     testImplementation(libs.micrometer.core)
     testImplementation(libs.jakarta.validation.api)
     testImplementation(libs.quarkus.security)

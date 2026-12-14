@@ -29,8 +29,9 @@ dependencies {
     implementation(libs.micronaut.http.server.netty)
     api(libs.micronaut.inject)
     implementation(libs.micronaut.validation)
-    // api: the SSE controller takes the application's Micronaut JsonMapper (micronaut-json-core).
-    api(libs.micronaut.serde.jackson)
+    // api: the SSE controller takes the application's Micronaut JsonMapper.
+    api(libs.micronaut.json.core)
+    implementation(libs.micronaut.serde.jackson)
     implementation(libs.jakarta.annotation.api)
     implementation(libs.snakeyaml)
 
@@ -39,7 +40,6 @@ dependencies {
 
     // Health
     compileOnly(libs.micronaut.management)
-    compileOnly(libs.micrometer.core)
     compileOnly(libs.opentelemetry.api)
     compileOnly(libs.micronaut.security)
     testImplementation(libs.micronaut.security)
