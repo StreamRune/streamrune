@@ -1004,8 +1004,8 @@ Unreleased changes to event, command and saga names (Changed):
   on its own stream stamped `UNKNOWN` (a command class renamed without keeping its stored name)
   quarantines the saga as an event naming mistake does; a compensation command is re-driven and
   counted. A key conflict on another stream, or `KNOWN`, still compensates.
-- **The dead-letter runner reads the bus's registry.** `DeadLetterRetryRunner.Builder.registerCommand`
-  is removed: the runner takes the registry of the `VirtualThreadCommandBus` or `StreamRune` it
+- **The dead-letter runner reads the bus's registry.** `DeadLetterRetryRunner.Builder` has no
+  `registerCommand`: the runner takes the registry of the `VirtualThreadCommandBus` or `StreamRune` it
   replays on, and needs `commandTypeRegistry(...)` for any other `CommandBus` (refused when it
   disagrees with the bus's). An entry whose stored name no registered command answers to executes
   nothing and counts no attempt (`RetryOutcome.UNKNOWN_COMMAND_TYPE`, metric
@@ -1058,13 +1058,13 @@ Unreleased changes to event, command and saga names (Changed):
   abstract: a saga returns a constant `SagaType`, and its rows, its saga dead-letter entries, the
   origin of the events its commands produce (`EventMetadata.sagaOrigin().sagaType()`), its lease
   (`saga:<sagaType>`), its metric tag and its health components carry that name. Renaming or moving
-  the state class changes nothing stored. `SagaType.fromClass` and
-  `SagaTimeoutRunner.Builder.sagaType` are removed; each runner reads `sagaType()` once, when it is
+  the state class changes nothing stored. There is no `SagaType.fromClass` and no
+  `SagaTimeoutRunner.Builder.sagaType`; each runner reads `sagaType()` once, when it is
   built, refuses a saga that returns `null` or throws, and a timeout runner claims the sagas its
   decider names (`sagaRunner(...)` of another name or another state class is refused).
   `SagaRunner.sagaType()`, `SagaTimeoutRunner.sagaType()` and
-  `SagaCompensationRetrySweeper.sagaType()` are public; `SagaTimeoutRunner.sagaTypeName()` and
-  `SagaCompensationRetrySweeper.sagaTypeName()` are removed (`sagaType().value()`).
+  `SagaCompensationRetrySweeper.sagaType()` are public; there is no
+  `sagaTypeName()` on either (use `sagaType().value()`).
   A saga name matches `^[a-z][a-z0-9._-]{0,99}$` (`SagaType.SYNTAX`, `SagaType.MAX_LENGTH` = 100),
   applied by the `SagaType` constructor at every door (a declaration, an origin read from event
   metadata, a row read from a store); the PostgreSQL baseline declares `saga_state.saga_type` and
@@ -1135,8 +1135,8 @@ Unreleased changes to event, command and saga names (Changed):
   and `org.streamrune.runtime.SagaSkippedWhileFaultedException` as constants, and the entry of a
   start that met another saga type's row `org.streamrune.core.saga.SagaTypeCollisionException`, so
   moving any of the three classes changes nothing stored.
-- **`BaseProjection` takes its name.** The one-argument constructor, which derived the name of the
-  read models from the class name, is removed: every projection passes its name to
+- **`BaseProjection` takes its name.** There is no one-argument constructor that derives the name of the
+  read models from the class name: every projection passes its name to
   `BaseProjection(repository, projectionName)`, so renaming a projection class leaves its read
   models where they are.
 - **The documented query for the GDPR audit rows escapes its underscore.** In a `LIKE` pattern an
