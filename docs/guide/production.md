@@ -1019,7 +1019,7 @@ A saga is marked `FAULTED` when an orchestrator pure-logic method (`isStartEvent
 
 ### Fix and deploy
 
-Faults are deterministic orchestrator bugs — diagnose the root cause in `evolve`/`handle`/`compensate`/`correlateByEventData`/`extractSagaId` (or, for a forward command refused for a type name or a registration, in the event type registration: see [Event, command and saga names](advanced/type-names.md#troubleshooting-a-name-the-running-release-cannot-match)), fix it, and deploy before attempting replay (or, for a give-up fault, before resuming it). A give-up fault caused by a downstream outage rather than a bug needs no deploy — only the outage resolved. Replaying against the same buggy code just re-quarantines the same entry.
+Faults are deterministic orchestrator bugs — diagnose the root cause in `evolve`/`handle`/`compensate`/`correlateByEventData`/`extractSagaId` (or, for a forward command refused for a type name or a registration, in the registration it names — the event type registration, the command name, or the decider: see [Event, command and saga names](advanced/type-names.md#troubleshooting-a-name-the-running-release-cannot-match)), fix it, and deploy before attempting replay (or, for a give-up fault, before resuming it). A give-up fault caused by a downstream outage rather than a bug needs no deploy — only the outage resolved. Replaying against the same buggy code just re-quarantines the same entry.
 
 ### Replay
 
@@ -1587,7 +1587,9 @@ Choose the procedure by the kind of change:
    subscription under the other saga name reads past the replies of the other name's sagas, which
    are then compensated at their deadline although every step succeeded. A rollback across a rename
    is a drain-and-switch in the other direction, or, when the new release cannot run, the old
-   release on its own subscription with the type listed; never on the new name's subscription.
+   release on its own subscription with the new name listed; never on the new name's subscription.
+   Before the new release returns, discard the collision entries the old release wrote under its
+   own name for the new name's start events, rather than listing the old name.
    Never change a name in the release that fixes a quarantined naming mistake. The integrations refuse a start
    while sagas that are not over, or saga dead-letter entries, are stored under a type no
    `SagaRunner` of the application drives and no live process of another release leads, and the

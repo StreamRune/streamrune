@@ -180,8 +180,9 @@ qualifier of its own: on Quarkus, two default command buses refuse the start of 
 retry runner, which could not choose the bus to replay on. The integration's runner replays what
 its own bus routes: an entry the other bus dead-lettered is replayed by it without counting an
 attempt (`NOT_ROUTED`, or `UNKNOWN_COMMAND_TYPE` when the buses keep names of their
-own), so an application whose second bus dead-letters builds a `DeadLetterRetryRunner` for that bus
-(see the retry guide, [Commands another bus routes](retry-and-resilience.md#commands-another-bus-routes)).
+own), so an application whose second bus dead-letters builds a `DeadLetterRetryRunner` for that bus,
+with the application's `SubscriptionLeadership` bean: every runner leads the one lease name
+`dead-letter-retry` (see the retry guide, [Commands another bus routes](retry-and-resilience.md#commands-another-bus-routes)).
 
 The dead-letter retry runner reads stored names with the registry of the bus it replays on. Over a
 bus it cannot read the registry from — a `CommandBus` bean that decorates the
@@ -251,9 +252,9 @@ holds the type's lease live (or that no leadership is configured), and prints th
 it, merged with the property's current value:
 
 ```text
-The saga stores hold sagas that are not over, or saga dead letters, of saga types no SagaRunner of this application drives:
+The saga stores hold sagas that are not over, or saga dead letters, of saga types no SagaRunner of this application drives over the store that holds them:
   <type>: <status>=<count>; saga dead letters
-No other process holds the lease saga:<type> of these types live. No SagaRunner of this application delivers their replies, compensates them or replays their dead letters. If a saga was renamed or removed, drain it first with the release that drives it: see the section "Changing a stored name" of docs/guide/advanced/type-names.md. In a rollback across a rename of a saga of this application, first restore the saga's subscription name of the release rolled back to (the rename renames the subscription with the saga): on the other release's subscription this application would read past the replies of their sagas. If another service, another release during a rollout, or a rollback on its own subscription drives these types over the same database, list them; add this line to the configuration:
+No other process holds the lease saga:<type> of these types live. No SagaRunner of this application delivers their replies, compensates them or replays their dead letters. If a saga was renamed or removed, drain it first with the release that drives it: see the section "Changing a stored name" of docs/guide/advanced/type-names.md. In a rollback across a rename of a saga of this application, first restore the saga's subscription name of the release rolled back to (the rename renames the subscription with the saga): on the other release's subscription this application would read past the replies of their sagas. When the release of the new name returns after such a rollback, do not list the old name: discard the collision entries the old release wrote under it (error type org.streamrune.core.saga.SagaTypeCollisionException). If another service, another release during a rollout, or a rollback on its own subscription drives these types over the same database, list them; add this line to the configuration:
   streamrune.saga.other-service-types=<types>
 (a hand-wired application passes [<types>] as otherServiceTypes to SagaTypeOwnership.requireNoUnclaimedRows).
 ```
@@ -498,12 +499,17 @@ are not over under the old name, and the startup check refuses exactly that.
 the other direction, done with the release of the new name: drain the new name's sagas, then
 retype. If that release cannot run, roll back with the saga's subscription under the old name, at
 its own checkpoint — the rename renamed it, so the old release reads where it stopped — and add the
-line the startup refusal prints: the new name's sagas then wait behind their own subscription's
-checkpoint, untouched, and complete when the new release returns. The old release quarantines a
-start event of the new name's sagas that it meets as a collision with their row, which runs
-nothing. Never run the old release on the new name's subscription: it would read past the replies
-of the new name's sagas, and they would be compensated at their deadline on the new release's
-return.
+line the startup refusal prints for the new name: the new name's sagas then wait behind their own
+subscription's checkpoint, untouched. The old release quarantines each start event of the new
+name's sagas that it meets as a collision with their row, which runs nothing, as a saga dead-letter
+entry of its own type with the saga id as its target — so retention keeps it. Before the new
+release returns, discard those entries with the old release
+(`SagaDeadLetterReplayer.discard(null, offset)`; their error type is
+`org.streamrune.core.saga.SagaTypeCollisionException`), or delete them once it has stopped; do not
+list the old name for the new release, which would keep them for good. The new release then starts
+and completes the new name's sagas. Never run the old release on the new name's subscription: it
+would read past the replies of the new name's sagas, and they would be compensated at their
+deadline on the new release's return.
 
 **Adding a saga type.** Release N+1 adds the saga "refund". During the rollout a replica of N that
 restarts starts, because a replica of N+1 holds the lease `saga:refund` live. Without leadership,

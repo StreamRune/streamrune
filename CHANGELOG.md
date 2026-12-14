@@ -1020,7 +1020,11 @@ Unreleased changes to event, command and saga names (Changed):
   the application dead-lettered, with one `CommandTypeRegistry` naming the commands of every bus —
   executes nothing and counts no attempt (`RetryOutcome.NOT_ROUTED`, one `WARN` per poll), on the
   schedule and on an operator's `retry`, so it is never exhausted nor discarded under
-  `discardAfterMaxRetries`. A `DeadLetterRetryRunner` on the bus that routes it replays it. The
+  `discardAfterMaxRetries`. On a `VirtualThreadCommandBus` or a `StreamRune` the runner reads the
+  bus's deciders and answers before the dispatch, so the bus counts no failed command for it. The
+  same outcome answers a command whose decider the release does not register, and a decorator
+  runner's registry naming a class the bus behind it does not. A `DeadLetterRetryRunner` on the bus
+  that routes it, built with the application's `SubscriptionLeadership`, replays it. The
   start-up `ERROR` of unanswered names says that another bus may route them, and tells a pin (in
   the release that renames) from an alias (once a release stored the new name).
 - **The framework's key prefixes are reserved.** `IdempotencyKey.of` and `IdempotencyKey.scopedTo`
@@ -1101,8 +1105,10 @@ Unreleased changes to event, command and saga names (Changed):
   store whose saga types cannot be read (an unreachable database, a missing schema) refuses the
   start. It reads every saga store and saga dead-letter store of the application, beans and the
   stores the runners were built with, each once, and checks a type a runner drives in the stores no
-  runner of it reads. The refusal tells a rollback across a rename to restore the saga's
-  subscription name first: a rename renames the saga's subscription with the saga. A type admitted on another process's live lease
+  runner of it reads, refusing such rows as waiting "in a saga store no SagaRunner of <type> reads".
+  The refusal tells a rollback across a rename to restore the saga's subscription name first (a
+  rename renames the saga's subscription with the saga), and the return of the new name's release
+  to discard the collision entries the old release wrote rather than list the old name. A type admitted on another process's live lease
   is stranded once that process stops: the integrations register
   `SagaTypeOwnership.watchUnclaimedRows` as the health component `saga-types` (`SagaTypeWatch`,
   `BackgroundRelayHealthContributor.registerSagaTypeWatch`), computed when the health is read and

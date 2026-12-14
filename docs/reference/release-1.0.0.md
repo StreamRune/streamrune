@@ -184,7 +184,9 @@ license.
   `InlineProjectionInterceptor` and `StreamRune.Builder`, and the runners' `status()` maps, keyed by
   `ProjectionName`. Ingress factories (`AggregateId.of`, `AggregateType.of`,
   `IdempotencyKey.of`/`scopedTo`, `RequestContext.fromRequest`) refuse malformed values before any
-  interceptor runs; the canonical constructors are the decode path for values read back from
+  interceptor runs — `IdempotencyKey.of` and `scopedTo` also refuse the prefixes of the keys the
+  framework derives (`IdempotencyKey.RESERVED_PREFIXES`: `saga:`, `dlq-replay:`); the canonical
+  constructors are the decode path for values read back from
   storage. Exception messages quote ids, names and configuration text sanitized.
 
 ## SQLite backend — one file, one instance

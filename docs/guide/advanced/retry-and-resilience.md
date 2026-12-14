@@ -506,10 +506,25 @@ entry whose name that bus resolves and whose command it does not route — it na
 every bus when the buses share one `CommandTypeRegistry` — executes nothing and counts **no**
 attempt (`RetryOutcome.NOT_ROUTED`): it is never exhausted, nor discarded under
 `discardAfterMaxRetries`, on the schedule and on an operator's `retry`, and a poll that meets such
-entries logs one `WARN` naming them. With a `CommandNames` per bus, the other bus's name is unknown
-to this runner and the entry answers `UNKNOWN_COMMAND_TYPE` instead. Either way it is replayed by a
-runner on the bus that routes it: an application whose second bus dead-letters builds a
-`DeadLetterRetryRunner` for that bus.
+entries logs one `WARN` naming them. On a `VirtualThreadCommandBus` or a `StreamRune` the runner
+reads the bus's deciders and answers before the dispatch, so the bus counts no failed command for
+it; over a decorator bus the dispatch's refusal answers, and the bus counts it as a failed command on
+each such replay. With a `CommandNames` per bus, the other bus's name is unknown to this runner and
+the entry answers `UNKNOWN_COMMAND_TYPE` instead. Either way it is replayed by a runner on the bus
+that routes it: an application whose second bus dead-letters builds a `DeadLetterRetryRunner` for
+that bus. Build it with the application's `SubscriptionLeadership` — the same instance the
+integration's runner uses (the bean) — because every runner leads the one lease name
+`dead-letter-retry`: two leadership instances would compete for that lease, and the runner that
+loses it would replay nothing, its bus's entries waiting, never counted, until the dead-letter
+retention deletes them. Two runners over one queue also read each other's due entries: each records
+its replay time on the other's, which moves them behind their backoff, so a runner's entries are
+replayed later than its policy alone says, never lost.
+
+`NOT_ROUTED` has two more causes, with no second bus: a command whose decider this release does not
+register while an explicit `CommandTypeRegistry` still names it (a removed command, or one a later
+release adds), and, over a decorator bus, a registry given to the runner that names a class the bus
+behind it does not. The entry waits, counted as nothing, until a release registers the decider or
+the retention deletes it.
 
 In a GraalVM native image the command bus walks every sealed command root when it is built, which
 works only for a sealed type registered for reflection: the image reports any other sealed type as
