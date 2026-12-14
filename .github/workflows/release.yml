@@ -58,6 +58,15 @@ name: Release
 #     gradle/released-migrations.txt (`shasum -a 256 <file>`); a released migration never changes.
 # ReleaseStatusTest and ReleasedMigrationsTest fail until the pull request does all of it.
 #
+# Once that pull request is merged, and before the run, the native images of the demo application
+# must pass against the commit that is released: the four jobs of the Native Image Smoke Tests
+# workflow of StreamRune/streamrune-ecommerce-demo (Spring Boot, Quarkus, Micronaut and the
+# notifications service) build the demo against this repository's main as it is when the run starts,
+# so start that workflow by hand (Run workflow, on the demo's main) with the commit to release at
+# the head of main, check in the run's log that it checked out that commit, and start the release
+# only when all four jobs succeeded. Nothing in this workflow checks it, and no workflow of this
+# repository builds a native image.
+#
 # Two steps stay manual, on purpose:
 #   - The upload is a user-managed deployment: Maven Central serves nothing until Publish is pressed
 #     on the validated deployment at https://central.sonatype.com/publishing/deployments. That makes
