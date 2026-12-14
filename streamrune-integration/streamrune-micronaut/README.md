@@ -20,10 +20,12 @@ Commands need no registry: the command bus stores each command — in the comman
 dead-letter queue and the audit log — under its simple class name, derived from the
 `DeciderRegistration` beans. To choose names yourself, declare one `@Singleton` `CommandNames` bean
 (or one explicit `CommandTypeRegistry` bean instead); the module gives it to the command bus, and
-the dead-letter retry runner reads with the same names. `StreamRuneCommandNamesValidator` refuses
-the start for two such beans, one of each, a bean that a `VirtualThreadCommandBus` the application
-defines itself was not built with (it compares by instance, so a prototype bean is refused too),
-and two buses that name one command differently. See
+the dead-letter retry runner reads with the same names. `StreamRuneCommandNamesValidator` checks
+every `VirtualThreadCommandBus` bean, qualified or not, and refuses the start for two such beans,
+one of each, a bean that a bus the application defines itself was not built with, a `@Bean` without
+a scope (every injection point would get an instance of its own, and the check compares by
+instance, so it is refused as not a singleton), and two buses that name one command differently or
+give one name to two classes. See
 [Event, command and saga names](../../docs/guide/advanced/type-names.md).
 
 ```java

@@ -51,7 +51,7 @@ derived registry: `CommandNames.Builder#name` pins one class, `CommandNames.Buil
 naming function to every leaf of one sealed root, and `CommandNames.Builder#alias` keeps a former
 name that is read and never written. A `name` wins over the `naming` of its root, which wins over
 the default rule. Give the names to the bus with `VirtualThreadCommandBus.Builder#commandNames`, to
-the facade with `StreamRune.Builder#commandNames`, or declare one `CommandNames` bean: the Spring,
+the facade with `StreamRune.Builder#commandNames`, or declare one `CommandNames` bean, a singleton: the Spring,
 Quarkus and Micronaut integrations hand it to the command bus they build and to its dead-letter
 runner.
 
@@ -100,10 +100,11 @@ The command type registry <registry> names no command for <classes>, which the c
 ```
 
 The integrations refuse the start for what they would otherwise leave silently unused or
-ambiguous. Two `CommandNames` beans (and, in the same words, two `CommandTypeRegistry` beans):
+ambiguous. Two `CommandNames` beans, or two `CommandTypeRegistry` beans:
 
 ```text
 <count> CommandNames beans are declared. The command bus takes one: which names it stored would depend on the order the container lists the beans in. Declare one CommandNames bean with every name, naming and alias (CommandNames.builder().name(...).alias(...).build()).
+<count> CommandTypeRegistry beans are declared. The command bus names every command through one registry: which one it took would depend on the order the container lists the beans in. Declare one CommandTypeRegistry bean that names every command.
 ```
 
 A `CommandNames` bean beside a `CommandTypeRegistry` bean:
@@ -112,20 +113,56 @@ A `CommandNames` bean beside a `CommandTypeRegistry` bean:
 A CommandNames bean and a CommandTypeRegistry bean are declared. CommandNames apply to the registry the command bus derives from its decider registrations, and an explicit registry names every command itself, so the bus takes one or the other. Give the names to the registry (registerCommand, registerCommandAlias) and remove the CommandNames bean, or remove the registry bean.
 ```
 
-A `CommandNames` bean (or, in the same words, a `CommandTypeRegistry` bean) that a command bus of
-the application was not built with. A bus the application builds itself takes the place of the
-integration's, and only its own builder can give it the names. The bean is compared by instance,
-so declare it as a singleton:
+A `CommandNames` or `CommandTypeRegistry` bean that a command bus of the application was not built
+with. A bus the application builds itself takes the place of the integration's, and only its own
+builder can give it the names:
 
 ```text
-A CommandNames bean is declared, and the VirtualThreadCommandBus bean was not built with it, so the names stored through that bus are not the names the bean gives. A command bus the application builds itself takes the place of the integration's: give the bean to every such bus (VirtualThreadCommandBus.builder().commandNames(commandNames)). Declare the bean as a singleton, so that every bus is built with the same instance. Or remove the bean.
+A CommandNames bean is declared, and the VirtualThreadCommandBus bean was not built with it, so the names stored through that bus are not the names the bean gives. A command bus the application builds itself takes the place of the integration's: give the bean to every such bus (VirtualThreadCommandBus.builder().commandNames(commandNames)), or remove the bean.
+A CommandTypeRegistry bean is declared, and 1 of the 2 VirtualThreadCommandBus beans was not built with it, so the names stored through that bus are not the names the bean gives. A command bus the application builds itself takes the place of the integration's: give the bean to every such bus (VirtualThreadCommandBus.builder().commandTypeRegistry(registry)), or remove the bean.
+```
+
+The check compares the bean a bus was built with by instance, so that a bus built with other names
+is never taken for one built with the bean. A bean that is not a singleton gives every injection
+point an instance of its own — a producer without a scope on Quarkus (`@Dependent`, refused before
+anything else is checked), a `@Bean` without a scope on Micronaut, a prototype bean on Spring — and
+is refused as such:
+
+```text
+A VirtualThreadCommandBus bean was built with another instance of the <bean> bean, so the bean is not a singleton: every injection point gets an instance of its own (a producer without a scope on Quarkus, which is @Dependent; a @Bean without a scope on Micronaut; a prototype bean on Spring). The start-up check compares the bean each bus was built with by instance, so that a bus built with other names is never taken for one built with the bean. Declare the bean a singleton: @Singleton, or @ApplicationScoped on Quarkus; on Spring, the default scope.
+```
+
+A `CommandNames` bean in an application without a `VirtualThreadCommandBus` bean applies to
+nothing:
+
+```text
+A CommandNames bean is declared and the application has no VirtualThreadCommandBus bean, so nothing applies the names: only a command bus does. Expose the bus the application builds as a VirtualThreadCommandBus bean, or give the names to the bus directly (VirtualThreadCommandBus.builder().commandNames(commandNames)) and remove the bean.
 ```
 
 Two command buses — a request bus and a saga bus, say — share the inbox, the dead-letter queue
-and the audit log, so they must name every command alike:
+and the audit log, so they must name every command alike, and read every name as one class. Every
+bus is checked, whatever its qualifiers:
 
 ```text
 Two VirtualThreadCommandBus beans name <class> differently: '<name>' and '<name>'. Buses that share a command inbox, a dead-letter queue or an audit log must store one name per command: a key one bus stored is refused by the other, and a dead-letter entry one bus stored is unknown to a runner that reads with the other's names. Build every bus with the same CommandNames, or the same CommandTypeRegistry.
+Two VirtualThreadCommandBus beans give the name '<name>' to two classes: one writes <class> under it, the other reads it as <class>. Buses that share a command inbox, a dead-letter queue or an audit log must read every name as one class: a dead-letter entry one bus stored would be replayed as the other class, and the audit log would hold two commands under one name. Give one of the classes another name, the same on every bus (CommandNames.name), and build every bus with the same CommandNames.
+```
+
+The second one meets two bounded contexts that each register a command of one simple name on a bus
+of their own: the name a bus writes, as a canonical name, must not be another class's name or alias
+on the other bus. With two buses, keep one of them the container's default and give the other a
+qualifier of its own: on Quarkus, two `@Default` command buses refuse the start of the dead-letter
+retry runner, which could not choose the bus to replay on.
+
+The dead-letter retry runner reads stored names with the registry of the bus it replays on. Over a
+bus it cannot read the registry from — a `CommandBus` bean that decorates the
+`VirtualThreadCommandBus` — the integration gives it the `CommandTypeRegistry` bean, else the
+registry of the one `VirtualThreadCommandBus` bean, and refuses the start when it has neither, or
+several buses and no registry bean:
+
+```text
+The dead-letter retry runner replays on the CommandBus bean <class>, which is not a VirtualThreadCommandBus, so it cannot read from it the names the bus stores commands under, and the application has no VirtualThreadCommandBus bean and no CommandTypeRegistry bean to read them from. Declare the registry the bus names commands with as a CommandTypeRegistry bean, expose the VirtualThreadCommandBus behind the bean as a bean of its own, declare a DeadLetterRetryRunner bean of your own, or set streamrune.dead-letter.enabled=false.
+The dead-letter retry runner replays on the CommandBus bean <class>, which is not a VirtualThreadCommandBus, and the application has <count> VirtualThreadCommandBus beans: the runner cannot tell which one names the commands it replays, and a name only another of them registers would stay unknown to it. Declare the registry the commands are named with as a CommandTypeRegistry bean and build every bus with it, or declare a DeadLetterRetryRunner bean of your own.
 ```
 
 **Native image.** The derivation walks the sealed command roots every time a bus is built. A

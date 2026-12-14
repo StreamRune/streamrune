@@ -96,7 +96,18 @@ class TypeNamesDocLintTest {
 
   /** The message methods of {@code CommandNamesWiring} the page quotes. */
   private static final List<String> WIRING_MESSAGES =
-      List.of("twoCommandNames", "bothDeclared", "ignoredCommandNames", "busesDisagree");
+      List.of(
+          "twoCommandNames",
+          "twoCommandTypeRegistries",
+          "bothDeclared",
+          "ignoredCommandNames",
+          "ignoredCommandTypeRegistry",
+          "notASingleton",
+          "unusedCommandNames",
+          "busesDisagree",
+          "busesCollide",
+          "noReplayRegistry",
+          "replayRegistryAmbiguous");
 
   private static final Pattern STRING_LITERAL = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*)\"");
 
@@ -157,7 +168,7 @@ class TypeNamesDocLintTest {
         "`IdempotencyKeyConflictException` stamped `UNKNOWN`",
         List.of(
             conflict(stream, stream).withRecordedName(RecordedName.UNKNOWN),
-            conflict(stream, stream).withRecordedName(RecordedName.UNKNOWN)));
+            conflict(stream, stream, "ShipOrderV2").withRecordedName(RecordedName.UNKNOWN)));
     failures.put(
         "`IdempotencyKeyConflictException` on another stream, or stamped `KNOWN` or `UNSTAMPED`",
         List.of(
@@ -169,8 +180,13 @@ class TypeNamesDocLintTest {
   }
 
   private static IdempotencyKeyConflictException conflict(StreamId recorded, StreamId presented) {
+    return conflict(recorded, presented, "DispatchOrder");
+  }
+
+  private static IdempotencyKeyConflictException conflict(
+      StreamId recorded, StreamId presented, String presentedName) {
     return new IdempotencyKeyConflictException(
-        IdempotencyKey.of("op-1"), "ShipOrder", recorded, "DispatchOrder", presented);
+        IdempotencyKey.of("op-1"), "ShipOrder", recorded, presentedName, presented);
   }
 
   /** The message a call that refuses the names throws. */

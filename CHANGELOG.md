@@ -1005,14 +1005,19 @@ Unreleased changes to event type names (Changed):
   otherwise — not a name derived from the class on its own.
 - **The integrations take the application's command names.** Spring, Quarkus and Micronaut hand a
   `CommandNames` bean, or an explicit `CommandTypeRegistry` bean, to the command bus they build; the
-  dead-letter runner reads with the bus's registry, and over a bus it cannot read (a decorator) with
-  the registry of the `VirtualThreadCommandBus` bean, else the `CommandTypeRegistry` bean. A
-  start-up validator in each (`StreamRuneCommandNamesValidator`) refuses two `CommandNames` beans,
+  dead-letter runner reads with the bus's registry. A start-up validator in each (`StreamRuneCommandNamesValidator`) refuses two `CommandNames` beans,
   two `CommandTypeRegistry` beans, one of each, a bean that a `VirtualThreadCommandBus` bean was not
   built with (a bus the application builds itself takes the integration's place, so the bean would
-  be unused; beans are compared by instance), and two buses that name one command class
-  differently. `DeadLetterRetryRunner.commandTypes()` returns the registry a runner reads with. The
-  integration TCK states these rules.
+  be unused), a bean that is not a singleton (beans are compared by instance), a `CommandNames`
+  bean without any command bus, and two buses that name one command class differently or give one
+  name to two classes; every bus is checked whatever its qualifiers. Over a decorator bus the
+  runner reads with the `CommandTypeRegistry` bean, else the one `VirtualThreadCommandBus` bean's
+  registry, and the start is refused when there is neither or several buses; on Quarkus, two
+  `@Default` command buses refuse the runner's start. `DeadLetterRetryRunner.commandTypes()`
+  returns the registry a runner reads with. The integration TCK states these rules.
+- **The Quarkus authorization and request-identity validators check qualified buses.** They read
+  every `VirtualThreadCommandBus` bean whatever its qualifiers, so a second bus the application
+  qualifies is checked like the default one.
 - **The documented query for the GDPR audit rows escapes its underscore.** In a `LIKE` pattern an
   unescaped `_` matches any character, so the javadoc of `GdprAuditWriter` and the audit guide give
   `LIKE 'GDPR\_%' ESCAPE '\'`.

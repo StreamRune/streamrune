@@ -19,9 +19,11 @@ queue and the audit log — under its simple class name, derived from the `Decid
 beans. To choose names yourself (a renamed class that keeps its stored name, two commands of one
 simple name), declare one `CommandNames` bean, or one explicit `CommandTypeRegistry` bean instead;
 the auto-configuration gives it to the command bus and the dead-letter retry runner reads with the
-same names. `StreamRuneCommandNamesValidator` refuses the start for two such beans, one of each, a
-bean that a `VirtualThreadCommandBus` the application builds itself was not built with, and two
-buses that name one command differently. See
+same names. `StreamRuneCommandNamesValidator` checks every `VirtualThreadCommandBus` bean, qualified
+or not, and refuses the start for two such beans, one of each, a bean that a bus the application
+builds itself was not built with, a bean in the prototype scope (the check compares by instance, so
+it is refused as not a singleton), and two buses that name one command differently or give one name
+to two classes. See
 [Event, command and saga names](../../docs/guide/advanced/type-names.md).
 
 ```java

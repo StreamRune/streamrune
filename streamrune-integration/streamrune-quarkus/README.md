@@ -17,12 +17,16 @@ bean does not start: the message names the missing bean.
 
 Commands need no registry: the command bus stores each command — in the command inbox, the
 dead-letter queue and the audit log — under its simple class name, derived from the
-`DeciderRegistration` beans. To choose names yourself, produce one `@Singleton` `CommandNames` bean
-(or one explicit `CommandTypeRegistry` bean instead); the producer gives it to the command bus, and
-the dead-letter retry runner reads with the same names. `StreamRuneCommandNamesValidator` refuses
-the start for two such beans, one of each, a bean that a `VirtualThreadCommandBus` the application
-produces itself was not built with (it compares by instance, so a `@Dependent` producer is refused
-too), and two buses that name one command differently. See
+`DeciderRegistration` beans. To choose names yourself, produce one `CommandNames` bean (or one
+explicit `CommandTypeRegistry` bean instead), `@Singleton` or `@ApplicationScoped`; the producer
+gives it to the command bus, and the dead-letter retry runner reads with the same names.
+`StreamRuneCommandNamesValidator` checks every `VirtualThreadCommandBus` bean, whatever its
+qualifiers, and refuses the start for two such beans, one of each, a bean that a bus the
+application produces itself was not built with, a bean without a scope (`@Dependent`: every
+injection point would get an instance of its own, and the check compares by instance, so it is
+refused as not a singleton), and two buses that name one command differently or give one name to
+two classes. With two command buses keep one `@Default` and give the other a qualifier of its own:
+two `@Default` buses refuse the dead-letter retry runner's start. See
 [Event, command and saga names](../../docs/guide/advanced/type-names.md).
 
 ```java
