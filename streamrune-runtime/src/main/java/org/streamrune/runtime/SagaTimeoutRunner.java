@@ -594,17 +594,11 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
   }
 
   /**
-   * The saga type this runner polls, as {@link SagaType#value()} — the name its decider declares,
-   * the value the saga store persists in {@code saga_type}. It keys the runner's health component
-   * ({@code saga-timeout:<saga type>}) and is the {@code saga.type} tag of its metrics.
-   */
-  public String sagaTypeName() {
-    return sagaType.value();
-  }
-
-  /**
    * The saga type this runner polls: the name its decider declares, as every saga driver reports it
-   * ({@link SagaRunner#sagaType()}, {@link SagaCompensationRetrySweeper#sagaType()}).
+   * ({@link SagaRunner#sagaType()}, {@link SagaCompensationRetrySweeper#sagaType()}). Its {@link
+   * SagaType#value() value} is the value the saga store persists in {@code saga_type}, keys the
+   * runner's health component ({@code saga-timeout:<saga type>}) and is the {@code saga.type} tag
+   * of its metrics.
    */
   public SagaType sagaType() {
     return sagaType;
@@ -617,6 +611,11 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
    */
   Class<S> stateType() {
     return decider.stateType();
+  }
+
+  /** The store this runner claims sagas in. Package-private; read by {@link SagaTypeOwnership}. */
+  SagaStore sagaStore() {
+    return sagaStore;
   }
 
   /** The class name of this runner's decider, for the refusals of {@link SagaTypeOwnership}. */

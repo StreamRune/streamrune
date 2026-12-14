@@ -474,19 +474,11 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
   }
 
   /**
-   * The saga type this sweeper drives, as {@link SagaType#value()} — the name its runner's saga
-   * declares, the value the saga store persists in {@code saga_type}. It keys the sweeper's health
-   * component ({@code saga-compensation-retry:<saga type>}) and is the {@code saga.type} tag of its
-   * metrics, so two sagas report two components and two series instead of hiding one behind the
-   * other.
-   */
-  public String sagaTypeName() {
-    return sagaTypeName;
-  }
-
-  /**
    * The saga type this sweeper re-drives: the name its runner's saga declares, as every saga driver
-   * reports it ({@link SagaRunner#sagaType()}, {@link SagaTimeoutRunner#sagaType()}).
+   * reports it ({@link SagaRunner#sagaType()}, {@link SagaTimeoutRunner#sagaType()}). Its {@link
+   * SagaType#value() value} is the value the saga store persists in {@code saga_type}, keys the
+   * sweeper's health component ({@code saga-compensation-retry:<saga type>}) and is the {@code
+   * saga.type} tag of its metrics.
    */
   public SagaType sagaType() {
     return sagaType;

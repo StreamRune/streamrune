@@ -677,8 +677,8 @@ public class org.streamrune.test.ForwardingSagaDeadLetterStore implements org.st
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findAll(int)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findBySaga(org.streamrune.core.saga.SagaId)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntriesByResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId)
-  public java.util.Map<java.lang.String, java.lang.Long> storedSagaTypes()
   public java.util.Optional<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntry(org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset)
+  public java.util.Set<java.lang.String> storedSagaTypes()
   public long countFaultedBacklog()
   public org.streamrune.core.saga.SagaDeadLetterStore$HoldResult publishShieldedIfAbsent(org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry)
   public void establishFirstReplayAnchor(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset, java.time.Instant)
@@ -898,7 +898,7 @@ public final class org.streamrune.test.InMemorySagaDeadLetterStore implements or
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findAll(int)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findBySaga(org.streamrune.core.saga.SagaId)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntriesByResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId)
-  public java.util.Map<java.lang.String, java.lang.Long> storedSagaTypes()
+  public java.util.Set<java.lang.String> storedSagaTypes()
   public long countFaultedBacklog()
   public org.streamrune.core.saga.SagaDeadLetterStore$HoldResult publishShieldedIfAbsent(org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry)
   public void establishFirstReplayAnchor(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset, java.time.Instant)
@@ -1326,7 +1326,7 @@ public abstract class org.streamrune.test.SagaDeadLetterStoreContract
   public void publish_storesAPublishedAnchorOnTheFirstInsert()
   public void publish_twoTypesAtTheSameSagaAndOffset_keepTwoEntries_aRefreshTouchesOnlyItsOwn()
   public void setResolvedTarget_rejectsANullSagaType_andWritesNothing()
-  public void storedSagaTypes_reportsEveryTypeWithItsEntryCount()
+  public void storedSagaTypes_reportsEveryTypeItHoldsEntriesOf()
 
 public final class org.streamrune.test.SagaEnvelopes
   public static org.streamrune.core.EventEnvelope causedBy(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId, int, org.streamrune.core.types.StreamId, org.streamrune.core.DomainEvent)
@@ -1531,7 +1531,8 @@ public final class org.streamrune.test.StoredNamesAssertion
   public java.lang.String render()
   public org.streamrune.test.StoredNamesAssertion commands(org.streamrune.core.CommandTypeRegistry)
   public org.streamrune.test.StoredNamesAssertion events(org.streamrune.core.EventTypeRegistry)
-  public org.streamrune.test.StoredNamesAssertion sagas(java.util.Collection<?>)
+  public org.streamrune.test.StoredNamesAssertion sagas(java.util.Collection<? extends org.streamrune.core.saga.SagaOrchestrator<?>>)
+  public org.streamrune.test.StoredNamesAssertion timeoutDeciders(java.util.Collection<? extends org.streamrune.core.saga.SagaDecider<?>>)
   public static org.streamrune.test.StoredNamesAssertion of(java.nio.file.Path)
   public void assertMatches()
 

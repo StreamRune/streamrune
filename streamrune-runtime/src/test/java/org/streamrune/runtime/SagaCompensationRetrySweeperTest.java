@@ -418,7 +418,7 @@ class SagaCompensationRetrySweeperTest {
     assertThat(sweeper.isStarted()).isFalse();
     assertThat(sweeper.isAlive()).isFalse();
     assertThat(sweeper.consecutiveFailures()).isZero();
-    assertThat(sweeper.sagaTypeName()).isEqualTo(SagaType.of("fake-saga-state").value());
+    assertThat(sweeper.sagaType().value()).isEqualTo(SagaType.of("fake-saga-state").value());
 
     sweeper.start();
     assertThat(sweeper.isStarted()).isTrue();

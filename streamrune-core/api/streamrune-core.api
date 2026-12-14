@@ -1456,8 +1456,8 @@ public interface org.streamrune.core.saga.SagaDeadLetterStore
   public abstract void publishShielded(org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry)
   public abstract void setResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset, org.streamrune.core.saga.SagaId)
   public default java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntriesByResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId)
-  public default java.util.Map<java.lang.String, java.lang.Long> storedSagaTypes()
   public default java.util.Optional<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntry(org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset)
+  public default java.util.Set<java.lang.String> storedSagaTypes()
   public default long countFaultedBacklog()
 
 public static sealed interface org.streamrune.core.saga.SagaDeadLetterStore$HoldResult permits org.streamrune.core.saga.SagaDeadLetterStore$HoldResult$AlreadyApplied, org.streamrune.core.saga.SagaDeadLetterStore$HoldResult$Kept, org.streamrune.core.saga.SagaDeadLetterStore$HoldResult$Written

@@ -70,7 +70,11 @@ class SagaTypeWatchTest {
                 throw failure.get();
               }
               return SagaTypeOwnership.assess(
-                      Set.of("fulfillment"), Set.of(), store, deadLetters, leadership, false)
+                      Set.of("fulfillment"),
+                      Set.of(),
+                      new SagaTypeOwnership.Stores(List.of(store), List.of(deadLetters)),
+                      leadership,
+                      false)
                   .refused();
             },
             clock,
@@ -102,10 +106,14 @@ class SagaTypeWatchTest {
   }
 
   @Test
-  void aTypeWhoseLeaseIsGoneIsStranded_logsAnErrorOnce_andClearsWhenItIsDrained() {
+  void aTypeWhoseLeaseIsGoneIsStranded_onceTwoReadsAgree_withTheTypesInTheDetails() {
     leadership.expireElsewhere(REFUND_LEASE);
     clock.advance(INTERVAL);
 
+    assertThat(health.overallStatus()).as("one read: a lease hand-over gap").isEqualTo(Status.UP);
+    assertThat(logged(Level.ERROR)).isEmpty();
+
+    clock.advance(INTERVAL);
     assertThat(health.components())
         .singleElement()
         .satisfies(
@@ -113,6 +121,9 @@ class SagaTypeWatchTest {
               assertThat(c.name()).isEqualTo("saga-types");
               assertThat(c.status()).isEqualTo(Status.DEGRADED);
               assertThat(c.consecutiveFailures()).isZero();
+              assertThat(c.details())
+                  .containsExactly(
+                      Map.entry(BackgroundRelayHealthContributor.STRANDED_SAGA_TYPES, "refund"));
             });
     assertThat(watch.stranded()).containsExactly("refund");
     assertThat(logged(Level.ERROR))
@@ -120,7 +131,8 @@ class SagaTypeWatchTest {
         .satisfies(
             e ->
                 assertThat(e.getFormattedMessage())
-                    .contains("{refund=RUNNING=1; saga dead letters: 0}")
+                    .contains("{refund=RUNNING=1}")
+                    .contains("no runner delivers their replies, compensates them")
                     .contains("the next start of this application is refused"));
 
     clock.advance(INTERVAL);
@@ -130,9 +142,26 @@ class SagaTypeWatchTest {
     store.update(
         SagaId.of("r-1"), REFUND, new State(SagaStatus.COMPLETED), SagaStatus.COMPLETED, 1L);
     clock.advance(INTERVAL);
-    assertThat(health.overallStatus()).isEqualTo(Status.UP);
+    assertThat(health.overallStatus()).as("cleared by one read").isEqualTo(Status.UP);
     assertThat(watch.stranded()).isEmpty();
+    assertThat(health.components().getFirst().details()).isEmpty();
     assertThat(logged(Level.INFO)).hasSize(1);
+  }
+
+  /** A read in a lease hand-over gap, followed by one that finds the lease, raises nothing. */
+  @Test
+  void aLeaseHandOverGapMetByOneRead_raisesNothing() {
+    leadership.expireElsewhere(REFUND_LEASE);
+    clock.advance(INTERVAL);
+    assertThat(health.overallStatus()).isEqualTo(Status.UP);
+
+    leadership.heldElsewhere(REFUND_LEASE);
+    clock.advance(INTERVAL);
+    assertThat(health.overallStatus()).isEqualTo(Status.UP);
+    leadership.expireElsewhere(REFUND_LEASE);
+    clock.advance(INTERVAL);
+    assertThat(health.overallStatus()).isEqualTo(Status.UP);
+    assertThat(logged(Level.ERROR)).isEmpty();
   }
 
   @Test
@@ -177,6 +206,8 @@ class SagaTypeWatchTest {
 
     release.countDown();
     reader.join();
-    assertThat(slow.stranded()).containsExactly("refund");
+    clock.advance(INTERVAL);
+    slow.refreshIfDue();
+    assertThat(slow.stranded()).as("found by two reads in a row").containsExactly("refund");
   }
 }

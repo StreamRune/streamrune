@@ -27,6 +27,7 @@ public class org.streamrune.runtime.BackgroundRelayHealthContributor
   public <init>()
   public java.util.List<org.streamrune.runtime.BackgroundRelayHealthContributor$ComponentHealth> components()
   public org.streamrune.runtime.BackgroundRelayHealthContributor$Status overallStatus()
+  public static final java.lang.String STRANDED_SAGA_TYPES = "strandedSagaTypes"
   public void registerCryptoEngine(org.streamrune.core.crypto.CryptoEngine)
   public void registerCryptoForgetSignal(org.streamrune.crypto.CryptoForgetSignal)
   public void registerDlqRetryRunner(org.streamrune.runtime.DeadLetterRetryRunner)
@@ -39,6 +40,7 @@ public class org.streamrune.runtime.BackgroundRelayHealthContributor
 
 public static final record org.streamrune.runtime.BackgroundRelayHealthContributor$ComponentHealth
   public <init>(java.lang.String, org.streamrune.runtime.BackgroundRelayHealthContributor$Status, boolean, boolean, int)
+  public <init>(java.lang.String, org.streamrune.runtime.BackgroundRelayHealthContributor$Status, boolean, boolean, int, java.util.Map<java.lang.String, java.lang.String>)
   public boolean alive()
   public boolean started()
   public final boolean equals(java.lang.Object)
@@ -46,6 +48,7 @@ public static final record org.streamrune.runtime.BackgroundRelayHealthContribut
   public final java.lang.String toString()
   public int consecutiveFailures()
   public java.lang.String name()
+  public java.util.Map<java.lang.String, java.lang.String> details()
   public org.streamrune.runtime.BackgroundRelayHealthContributor$Status status()
 
 public static enum org.streamrune.runtime.BackgroundRelayHealthContributor$Status
@@ -507,7 +510,6 @@ public final class org.streamrune.runtime.SagaCompensationRetrySweeper<S extends
   public boolean isStarted()
   public boolean leaseUnanchored()
   public int consecutiveFailures()
-  public java.lang.String sagaTypeName()
   public org.streamrune.core.types.SagaType sagaType()
   public static <S extends org.streamrune.core.saga.SagaState> org.streamrune.runtime.SagaCompensationRetrySweeper$Builder<S> builder()
   public void close()
@@ -649,7 +651,6 @@ public final class org.streamrune.runtime.SagaTimeoutRunner<S extends org.stream
   public boolean leaseUnanchored()
   public int claimsDeferredPastTheWait()
   public int consecutiveFailures()
-  public java.lang.String sagaTypeName()
   public org.streamrune.core.types.SagaType sagaType()
   public static <S extends org.streamrune.core.saga.SagaState> org.streamrune.runtime.SagaTimeoutRunner$Builder<S> builder()
   public void close()
@@ -674,9 +675,9 @@ public static final class org.streamrune.runtime.SagaTimeoutRunner$Builder<S ext
 
 public final class org.streamrune.runtime.SagaTypeOwnership
   public static final java.lang.String OTHER_SERVICE_TYPES_PROPERTY = "streamrune.saga.other-service-types"
-  public static java.util.List<java.lang.String> reportTimeoutRunnersWithoutASagaRunner(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>)
-  public static org.streamrune.runtime.SagaTypeWatch watchUnclaimedRows(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>, org.streamrune.core.saga.SagaStore, org.streamrune.core.saga.SagaDeadLetterStore, org.streamrune.core.subscription.SubscriptionLeadership, java.util.Collection<java.lang.String>)
-  public static void requireNoUnclaimedRows(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>, org.streamrune.core.saga.SagaStore, org.streamrune.core.saga.SagaDeadLetterStore, org.streamrune.core.subscription.SubscriptionLeadership, java.util.Collection<java.lang.String>)
+  public static java.util.List<java.lang.String> requireTimeoutRunnersMatchTheirSagas(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>)
+  public static org.streamrune.runtime.SagaTypeWatch watchUnclaimedRows(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>, java.util.Collection<? extends org.streamrune.core.saga.SagaStore>, java.util.Collection<? extends org.streamrune.core.saga.SagaDeadLetterStore>, org.streamrune.core.subscription.SubscriptionLeadership, java.util.Collection<java.lang.String>)
+  public static void requireNoUnclaimedRows(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>, java.util.Collection<? extends org.streamrune.core.saga.SagaStore>, java.util.Collection<? extends org.streamrune.core.saga.SagaDeadLetterStore>, org.streamrune.core.subscription.SubscriptionLeadership, java.util.Collection<java.lang.String>)
   public static void requireOneRunnerPerSagaType(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>)
 
 public final class org.streamrune.runtime.SagaTypeWatch

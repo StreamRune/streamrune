@@ -11,7 +11,6 @@ import ch.qos.logback.core.read.ListAppender;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -170,7 +169,7 @@ class SagaUnclaimedTypesStartupCheckTest {
 
   private void check(List<SagaRunner<?>> runners, List<String> otherServiceTypes) {
     SagaTypeOwnership.requireNoUnclaimedRows(
-        runners, List.of(), store, deadLetters, null, otherServiceTypes);
+        runners, List.of(), List.of(store), List.of(deadLetters), null, otherServiceTypes);
   }
 
   private List<String> warnings() {
@@ -191,7 +190,7 @@ class SagaUnclaimedTypesStartupCheckTest {
 
     assertThatThrownBy(() -> check(List.of(runner(FULFILLMENT)), List.of("billing")))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("refund: STARTED=1, RUNNING=2; saga dead letters: 1\n")
+        .hasMessageContaining("refund: STARTED=1, RUNNING=2; saga dead letters\n")
         .hasMessageContaining("No leadership is configured, so no lease of these types was asked")
         .hasMessageContaining("\n  streamrune.saga.other-service-types=billing,refund\n")
         .hasMessageContaining("passes [billing, refund] as otherServiceTypes")
@@ -219,7 +218,7 @@ class SagaUnclaimedTypesStartupCheckTest {
       assertThatThrownBy(
               () ->
                   SagaTypeOwnership.requireNoUnclaimedRows(
-                      List.of(), List.of(), only, null, null, List.of()))
+                      List.of(), List.of(), List.of(only), List.of(), null, List.of()))
           .as(status.name())
           .isInstanceOf(IllegalStateException.class)
           .hasMessageContaining("refund: " + status.name() + "=1");
@@ -232,7 +231,7 @@ class SagaUnclaimedTypesStartupCheckTest {
 
     assertThatThrownBy(() -> check(List.of(runner(FULFILLMENT)), List.of()))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("refund: no saga that is not over; saga dead letters: 1")
+        .hasMessageContaining("refund: no saga that is not over; saga dead letters\n")
         .hasMessageContaining("streamrune.saga.other-service-types=refund");
   }
 
@@ -285,8 +284,8 @@ class SagaUnclaimedTypesStartupCheckTest {
                 SagaTypeOwnership.requireNoUnclaimedRows(
                     List.of(runner(FULFILLMENT)),
                     List.of(),
-                    store,
-                    deadLetters,
+                    List.of(store),
+                    List.of(deadLetters),
                     leadership,
                     List.of()))
         .doesNotThrowAnyException();
@@ -300,8 +299,8 @@ class SagaUnclaimedTypesStartupCheckTest {
                 SagaTypeOwnership.requireNoUnclaimedRows(
                     List.of(runner(FULFILLMENT)),
                     List.of(),
-                    store,
-                    deadLetters,
+                    List.of(store),
+                    List.of(deadLetters),
                     leadership,
                     List.of()))
         .isInstanceOf(IllegalStateException.class)
@@ -320,16 +319,22 @@ class SagaUnclaimedTypesStartupCheckTest {
         new ScriptedSubscriptionLeadership().heldElsewhere(SubscriptionName.of("saga:refund"));
 
     SagaTypeOwnership.requireNoUnclaimedRows(
-        List.of(runner(FULFILLMENT)), List.of(), store, deadLetters, leadership, List.of());
+        List.of(runner(FULFILLMENT)),
+        List.of(),
+        List.of(store),
+        List.of(deadLetters),
+        leadership,
+        List.of());
 
     assertThat(warnings())
         .singleElement()
         .satisfies(
             w ->
                 assertThat(w)
-                    .contains("(RUNNING=1; saga dead letters: 0) of the saga type refund")
+                    .contains("(RUNNING=1) of the saga type refund")
                     .contains("When that process stops, nothing drives them")
-                    .contains("the health component saga-types reports DEGRADED")
+                    .contains("the health component saga-types, computed when the health is read")
+                    .contains("reports DEGRADED once two of its reads a minute apart agree")
                     .contains("the next start of this application is refused")
                     .contains("streamrune.saga.other-service-types"));
   }
@@ -352,7 +357,12 @@ class SagaUnclaimedTypesStartupCheckTest {
     assertThatThrownBy(
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(
-                    List.of(runner(FULFILLMENT)), List.of(), counting, null, null, List.of()))
+                    List.of(runner(FULFILLMENT)),
+                    List.of(),
+                    List.of(counting),
+                    List.of(),
+                    null,
+                    List.of()))
         .isInstanceOf(IllegalStateException.class);
 
     assertThat(counted)
@@ -374,7 +384,12 @@ class SagaUnclaimedTypesStartupCheckTest {
     assertThatThrownBy(
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(
-                    List.of(runner(FULFILLMENT)), List.of(), odd, null, null, List.of()))
+                    List.of(runner(FULFILLMENT)),
+                    List.of(),
+                    List.of(odd),
+                    List.of(),
+                    null,
+                    List.of()))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("Order Saga: not a saga type name");
   }
@@ -394,10 +409,16 @@ class SagaUnclaimedTypesStartupCheckTest {
     assertThatThrownBy(
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(
-                    List.of(runner(FULFILLMENT)), List.of(), uncounted, null, null, List.of()))
+                    List.of(runner(FULFILLMENT)),
+                    List.of(),
+                    List.of(uncounted),
+                    List.of(),
+                    null,
+                    List.of()))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("cannot be read")
-        .hasMessageContaining("no counts");
+        .hasMessageContaining("implements storedSagaTypes but not countByStatus")
+        .hasMessageContaining("Implement both.")
+        .hasRootCauseMessage("no counts");
   }
 
   /**
@@ -416,7 +437,7 @@ class SagaUnclaimedTypesStartupCheckTest {
 
     assertThatThrownBy(
             () ->
-                SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(
+                SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(
                     List.of(runner(REFUND)), List.of(other)))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("The saga type refund is declared over two state classes")
@@ -424,7 +445,7 @@ class SagaUnclaimedTypesStartupCheckTest {
         .hasMessageContaining(State.class.getName());
     assertThatThrownBy(
             () ->
-                SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(
+                SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(
                     List.of(), List.of(stepLockTimeoutRunner(REFUND), other)))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("by the SagaTimeoutRunner of " + NamedSaga.class.getName());
@@ -472,7 +493,12 @@ class SagaUnclaimedTypesStartupCheckTest {
         new ScriptedSubscriptionLeadership().heldElsewhere(SubscriptionName.of("saga:refund"));
     SagaTypeWatch watch =
         SagaTypeOwnership.watchUnclaimedRows(
-            List.of(runner(FULFILLMENT)), List.of(), store, deadLetters, leadership, List.of());
+            List.of(runner(FULFILLMENT)),
+            List.of(),
+            List.of(store),
+            List.of(deadLetters),
+            leadership,
+            List.of());
     var health = new BackgroundRelayHealthContributor();
     health.registerSagaTypeWatch(watch);
 
@@ -495,8 +521,8 @@ class SagaUnclaimedTypesStartupCheckTest {
                 SagaTypeOwnership.requireNoUnclaimedRows(
                     List.of(runner(FULFILLMENT)),
                     List.of(),
-                    store,
-                    deadLetters,
+                    List.of(store),
+                    List.of(deadLetters),
                     org.streamrune.core.subscription.SubscriptionLeadership.NOOP,
                     List.of()))
         .isInstanceOf(IllegalStateException.class);
@@ -509,7 +535,7 @@ class SagaUnclaimedTypesStartupCheckTest {
     assertThatCode(
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(
-                    List.of(), List.of(), null, deadLetters, null, List.of()))
+                    List.of(), List.of(), List.of(), List.of(deadLetters), null, List.of()))
         .doesNotThrowAnyException();
   }
 
@@ -524,8 +550,8 @@ class SagaUnclaimedTypesStartupCheckTest {
                 SagaTypeOwnership.requireNoUnclaimedRows(
                     List.of(),
                     List.of(stepLockTimeoutRunner(REFUND), stepLockTimeoutRunner(FULFILLMENT)),
-                    store,
-                    deadLetters,
+                    List.of(store),
+                    List.of(deadLetters),
                     null,
                     List.of()))
         .doesNotThrowAnyException();
@@ -534,8 +560,8 @@ class SagaUnclaimedTypesStartupCheckTest {
                 SagaTypeOwnership.requireNoUnclaimedRows(
                     List.of(runner(FULFILLMENT)),
                     List.of(stepLockTimeoutRunner(REFUND)),
-                    store,
-                    deadLetters,
+                    List.of(store),
+                    List.of(deadLetters),
                     null,
                     List.of()))
         .as("beside a SagaRunner, a timeout runner drives nothing on its own")
@@ -557,7 +583,12 @@ class SagaUnclaimedTypesStartupCheckTest {
     assertThatCode(
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(
-                    List.of(runner(FULFILLMENT)), List.of(), blind, null, null, List.of()))
+                    List.of(runner(FULFILLMENT)),
+                    List.of(),
+                    List.of(blind),
+                    List.of(),
+                    null,
+                    List.of()))
         .doesNotThrowAnyException();
     assertThat(warnings())
         .singleElement()
@@ -581,7 +612,7 @@ class SagaUnclaimedTypesStartupCheckTest {
     var unreachableEntries =
         new org.streamrune.test.ForwardingSagaDeadLetterStore(deadLetters) {
           @Override
-          public Map<String, Long> storedSagaTypes() {
+          public java.util.Set<String> storedSagaTypes() {
             throw new org.streamrune.core.EventStoreException(
                 "Failed to read the saga types of the saga dead letters");
           }
@@ -590,7 +621,12 @@ class SagaUnclaimedTypesStartupCheckTest {
     assertThatThrownBy(
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(
-                    List.of(runner(FULFILLMENT)), List.of(), unreachable, null, null, List.of()))
+                    List.of(runner(FULFILLMENT)),
+                    List.of(),
+                    List.of(unreachable),
+                    List.of(),
+                    null,
+                    List.of()))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("cannot be read, so the startup check for sagas of a saga type")
         .hasMessageContaining("Failed to read the stored saga types")
@@ -600,8 +636,8 @@ class SagaUnclaimedTypesStartupCheckTest {
                 SagaTypeOwnership.requireNoUnclaimedRows(
                     List.of(runner(FULFILLMENT)),
                     List.of(),
-                    store,
-                    unreachableEntries,
+                    List.of(store),
+                    List.of(unreachableEntries),
                     null,
                     List.of()))
         .isInstanceOf(IllegalStateException.class)
@@ -612,7 +648,7 @@ class SagaUnclaimedTypesStartupCheckTest {
   @Test
   void aTimeoutRunnerOfATypeNoSagaRunnerDrives_isReported() {
     assertThat(
-            SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(
+            SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(
                 List.of(runner(FULFILLMENT)),
                 List.of(stepLockTimeoutRunner(FULFILLMENT), stepLockTimeoutRunner(REFUND))))
         .containsExactly("refund");
@@ -622,7 +658,7 @@ class SagaUnclaimedTypesStartupCheckTest {
 
     appender.list.clear();
     assertThat(
-            SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(
+            SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(
                 List.of(), List.of(stepLockTimeoutRunner(REFUND))))
         .containsExactly("refund");
     assertThat(warnings()).as("a process without saga runners logs its types at INFO").isEmpty();
@@ -647,7 +683,7 @@ class SagaUnclaimedTypesStartupCheckTest {
 
     assertThatThrownBy(() -> check(List.of(runner(renamed)), List.of()))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("order-fulfillment: RUNNING=1; saga dead letters: 0");
+        .hasMessageContaining("order-fulfillment: RUNNING=1\n");
 
     // (0)-(2): the release that drives the former name ends the saga.
     store.update(
@@ -677,5 +713,89 @@ class SagaUnclaimedTypesStartupCheckTest {
     assertThat(before.storedSagaTypes()).containsExactly("refund");
     assertThat(before.countByStatus(REFUND, SagaStatus.RUNNING)).isEqualTo(1L);
     assertThat(deadLetters.storedSagaTypes()).isEmpty();
+  }
+
+  /**
+   * Every store the runners use is read, and every store given, each once: a saga of a type nothing
+   * drives in a second saga store, or a dead letter in a second dead-letter store, refuses the
+   * start whichever store the configuration calls the default.
+   */
+  @Test
+  void everyStoreTheRunnersUseAndEveryStoreGiven_isRead() {
+    var otherStore = new InMemorySagaStore();
+    var otherDeadLetters = new InMemorySagaDeadLetterStore(otherStore);
+    otherStore.create(SagaId.of("r-1"), REFUND, new State(SagaStatus.RUNNING), SagaStatus.RUNNING);
+
+    assertThatThrownBy(
+            () ->
+                SagaTypeOwnership.requireNoUnclaimedRows(
+                    List.of(runner(FULFILLMENT)),
+                    List.of(),
+                    List.of(otherStore),
+                    List.of(),
+                    null,
+                    List.of()))
+        .as("a second saga store given beside the runner's")
+        .hasMessageContaining("refund: RUNNING=1\n");
+
+    otherStore.delete(SagaId.of("r-1"), REFUND);
+    otherDeadLetters.publish(
+        new SagaDeadLetterEntry(
+            null,
+            REFUND,
+            GlobalOffset.of(9L),
+            EventType.of("Evt"),
+            "java.lang.IllegalStateException",
+            "boom",
+            T0));
+    assertThatThrownBy(
+            () ->
+                SagaTypeOwnership.requireNoUnclaimedRows(
+                    List.of(runner(FULFILLMENT)),
+                    List.of(),
+                    List.of(),
+                    List.of(otherDeadLetters, deadLetters),
+                    null,
+                    List.of()))
+        .as("a second dead-letter store, neither of them the default")
+        .hasMessageContaining("refund: no saga that is not over; saga dead letters\n");
+
+    deadLetter(REFUND, SagaId.of("r-2"), 3L);
+    assertThatThrownBy(
+            () ->
+                SagaTypeOwnership.requireNoUnclaimedRows(
+                    List.of(runner(FULFILLMENT)), List.of(), List.of(), List.of(), null, List.of()))
+        .as("the runner's own dead-letter store, with no store given")
+        .hasMessageContaining("refund: no saga that is not over; saga dead letters\n");
+  }
+
+  /** Two saga stores over the same rows are read once: the store given in place of the runner's. */
+  @Test
+  void twoStoresOverTheSameRows_areReadOnce() {
+    row(REFUND, "r-1", SagaStatus.COMPLETED);
+    List<String> reads = new java.util.ArrayList<>();
+    var wrapper =
+        new org.streamrune.test.ForwardingSagaStore(store) {
+          @Override
+          public java.util.Set<String> storedSagaTypes() {
+            reads.add("wrapper");
+            return super.storedSagaTypes();
+          }
+        };
+
+    SagaTypeOwnership.requireNoUnclaimedRows(
+        List.of(runner(FULFILLMENT)), List.of(), List.of(wrapper), List.of(), null, List.of());
+
+    assertThat(reads).containsExactly("wrapper");
+  }
+
+  /** A process with no saga store and no driver keeps no sagas: no check. */
+  @Test
+  void aProcessWithNoStoreAndNoDriver_runsNoCheck() {
+    assertThatCode(
+            () ->
+                SagaTypeOwnership.requireNoUnclaimedRows(
+                    List.of(), List.of(), List.of(), List.of(), null, List.of()))
+        .doesNotThrowAnyException();
   }
 }

@@ -8,7 +8,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.TreeMap;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.saga.SagaDeadLetterStore;
@@ -485,10 +486,10 @@ public final class InMemorySagaDeadLetterStore implements SagaDeadLetterStore {
   }
 
   @Override
-  public Map<String, Long> storedSagaTypes() {
-    Map<String, Long> types = new TreeMap<>();
+  public Set<String> storedSagaTypes() {
+    Set<String> types = new TreeSet<>();
     for (SagaDeadLetterEntry entry : store.values()) {
-      types.merge(entry.sagaType().value(), 1L, Long::sum);
+      types.add(entry.sagaType().value());
     }
     return types;
   }

@@ -2,9 +2,9 @@ package org.streamrune.core.saga;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
@@ -586,19 +586,22 @@ public interface SagaDeadLetterStore {
   }
 
   /**
-   * The saga types this store holds entries of, as stored, with the number of entries of each
-   * (named and null-saga entries alike). A startup check reads it to find saga dead letters under a
-   * saga type no runner of the process drives ({@code SagaTypeOwnership.requireNoUnclaimedRows}).
-   * The keys are the raw {@code saga_type} values.
+   * The saga types this store holds entries of, as stored (named and null-saga entries alike). A
+   * startup check reads it to find saga dead letters under a saga type no runner of the process
+   * drives ({@code SagaTypeOwnership.requireNoUnclaimedRows}), and so does its health watch, at
+   * most once a minute on every replica. The values are the raw {@code saga_type} values.
+   *
+   * <p>It should cost what the number of types costs, not what the number of entries costs: the
+   * PostgreSQL and SQLite stores walk the index on {@code saga_type} one type at a time.
    *
    * <p>Optional capability: the default throws {@link UnsupportedOperationException}, and the check
    * is then skipped with a WARN. The framework's PostgreSQL, SQLite and in-memory stores override
    * it; a store that wraps another forwards it.
    *
-   * @return every saga type with at least one entry, and its entry count
+   * @return every saga type with at least one entry
    * @throws UnsupportedOperationException if the store does not report its saga types
    */
-  default Map<String, Long> storedSagaTypes() {
+  default Set<String> storedSagaTypes() {
     throw new UnsupportedOperationException(
         "storedSagaTypes is not implemented by this SagaDeadLetterStore; the startup check for"
             + " saga types no runner drives is skipped");

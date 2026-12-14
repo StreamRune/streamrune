@@ -9,9 +9,9 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.TreeMap;
+import java.util.Set;
+import java.util.TreeSet;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -201,8 +201,16 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
           + ROWLESS_NAMED
           + " ORDER BY sdl.first_faulted_at ASC LIMIT ?)";
 
+  // Every saga type with entries: the startup check for saga types no runner drives, and its health
+  // watch. A loose index scan, one probe of idx_saga_dead_letters_type per type.
   private static final String STORED_SAGA_TYPES =
-      "SELECT saga_type, count(*) FROM saga_dead_letters GROUP BY saga_type";
+      "WITH RECURSIVE types(saga_type) AS ("
+          + "SELECT min(saga_type) FROM saga_dead_letters "
+          + "UNION ALL "
+          + "SELECT (SELECT min(s.saga_type) FROM saga_dead_letters s "
+          + "WHERE s.saga_type > t.saga_type) "
+          + "FROM types t WHERE t.saga_type IS NOT NULL) "
+          + "SELECT saga_type FROM types WHERE saga_type IS NOT NULL";
 
   private static final String COUNT_FAULTED_BACKLOG =
       "SELECT count(*) FROM saga_dead_letters sdl WHERE "
@@ -672,18 +680,14 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
   }
 
   @Override
-  public Map<String, Long> storedSagaTypes() {
-    Map<String, Long> types = new TreeMap<>();
-    for (Map.Entry<String, Long> type :
+  public Set<String> storedSagaTypes() {
+    return new TreeSet<>(
         SqliteQueries.list(
             dataSource,
-            rs -> Map.entry(rs.getString(1), rs.getLong(2)),
+            rs -> rs.getString(1),
             STORED_SAGA_TYPES,
             "Failed to read the saga types of the saga dead letters",
-            SqliteQueries.NO_PARAMETERS)) {
-      types.put(type.getKey(), type.getValue());
-    }
-    return types;
+            SqliteQueries.NO_PARAMETERS));
   }
 
   /** Runs {@code work} as one write transaction, through {@link SqliteWriter#write}. */

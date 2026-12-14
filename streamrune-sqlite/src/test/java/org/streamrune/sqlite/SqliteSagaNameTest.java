@@ -180,7 +180,12 @@ class SqliteSagaNameTest {
     assertThatCode(
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(
-                    List.of(releaseNPlus1), List.of(), sagaStore, deadLetters, null, List.of()))
+                    List.of(releaseNPlus1),
+                    List.of(),
+                    List.of(sagaStore),
+                    List.of(deadLetters),
+                    null,
+                    List.of()))
         .as("the release that renames the state class drives the same saga type")
         .doesNotThrowAnyException();
     releaseNPlus1
@@ -216,9 +221,14 @@ class SqliteSagaNameTest {
     assertThatThrownBy(
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(
-                    List.of(renamed), List.of(), sagaStore, deadLetters, null, List.of()))
+                    List.of(renamed),
+                    List.of(),
+                    List.of(sagaStore),
+                    List.of(deadLetters),
+                    null,
+                    List.of()))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("orders: RUNNING=1; saga dead letters: 0");
+        .hasMessageContaining("orders: RUNNING=1\n");
 
     sagaStore.update(
         SagaId.of("saga-o-1"),
@@ -239,7 +249,7 @@ class SqliteSagaNameTest {
               assertThat(e.eventOffset()).isEqualTo(GlobalOffset.of(5L));
               assertThat(e.errorType()).isEqualTo(SagaTypeCollisionException.class.getName());
             });
-    assertThat(deadLetters.storedSagaTypes()).isEqualTo(Map.of("order-fulfillment", 1L));
+    assertThat(deadLetters.storedSagaTypes()).containsExactly("order-fulfillment");
     assertThat(sagaStore.storedSagaTypes()).containsExactly("orders");
   }
 
@@ -322,5 +332,39 @@ class SqliteSagaNameTest {
           .isInstanceOf(java.sql.SQLException.class)
           .hasMessageContaining("CHECK constraint failed");
     }
+  }
+
+  /** The SQL of the drain-and-switch on the guide page runs on the SQLite baseline as written. */
+  @Test
+  void theDrainAndSwitchSqlOfTheGuideRunsOnSqlite() throws Exception {
+    List<String> statements = drainAndSwitchStatements();
+    assertThat(statements).hasSize(5);
+    try (var connection = db.dataSource().getConnection();
+        var statement = connection.createStatement()) {
+      for (String sql : statements) {
+        assertThatCode(() -> statement.execute(sql)).as(sql).doesNotThrowAnyException();
+      }
+    }
+  }
+
+  /** The SQL statements of the drain-and-switch on the type names guide page, in page order. */
+  static List<String> drainAndSwitchStatements() throws java.io.IOException {
+    java.nio.file.Path dir = java.nio.file.Path.of("").toAbsolutePath();
+    while (!java.nio.file.Files.exists(dir.resolve("settings.gradle.kts"))) {
+      dir = dir.getParent();
+    }
+    String page = java.nio.file.Files.readString(dir.resolve("docs/guide/advanced/type-names.md"));
+    int from = page.indexOf("### Changing a saga's name: drain and switch");
+    String section = page.substring(from, page.indexOf("**Adding a saga type.**", from));
+    List<String> statements = new java.util.ArrayList<>();
+    var block = java.util.regex.Pattern.compile("(?s)```sql\n(.*?)```").matcher(section);
+    while (block.find()) {
+      for (String statement : block.group(1).split(";")) {
+        if (!statement.isBlank()) {
+          statements.add(statement.strip());
+        }
+      }
+    }
+    return statements;
   }
 }

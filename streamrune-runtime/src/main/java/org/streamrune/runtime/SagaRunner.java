@@ -755,6 +755,14 @@ public final class SagaRunner<S extends SagaState> {
   }
 
   /**
+   * The store this runner quarantines its events in. Package-private; read by {@link
+   * SagaTypeOwnership}.
+   */
+  SagaDeadLetterStore sagaDeadLetterStore() {
+    return sagaDeadLetterStore;
+  }
+
+  /**
    * The step lock this runner's deliveries hold. Package-private: {@link SagaTimeoutRunner} takes
    * it from here so that its claims wait for this runner's steps.
    */
@@ -1226,8 +1234,9 @@ public final class SagaRunner<S extends SagaState> {
   /**
    * {@link #feedReplay(SagaId, EventEnvelope, boolean, boolean)} for the entry the replayer feeds:
    * {@code nullSagaEntry} says whether it is a null-saga entry. A start event that still meets
-   * another saga type's row under its saga id refreshes that entry — the null-saga entry, or the
-   * named one — and writes no other.
+   * another saga type's row under its saga id writes no other entry: a named entry is refreshed
+   * with the collision as its cause; a null-saga entry that records the collision is kept as it is,
+   * and one of another cause is given the collision as its cause.
    */
   StepOutcome feedReplay(
       SagaId sagaId,
@@ -1283,9 +1292,9 @@ public final class SagaRunner<S extends SagaState> {
     } catch (SagaPoisonException poison) {
       if (poison.sagaId() == null
           && poison.getCause() instanceof SagaTypeCollisionException collision) {
-        // The start event still meets another saga type's row. The entry being replayed is
-        // refreshed and no other is written: a null-saga entry keeps its one row and its target,
-        // a named entry (a poison start over such a row) records the collision as its cause.
+        // The start event still meets another saga type's row. No other entry is written: a
+        // null-saga entry records the collision (kept if it does), a named entry (a poison start
+        // over such a row) is refreshed with the collision as its cause.
         if (nullSagaEntry) {
           quarantineCollision(collision, event);
         } else {
@@ -1293,7 +1302,7 @@ public final class SagaRunner<S extends SagaState> {
         }
         LOG.warn(
             "Replayed start event at offset {} still meets a row of another saga type under saga"
-                + " id {}; the dead-letter entry was refreshed",
+                + " id {}; the dead-letter entry records the collision and no other was written",
             event.globalOffset().value(),
             LogSanitizer.sanitizeForLog(sagaId.value()));
         return StepOutcome.FAULTED;
@@ -1967,19 +1976,28 @@ public final class SagaRunner<S extends SagaState> {
    * with that saga id: a stamped null-saga entry is kept by retention and counted by the faulted
    * backlog gauge, like the entry of any saga that waits for an operator, and {@code
    * replayAll(sagaId)} folds it in. The event is recorded once: a redelivery, and a replay before
-   * the repair, find the entry at the event's offset and write no second row (a PostgreSQL or
-   * SQLite null-saga entry is a new row on every publish).
+   * the repair, find the collision's entry at the event's offset, keep it and write nothing new (a
+   * PostgreSQL or SQLite null-saga entry is a new row on every publish). An entry of another cause
+   * at the offset — a router's poison replayed once the router is fixed — is given the collision as
+   * its cause.
    */
   private void quarantineCollision(SagaTypeCollisionException collision, EventEnvelope event) {
     var recorded = sagaDeadLetterStore.findNullSagaEntry(sagaType, event.globalOffset());
-    if (recorded.isPresent()) {
+    if (recorded.isPresent() && recorded.get().errorType().equals(errorTypeOf(collision))) {
+      // The collision is recorded: the entry is kept and nothing new is written, unless its
+      // target names another saga id.
       if (!collision.sagaId().equals(recorded.get().targetSagaId())) {
         sagaDeadLetterStore.setResolvedTarget(sagaType, event.globalOffset(), collision.sagaId());
       }
       return;
     }
+    // No entry, or the entry of another cause at the offset (a router's poison, replayed after the
+    // router was fixed): the collision is written as its cause. A store keeps the entry's oldest
+    // anchors on a re-quarantine.
     sagaDeadLetterStore.publish(entryOf(null, event, collision, false, collision.sagaId()));
-    metrics.recordSagaQuarantined(sagaTypeTag());
+    if (recorded.isEmpty()) {
+      metrics.recordSagaQuarantined(sagaTypeTag());
+    }
   }
 
   /**

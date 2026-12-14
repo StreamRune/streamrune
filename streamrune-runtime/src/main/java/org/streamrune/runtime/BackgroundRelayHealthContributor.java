@@ -2,6 +2,8 @@ package org.streamrune.runtime;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.crypto.CachedCryptoEngine;
@@ -49,6 +51,9 @@ import org.streamrune.runtime.health.RelayComponentNames;
  */
 public class BackgroundRelayHealthContributor {
 
+  /** The detail of the {@code saga-types} component that names the stranded saga types. */
+  public static final String STRANDED_SAGA_TYPES = "strandedSagaTypes";
+
   /** Aggregate health of a background relay. */
   public enum Status {
     UP,
@@ -64,9 +69,28 @@ public class BackgroundRelayHealthContributor {
    * @param started whether the component was started and not yet closed
    * @param alive whether the component's poll thread is currently alive/running
    * @param consecutiveFailures consecutive poll-cycle failures ({@code 0} when healthy)
+   * @param details what the component reports besides its liveness, by key (the stranded saga types
+   *     of {@code saga-types}); empty for most components
    */
   public record ComponentHealth(
-      String name, Status status, boolean started, boolean alive, int consecutiveFailures) {}
+      String name,
+      Status status,
+      boolean started,
+      boolean alive,
+      int consecutiveFailures,
+      Map<String, String> details) {
+
+    /** The details are copied; {@code null} is none. */
+    public ComponentHealth {
+      details = details == null ? Map.of() : Map.copyOf(details);
+    }
+
+    /** A component that reports nothing besides its liveness. */
+    public ComponentHealth(
+        String name, Status status, boolean started, boolean alive, int consecutiveFailures) {
+      this(name, status, started, alive, consecutiveFailures, Map.of());
+    }
+  }
 
   /** Minimal liveness view of a background relay, so component status is unit-testable. */
   interface RelayStatusSource {
@@ -80,6 +104,11 @@ public class BackgroundRelayHealthContributor {
 
     /** Brings the readings up to date before they are read; most sources read fields only. */
     default void refresh() {}
+
+    /** What the component reports besides its liveness, by key; none by default. */
+    default Map<String, String> details() {
+      return Map.of();
+    }
 
     /**
      * Whether the relay, alive and with no failed cycle, is leaving work undone that it reports
@@ -170,11 +199,11 @@ public class BackgroundRelayHealthContributor {
    * saga-compensation-retry:<saga type>:sampling-only} when the sweeper was built with {@code
    * compensationRetryEnabled(false)}, so the component name itself does not imply an active
    * re-drive driver for one that only samples the saga backlog gauges. The saga type is {@link
-   * SagaCompensationRetrySweeper#sagaTypeName()}, the name the saga declares: one name per saga, so
-   * the framework health indicators — which key each component's details by {@code "relay." + name}
-   * — show each saga's driver. A dead sweeper thread ({@code isStarted() && !isAlive()}) is
-   * reported DOWN — the exact operator-blindness this contributor was built to prevent, now applied
-   * to the business-critical saga drivers that strand refunds/stock when they die. A started, alive
+   * SagaCompensationRetrySweeper#sagaType()}, the name the saga declares: one name per saga, so the
+   * framework health indicators — which key each component's details by {@code "relay." + name} —
+   * show each saga's driver. A dead sweeper thread ({@code isStarted() && !isAlive()}) is reported
+   * DOWN — the exact operator-blindness this contributor was built to prevent, now applied to the
+   * business-critical saga drivers that strand refunds/stock when they die. A started, alive
    * sweeper is reported DEGRADED while {@link SagaCompensationRetrySweeper#leaseUnanchored()}: it
    * follows its runner's lease and no subscription of this process has anchored it, so it re-drives
    * nothing here.
@@ -187,7 +216,7 @@ public class BackgroundRelayHealthContributor {
         new RelayStatusSource() {
           @Override
           public String name() {
-            return RelayComponentNames.sagaCompensationRetry(sweeper.sagaTypeName())
+            return RelayComponentNames.sagaCompensationRetry(sweeper.sagaType().value())
                 + (sweeper.isCompensationRetryEnabled()
                     ? ""
                     : RelayComponentNames.SAMPLING_ONLY_SUFFIX);
@@ -218,7 +247,7 @@ public class BackgroundRelayHealthContributor {
   /**
    * Registers a {@link SagaTimeoutRunner} to be reported on. A {@code null} is ignored. The
    * component name is {@code saga-timeout:<saga type>}, the saga type being {@link
-   * SagaTimeoutRunner#sagaTypeName()} — the name the saga declares. A dead timeout-runner thread
+   * SagaTimeoutRunner#sagaType()} — the name the saga declares. A dead timeout-runner thread
    * ({@code isStarted() && !isAlive()}) is reported DOWN, so a timed-out saga that never fires its
    * compensation shows in the health check. A started, alive runner is reported DEGRADED while
    * {@link SagaTimeoutRunner#claimsDeferredPastTheWait()} is above zero: its latest poll waited for
@@ -237,7 +266,7 @@ public class BackgroundRelayHealthContributor {
         new RelayStatusSource() {
           @Override
           public String name() {
-            return RelayComponentNames.sagaTimeout(runner.sagaTypeName());
+            return RelayComponentNames.sagaTimeout(runner.sagaType().value());
           }
 
           @Override
@@ -267,7 +296,8 @@ public class BackgroundRelayHealthContributor {
    * component {@value RelayComponentNames#SAGA_TYPES}. A {@code null} is ignored. The component is
    * DEGRADED while a saga type is stranded — sagas that are not over, or saga dead letters, of a
    * type no driver of the process drives, no other holder leads and the list of other services'
-   * types leaves out — or while the latest read of the stores failed; UP otherwise. Reading the
+   * types leaves out, found by two reads in a row — or while the latest read of the stores failed;
+   * UP otherwise. Its detail {@value #STRANDED_SAGA_TYPES} names the stranded types. Reading the
    * component reads the stores at most once per {@link SagaTypeWatch#INTERVAL}.
    */
   public void registerSagaTypeWatch(SagaTypeWatch watch) {
@@ -304,6 +334,14 @@ public class BackgroundRelayHealthContributor {
           @Override
           public boolean leavingWorkUndone() {
             return !watch.stranded().isEmpty();
+          }
+
+          @Override
+          public Map<String, String> details() {
+            Set<String> stranded = watch.stranded();
+            return stranded.isEmpty()
+                ? Map.of()
+                : Map.of(STRANDED_SAGA_TYPES, String.join(",", stranded));
           }
         });
   }
@@ -535,7 +573,7 @@ public class BackgroundRelayHealthContributor {
       boolean alive = s.alive();
       int failures = s.consecutiveFailures();
       Status status = s.status(started, alive, failures);
-      components.add(new ComponentHealth(s.name(), status, started, alive, failures));
+      components.add(new ComponentHealth(s.name(), status, started, alive, failures, s.details()));
     }
     return components;
   }

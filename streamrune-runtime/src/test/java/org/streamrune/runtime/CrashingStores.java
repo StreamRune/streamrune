@@ -691,7 +691,7 @@ final class CrashingStores {
     }
 
     @Override
-    public java.util.Map<String, Long> storedSagaTypes() {
+    public java.util.Set<String> storedSagaTypes() {
       return call("storedSagaTypes", null, super::storedSagaTypes);
     }
   }

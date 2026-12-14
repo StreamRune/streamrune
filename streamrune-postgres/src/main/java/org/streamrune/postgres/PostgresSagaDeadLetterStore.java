@@ -12,9 +12,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.TreeMap;
+import java.util.Set;
+import java.util.TreeSet;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -266,10 +266,16 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
   // scoping — with the age filter dropped: counting what the guard PROTECTS is what makes the
   // stranded-saga backlog observable. Costs one saga_state PK probe per dead-letter
   // row; the table is operator-scale and this runs once per retention sweep, not per event.
-  // Every saga type with entries, and their count: the startup check for saga types no runner
-  // drives.
+  // Every saga type with entries: the startup check for saga types no runner drives, and its health
+  // watch. A loose index scan, one probe of idx_saga_dead_letters_type per type.
   private static final String STORED_SAGA_TYPES =
-      "SELECT saga_type, COUNT(*) FROM saga_dead_letters GROUP BY saga_type";
+      "WITH RECURSIVE types(saga_type) AS ("
+          + "SELECT min(saga_type) FROM saga_dead_letters "
+          + "UNION ALL "
+          + "SELECT (SELECT min(s.saga_type) FROM saga_dead_letters s "
+          + "WHERE s.saga_type > t.saga_type) "
+          + "FROM types t WHERE t.saga_type IS NOT NULL) "
+          + "SELECT saga_type FROM types WHERE saga_type IS NOT NULL";
 
   private static final String COUNT_FAULTED_BACKLOG =
       "SELECT COUNT(*) FROM saga_dead_letters sdl WHERE "
@@ -986,13 +992,13 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
   }
 
   @Override
-  public Map<String, Long> storedSagaTypes() {
+  public Set<String> storedSagaTypes() {
     try (var conn = Connections.borrow(dataSource);
         var ps = conn.prepareStatement(STORED_SAGA_TYPES);
         var rs = ps.executeQuery()) {
-      Map<String, Long> types = new TreeMap<>();
+      Set<String> types = new TreeSet<>();
       while (rs.next()) {
-        types.put(rs.getString(1), rs.getLong(2));
+        types.add(rs.getString(1));
       }
       return types;
     } catch (SQLException | UnsupportedOperationException e) {

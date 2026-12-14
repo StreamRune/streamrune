@@ -13,7 +13,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -112,12 +111,12 @@ public abstract class SagaDeadLetterStoreContract {
   }
 
   /**
-   * The store reports every saga type it holds entries of, named and null-saga entries alike, with
-   * their count, for the startup check that refuses entries under a saga type no runner drives.
+   * The store reports every saga type it holds entries of, named and null-saga entries alike, for
+   * the startup check that refuses entries under a saga type no runner drives.
    */
   @Test
-  public void storedSagaTypes_reportsEveryTypeWithItsEntryCount() {
-    assertEquals(Map.of(), store.storedSagaTypes());
+  public void storedSagaTypes_reportsEveryTypeItHoldsEntriesOf() {
+    assertEquals(java.util.Set.of(), store.storedSagaTypes());
     store.publish(entry(A, 10L, T0));
     store.publish(entry(A, 11L, T0));
     store.publish(entry(null, 12L, T0));
@@ -131,10 +130,10 @@ public abstract class SagaDeadLetterStoreContract {
             "boom",
             T0));
 
-    assertEquals(Map.of(TYPE.value(), 3L, OTHER.value(), 1L), store.storedSagaTypes());
+    assertEquals(java.util.Set.of(TYPE.value(), OTHER.value()), store.storedSagaTypes());
 
     assertTrue(store.discard(null, OTHER, GlobalOffset.of(13L)));
-    assertEquals(Map.of(TYPE.value(), 3L), store.storedSagaTypes());
+    assertEquals(java.util.Set.of(TYPE.value()), store.storedSagaTypes());
   }
 
   @Test

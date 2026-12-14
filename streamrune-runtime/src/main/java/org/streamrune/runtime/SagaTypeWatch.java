@@ -22,13 +22,16 @@ import org.slf4j.LoggerFactory;
  * stops, and this watch is what reports it without a restart.
  *
  * <p>Built by {@link SagaTypeOwnership#watchUnclaimedRows}. It reads what the startup check reads —
- * the stored saga types, and for a type nothing drives its counts and its lease — at most once per
- * {@link #INTERVAL}, on the thread that asks ({@link #refreshIfDue()}), so a health probe meets a
- * store read at most once per interval. The integrations register it with the {@link
- * BackgroundRelayHealthContributor} as the component {@code saga-types}: {@code DEGRADED} while a
- * type is stranded ({@link #stranded()} is not empty) or the latest read failed ({@link
- * #consecutiveFailures()}). A stranded type is logged at ERROR when the set of stranded types
- * changes, with what to do; a failed read at WARN once per run of failures.
+ * the stored saga types, and for a type nothing drives its counts and its lease — on the thread
+ * that asks ({@link #refreshIfDue()}), at most once per {@link #INTERVAL}: the integrations
+ * register it with the {@link BackgroundRelayHealthContributor} as the component {@code
+ * saga-types}, so it is computed when the health is read, and a process whose health is never read
+ * reads nothing. A type is reported stranded ({@link #stranded()}) once two reads in a row find it
+ * stranded, so the gap of a lease hand-over between two replicas of another release, which one read
+ * can meet, raises nothing; a read that finds nothing stranded clears it at once. The component is
+ * {@code DEGRADED} while a type is reported stranded, with the types in its details, or while the
+ * latest read failed ({@link #consecutiveFailures()}). The stranded types are logged at ERROR when
+ * they change, with what to do; a failed read at WARN once per run of failures.
  */
 public final class SagaTypeWatch {
 
@@ -43,6 +46,8 @@ public final class SagaTypeWatch {
   private final ReentrantLock reading = new ReentrantLock();
 
   private volatile Set<String> stranded = Set.of();
+  // Guarded by reading: what the latest read found stranded.
+  private Set<String> lastRead = Set.of();
   private volatile int consecutiveFailures;
   private volatile Instant due;
 
@@ -60,8 +65,8 @@ public final class SagaTypeWatch {
   }
 
   /**
-   * The saga types stranded at the latest read, in name order: their sagas that are not over, or
-   * their saga dead letters, wait while nothing drives them. Empty until the first read.
+   * The saga types reported stranded, in name order: two reads in a row found their sagas that are
+   * not over, or their saga dead letters, waiting while nothing drives them. Empty until then.
    */
   public Set<String> stranded() {
     return stranded;
@@ -106,7 +111,10 @@ public final class SagaTypeWatch {
     }
     consecutiveFailures = 0;
     Set<String> now = new TreeSet<>(found.keySet());
-    if (now.equals(stranded)) {
+    Set<String> previous = lastRead;
+    lastRead = now;
+    if (now.equals(stranded) || (!now.isEmpty() && !now.equals(previous))) {
+      // unchanged, or not yet found by two reads in a row
       return;
     }
     if (now.isEmpty()) {
@@ -115,10 +123,10 @@ public final class SagaTypeWatch {
       LOG.error(
           "The saga stores hold sagas that are not over, or saga dead letters, of saga types"
               + " nothing drives: {}. No SagaRunner of this application drives them, no other"
-              + " process holds their lease live, and {} does not list them, so nothing delivers"
-              + " their replies, times them out or compensates them, and the next start of this"
-              + " application is refused. Start the release that drives them and drain them, or"
-              + " list them in {}; see {}.",
+              + " process holds their lease live, and {} does not list them, so no runner"
+              + " delivers their replies, compensates them or replays their dead letters, and the"
+              + " next start of this application is refused. Start the release that drives them"
+              + " and drain them, or list them in {}; see {}.",
           found,
           SagaTypeOwnership.OTHER_SERVICE_TYPES_PROPERTY,
           SagaTypeOwnership.OTHER_SERVICE_TYPES_PROPERTY,

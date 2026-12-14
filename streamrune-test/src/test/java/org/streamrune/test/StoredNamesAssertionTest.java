@@ -276,13 +276,13 @@ class StoredNamesAssertionTest {
   @Test
   void theSagaNamesAreRenderedAndMatched() throws IOException {
     var sagas = java.util.List.of(new NamedSaga(SagaType.of("order-fulfillment")));
-    String rendered = StoredNamesAssertion.of(dir.resolve("x")).sagas(sagas).render();
+    String rendered = StoredNamesAssertion.of(dir.resolve("x")).timeoutDeciders(sagas).render();
 
     assertEquals(
         "# Stored names: a line per name this application writes.\n" + "saga order-fulfillment\n",
         rendered);
     Path names = file(rendered);
-    assertDoesNotThrow(() -> StoredNamesAssertion.of(names).sagas(sagas).assertMatches());
+    assertDoesNotThrow(() -> StoredNamesAssertion.of(names).timeoutDeciders(sagas).assertMatches());
   }
 
   /** A saga whose sagaType() changed fails, naming the stored name to return again. */
@@ -295,7 +295,7 @@ class StoredNamesAssertionTest {
             AssertionError.class,
             () ->
                 StoredNamesAssertion.of(names)
-                    .sagas(java.util.List.of(new NamedSaga(SagaType.of("fulfillment"))))
+                    .timeoutDeciders(java.util.List.of(new NamedSaga(SagaType.of("fulfillment"))))
                     .assertMatches());
 
     assertTrue(
@@ -337,13 +337,13 @@ class StoredNamesAssertionTest {
   }
 
   @Test
-  void twoSagasOfOneNameOverTwoStateClassesAndAnObjectThatIsNoSagaAreRefused() {
+  void twoSagasOfOneNameOverTwoStateClassesAndANullAreRefused() {
     var assertion = StoredNamesAssertion.of(dir.resolve("x"));
     IllegalArgumentException twoSagas =
         assertThrows(
             IllegalArgumentException.class,
             () ->
-                assertion.sagas(
+                assertion.timeoutDeciders(
                     java.util.List.of(
                         new NamedSaga(SagaType.of("a")), new NamedRefund(SagaType.of("a")))));
     org.junit.jupiter.api.Assertions.assertTrue(
@@ -352,7 +352,8 @@ class StoredNamesAssertionTest {
             .contains("Two sagas declare the saga name 'a' over two state classes"),
         twoSagas.getMessage());
     assertThrows(
-        IllegalArgumentException.class, () -> assertion.sagas(java.util.List.of("not a saga")));
+        IllegalArgumentException.class,
+        () -> assertion.timeoutDeciders(java.util.Arrays.asList((NamedSaga) null)));
   }
 
   /** The orchestrator and the timeout decider of one saga declare one name over one state class. */
@@ -360,11 +361,69 @@ class StoredNamesAssertionTest {
   void twoObjectsOfOneSagaListOneName() {
     String rendered =
         StoredNamesAssertion.of(dir.resolve("x"))
-            .sagas(
+            .timeoutDeciders(
                 java.util.List.of(new NamedSaga(SagaType.of("a")), new NamedSaga(SagaType.of("a"))))
             .render();
     org.junit.jupiter.api.Assertions.assertEquals(
         rendered.indexOf("saga a\n"), rendered.lastIndexOf("saga a\n"), rendered);
     org.junit.jupiter.api.Assertions.assertTrue(rendered.contains("saga a\n"), rendered);
+  }
+
+  /** An orchestrator of {@link FulfillmentState} that declares {@code name}. */
+  record NamedOrchestrator(SagaType sagaType)
+      implements org.streamrune.core.saga.SagaOrchestrator<FulfillmentState> {
+    @Override
+    public Class<FulfillmentState> stateType() {
+      return FulfillmentState.class;
+    }
+
+    @Override
+    public FulfillmentState initialState(SagaId sagaId) {
+      return new FulfillmentState(SagaStatus.STARTED);
+    }
+
+    @Override
+    public boolean isStartEvent(org.streamrune.core.EventEnvelope event) {
+      return false;
+    }
+
+    @Override
+    public SagaId extractSagaId(org.streamrune.core.EventEnvelope event) {
+      return SagaId.of("unused");
+    }
+
+    @Override
+    public FulfillmentState evolve(
+        FulfillmentState state, org.streamrune.core.EventEnvelope event) {
+      return state;
+    }
+
+    @Override
+    public java.util.List<SagaCommand> handle(
+        FulfillmentState state, org.streamrune.core.EventEnvelope event) {
+      return java.util.List.of();
+    }
+
+    @Override
+    public java.util.List<SagaCommand> compensate(
+        FulfillmentState state, Throwable failure, SagaCommand failed) {
+      return java.util.List.of();
+    }
+  }
+
+  /** The orchestrator and the decider of one saga, given apart, list its name once. */
+  @Test
+  void theOrchestratorAndTheDeciderOfOneSagaListOneName() {
+    String rendered =
+        StoredNamesAssertion.of(dir.resolve("x"))
+            .sagas(java.util.List.of(new NamedOrchestrator(SagaType.of("a"))))
+            .timeoutDeciders(java.util.List.of(new NamedSaga(SagaType.of("a"))))
+            .render();
+    assertEquals("# Stored names: a line per name this application writes.\nsaga a\n", rendered);
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            StoredNamesAssertion.of(dir.resolve("x"))
+                .sagas(java.util.Arrays.asList((NamedOrchestrator) null)));
   }
 }

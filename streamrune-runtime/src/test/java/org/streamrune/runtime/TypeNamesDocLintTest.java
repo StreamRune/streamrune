@@ -283,6 +283,16 @@ class TypeNamesDocLintTest {
         SagaType.of("refund"),
         new SagaTypeOwnershipTest.OrderState(SagaStatus.RUNNING),
         SagaStatus.RUNNING);
+    var deadLetters = new InMemorySagaDeadLetterStore(store);
+    deadLetters.publish(
+        new org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry(
+            SagaId.of("r-2"),
+            SagaType.of("refund"),
+            org.streamrune.core.types.GlobalOffset.of(3L),
+            org.streamrune.core.types.EventType.of("Evt"),
+            "java.lang.IllegalStateException",
+            "boom",
+            java.time.Instant.EPOCH));
     messages.addAll(
         List.of(
             refusal(
@@ -290,8 +300,8 @@ class TypeNamesDocLintTest {
                         SagaTypeOwnership.requireNoUnclaimedRows(
                             List.of(),
                             List.of(),
-                            store,
-                            null,
+                            List.of(store),
+                            List.of(deadLetters),
                             new org.streamrune.test.ScriptedSubscriptionLeadership(),
                             List.of("billing")))
                 .split("\n")));
@@ -439,7 +449,9 @@ class TypeNamesDocLintTest {
     String baseline = String.join("\n", read(BASELINE));
     for (String name : spans) {
       Matcher m;
-      if ((m = method.matcher(name)).matches()) {
+      if (name.equals(BackgroundRelayHealthContributor.STRANDED_SAGA_TYPES)) {
+        // the detail of the saga-types health component
+      } else if ((m = method.matcher(name)).matches()) {
         Optional<Class<?>> type = classNamed(m.group(1));
         if (type.isEmpty()) {
           problems.add("no such class: " + m.group(1) + " (in " + name + ")");

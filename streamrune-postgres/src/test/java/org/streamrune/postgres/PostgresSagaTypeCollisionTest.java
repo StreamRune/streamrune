@@ -223,4 +223,40 @@ class PostgresSagaTypeCollisionTest {
     assertThat(replayer.replay(null, start.globalOffset())).isEqualTo(ReplayOutcome.REPLAYED);
     assertThat(deadLetters.findAll(10)).isEmpty();
   }
+
+  /** The SQL of the drain-and-switch on the guide page runs on the PostgreSQL baseline. */
+  @Test
+  void theDrainAndSwitchSqlOfTheGuideRunsOnPostgres() throws Exception {
+    List<String> statements = drainAndSwitchStatements();
+    assertThat(statements).hasSize(5);
+    try (var connection = dataSource.getConnection();
+        var statement = connection.createStatement()) {
+      for (String sql : statements) {
+        org.assertj.core.api.Assertions.assertThatCode(() -> statement.execute(sql))
+            .as(sql)
+            .doesNotThrowAnyException();
+      }
+    }
+  }
+
+  /** The SQL statements of the drain-and-switch on the type names guide page, in page order. */
+  static List<String> drainAndSwitchStatements() throws java.io.IOException {
+    java.nio.file.Path dir = java.nio.file.Path.of("").toAbsolutePath();
+    while (!java.nio.file.Files.exists(dir.resolve("settings.gradle.kts"))) {
+      dir = dir.getParent();
+    }
+    String page = java.nio.file.Files.readString(dir.resolve("docs/guide/advanced/type-names.md"));
+    int from = page.indexOf("### Changing a saga's name: drain and switch");
+    String section = page.substring(from, page.indexOf("**Adding a saga type.**", from));
+    List<String> statements = new java.util.ArrayList<>();
+    var block = java.util.regex.Pattern.compile("(?s)```sql\n(.*?)```").matcher(section);
+    while (block.find()) {
+      for (String statement : block.group(1).split(";")) {
+        if (!statement.isBlank()) {
+          statements.add(statement.strip());
+        }
+      }
+    }
+    return statements;
+  }
 }

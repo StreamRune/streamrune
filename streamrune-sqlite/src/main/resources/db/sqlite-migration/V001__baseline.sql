@@ -454,3 +454,6 @@ CREATE INDEX idx_saga_dead_letters_faulted_at
 -- Retention sweep: prunes and orders by the first-fault anchor.
 CREATE INDEX idx_saga_dead_letters_retention
     ON saga_dead_letters (first_faulted_at);
+-- The stored saga types, read one type at a time by the startup check and its health watch.
+CREATE INDEX idx_saga_dead_letters_type
+    ON saga_dead_letters (saga_type);

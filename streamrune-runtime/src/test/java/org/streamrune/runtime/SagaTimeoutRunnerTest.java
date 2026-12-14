@@ -760,7 +760,7 @@ class SagaTimeoutRunnerTest {
     assertFalse(runner.isStarted(), "not started yet");
     assertFalse(runner.isAlive(), "no thread yet");
     assertEquals(0, runner.consecutiveFailures());
-    assertEquals(SagaType.of("order-state").value(), runner.sagaTypeName());
+    assertEquals(SagaType.of("order-state").value(), runner.sagaType().value());
 
     runner.start();
     assertTrue(runner.isStarted(), "started");
@@ -872,7 +872,7 @@ class SagaTimeoutRunnerTest {
             .sagaStore(new InMemorySagaStore())
             .commandBus(new CapturingCommandBus())
             .build();
-    assertEquals(new TimeoutDecider().sagaType().value(), runner.sagaTypeName());
+    assertEquals(new TimeoutDecider().sagaType().value(), runner.sagaType().value());
   }
 
   @Test
