@@ -466,7 +466,7 @@ class OpenTelemetryTracingTest {
         };
     AssertionError failure = new AssertionError("wrapping the scope failed");
 
-    OpenTelemetryTracing.release(failingScope, span, failure);
+    OpenTelemetryTracing.release(failingScope, span, null, failure);
 
     assertThat(failure.getSuppressed()).containsExactly(closeFailure);
     assertThat(onlySpan().hasEnded()).isTrue();
@@ -481,10 +481,29 @@ class OpenTelemetryTracingTest {
           throw shared;
         };
 
-    OpenTelemetryTracing.release(failingScope, span, shared);
+    OpenTelemetryTracing.release(failingScope, span, null, shared);
 
     assertThat(shared.getSuppressed()).isEmpty();
     assertThat(onlySpan().hasEnded()).isTrue();
+  }
+
+  /** On the failure path too, a span given its start time never ends before it started. */
+  @Test
+  void aSpanGivenItsStartTime_releasedAfterAFailure_neverEndsBeforeItStarted() {
+    java.time.Instant started = java.time.Instant.now().plusSeconds(3_600);
+    Span span =
+        otelTesting
+            .getOpenTelemetry()
+            .getTracer("test")
+            .spanBuilder("s")
+            .setStartTimestamp(started)
+            .startSpan();
+    Scope scope = () -> {};
+
+    OpenTelemetryTracing.release(scope, span, started, new AssertionError("wrapping failed"));
+
+    SpanData ended = onlySpan();
+    assertThat(ended.getEndEpochNanos()).isEqualTo(ended.getStartEpochNanos());
   }
 
   private static SpanData onlySpan() {

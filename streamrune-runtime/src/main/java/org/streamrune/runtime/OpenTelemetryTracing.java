@@ -199,7 +199,7 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
       scope = context.makeCurrent();
     } catch (Throwable t) {
       try {
-        span.end();
+        end(span, startTime);
       } catch (Throwable endFailure) {
         if (endFailure != t) {
           t.addSuppressed(endFailure);
@@ -211,17 +211,17 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
       return new OpenTelemetryScope(span, scope, startTime);
     } catch (Throwable t) {
       // The context is current and nothing owns it yet: restore the previous one, end the span.
-      release(scope, span, t);
+      release(scope, span, startTime, t);
       throw t;
     }
   }
 
   /**
-   * Restores the context {@code scope} replaced and ends {@code span}, after {@code failure}, which
-   * the caller then throws: what either throws is suppressed on {@code failure}, never thrown in
-   * its place, and the span ends although the scope fails to close.
+   * Restores the context {@code scope} replaced and ends {@code span} ({@link #end}), after {@code
+   * failure}, which the caller then throws: what either throws is suppressed on {@code failure},
+   * never thrown in its place, and the span ends although the scope fails to close.
    */
-  static void release(Scope scope, Span span, Throwable failure) {
+  static void release(Scope scope, Span span, Instant startTime, Throwable failure) {
     try {
       scope.close();
     } catch (Throwable closeFailure) {
@@ -230,12 +230,29 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
       }
     }
     try {
-      span.end();
+      end(span, startTime);
     } catch (Throwable endFailure) {
       if (endFailure != failure) {
         failure.addSuppressed(endFailure);
       }
     }
+  }
+
+  /**
+   * Ends {@code span}. A span that starts now ends on the SDK's clock. A span given its {@code
+   * startTime} ends at the JVM's time, the clock its start time came from, and never before it
+   * started: the SDK would end it on its own clock, under a parent on the parent's, which counts
+   * from the parent's start and need not agree with the JVM's clock.
+   *
+   * @param startTime the time the span was given, {@code null} when it started now
+   */
+  static void end(Span span, Instant startTime) {
+    if (startTime == null) {
+      span.end();
+      return;
+    }
+    Instant now = Instant.now();
+    span.end(now.isBefore(startTime) ? startTime : now);
   }
 
   /**
@@ -363,12 +380,8 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
   }
 
   /**
-   * A started span and the scope that made it current.
-   *
-   * <p>A span given its start time ({@code startTime} not {@code null}) ends at the JVM's time of
-   * its close, and never before its start. The SDK would end it on its own clock, under a parent on
-   * the parent's, which counts from the parent's start and need not agree with the JVM's clock the
-   * start time was read from: a short span could then end before it started.
+   * A started span and the scope that made it current. A span given its start time ({@code
+   * startTime} not {@code null}) ends as {@link #end} says.
    */
   private record OpenTelemetryScope(Span span, Scope scope, Instant startTime)
       implements TraceScope {
@@ -425,12 +438,7 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
     @Override
     public void close() {
       try {
-        if (startTime == null) {
-          span.end();
-        } else {
-          Instant now = Instant.now();
-          span.end(now.isBefore(startTime) ? startTime : now);
-        }
+        end(span, startTime);
       } finally {
         scope.close();
       }
