@@ -465,9 +465,10 @@ The bus stores each entry under the command's registered name — its simple cla
 [Event, command and saga names](type-names.md)) — and the runner resolves the name through the
 registry of the bus it replays on when that bus is a `VirtualThreadCommandBus` or a `StreamRune`
 facade. A runner on another `CommandBus` (a decorator) needs `commandTypeRegistry(...)` with the
-registry the bus names commands with; given both a bus it can read and a registry, `build()` refuses
-a registry that resolves a name of the bus's to another class. `runner.commandTypes()` returns the
-registry it reads with. A replay runs only on the stream the entry was stored for: a command the
+registry the bus names commands with. Beside a bus it can read, the runner always reads with the
+bus's registry: a registry given as well is only compared with it, and `build()` refuses one whose
+canonical names resolve differently in either. `runner.commandTypes()` returns the registry it
+reads with. A replay runs only on the stream the entry was stored for: a command the
 release routes to another stream (a name reused for another class) is refused before the
 interceptors and the decider, and the refusal counts as a failed attempt.
 

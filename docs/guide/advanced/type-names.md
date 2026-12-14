@@ -261,7 +261,13 @@ Keep the old name as an alias at least for the inbox retention window
 (`streamrune.inbox.retention-max-age`, 7 days by default) and while a dead-letter entry is stored
 under it. An alias removed too early shows as a keyed re-send refused with an
 `IdempotencyKeyConflictException` stamped `UNKNOWN` (in a saga: a quarantine), and as dead-letter
-entries the runner reports as an unknown command type. **Removing a command type:** replay or
+entries the runner reports as an unknown command type. Do not give a former name to another class in the release that renames: a key recorded under it is
+then the other class's name (`KNOWN`), a keyed re-send of the old command is refused as a reuse, and
+in a saga the step compensates instead of being quarantined. Metrics tagged by `command.type` split
+at a name change, so a ratio such as `exhausted / published` for one command reads both names until
+the old entries are gone. Entries under a name no command answers to are met again on every pass of
+the runner, each poll reading past them a page at a time, so pin or alias the name rather than let
+them wait. **Removing a command type:** replay or
 discard its dead-letter entries first; an entry whose decider was removed has no class to answer
 for it, and no alias can name one.
 

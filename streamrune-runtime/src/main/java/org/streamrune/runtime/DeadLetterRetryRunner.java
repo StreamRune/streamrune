@@ -601,7 +601,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   /**
    * The registry this runner resolves a stored command type through: the registry of the command
    * bus it replays on when that bus is a {@link VirtualThreadCommandBus} or a {@link StreamRune},
-   * or the one given to {@link Builder#commandTypeRegistry}.
+   * otherwise the one given to {@link Builder#commandTypeRegistry}.
    *
    * @return the registry; never {@code null}
    */
