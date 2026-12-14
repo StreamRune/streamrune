@@ -176,6 +176,8 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case UNREADABLE_SAGA_STORE_REFUSED -> this::aSagaStoreThatCannotBeReadRefusesStart;
       case SAGA_STORES_READ_AFTER_THE_MIGRATION ->
           this::aFirstStartOnAFreshDatabaseReadsTheSagaStoresWithoutAWarning;
+      case LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK ->
+          this::aSagaTypeWhoseLeaseAnotherProcessHoldsLiveStarts;
     };
   }
 

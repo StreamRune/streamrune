@@ -19,6 +19,7 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaForwardFenceSetting;
+import org.streamrune.runtime.BackgroundRelayHealthContributor;
 import org.streamrune.runtime.SagaAppendSignal;
 import org.streamrune.runtime.SagaEventPathRetention;
 import org.streamrune.runtime.SagaForwardFenceDefault;
@@ -75,7 +76,9 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * reads empty tables; a store whose saga types cannot be read refuses the start. The report sees
  * the {@code SagaTimeoutRunner} beans Micronaut injects into a {@code List}: beans of a factory or
  * a {@code @Singleton} class, not runtime singletons registered with {@code registerSingleton}.
- * With {@code streamrune.saga.enabled=false} the process keeps no sagas and runs no check.
+ * With {@code streamrune.saga.enabled=false} the process keeps no sagas and runs no check. After
+ * the check passes, the hook registers the watch over the same rows as the health component {@code
+ * saga-types} ({@link SagaTypeOwnership#watchUnclaimedRows}).
  *
  * <p><b>Leadership.</b> With a real {@link SubscriptionLeadership} bean (not the always-leading
  * {@code NOOP}), the same hook logs one WARN per {@link SagaRunner} that carries no lease: its saga
@@ -104,6 +107,7 @@ public class SagaEventPathRetentionConfigurer
   private final BeanProvider<SagaDeadLetterStore> deadLetterStore;
   private final List<String> otherServiceTypes;
   private final BeanProvider<EventStore> eventStore;
+  private final BeanProvider<BackgroundRelayHealthContributor> relayHealth;
 
   public SagaEventPathRetentionConfigurer(
       List<SagaRunner<?>> sagaRunners,
@@ -116,7 +120,8 @@ public class SagaEventPathRetentionConfigurer
       BeanProvider<SagaDeadLetterStore> deadLetterStore,
       @Nullable @Property(name = "streamrune.saga.other-service-types")
           List<String> otherServiceTypes,
-      BeanProvider<EventStore> eventStore) {
+      BeanProvider<EventStore> eventStore,
+      BeanProvider<BackgroundRelayHealthContributor> relayHealth) {
     this.sagaRunners = sagaRunners;
     this.properties = properties;
     this.environment = environment;
@@ -127,6 +132,7 @@ public class SagaEventPathRetentionConfigurer
     this.deadLetterStore = deadLetterStore;
     this.otherServiceTypes = otherServiceTypes != null ? otherServiceTypes : List.of();
     this.eventStore = eventStore;
+    this.relayHealth = relayHealth;
   }
 
   // The validators' tier: a lower value than the listeners that start the integration's runners
@@ -143,6 +149,35 @@ public class SagaEventPathRetentionConfigurer
   }
 
   /**
+   * The startup check for sagas of a saga type nothing drives, and its watch registered as the
+   * health component {@code saga-types}. With two {@code SagaStore} beans and none primary the
+   * check cannot tell which one to read: it is skipped with a WARN.
+   */
+  private void checkSagaTypes(List<SagaRunner<?>> runners) {
+    if (!sagaStore.isUnique()) {
+      if (sagaStore.isPresent()) {
+        LOG.warn(
+            "Two SagaStore beans and none primary: the startup check for sagas of a saga type no"
+                + " SagaRunner drives cannot tell which one to read and is skipped. Mark one"
+                + " @Primary, or call SagaTypeOwnership.requireNoUnclaimedRows for each store.");
+      }
+      return;
+    }
+    SagaStore store = sagaStore.get();
+    SagaDeadLetterStore deadLetters =
+        deadLetterStore != null && deadLetterStore.isUnique() ? deadLetterStore.get() : null;
+    SagaTypeOwnership.requireNoUnclaimedRows(
+        runners, timeoutRunners, store, deadLetters, leadership, otherServiceTypes);
+    if (relayHealth != null && relayHealth.isUnique()) {
+      relayHealth
+          .get()
+          .registerSagaTypeWatch(
+              SagaTypeOwnership.watchUnclaimedRows(
+                  runners, timeoutRunners, store, deadLetters, leadership, otherServiceTypes));
+    }
+  }
+
+  /**
    * Package-private seam: refuses two of {@code runners} that share a saga type and a store, and a
    * start while the saga stores hold sagas or saga dead letters of a saga type none of them drives,
    * then applies the configured window and forward fence to them.
@@ -155,13 +190,7 @@ public class SagaEventPathRetentionConfigurer
       if (eventStore != null) {
         eventStore.orElse(null);
       }
-      SagaTypeOwnership.requireNoUnclaimedRows(
-          runners,
-          timeoutRunners,
-          sagaStore.orElse(null),
-          deadLetterStore != null ? deadLetterStore.orElse(null) : null,
-          leadership,
-          otherServiceTypes);
+      checkSagaTypes(runners);
     }
     SagaLeaseWiring.warnUngatedUnderLeadership(runners, leadership);
     if (!runners.isEmpty()) {

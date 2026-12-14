@@ -20,6 +20,7 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaForwardFenceSetting;
+import org.streamrune.runtime.BackgroundRelayHealthContributor;
 import org.streamrune.runtime.SagaAppendSignal;
 import org.streamrune.runtime.SagaEventPathRetention;
 import org.streamrune.runtime.SagaForwardFenceDefault;
@@ -112,6 +113,7 @@ public class SagaEventPathRetentionConfigurer {
   private final Instance<SagaStore> sagaStore;
   private final Instance<SagaDeadLetterStore> deadLetterStore;
   private final Instance<EventStore> eventStore;
+  private final Instance<BackgroundRelayHealthContributor> relayHealth;
 
   @jakarta.inject.Inject
   public SagaEventPathRetentionConfigurer(
@@ -123,7 +125,8 @@ public class SagaEventPathRetentionConfigurer {
       @Any Instance<SagaTimeoutRunner<?>> timeoutRunners,
       Instance<SagaStore> sagaStore,
       Instance<SagaDeadLetterStore> deadLetterStore,
-      Instance<EventStore> eventStore) {
+      Instance<EventStore> eventStore,
+      Instance<BackgroundRelayHealthContributor> relayHealth) {
     this.sagaRunners = sagaRunners;
     this.properties = properties;
     this.leadership = leadership;
@@ -133,6 +136,7 @@ public class SagaEventPathRetentionConfigurer {
     this.sagaStore = sagaStore;
     this.deadLetterStore = deadLetterStore;
     this.eventStore = eventStore;
+    this.relayHealth = relayHealth;
   }
 
   /**
@@ -154,6 +158,38 @@ public class SagaEventPathRetentionConfigurer {
     this.sagaStore = null;
     this.deadLetterStore = null;
     this.eventStore = null;
+    this.relayHealth = null;
+  }
+
+  /**
+   * The startup check for sagas of a saga type nothing drives, and its watch registered as the
+   * health component {@code saga-types}. With two {@code SagaStore} beans and neither the default
+   * bean the check cannot tell which one to read: it is skipped with a WARN.
+   */
+  private void checkSagaTypes(List<SagaTimeoutRunner<?>> timeouts) {
+    if (!sagaStore.isResolvable()) {
+      if (sagaStore.isAmbiguous()) {
+        logger.warn(
+            "Two SagaStore beans and none @Default: the startup check for sagas of a saga type no"
+                + " SagaRunner drives cannot tell which one to read and is skipped. Make one the"
+                + " @Default bean, or call SagaTypeOwnership.requireNoUnclaimedRows for each"
+                + " store.");
+      }
+      return;
+    }
+    SagaStore store = sagaStore.get();
+    SagaDeadLetterStore deadLetters = deadLetterStore.isResolvable() ? deadLetterStore.get() : null;
+    SubscriptionLeadership lead = LeadershipInstances.resolve(leadership);
+    List<String> otherServiceTypes = properties.saga().otherServiceTypes().orElse(List.of());
+    SagaTypeOwnership.requireNoUnclaimedRows(
+        sagaRunners, timeouts, store, deadLetters, lead, otherServiceTypes);
+    if (relayHealth != null && relayHealth.isResolvable()) {
+      relayHealth
+          .get()
+          .registerSagaTypeWatch(
+              SagaTypeOwnership.watchUnclaimedRows(
+                  sagaRunners, timeouts, store, deadLetters, lead, otherServiceTypes));
+    }
   }
 
   /**
@@ -174,13 +210,7 @@ public class SagaEventPathRetentionConfigurer {
       if (eventStore.isResolvable()) {
         eventStore.get();
       }
-      SagaTypeOwnership.requireNoUnclaimedRows(
-          sagaRunners,
-          timeouts,
-          sagaStore.isResolvable() ? sagaStore.get() : null,
-          deadLetterStore.isResolvable() ? deadLetterStore.get() : null,
-          LeadershipInstances.resolve(leadership),
-          properties.saga().otherServiceTypes().orElse(List.of()));
+      checkSagaTypes(timeouts);
     }
     SagaLeaseWiring.warnUngatedUnderLeadership(
         sagaRunners, LeadershipInstances.resolve(leadership));

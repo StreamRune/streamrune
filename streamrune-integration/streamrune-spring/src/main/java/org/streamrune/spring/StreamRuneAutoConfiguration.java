@@ -54,6 +54,7 @@ import org.streamrune.runtime.AnnotationAuthorizationInterceptor;
 import org.streamrune.runtime.AuditCommandInterceptor;
 import org.streamrune.runtime.AuditingQueryBus;
 import org.streamrune.runtime.AuthorizationCommandInterceptor;
+import org.streamrune.runtime.BackgroundRelayHealthContributor;
 import org.streamrune.runtime.BeanValidationInterceptor;
 import org.streamrune.runtime.CacheInvalidator;
 import org.streamrune.runtime.CachingQueryBus;
@@ -1399,6 +1400,7 @@ public class StreamRuneAutoConfiguration {
       ObjectProvider<SagaDeadLetterStore> deadLetterStore,
       ObjectProvider<org.streamrune.core.subscription.SubscriptionLeadership> leadership,
       ObjectProvider<EventStore> eventStore,
+      ObjectProvider<BackgroundRelayHealthContributor> relayHealth,
       StreamRuneProperties properties) {
     return new SagaTypeOwnershipValidator(
         sagaRunners,
@@ -1407,6 +1409,7 @@ public class StreamRuneAutoConfiguration {
         deadLetterStore,
         leadership,
         eventStore,
+        relayHealth,
         properties);
   }
 

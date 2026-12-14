@@ -190,6 +190,7 @@ class SagaEventPathRetentionWiringTest {
         noTimeoutRunners,
         noSagaStore,
         noDeadLetterStore,
+        mock(Instance.class),
         mock(Instance.class));
   }
 

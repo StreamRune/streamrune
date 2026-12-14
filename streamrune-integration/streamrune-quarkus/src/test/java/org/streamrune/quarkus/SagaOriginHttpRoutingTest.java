@@ -45,10 +45,11 @@ import org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome;
  * nothing: the runner routes a saga's replies by the origin the command bus wrote, and routes any
  * other event by the event's own data, or not at all.
  *
- * <p>The correlation id saga dispatch binds has a reserved form, {@code streamrune:saga:<sagaId>}.
- * The filter answers {@code 400 Bad Request} to a request that sends a correlation id with the
- * reserved prefix, as it does to an id that is too long or holds a control character, before the
- * resource runs; every other correlation id is stored as the client sent it.
+ * <p>The correlation id saga dispatch binds has a reserved form, {@code
+ * streamrune:saga:<sagaType>:<sagaId>}. The filter answers {@code 400 Bad Request} to a request
+ * that sends a correlation id with the reserved prefix, as it does to an id that is too long or
+ * holds a control character, before the resource runs; every other correlation id is stored as the
+ * client sent it.
  *
  * <p>The holder is one plain instance shared by the filter and the resource, not the request-scoped
  * bean of an application.

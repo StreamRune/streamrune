@@ -14,7 +14,6 @@ import java.lang.reflect.Type;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -204,6 +203,11 @@ public final class ContractBeans {
     }
 
     @Override
+    public boolean heldByAnother(SubscriptionName consumerName) {
+      return false;
+    }
+
+    @Override
     public Optional<Lease> current(SubscriptionName consumerName) {
       return Optional.empty();
     }
@@ -223,8 +227,40 @@ public final class ContractBeans {
     }
 
     @Override
+    public boolean heldByAnother(SubscriptionName consumerName) {
+      return false;
+    }
+
+    @Override
     public Optional<Lease> current(SubscriptionName consumerName) {
       return Optional.empty();
+    }
+
+    @Override
+    public void resign(SubscriptionName consumerName) {}
+
+    @Override
+    public void close() {}
+  }
+
+  /**
+   * The leadership of a process beside a live replica of another release: it grants this process no
+   * lease, and answers that another holder holds the lease of {@link #SAGA_NOBODY_DRIVES} live.
+   */
+  public static final class LeadershipOfAnotherRelease implements SubscriptionLeadership {
+    @Override
+    public Optional<Lease> tryAcquire(SubscriptionName consumerName) {
+      return Optional.empty();
+    }
+
+    @Override
+    public Optional<Lease> current(SubscriptionName consumerName) {
+      return Optional.empty();
+    }
+
+    @Override
+    public boolean heldByAnother(SubscriptionName consumerName) {
+      return consumerName.value().equals("saga:" + SAGA_NOBODY_DRIVES.value());
     }
 
     @Override
@@ -1248,7 +1284,7 @@ public final class ContractBeans {
     public SagaStore get() {
       return new org.streamrune.test.ForwardingSagaStore(new InMemorySagaStore()) {
         @Override
-        public Map<String, Map<SagaStatus, Long>> storedSagaTypes() {
+        public java.util.Set<String> storedSagaTypes() {
           throw new EventStoreException("Failed to read the stored saga types");
         }
       };

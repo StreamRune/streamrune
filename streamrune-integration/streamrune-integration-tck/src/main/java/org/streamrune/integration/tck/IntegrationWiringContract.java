@@ -1095,6 +1095,24 @@ public abstract class IntegrationWiringContract {
   }
 
   /**
+   * The check asks the application's leadership: a saga type whose lease another process holds live
+   * (a replica of another release that drives it, during a rollout) lets the start go on, although
+   * no runner of the application drives it and the property does not list it.
+   */
+  @Test
+  public void aSagaTypeWhoseLeaseAnotherProcessHoldsLiveStarts() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                ContractBeans.SagaStoreWithASagaNobodyDrives.class,
+                ContractBeans.LeadershipOfAnotherRelease.class))) {
+      assertStarted(application);
+    }
+  }
+
+  /**
    * A {@code SagaTimeoutRunner} bean whose saga type no {@code SagaRunner} bean drives is reported
    * at {@code WARN}, naming the type: its decider names another saga, or the runner of its saga is
    * missing.

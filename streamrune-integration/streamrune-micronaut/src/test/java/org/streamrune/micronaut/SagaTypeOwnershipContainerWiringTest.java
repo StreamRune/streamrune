@@ -307,7 +307,7 @@ class SagaTypeOwnershipContainerWiringTest {
   void theRefusalRunsAheadOfTheListenersThatStartRunners() {
     int refusal =
         new SagaEventPathRetentionConfigurer(
-                List.of(), null, null, null, null, null, null, null, null, null)
+                List.of(), null, null, null, null, null, null, null, null, null, null)
             .getOrder();
     int runnerStarter =
         new StreamRuneLifecycle(null, null, null, null, null, null, null, null, null).getOrder();

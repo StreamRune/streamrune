@@ -95,13 +95,14 @@ import org.streamrune.test.TestEventTypes;
  * saga's deadline passes, the saga compensates with {@code ReleaseStock} and {@code RefundPayment}.
  *
  * <p><b>What every case asserts.</b> For every stored event of the order: that it is stored once,
- * its saga origin and hop, its correlation id (the reserved {@code streamrune:saga:<sagaId>} for
- * everything the saga caused), and its causation id; besides the saga's final status, the event
- * that opened its compensation episode, the idempotency keys in the command inbox, and that the
- * command dead letter queue and the saga dead-letter store are empty. A case compares that outcome
- * with the outcome of the same scenario run without an interruption. Where an interruption changes
- * the outcome by design — the saga's deadline passes before the forward loop of its start has
- * committed, a stored reply is altered — the case states the outcome it expects instead.
+ * its saga origin and hop, its correlation id (the reserved {@code
+ * streamrune:saga:<sagaType>:<sagaId>} for everything the saga caused), and its causation id;
+ * besides the saga's final status, the event that opened its compensation episode, the idempotency
+ * keys in the command inbox, and that the command dead letter queue and the saga dead-letter store
+ * are empty. A case compares that outcome with the outcome of the same scenario run without an
+ * interruption. Where an interruption changes the outcome by design — the saga's deadline passes
+ * before the forward loop of its start has committed, a stored reply is altered — the case states
+ * the outcome it expects instead.
  *
  * <p><b>The interruptions.</b> A process death is an {@link Error} thrown at a fixed point: by the
  * command bus before or after a command of one type commits, or by a delivery loop after its

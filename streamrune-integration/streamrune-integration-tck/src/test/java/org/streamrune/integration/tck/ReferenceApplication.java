@@ -190,7 +190,8 @@ final class ReferenceApplication implements Application {
     OTHER_SERVICE_TYPES_READ,
     TIMEOUT_RUNNERS_COMPARED,
     UNREADABLE_SAGA_STORE_REFUSED,
-    SAGA_STORES_READ_AFTER_THE_MIGRATION
+    SAGA_STORES_READ_AFTER_THE_MIGRATION,
+    LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -476,7 +477,8 @@ final class ReferenceApplication implements Application {
    * streamrune.saga.other-service-types} lists it. An application that breaks {@link
    * Rule#TIMEOUT_RUNNERS_COMPARED} reports nothing, one that breaks {@link
    * Rule#UNCLAIMED_SAGA_TYPES_REFUSED} reads no stored saga type, one that breaks {@link
-   * Rule#OTHER_SERVICE_TYPES_READ} ignores the property.
+   * Rule#OTHER_SERVICE_TYPES_READ} ignores the property, one that breaks {@link
+   * Rule#LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK} asks no lease.
    */
   private void checkSagaTypes(List<SagaRunner<?>> runners, SubscriptionLeadership leadership) {
     @SuppressWarnings("unchecked")
@@ -507,7 +509,7 @@ final class ReferenceApplication implements Application {
             timeoutRunners,
             stores.getFirst(),
             null,
-            leadership,
+            keeps(Rule.LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK) ? leadership : null,
             listed == null || !keeps(Rule.OTHER_SERVICE_TYPES_READ)
                 ? List.of()
                 : List.of(listed.split(",")));
