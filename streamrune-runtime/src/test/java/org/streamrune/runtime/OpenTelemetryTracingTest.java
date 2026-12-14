@@ -233,6 +233,78 @@ class OpenTelemetryTracingTest {
     assertThat(otelTesting.getSpans()).isEmpty();
   }
 
+  /**
+   * A span given its start time ends on the clock that time came from. Under a parent the SDK ends
+   * a span on the parent's clock, which an SDK may run apart from the JVM's: here an hour behind.
+   */
+  @Test
+  void aSpanGivenItsStartTime_neverEndsBeforeItStarted() {
+    io.opentelemetry.sdk.common.Clock anHourBehind =
+        new io.opentelemetry.sdk.common.Clock() {
+          @Override
+          public long now() {
+            return (System.currentTimeMillis() - 3_600_000L) * 1_000_000L;
+          }
+
+          @Override
+          public long nanoTime() {
+            return System.nanoTime();
+          }
+        };
+    var exporter = io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter.create();
+    try (var provider =
+        io.opentelemetry.sdk.trace.SdkTracerProvider.builder()
+            .setClock(anHourBehind)
+            .addSpanProcessor(
+                io.opentelemetry.sdk.trace.export.SimpleSpanProcessor.create(exporter))
+            .build()) {
+      var sdk = io.opentelemetry.sdk.OpenTelemetrySdk.builder().setTracerProvider(provider).build();
+      StreamRuneTracing tracing = OpenTelemetryTracing.of(sdk, TracingSettings.allEnabled());
+      java.time.Instant started = java.time.Instant.now();
+
+      Span parent = sdk.getTracer("t").spanBuilder("parent").startSpan();
+      try (var _ = parent.makeCurrent()) {
+        tracing
+            .startChild(
+                TracingArea.EVENT_STORE,
+                "eventstore/read",
+                SpanKind.INTERNAL,
+                SpanAttributes.empty(),
+                started)
+            .close();
+      } finally {
+        parent.end();
+      }
+
+      SpanData read =
+          exporter.getFinishedSpanItems().stream()
+              .filter(s -> s.getName().equals("eventstore/read"))
+              .findFirst()
+              .orElseThrow();
+      assertThat(read.getStartEpochNanos())
+          .isEqualTo(started.getEpochSecond() * 1_000_000_000L + started.getNano());
+      assertThat(read.getEndEpochNanos()).isGreaterThanOrEqualTo(read.getStartEpochNanos());
+    }
+  }
+
+  /** A start time later than the JVM's clock at the close, as after a clock step, is the end. */
+  @Test
+  void aSpanGivenALaterStartTimeThanItsClose_endsWhenItStarted() {
+    java.time.Instant started = java.time.Instant.now().plusSeconds(3_600);
+
+    tracing(TracingSettings.allEnabled())
+        .start(
+            TracingArea.EVENT_STORE,
+            "eventstore/read",
+            SpanKind.INTERNAL,
+            SpanAttributes.empty(),
+            started)
+        .close();
+
+    SpanData read = onlySpan();
+    assertThat(read.getEndEpochNanos()).isEqualTo(read.getStartEpochNanos());
+  }
+
   @Test
   void startChild_startsASpanOnlyUnderTheCurrentSpan_andOnlyForAnAreaThatIsOn() {
     StreamRuneTracing tracing = tracing(TracingSettings.allEnabled());
