@@ -102,6 +102,7 @@ class AwsKmsCryptoEngineTest {
     for (int length : new int[] {0, 1, 4_096, 4_097, 64 * 1024, 1024 * 1024}) {
       byte[] value = largeValue(length);
       byte[] blob = engine.encrypt(subject, value);
+      assertTrue(blob.length <= engine.maxCiphertextLength(length), "bound, length " + length);
       assertArrayEquals(value, engine.decrypt(subject, blob), "length " + length);
       assertArrayEquals(
           value, engineOn(store).decrypt(subject, blob), "cold engine, length " + length);

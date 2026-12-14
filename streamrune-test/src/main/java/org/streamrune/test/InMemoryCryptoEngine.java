@@ -114,6 +114,12 @@ public final class InMemoryCryptoEngine implements CryptoEngine {
     }
   }
 
+  /** The key-version byte, the IV, the ciphertext (as long as the plaintext) and the tag. */
+  @Override
+  public long maxCiphertextLength(long plaintextLength) {
+    return 1 + GCM_IV_LENGTH + plaintextLength + GCM_TAG_LENGTH / 8;
+  }
+
   @Override
   public byte[] decrypt(SubjectId subjectId, byte[] ciphertext) {
     if (subjectId == null) {

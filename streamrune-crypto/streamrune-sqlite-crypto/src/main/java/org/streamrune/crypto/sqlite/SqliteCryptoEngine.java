@@ -229,6 +229,12 @@ public final class SqliteCryptoEngine implements CryptoEngine {
     return statements.write(conn -> keys.loadOrCreateKey(conn, subjectId));
   }
 
+  /** The sealed length of the AES-GCM v1 format ({@link AesGcmV1Format#sealedLength}). */
+  @Override
+  public long maxCiphertextLength(long plaintextLength) {
+    return AesGcmV1Format.sealedLength(plaintextLength);
+  }
+
   @Override
   public byte[] decrypt(SubjectId subjectId, byte[] ciphertext) {
     if (subjectId == null) {

@@ -199,6 +199,16 @@ class VaultCryptoEngineIntegrationTest {
   }
 
   @Test
+  void maxCiphertextLengthBoundsTransitsCiphertext() {
+    for (int length : new int[] {0, 1, 2, 3, 100, 4096, 100_000}) {
+      byte[] ciphertext = engine.encrypt(SubjectId.of("user-bound"), new byte[length]);
+      assertTrue(
+          ciphertext.length <= engine.maxCiphertextLength(length),
+          "plaintext of " + length + " bytes: ciphertext of " + ciphertext.length);
+    }
+  }
+
+  @Test
   void encryptProducesDifferentCiphertextEachTime() {
     byte[] plaintext = "same-data".getBytes(StandardCharsets.UTF_8);
 

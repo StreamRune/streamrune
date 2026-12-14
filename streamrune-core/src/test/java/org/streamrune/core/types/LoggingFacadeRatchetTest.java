@@ -43,6 +43,10 @@ class LoggingFacadeRatchetTest {
           "a javax.sql.DataSource declares getParentLogger(), whose type is"
               + " java.util.logging.Logger; the LISTEN data source forwards it to its pool and logs"
               + " nothing",
+          "streamrune-postgres/src/main/java/org/streamrune/postgres/ReadCommittedDataSource.java",
+          "a javax.sql.DataSource declares getParentLogger(), whose type is"
+              + " java.util.logging.Logger; the schema initialization's data source forwards it"
+              + " to the application's and logs nothing",
           "streamrune-integration/streamrune-quarkus/src/main/java/org/streamrune/quarkus/SseClientDisconnectLogFilter.java",
           "Quarkus logs through JBoss LogManager, a java.util.logging implementation, and a filter"
               + " on the logger of Quarkus REST is a java.util.logging.Filter; it logs through"

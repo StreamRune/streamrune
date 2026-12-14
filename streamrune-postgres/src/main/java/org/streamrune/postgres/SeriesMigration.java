@@ -18,6 +18,10 @@ import org.streamrune.core.types.LogSanitizer;
  * #migrate()} then applies the series, converging when replicas start together ({@link
  * #migrateConverging}).
  *
+ * <p><b>READ COMMITTED.</b> Flyway runs on the connections of {@link ReadCommittedDataSource},
+ * whatever the default isolation of the pool or the database is: a replica that gets Flyway's lock
+ * after another one applied the series reads the history that one committed.
+ *
  * <p><b>Baseline 0.</b> Every framework series runs on a history table of its own, never Flyway's
  * default, and is baselined at version {@code 0}: it applies the WHOLE series, but tolerates a
  * schema that is already non-empty because it holds the application's tables or another series'.
@@ -60,7 +64,7 @@ final class SeriesMigration {
       ShippedMigrationSeries series, DataSource dataSource, String historyTable) {
     return new SeriesMigration(
         series
-            .configure(dataSource)
+            .configure(ReadCommittedDataSource.of(dataSource))
             .table(historyTable)
             .baselineOnMigrate(true)
             .baselineVersion("0")

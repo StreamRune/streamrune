@@ -1,6 +1,7 @@
 package org.streamrune.core.crypto;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,12 @@ class CryptoEngineDefaultsTest {
   @Test
   void afterErasureDoesNothingByDefault() {
     assertDoesNotThrow(() -> engine.afterErasure(SubjectId.of("gone")));
+  }
+
+  @Test
+  void maxCiphertextLengthAllows1024BytesBeyondThePlaintextByDefault() {
+    assertEquals(1024, engine.maxCiphertextLength(0));
+    assertEquals(1_000_000 + 1024, engine.maxCiphertextLength(1_000_000));
   }
 
   @Test

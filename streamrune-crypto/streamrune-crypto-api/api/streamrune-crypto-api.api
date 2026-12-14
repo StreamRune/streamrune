@@ -6,6 +6,7 @@ public final class org.streamrune.crypto.CachedCryptoEngine implements org.strea
   public byte[] decrypt(org.streamrune.core.types.SubjectId, byte[])
   public byte[] encrypt(org.streamrune.core.types.SubjectId, byte[])
   public java.util.Set<java.lang.String> requiredCryptoTables()
+  public long maxCiphertextLength(long)
   public org.streamrune.core.crypto.CryptoEngine delegate()
   public org.streamrune.crypto.CryptoForgetSignal forgetSignal()
   public static final java.time.Duration DEFAULT_EXPIRE_AFTER_WRITE

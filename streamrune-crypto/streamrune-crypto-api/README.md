@@ -108,7 +108,7 @@ To legitimately re-register a forgotten subject, lift its tombstone explicitly w
 | `ForgottenSubjectStore` | Tombstone SPI used by the Vault and AWS KMS engines; `InMemoryForgottenSubjectStore` is the process-local implementation for tests |
 | `InMemoryCryptoEngine` | AES-256-GCM in-memory test engine, keys lost on JVM restart — in `streamrune-test` (`org.streamrune.test`), not this module |
 | `Encrypted` | `@Target(RECORD_COMPONENT)` annotation marking `String` components to encrypt — in `streamrune-core` |
-| `CryptoEngine` | Interface in `streamrune-core`: `encrypt`, `decrypt`, `deleteKey`, `reinstate`, `isKeyAvailable`, `requiredCryptoTables` |
+| `CryptoEngine` | Interface in `streamrune-core`: `encrypt`, `decrypt`, `deleteKey`, `reinstate`, `isKeyAvailable`, `requiredCryptoTables`, `maxCiphertextLength` (the bound an event store checks an `@Encrypted` field's stored length with before it encrypts) |
 | `CryptoOperationException` | Infrastructure failures (I/O, database, remote KMS/Vault). Thrown bare, it reads as transient: callers retry |
 | `CryptoMappingException` | Deterministic subtype of `CryptoOperationException`: a mapping refusal raised by `CryptoShreddingModule`, or an engine's verdict on the ciphertext itself (malformed, tampered, unsupported format). Read-path classifiers quarantine it instead of retrying. Every shipped engine raises it for such verdicts; a third-party engine should too — the bare type is retried as an outage |
 | `KeyNotFoundException` | Thrown when a deleted key is accessed on **decrypt** (mapped to `"[REDACTED]"`) |

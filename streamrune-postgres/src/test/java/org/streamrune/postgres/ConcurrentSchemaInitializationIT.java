@@ -4,6 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -15,10 +19,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.flywaydb.core.api.FlywayException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.testsupport.PostgresTestImage;
@@ -52,11 +59,64 @@ class ConcurrentSchemaInitializationIT {
 
   private static final EventTypeRegistry REGISTRY = SimpleEventTypeRegistry.builder().build();
 
+  private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
+  private final Logger factoryLog =
+      (Logger) LoggerFactory.getLogger(PostgresEventStoreFactory.class);
+
+  @BeforeEach
+  void captureLogs() {
+    logs.start();
+    factoryLog.addAppender(logs);
+  }
+
+  @AfterEach
+  void releaseLogs() {
+    factoryLog.detachAppender(logs);
+  }
+
   @RepeatedTest(20)
   @Timeout(120)
   void replicasStartingTogetherOnANewDatabaseAllSucceedAndApplyTheSeriesOnce() throws Exception {
+    startTogetherOnANewDatabase(null);
+  }
+
+  /**
+   * The same under a database whose default isolation is SERIALIZABLE: the schema initialization
+   * runs at READ COMMITTED, so a replica that gets Flyway's lock after another applied the series
+   * reads the history that replica committed, and applies nothing again.
+   */
+  @RepeatedTest(10)
+  @Timeout(120)
+  void replicasStartingTogetherUnderASerializableDefaultAllSucceedAndApplyTheSeriesOnce()
+      throws Exception {
+    startTogetherOnANewDatabase("serializable");
+  }
+
+  /** As under SERIALIZABLE, with a default of REPEATABLE READ. */
+  @RepeatedTest(5)
+  @Timeout(120)
+  void replicasStartingTogetherUnderARepeatableReadDefaultAllSucceedAndApplyTheSeriesOnce()
+      throws Exception {
+    startTogetherOnANewDatabase("repeatable read");
+  }
+
+  /**
+   * Eight replicas start together on a new database with {@code defaultIsolation} (the server's
+   * default when {@code null}): every start succeeds, the baseline is applied once, the schema is
+   * valid, and no start warns that the row of {@code global_offset_lock} is not frozen.
+   */
+  private void startTogetherOnANewDatabase(String defaultIsolation) throws Exception {
     String db = "replicas_" + DATABASES.incrementAndGet();
     execute(dataSource(PG.getDatabaseName()), "CREATE DATABASE " + db);
+    if (defaultIsolation != null) {
+      execute(
+          dataSource(PG.getDatabaseName()),
+          "ALTER DATABASE "
+              + db
+              + " SET default_transaction_isolation = '"
+              + defaultIsolation
+              + "'");
+    }
     try {
       var start = new CyclicBarrier(REPLICAS);
       ExecutorService executor = Executors.newFixedThreadPool(REPLICAS);
@@ -92,6 +152,53 @@ class ConcurrentSchemaInitializationIT {
       var validation = SchemaValidator.validate(dataSource(db));
       assertTrue(
           validation.isValid(), () -> "schema invalid after migrating: " + validation.issues());
+      List<String> laneWarnings =
+          logs.list.stream()
+              .filter(e -> e.getLevel() == Level.WARN)
+              .map(ILoggingEvent::getFormattedMessage)
+              .filter(m -> m.contains("global_offset_lock"))
+              .toList();
+      assertEquals(List.of(), laneWarnings, "no start may warn about the lane's row");
+    } finally {
+      execute(dataSource(PG.getDatabaseName()), "DROP DATABASE " + db + " WITH (FORCE)");
+    }
+  }
+
+  /**
+   * On a database whose default is SERIALIZABLE, a connection of the schema initialization runs at
+   * READ COMMITTED and is set back to SERIALIZABLE when it is closed; a start through a pool
+   * succeeds.
+   */
+  @Test
+  void theMigrationRunsAtReadCommittedAndGivesTheConnectionBackWithItsOwnIsolation()
+      throws Exception {
+    String db = "isolation_" + DATABASES.incrementAndGet();
+    execute(dataSource(PG.getDatabaseName()), "CREATE DATABASE " + db);
+    execute(
+        dataSource(PG.getDatabaseName()),
+        "ALTER DATABASE " + db + " SET default_transaction_isolation = 'serializable'");
+    // A raw connection whose close() the wrapper cannot reach: no pool resets the isolation, so
+    // what the connection reports afterwards is what the wrapper set back.
+    try (Connection raw = dataSource(db).getConnection()) {
+      Connection unclosable =
+          (Connection)
+              java.lang.reflect.Proxy.newProxyInstance(
+                  Connection.class.getClassLoader(),
+                  new Class<?>[] {Connection.class},
+                  (proxy, method, args) ->
+                      method.getName().equals("close") ? null : method.invoke(raw, args));
+      try (Connection conn = ReadCommittedDataSource.readCommitted(unclosable)) {
+        assertEquals("read committed", isolation(conn));
+      }
+      assertEquals("serializable", isolation(raw), "the connection set back");
+    }
+    var config = new com.zaxxer.hikari.HikariConfig();
+    config.setDataSource(dataSource(db));
+    // Flyway works on two connections at once.
+    config.setMaximumPoolSize(2);
+    try (var pool = new com.zaxxer.hikari.HikariDataSource(config)) {
+      new PostgresEventStoreFactory(pool, REGISTRY).initializeSchema();
+      assertTrue(SchemaValidator.validate(pool).isValid());
     } finally {
       execute(dataSource(PG.getDatabaseName()), "DROP DATABASE " + db + " WITH (FORCE)");
     }
@@ -116,6 +223,14 @@ class ConcurrentSchemaInitializationIT {
           refusal.getMessage().startsWith(SeriesMigration.BASELINE_REFUSAL), refusal::getMessage);
     } finally {
       execute(dataSource(PG.getDatabaseName()), "DROP DATABASE " + db + " WITH (FORCE)");
+    }
+  }
+
+  private static String isolation(Connection conn) throws SQLException {
+    try (var st = conn.createStatement();
+        var rs = st.executeQuery("SHOW transaction_isolation")) {
+      assertTrue(rs.next());
+      return rs.getString(1);
     }
   }
 

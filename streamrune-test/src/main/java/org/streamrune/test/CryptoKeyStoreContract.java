@@ -123,6 +123,27 @@ public abstract class CryptoKeyStoreContract {
     assertArrayEquals(binary, engine.decrypt(subject, engine.encrypt(subject, binary)));
   }
 
+  /**
+   * {@link CryptoEngine#maxCiphertextLength} bounds every ciphertext {@code encrypt} returns, up to
+   * a plaintext of a million bytes, so that an engine whose ciphertext grows with the plaintext
+   * cannot pass on a fixed allowance.
+   */
+  @Test
+  void maxCiphertextLengthBoundsEveryCiphertext() {
+    var subject = subject();
+    for (int length : new int[] {0, 1, 2, 3, 100, 4096, 1_000_000}) {
+      byte[] ciphertext = engine.encrypt(subject, new byte[length]);
+      assertTrue(
+          ciphertext.length <= engine.maxCiphertextLength(length),
+          "plaintext of "
+              + length
+              + " bytes: ciphertext of "
+              + ciphertext.length
+              + ", bound "
+              + engine.maxCiphertextLength(length));
+    }
+  }
+
   @Test
   void decryptForASubjectWithoutAKeyThrowsKeyNotFound() {
     var neverKeyed = subject();

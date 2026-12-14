@@ -148,6 +148,23 @@ public final class SqliteEventAuditStore implements EventAuditStore {
   }
 
   /**
+   * Checks that every entry's {@code occurredAt} can be kept, so that an append refuses such an
+   * entry before it encrypts an {@code @Encrypted} field of its events or takes the write lock.
+   *
+   * @param entries the entries the append will write
+   * @throws EventStoreException if an entry's {@code occurredAt} is beyond what a count of epoch
+   *     microseconds holds, with the refusal as its direct cause, as {@link #saveAll(List,
+   *     Connection)} reports it
+   */
+  static void requireStorable(List<EventAuditEntry> entries) {
+    try {
+      occurredAtMicros(entries);
+    } catch (IllegalArgumentException e) {
+      throw new EventStoreException(FAILED, e);
+    }
+  }
+
+  /**
    * The {@code occurredAt} of each entry, in epoch microseconds.
    *
    * @throws IllegalArgumentException if one is beyond what a 64-bit count of microseconds holds

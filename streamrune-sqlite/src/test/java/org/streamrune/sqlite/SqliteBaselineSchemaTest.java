@@ -62,6 +62,19 @@ class SqliteBaselineSchemaTest {
         .hasMessageContaining("CHECK constraint failed");
   }
 
+  /**
+   * Every read of event_stream goes by stream or by global offset (the row id), so the table
+   * carries the index of its stream key and no other: each index is maintained by every append.
+   */
+  @Test
+  void eventStreamCarriesOnlyTheIndexOfItsStreamKey() throws SQLException {
+    assertThat(
+            query(
+                ds,
+                "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'event_stream'"))
+        .containsExactly(List.of("sqlite_autoindex_event_stream_1"));
+  }
+
   @Test
   void theAggregateTypeCheckGuardsEveryTableWithTheColumn() {
     for (String sql :

@@ -10,11 +10,18 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.SimpleEventTypeRegistry;
@@ -26,7 +33,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * {@code initializeSchema()} freezes the row of {@code global_offset_lock} after it applied the
  * baseline, and checks that the row is frozen: a {@code VACUUM} that another session's older
- * snapshot keeps from freezing it is reported, and the next start freezes it.
+ * snapshot keeps from freezing it is tried again for a while and then reported, and the next start
+ * freezes it; replicas that start together report nothing.
  */
 @Testcontainers
 class GlobalWriteLaneFreezeIT {
@@ -96,6 +104,141 @@ class GlobalWriteLaneFreezeIT {
 
     assertThat(frozen("lane_held")).as("the next start froze it").isTrue();
     assertThat(warnings()).isEmpty();
+  }
+
+  /**
+   * The start's {@code VACUUM} is bounded: another session's open cursor pins the row's page, so
+   * the {@code VACUUM} waits for the page's cleanup lock until its query timeout cancels it. The
+   * start returns after the bound with one WARN, and the next start, with the page free, freezes
+   * the row.
+   */
+  @Test
+  // A separate thread: a VACUUM with no bound never returns while the page is pinned.
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void aStartWhoseVacuumWaitsForThePageEndsAtItsBound() throws SQLException {
+    PGSimpleDataSource ds = schema("lane_pinned");
+    try (Connection held = admin.getConnection();
+        Statement st = held.createStatement()) {
+      held.setAutoCommit(false);
+      st.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      st.execute("SELECT 1");
+      factory(ds).initializeSchema();
+      held.rollback();
+    }
+    assertThat(frozen("lane_pinned")).isFalse();
+    logs.list.clear();
+
+    long millis;
+    try (Connection pin = admin.getConnection();
+        Statement st = pin.createStatement()) {
+      pin.setAutoCommit(false);
+      st.execute("DECLARE pinned CURSOR FOR SELECT * FROM lane_pinned.global_offset_lock");
+      st.execute("FETCH 1 FROM pinned");
+
+      long started = System.nanoTime();
+      factory(ds).initializeSchema();
+      millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+      pin.rollback();
+    }
+
+    assertThat(millis)
+        .isGreaterThanOrEqualTo(
+            TimeUnit.SECONDS.toMillis(PostgresEventStoreFactory.FREEZE_BOUND_SECONDS))
+        .isLessThan(15_000);
+    assertThat(warnings())
+        .singleElement()
+        .asString()
+        .startsWith("Could not freeze the row of global_offset_lock");
+    assertThat(frozen("lane_pinned")).isFalse();
+    logs.list.clear();
+
+    factory(ds).initializeSchema();
+
+    assertThat(frozen("lane_pinned")).isTrue();
+    assertThat(warnings()).isEmpty();
+  }
+
+  /**
+   * Replicas that start together on a new schema: the one that creates the row meets the others
+   * waiting for the Flyway lock with snapshots older than the row, so its first {@code VACUUM}
+   * freezes nothing. The row ends frozen and no start reports it.
+   */
+  @Test
+  void replicasStartingTogetherFreezeTheRowAndReportNothing() throws Exception {
+    startTogether("lane_together_", 5);
+  }
+
+  private void startTogether(String prefix, int runs) throws Exception {
+    int replicas = 8;
+    for (int run = 0; run < runs; run++) {
+      String name = prefix + run;
+      PGSimpleDataSource ds = schema(name);
+      logs.list.clear();
+      CyclicBarrier start = new CyclicBarrier(replicas);
+      ExecutorService executor = Executors.newFixedThreadPool(replicas);
+      try {
+        List<Future<?>> starts = new ArrayList<>();
+        for (int r = 0; r < replicas; r++) {
+          starts.add(
+              executor.submit(
+                  () -> {
+                    start.await(30, TimeUnit.SECONDS);
+                    factory(ds).initializeSchema();
+                    return null;
+                  }));
+        }
+        for (Future<?> started : starts) {
+          started.get(120, TimeUnit.SECONDS);
+        }
+      } finally {
+        executor.shutdownNow();
+      }
+
+      assertThat(frozen(name)).as("run %d", run).isTrue();
+      assertThat(warnings()).as("run %d", run).isEmpty();
+    }
+  }
+
+  /**
+   * A role that does not own the table cannot freeze the row: the server skips the table with a
+   * warning, and the start reports the row at once instead of trying again.
+   */
+  @Test
+  void aStartOfARoleThatDoesNotOwnTheTableReportsTheRowWithoutWaiting() throws SQLException {
+    PGSimpleDataSource ds = schema("lane_not_owner");
+    try (Connection held = admin.getConnection();
+        Statement st = held.createStatement()) {
+      held.setAutoCommit(false);
+      st.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      st.execute("SELECT 1");
+      factory(ds).initializeSchema();
+      held.rollback();
+    }
+    assertThat(frozen("lane_not_owner")).isFalse();
+    execute(
+        admin,
+        "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'lane_runtime') THEN"
+            + " CREATE ROLE lane_runtime LOGIN PASSWORD 'runtime'; END IF; END $$");
+    execute(admin, "GRANT USAGE ON SCHEMA lane_not_owner TO lane_runtime");
+    execute(
+        admin,
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA lane_not_owner"
+            + " TO lane_runtime");
+    PGSimpleDataSource runtime = dataSource("lane_not_owner");
+    runtime.setUser("lane_runtime");
+    runtime.setPassword("runtime");
+    logs.list.clear();
+
+    long started = System.nanoTime();
+    factory(runtime).initializeSchema();
+    long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+    assertThat(frozen("lane_not_owner")).isFalse();
+    assertThat(warnings())
+        .singleElement()
+        .asString()
+        .startsWith("The row of global_offset_lock is not frozen");
+    assertThat(millis).isLessThan(PostgresEventStoreFactory.FREEZE_SETTLE_MILLIS);
   }
 
   @Test

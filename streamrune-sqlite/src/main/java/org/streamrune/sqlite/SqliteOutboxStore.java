@@ -386,13 +386,24 @@ public final class SqliteOutboxStore implements OutboxStore {
     if (entries.isEmpty()) {
       return;
     }
-    for (OutboxEntry entry : entries) {
-      OutboxRules.requireStreamIfStrict(orderingMode, entry);
-    }
+    requireStrictStreams(entries);
     try {
       insert(conn, entries);
     } catch (SQLException e) {
       throw new EventStoreException("Failed to save " + entries.size() + " outbox entries", e);
+    }
+  }
+
+  /**
+   * The strict-mode stream check over the whole list, before any write: the append runs it before
+   * it encrypts an {@code @Encrypted} field of its events or takes the write lock.
+   *
+   * @throws OutboxOrderingViolationException if this channel is {@code STRICT_PER_AGGREGATE} and an
+   *     entry has no {@code streamId}
+   */
+  void requireStrictStreams(List<OutboxEntry> entries) {
+    for (OutboxEntry entry : entries) {
+      OutboxRules.requireStreamIfStrict(orderingMode, entry);
     }
   }
 
