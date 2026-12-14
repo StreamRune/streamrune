@@ -37,7 +37,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.SubscriptionHealthContributor;
-import org.streamrune.test.ForwardingEventStore;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 
@@ -61,8 +61,8 @@ class HybridEventSubscriptionNotificationTest {
   private final AtomicBoolean readFails = new AtomicBoolean();
   private final AtomicInteger reads = new AtomicInteger();
   private final AtomicReference<Thread> readingThread = new AtomicReference<>();
-  private final ForwardingEventStore store =
-      new ForwardingEventStore(events) {
+  private final FaultInjectingEventStore store =
+      new FaultInjectingEventStore(events) {
         @Override
         public List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount) {
           reads.incrementAndGet();

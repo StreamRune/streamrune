@@ -11,7 +11,7 @@ import org.streamrune.core.projection.ProjectionDeadLetterStore;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 
-class ForwardingProjectionDeadLetterStoreTest {
+class FaultInjectingProjectionDeadLetterStoreTest {
 
   private static ProjectionDeadLetterEntry entry() {
     return new ProjectionDeadLetterEntry(
@@ -28,26 +28,26 @@ class ForwardingProjectionDeadLetterStoreTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_countPendingIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        ProjectionDeadLetterStore.class, ForwardingProjectionDeadLetterStore.class, 5);
+        ProjectionDeadLetterStore.class, FaultInjectingProjectionDeadLetterStore.class, 5);
   }
 
   @Test
   void everyMethodForwardsToTheSameMethodOfTheDelegate() {
     ForwardingDecoratorChecks.assertEveryMethodForwards(
-        ProjectionDeadLetterStore.class, ForwardingProjectionDeadLetterStore::new);
+        ProjectionDeadLetterStore.class, FaultInjectingProjectionDeadLetterStore::new);
   }
 
   @Test
   void everyMethodConsultsTheScheduleUnderItsOwnName() {
     ForwardingDecoratorChecks.assertEveryMethodConsultsTheSchedule(
-        ProjectionDeadLetterStore.class, ForwardingProjectionDeadLetterStore::new);
+        ProjectionDeadLetterStore.class, FaultInjectingProjectionDeadLetterStore::new);
   }
 
   @Test
   void failOnce_failsTheFirstSaveBeforeTheEntryIsWritten_andTheSecondSucceeds() {
     var store = new InMemoryProjectionDeadLetterStore();
     var forwarding =
-        new ForwardingProjectionDeadLetterStore(store, FaultSchedule.none().failOnce("save"));
+        new FaultInjectingProjectionDeadLetterStore(store, FaultSchedule.none().failOnce("save"));
 
     assertThrows(InjectedFaultException.class, () -> forwarding.save(entry()));
     assertTrue(store.all().isEmpty(), "nothing was written");
@@ -61,7 +61,7 @@ class ForwardingProjectionDeadLetterStoreTest {
   void crashAfter_leavesTheEntryWritten_andThrows() {
     var store = new InMemoryProjectionDeadLetterStore();
     var forwarding =
-        new ForwardingProjectionDeadLetterStore(store, FaultSchedule.none().crashAfter("save"));
+        new FaultInjectingProjectionDeadLetterStore(store, FaultSchedule.none().crashAfter("save"));
 
     assertThrows(InjectedFaultException.class, () -> forwarding.save(entry()));
 
@@ -76,7 +76,7 @@ class ForwardingProjectionDeadLetterStoreTest {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new ForwardingProjectionDeadLetterStore(
+            new FaultInjectingProjectionDeadLetterStore(
                 new InMemoryProjectionDeadLetterStore(), misspelled));
   }
 }

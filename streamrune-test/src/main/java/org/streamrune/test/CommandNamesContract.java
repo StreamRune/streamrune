@@ -300,7 +300,7 @@ public abstract class CommandNamesContract {
     // exactly and refuses; the bus answers from the row the winner recorded.
     var key = IdempotencyKey.of("k-race");
     var winnerFirst =
-        new ForwardingEventStore(stores.events()) {
+        new FaultInjectingEventStore(stores.events()) {
           private boolean won;
 
           @Override

@@ -24,8 +24,8 @@ import org.streamrune.runtime.NamingQuarantineFixtures.FlowState;
 import org.streamrune.runtime.NamingQuarantineFixtures.Node;
 import org.streamrune.runtime.NamingQuarantineFixtures.World;
 import org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome;
-import org.streamrune.test.ForwardingCommandBus;
-import org.streamrune.test.ForwardingSagaStore;
+import org.streamrune.test.FaultInjectingCommandBus;
+import org.streamrune.test.FaultInjectingSagaStore;
 
 /**
  * A quarantined saga's forward deadline restarts when the replay takes it out of {@code FAULTED}:
@@ -122,7 +122,7 @@ class SagaQuarantineDeadlineTest {
     World w = new World();
     AtomicReference<LoadedSaga<FlowState>> beforeTheFault = new AtomicReference<>();
     SagaStore watching =
-        new ForwardingSagaStore(w.sagas) {
+        new FaultInjectingSagaStore(w.sagas) {
           @Override
           public boolean markFaulted(SagaId sagaId, SagaType sagaType, long expectedVersion) {
             beforeTheFault.compareAndSet(
@@ -141,7 +141,7 @@ class SagaQuarantineDeadlineTest {
     long replayedVersion = w.row("a").version();
 
     SagaStore stale =
-        new ForwardingSagaStore(w.sagas) {
+        new FaultInjectingSagaStore(w.sagas) {
           @Override
           @SuppressWarnings("unchecked")
           public <S extends SagaState> Optional<LoadedSaga<S>> load(
@@ -168,7 +168,7 @@ class SagaQuarantineDeadlineTest {
         w.node(
             BROKEN,
             bus ->
-                new ForwardingCommandBus(bus) {
+                new FaultInjectingCommandBus(bus) {
                   @Override
                   public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
                     throw new SagaNamingQuarantineCrashPointTest.Crash("before " + command);
@@ -187,7 +187,7 @@ class SagaQuarantineDeadlineTest {
 
     AtomicBoolean once = new AtomicBoolean(true);
     SagaStore quarantinedAndReplayedAfterTheQuery =
-        new ForwardingSagaStore(w.sagas) {
+        new FaultInjectingSagaStore(w.sagas) {
           @Override
           public List<SagaId> findTimedOut(SagaType sagaType, Instant cutoff, int limit) {
             List<SagaId> selected = super.findTimedOut(sagaType, cutoff, limit);
@@ -221,7 +221,7 @@ class SagaQuarantineDeadlineTest {
         w.node(
             BROKEN,
             bus ->
-                new ForwardingCommandBus(bus) {
+                new FaultInjectingCommandBus(bus) {
                   @Override
                   public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
                     throw new SagaNamingQuarantineCrashPointTest.Crash("before " + command);
@@ -240,7 +240,7 @@ class SagaQuarantineDeadlineTest {
     AtomicReference<Node> poll = new AtomicReference<>();
     AtomicBoolean once = new AtomicBoolean(true);
     SagaStore secondCycleInsideTheFirst =
-        new ForwardingSagaStore(w.sagas) {
+        new FaultInjectingSagaStore(w.sagas) {
           @Override
           public List<SagaId> findTimedOut(SagaType sagaType, Instant cutoff, int limit) {
             List<SagaId> selected = super.findTimedOut(sagaType, cutoff, limit);

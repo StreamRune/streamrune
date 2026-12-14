@@ -46,7 +46,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
-import org.streamrune.test.ForwardingEventStore;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
@@ -623,7 +623,7 @@ class PollingEventSubscriptionWakeUpTest {
   }
 
   /** Counts the global reads, and runs a hook once after the first one that found nothing. */
-  private static final class CountingStore extends ForwardingEventStore {
+  private static final class CountingStore extends FaultInjectingEventStore {
     private final AtomicInteger reads = new AtomicInteger();
     private volatile Runnable afterFirstEmptyRead;
     private volatile Runnable onRead;

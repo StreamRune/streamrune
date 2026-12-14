@@ -37,7 +37,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.EventStoreFixture;
-import org.streamrune.test.ForwardingEventStore;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 import org.streamrune.test.ScriptedSubscriptionLeadership;
@@ -86,7 +86,7 @@ class ProjectionRunnerReadFailureHealthTest {
    * The event store the runners read: {@link #events}, its global-stream reads per {@link #reads}.
    */
   private final EventStore store =
-      new ForwardingEventStore(events) {
+      new FaultInjectingEventStore(events) {
         @Override
         public List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount) {
           switch (reads.get()) {

@@ -23,7 +23,7 @@ import org.streamrune.core.types.IdempotencyKey;
  * throwing defaults. A subclass may override a method to observe, block or fail it; {@code super}
  * applies the schedule, {@link #delegate} does not.
  */
-public class ForwardingDeadLetterQueue implements DeadLetterQueue {
+public class FaultInjectingDeadLetterQueue implements DeadLetterQueue {
 
   private static final Set<String> METHODS = FaultSchedule.methodsOf(DeadLetterQueue.class);
 
@@ -38,7 +38,7 @@ public class ForwardingDeadLetterQueue implements DeadLetterQueue {
    *
    * @param delegate the queue to forward to
    */
-  public ForwardingDeadLetterQueue(DeadLetterQueue delegate) {
+  public FaultInjectingDeadLetterQueue(DeadLetterQueue delegate) {
     this(delegate, FaultSchedule.none());
   }
 
@@ -50,7 +50,7 @@ public class ForwardingDeadLetterQueue implements DeadLetterQueue {
    * @throws IllegalArgumentException if {@code schedule} names a method {@link DeadLetterQueue}
    *     does not have
    */
-  public ForwardingDeadLetterQueue(DeadLetterQueue delegate, FaultSchedule schedule) {
+  public FaultInjectingDeadLetterQueue(DeadLetterQueue delegate, FaultSchedule schedule) {
     this.delegate = Objects.requireNonNull(delegate, "delegate is required");
     this.schedule = Objects.requireNonNull(schedule, "schedule is required").forMethods(METHODS);
   }

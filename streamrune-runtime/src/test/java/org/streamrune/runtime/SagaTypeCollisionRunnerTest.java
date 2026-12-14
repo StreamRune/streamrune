@@ -32,8 +32,8 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.test.FaultInjectingSagaDeadLetterStore;
 import org.streamrune.test.FaultSchedule;
-import org.streamrune.test.ForwardingSagaDeadLetterStore;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
@@ -140,8 +140,8 @@ class SagaTypeCollisionRunnerTest {
     final InMemoryEventStore eventStore = new InMemoryEventStore(TYPES);
     final InMemorySagaStore sagaStore = new InMemorySagaStore();
     final FaultSchedule faults = FaultSchedule.none();
-    final ForwardingSagaDeadLetterStore deadLetters =
-        new ForwardingSagaDeadLetterStore(new InMemorySagaDeadLetterStore(sagaStore), faults);
+    final FaultInjectingSagaDeadLetterStore deadLetters =
+        new FaultInjectingSagaDeadLetterStore(new InMemorySagaDeadLetterStore(sagaStore), faults);
     final Saga saga;
     final SagaRunner<State> runner;
     final SagaDeadLetterReplayer replayer;

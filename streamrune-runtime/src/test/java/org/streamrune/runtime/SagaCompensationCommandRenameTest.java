@@ -40,7 +40,7 @@ import org.streamrune.runtime.NamingQuarantineFixtures.RefundPayment;
 import org.streamrune.runtime.NamingQuarantineFixtures.ReserveStock;
 import org.streamrune.runtime.NamingQuarantineFixtures.ShipOrder;
 import org.streamrune.runtime.NamingQuarantineFixtures.World;
-import org.streamrune.test.ForwardingCommandBus;
+import org.streamrune.test.FaultInjectingCommandBus;
 
 /**
  * A compensation command class renamed while its episode is open. Release N commits the
@@ -150,7 +150,7 @@ class SagaCompensationCommandRenameTest {
     CommandBus sagaBus =
         !loseConnection
             ? bus
-            : new ForwardingCommandBus(bus) {
+            : new FaultInjectingCommandBus(bus) {
               @Override
               public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
                 CommandResult result = super.execute(command, key);

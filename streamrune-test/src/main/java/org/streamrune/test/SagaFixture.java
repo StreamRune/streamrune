@@ -56,7 +56,7 @@ import org.streamrune.runtime.SagaTimeoutRunner;
  * }</pre>
  *
  * <p><b>What the fixture wires.</b> {@link #of} hands the test a {@link SagaRunner.Builder} that
- * already names an {@link InMemorySagaStore} (behind a {@link ForwardingSagaStore} whose {@link
+ * already names an {@link InMemorySagaStore} (behind a {@link FaultInjectingSagaStore} whose {@link
  * #sagaStoreFaults()} the test may script), an {@link InMemorySagaDeadLetterStore}, the recording
  * bus, the fixture's clock and no leadership; the test adds the saga — {@code orchestrator(...)},
  * or {@code decider(...)} with its routing — and anything else the runner needs. The builder starts
@@ -108,7 +108,8 @@ public final class SagaFixture<S extends SagaState> {
   private final MutableClock clock = MutableClock.startingAt(START);
   private final InMemorySagaStore rows = new InMemorySagaStore(clock);
   private final FaultSchedule sagaStoreFaults = FaultSchedule.none();
-  private final ForwardingSagaStore sagaStore = new ForwardingSagaStore(rows, sagaStoreFaults);
+  private final FaultInjectingSagaStore sagaStore =
+      new FaultInjectingSagaStore(rows, sagaStoreFaults);
   private final InMemorySagaDeadLetterStore deadLetters = new InMemorySagaDeadLetterStore(rows);
   private final RecordingCommandBus bus = new RecordingCommandBus();
   private final SagaRunner<S> runner;
@@ -546,8 +547,8 @@ public final class SagaFixture<S extends SagaState> {
   }
 
   /**
-   * The saga rows; the runner writes them through a {@link ForwardingSagaStore} scripted by {@link
-   * #sagaStoreFaults()}.
+   * The saga rows; the runner writes them through a {@link FaultInjectingSagaStore} scripted by
+   * {@link #sagaStoreFaults()}.
    *
    * @return the store
    */

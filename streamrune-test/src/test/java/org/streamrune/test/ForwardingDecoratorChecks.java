@@ -116,7 +116,7 @@ final class ForwardingDecoratorChecks {
    * rebuilt} may return a value built from the delegate's answer rather than the answer itself:
    * they still forward to the same method of the delegate with the same arguments, exactly once,
    * and their result is checked by its {@link RebuiltAnswer}. The one documented case is {@code
-   * ForwardingOffsetStore#subscriptionCheckpoint}, which returns the delegate's pair with the
+   * FaultInjectingOffsetStore#subscriptionCheckpoint}, which returns the delegate's pair with the
    * decorator as its checkpoints, so the fault schedule stays on the subscription's checkpoint.
    */
   static <T> void assertEveryMethodForwards(

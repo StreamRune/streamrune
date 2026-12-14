@@ -19,7 +19,7 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 
-class ForwardingEventStoreTest {
+class FaultInjectingEventStoreTest {
 
   private static final EventTypeRegistry TYPES =
       SimpleEventTypeRegistry.builder().registerEvent(OrderPlaced.class).build();
@@ -40,19 +40,19 @@ class ForwardingEventStoreTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_theThrowingDefaultsIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        EventStore.class, ForwardingEventStore.class, 12);
+        EventStore.class, FaultInjectingEventStore.class, 12);
   }
 
   @Test
   void everyMethodForwardsToTheSameMethodOfTheDelegate() {
     ForwardingDecoratorChecks.assertEveryMethodForwards(
-        EventStore.class, ForwardingEventStore::new);
+        EventStore.class, FaultInjectingEventStore::new);
   }
 
   @Test
   void everyMethodConsultsTheScheduleUnderItsOwnName() {
     ForwardingDecoratorChecks.assertEveryMethodConsultsTheSchedule(
-        EventStore.class, ForwardingEventStore::new);
+        EventStore.class, FaultInjectingEventStore::new);
   }
 
   @Test
@@ -64,7 +64,7 @@ class ForwardingEventStoreTest {
   void failOnce_failsTheFirstAppendBeforeItIsStored_andTheSecondSucceeds() {
     var store = new InMemoryEventStore(TYPES);
     var faults = FaultSchedule.none().failOnce("append");
-    var forwarding = new ForwardingEventStore(store, faults);
+    var forwarding = new FaultInjectingEventStore(store, faults);
 
     assertThrows(
         InjectedFaultException.class,
@@ -81,7 +81,7 @@ class ForwardingEventStoreTest {
   @Test
   void crashAfter_leavesTheEventStored_andThrows() {
     var store = new InMemoryEventStore(TYPES);
-    var forwarding = new ForwardingEventStore(store, FaultSchedule.none().crashAfter("append"));
+    var forwarding = new FaultInjectingEventStore(store, FaultSchedule.none().crashAfter("append"));
 
     assertThrows(
         InjectedFaultException.class,
@@ -96,7 +96,7 @@ class ForwardingEventStoreTest {
     var rows = new InMemorySagaStore();
     var store = new InMemoryEventStore(TYPES).withCommandInbox(new InMemoryCommandInbox());
     store.withSagaStore(rows);
-    var forwarding = new ForwardingEventStore(store);
+    var forwarding = new FaultInjectingEventStore(store);
 
     var first =
         forwarding.appendWithKey(
@@ -118,6 +118,6 @@ class ForwardingEventStoreTest {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> new ForwardingEventStore(new InMemoryEventStore(TYPES), misspelled));
+        () -> new FaultInjectingEventStore(new InMemoryEventStore(TYPES), misspelled));
   }
 }

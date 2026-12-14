@@ -13,7 +13,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.StreamId;
 
-class ForwardingOutboxStoreTest {
+class FaultInjectingOutboxStoreTest {
 
   private static OutboxEntry entry() {
     return OutboxEntry.pending(
@@ -26,25 +26,25 @@ class ForwardingOutboxStoreTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_theDefaultsIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        OutboxStore.class, ForwardingOutboxStore.class, 19);
+        OutboxStore.class, FaultInjectingOutboxStore.class, 19);
   }
 
   @Test
   void everyMethodForwardsToTheSameMethodOfTheDelegate() {
     ForwardingDecoratorChecks.assertEveryMethodForwards(
-        OutboxStore.class, ForwardingOutboxStore::new);
+        OutboxStore.class, FaultInjectingOutboxStore::new);
   }
 
   @Test
   void everyMethodConsultsTheScheduleUnderItsOwnName() {
     ForwardingDecoratorChecks.assertEveryMethodConsultsTheSchedule(
-        OutboxStore.class, ForwardingOutboxStore::new);
+        OutboxStore.class, FaultInjectingOutboxStore::new);
   }
 
   @Test
   void failOnce_failsTheFirstSaveBeforeTheEntryIsWritten_andTheSecondSucceeds() {
     var outbox = new InMemoryOutboxStore();
-    var forwarding = new ForwardingOutboxStore(outbox, FaultSchedule.none().failOnce("save"));
+    var forwarding = new FaultInjectingOutboxStore(outbox, FaultSchedule.none().failOnce("save"));
 
     assertThrows(InjectedFaultException.class, () -> forwarding.save(entry()));
     assertTrue(outbox.all().isEmpty(), "nothing was written");
@@ -57,7 +57,7 @@ class ForwardingOutboxStoreTest {
   @Test
   void crashAfter_leavesTheEntryWritten_andThrows() {
     var outbox = new InMemoryOutboxStore();
-    var forwarding = new ForwardingOutboxStore(outbox, FaultSchedule.none().crashAfter("save"));
+    var forwarding = new FaultInjectingOutboxStore(outbox, FaultSchedule.none().crashAfter("save"));
 
     assertThrows(InjectedFaultException.class, () -> forwarding.save(entry()));
 
@@ -68,7 +68,7 @@ class ForwardingOutboxStoreTest {
   void aSubclass_overridesOneCall_andTheRestKeepsTheDelegatesBehaviour() {
     var outbox = new InMemoryOutboxStore();
     var noBlockageSample =
-        new ForwardingOutboxStore(outbox) {
+        new FaultInjectingOutboxStore(outbox) {
           @Override
           public BlockageSample sampleBlockage() {
             throw new UnsupportedOperationException("this store cannot sample its blockage");
@@ -87,6 +87,6 @@ class ForwardingOutboxStoreTest {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> new ForwardingOutboxStore(new InMemoryOutboxStore(), misspelled));
+        () -> new FaultInjectingOutboxStore(new InMemoryOutboxStore(), misspelled));
   }
 }

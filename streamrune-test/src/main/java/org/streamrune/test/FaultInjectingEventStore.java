@@ -20,7 +20,7 @@ import org.streamrune.core.types.Version;
  *
  * <pre>{@code
  * var faults = FaultSchedule.none().crashAfter("append");
- * var store = new ForwardingEventStore(new InMemoryEventStore(typeRegistry), faults);
+ * var store = new FaultInjectingEventStore(new InMemoryEventStore(typeRegistry), faults);
  * // the next append stores its events, then throws InjectedFaultException
  * }</pre>
  *
@@ -31,7 +31,7 @@ import org.streamrune.core.types.Version;
  * method to observe, block or fail it; {@code super} applies the schedule, {@link #delegate} does
  * not.
  */
-public class ForwardingEventStore implements EventStore {
+public class FaultInjectingEventStore implements EventStore {
 
   private static final Set<String> METHODS = FaultSchedule.methodsOf(EventStore.class);
 
@@ -46,7 +46,7 @@ public class ForwardingEventStore implements EventStore {
    *
    * @param delegate the store to forward to
    */
-  public ForwardingEventStore(EventStore delegate) {
+  public FaultInjectingEventStore(EventStore delegate) {
     this(delegate, FaultSchedule.none());
   }
 
@@ -58,7 +58,7 @@ public class ForwardingEventStore implements EventStore {
    * @throws IllegalArgumentException if {@code schedule} names a method {@link EventStore} does not
    *     have
    */
-  public ForwardingEventStore(EventStore delegate, FaultSchedule schedule) {
+  public FaultInjectingEventStore(EventStore delegate, FaultSchedule schedule) {
     this.delegate = Objects.requireNonNull(delegate, "delegate is required");
     this.schedule = Objects.requireNonNull(schedule, "schedule is required").forMethods(METHODS);
   }

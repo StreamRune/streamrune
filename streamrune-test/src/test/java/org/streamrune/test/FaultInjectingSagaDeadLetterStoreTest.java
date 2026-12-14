@@ -13,7 +13,7 @@ import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 
-class ForwardingSagaDeadLetterStoreTest {
+class FaultInjectingSagaDeadLetterStoreTest {
 
   private static final SagaType TYPE = SagaType.of("com.example.order-saga.state");
   private static final SagaId SAGA = SagaId.of("order-saga-1");
@@ -32,26 +32,26 @@ class ForwardingSagaDeadLetterStoreTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_theThrowingDefaultsIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        SagaDeadLetterStore.class, ForwardingSagaDeadLetterStore.class, 14);
+        SagaDeadLetterStore.class, FaultInjectingSagaDeadLetterStore.class, 14);
   }
 
   @Test
   void everyMethodForwardsToTheSameMethodOfTheDelegate() {
     ForwardingDecoratorChecks.assertEveryMethodForwards(
-        SagaDeadLetterStore.class, ForwardingSagaDeadLetterStore::new);
+        SagaDeadLetterStore.class, FaultInjectingSagaDeadLetterStore::new);
   }
 
   @Test
   void everyMethodConsultsTheScheduleUnderItsOwnName() {
     ForwardingDecoratorChecks.assertEveryMethodConsultsTheSchedule(
-        SagaDeadLetterStore.class, ForwardingSagaDeadLetterStore::new);
+        SagaDeadLetterStore.class, FaultInjectingSagaDeadLetterStore::new);
   }
 
   @Test
   void failOnce_failsTheFirstPublishBeforeTheEntryIsWritten_andTheSecondSucceeds() {
     var store = new InMemorySagaDeadLetterStore(new InMemorySagaStore());
     var forwarding =
-        new ForwardingSagaDeadLetterStore(store, FaultSchedule.none().failOnce("publish"));
+        new FaultInjectingSagaDeadLetterStore(store, FaultSchedule.none().failOnce("publish"));
 
     assertThrows(InjectedFaultException.class, () -> forwarding.publish(entry()));
     assertTrue(store.all().isEmpty(), "nothing was written");
@@ -65,7 +65,7 @@ class ForwardingSagaDeadLetterStoreTest {
   void crashAfter_leavesTheEntryWritten_andThrows() {
     var store = new InMemorySagaDeadLetterStore(new InMemorySagaStore());
     var forwarding =
-        new ForwardingSagaDeadLetterStore(store, FaultSchedule.none().crashAfter("publish"));
+        new FaultInjectingSagaDeadLetterStore(store, FaultSchedule.none().crashAfter("publish"));
 
     assertThrows(InjectedFaultException.class, () -> forwarding.publish(entry()));
 
@@ -80,7 +80,7 @@ class ForwardingSagaDeadLetterStoreTest {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new ForwardingSagaDeadLetterStore(
+            new FaultInjectingSagaDeadLetterStore(
                 new InMemorySagaDeadLetterStore(new InMemorySagaStore()), misspelled));
   }
 }

@@ -33,8 +33,8 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.runtime.DeadLetterRetryRunner.RetryOutcome;
+import org.streamrune.test.FaultInjectingDeadLetterQueue;
 import org.streamrune.test.FaultSchedule;
-import org.streamrune.test.ForwardingDeadLetterQueue;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
@@ -371,7 +371,7 @@ class DeadLetterRetryReaderBehindTest {
     MutableClock clock = MutableClock.startingAt(START);
     var store = new InMemoryDeadLetterQueue(clock);
     var faults = FaultSchedule.none();
-    var queue = new ForwardingDeadLetterQueue(store, faults);
+    var queue = new FaultInjectingDeadLetterQueue(store, faults);
     CommandId id = publishKeyedEntry(store, "cmd-crash-before", new ReserveStock("S", "o-1"));
     var bus = new BehindTheStoredSchemaBus(Integer.MAX_VALUE);
     var runner = runner(bus, policy(5, false), queue, clock, 10);
@@ -403,7 +403,7 @@ class DeadLetterRetryReaderBehindTest {
     MutableClock clock = MutableClock.startingAt(START);
     var store = new InMemoryDeadLetterQueue(clock);
     var faults = FaultSchedule.none();
-    var queue = new ForwardingDeadLetterQueue(store, faults);
+    var queue = new FaultInjectingDeadLetterQueue(store, faults);
     CommandId id = publishKeyedEntry(store, "cmd-crash-after", new ReserveStock("S", "o-1"));
     var bus = new BehindTheStoredSchemaBus(2);
     var runner = runner(bus, backoffPolicy(), queue, clock, 10);

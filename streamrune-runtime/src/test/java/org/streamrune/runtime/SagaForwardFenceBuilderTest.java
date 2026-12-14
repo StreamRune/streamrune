@@ -37,7 +37,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.SagaForwardFenceDispatchTest.MarkerCapturingBus;
-import org.streamrune.test.ForwardingCommandBus;
+import org.streamrune.test.FaultInjectingCommandBus;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
@@ -252,13 +252,13 @@ class SagaForwardFenceBuilderTest {
         .hasMessageStartingWith(
             "saga command dispatch requires idempotent execution, and "
                 + ProbeHidingDecorator.class.getName())
-        .hasMessageContaining("ForwardingCommandBus");
+        .hasMessageContaining("org.streamrune.core.ForwardingCommandBus");
   }
 
   @Test
   void aForwardingCommandBus_isAcceptedWhereverItsDelegateIs() {
     SagaRunner<State> runner =
-        runner(rows, new ForwardingCommandBus(busFencingAgainst(rows))).build();
+        runner(rows, new FaultInjectingCommandBus(busFencingAgainst(rows))).build();
 
     assertThat(SagaForwardFenceDefault.effectiveOf(runner)).isTrue();
   }

@@ -12,7 +12,7 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.StreamId;
 
-class ForwardingDeadLetterQueueTest {
+class FaultInjectingDeadLetterQueueTest {
 
   private static DeadLetterQueue.DeadLetterPublishRequest request() {
     return new DeadLetterQueue.DeadLetterPublishRequest(
@@ -33,25 +33,26 @@ class ForwardingDeadLetterQueueTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_theThrowingDefaultsIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        DeadLetterQueue.class, ForwardingDeadLetterQueue.class, 11);
+        DeadLetterQueue.class, FaultInjectingDeadLetterQueue.class, 11);
   }
 
   @Test
   void everyMethodForwardsToTheSameMethodOfTheDelegate() {
     ForwardingDecoratorChecks.assertEveryMethodForwards(
-        DeadLetterQueue.class, ForwardingDeadLetterQueue::new);
+        DeadLetterQueue.class, FaultInjectingDeadLetterQueue::new);
   }
 
   @Test
   void everyMethodConsultsTheScheduleUnderItsOwnName() {
     ForwardingDecoratorChecks.assertEveryMethodConsultsTheSchedule(
-        DeadLetterQueue.class, ForwardingDeadLetterQueue::new);
+        DeadLetterQueue.class, FaultInjectingDeadLetterQueue::new);
   }
 
   @Test
   void failOnce_failsTheFirstPublishBeforeTheEntryIsWritten_andTheSecondSucceeds() {
     var queue = new InMemoryDeadLetterQueue();
-    var forwarding = new ForwardingDeadLetterQueue(queue, FaultSchedule.none().failOnce("publish"));
+    var forwarding =
+        new FaultInjectingDeadLetterQueue(queue, FaultSchedule.none().failOnce("publish"));
 
     assertThrows(InjectedFaultException.class, () -> forwarding.publish(request()));
     assertTrue(queue.all().isEmpty(), "nothing was written");
@@ -65,7 +66,7 @@ class ForwardingDeadLetterQueueTest {
   void crashAfter_leavesTheEntryWritten_andThrows() {
     var queue = new InMemoryDeadLetterQueue();
     var forwarding =
-        new ForwardingDeadLetterQueue(queue, FaultSchedule.none().crashAfter("publish"));
+        new FaultInjectingDeadLetterQueue(queue, FaultSchedule.none().crashAfter("publish"));
 
     assertThrows(InjectedFaultException.class, () -> forwarding.publish(request()));
 
@@ -79,6 +80,6 @@ class ForwardingDeadLetterQueueTest {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> new ForwardingDeadLetterQueue(new InMemoryDeadLetterQueue(), misspelled));
+        () -> new FaultInjectingDeadLetterQueue(new InMemoryDeadLetterQueue(), misspelled));
   }
 }

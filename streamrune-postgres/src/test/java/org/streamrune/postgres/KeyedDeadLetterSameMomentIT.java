@@ -25,9 +25,9 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.runtime.CommandDeadLetteredException;
 import org.streamrune.runtime.VirtualThreadCommandBus;
+import org.streamrune.test.FaultInjectingDeadLetterQueue;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.FaultSchedule;
-import org.streamrune.test.ForwardingDeadLetterQueue;
-import org.streamrune.test.ForwardingEventStore;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.TestEventTypes;
@@ -88,7 +88,7 @@ class KeyedDeadLetterSameMomentIT {
       var bothLookedUp = new CyclicBarrier(2);
       var lookedUp = ThreadLocal.withInitial(() -> false);
       DeadLetterQueue queue =
-          new ForwardingDeadLetterQueue(new PostgresDeadLetterQueue(dataSource)) {
+          new FaultInjectingDeadLetterQueue(new PostgresDeadLetterQueue(dataSource)) {
             @Override
             public List<DeadLetterEntry> findByIdempotencyKey(IdempotencyKey k) {
               List<DeadLetterEntry> found = super.findByIdempotencyKey(k);
@@ -141,7 +141,8 @@ class KeyedDeadLetterSameMomentIT {
     return VirtualThreadCommandBus.builder()
         .eventTypeRegistry(TestEventTypes.simpleNames())
         .eventStore(
-            new ForwardingEventStore(new InMemoryEventStore(TYPES).withCommandInbox(inbox), outage))
+            new FaultInjectingEventStore(
+                new InMemoryEventStore(TYPES).withCommandInbox(inbox), outage))
         .commandInbox(inbox)
         .deadLetterQueue(queue)
         .objectMapper(new ObjectMapper())

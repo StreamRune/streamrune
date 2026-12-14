@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.ConnectionFailureClassifier;
 import org.streamrune.core.saga.SagaStore;
-import org.streamrune.test.ForwardingSagaStore;
+import org.streamrune.test.FaultInjectingSagaStore;
 import org.streamrune.test.InMemorySagaStore;
 
 /** The saga store's classifier, read on first use, once, null taken as GENERIC. */
@@ -21,7 +21,7 @@ class StoreConnectionFailureClassifierTest {
   private static final SQLException INTERNAL = new SQLException("internal", "XX000");
 
   /** A store that counts its reads and answers what {@code answer} says. */
-  private static final class CountingStore extends ForwardingSagaStore {
+  private static final class CountingStore extends FaultInjectingSagaStore {
     final AtomicInteger reads = new AtomicInteger();
     volatile java.util.function.Supplier<ConnectionFailureClassifier> answer =
         () -> f -> f == INTERNAL;

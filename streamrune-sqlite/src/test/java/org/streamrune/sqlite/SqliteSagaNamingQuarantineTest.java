@@ -54,8 +54,8 @@ import org.streamrune.runtime.SagaDeadLetterReplayer;
 import org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
-import org.streamrune.test.ForwardingSagaDeadLetterStore;
-import org.streamrune.test.ForwardingSagaStore;
+import org.streamrune.test.FaultInjectingSagaDeadLetterStore;
+import org.streamrune.test.FaultInjectingSagaStore;
 
 /**
  * A saga's forward command refused for an event type name, on SQLite: the step's first command
@@ -299,7 +299,7 @@ class SqliteSagaNamingQuarantineTest {
       PoisonWritePoint point) {
     SagaStore crashingSagas =
         point == PoisonWritePoint.AFTER_FAULT_WRITE
-            ? new ForwardingSagaStore(sagas) {
+            ? new FaultInjectingSagaStore(sagas) {
               @Override
               public boolean markFaulted(SagaId sagaId, SagaType sagaType, long expectedVersion) {
                 super.markFaulted(sagaId, sagaType, expectedVersion);
@@ -310,7 +310,7 @@ class SqliteSagaNamingQuarantineTest {
     SagaDeadLetterStore crashingEntries =
         point == PoisonWritePoint.AFTER_FAULT_WRITE
             ? sagaDeadLetters
-            : new ForwardingSagaDeadLetterStore(sagaDeadLetters) {
+            : new FaultInjectingSagaDeadLetterStore(sagaDeadLetters) {
               @Override
               public void publishShielded(SagaDeadLetterEntry entry) {
                 if (point == PoisonWritePoint.AFTER_POISON_ENTRY) {

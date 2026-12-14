@@ -31,7 +31,7 @@ import org.streamrune.runtime.SagaParallelFixtures.Replied;
 import org.streamrune.runtime.SagaParallelFixtures.Started;
 import org.streamrune.runtime.SagaParallelFixtures.Step;
 import org.streamrune.runtime.SagaParallelFixtures.Undo;
-import org.streamrune.test.ForwardingCommandBus;
+import org.streamrune.test.FaultInjectingCommandBus;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 
@@ -141,8 +141,8 @@ class SagaParallelEquivalenceTest {
       InMemorySagaDeadLetterStore deadLetters = new InMemorySagaDeadLetterStore(rows);
       GatedBus gated = new GatedBus();
       Set<Long> retried = ConcurrentHashMap.newKeySet();
-      ForwardingCommandBus bus =
-          new ForwardingCommandBus(gated) {
+      FaultInjectingCommandBus bus =
+          new FaultInjectingCommandBus(gated) {
             @Override
             public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
               if (command instanceof Step step) {

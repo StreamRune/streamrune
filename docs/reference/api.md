@@ -145,6 +145,12 @@ the returned future (or a caller-applied timeout) never cancels or rolls back a 
 already committed; it only affects whether the caller observes the result — the command keeps its
 slot until it actually finishes.
 
+A decorator of the bus (metrics, tracing, rate limiting) extends `ForwardingCommandBus` and
+overrides what it changes. The base class forwards every `CommandBus` method to the wrapped bus on
+the calling thread, the wiring probes `supportsIdempotentExecution()` and
+`sagaFenceStorageIdentity()` and methods added in later releases included, so the saga runners and
+the dead-letter retry runner accept the decorator wherever they accept the wrapped bus.
+
 ---
 
 ### 2.4 AggregateHistory

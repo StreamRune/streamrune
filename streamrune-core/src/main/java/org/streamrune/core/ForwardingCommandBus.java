@@ -42,8 +42,7 @@ import org.streamrune.core.types.IdempotencyKey;
  */
 public abstract class ForwardingCommandBus implements CommandBus {
 
-  /** The bus every call is forwarded to. */
-  protected final CommandBus delegate;
+  private final CommandBus delegate;
 
   /**
    * Forwards every call to {@code delegate}.
@@ -53,6 +52,15 @@ public abstract class ForwardingCommandBus implements CommandBus {
    */
   protected ForwardingCommandBus(CommandBus delegate) {
     this.delegate = Objects.requireNonNull(delegate, "delegate is required");
+  }
+
+  /**
+   * The bus every call is forwarded to.
+   *
+   * @return the wrapped bus
+   */
+  protected final CommandBus delegate() {
+    return delegate;
   }
 
   @Override

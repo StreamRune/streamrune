@@ -47,9 +47,9 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.DeadLetterRetryRunner.RetryOutcome;
-import org.streamrune.test.ForwardingCommandBus;
-import org.streamrune.test.ForwardingDeadLetterQueue;
-import org.streamrune.test.ForwardingEventStore;
+import org.streamrune.test.FaultInjectingCommandBus;
+import org.streamrune.test.FaultInjectingDeadLetterQueue;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
@@ -320,7 +320,7 @@ class CommandNamingEdgeCasesTest {
     // The store refused the claim for a row recorded under the former name of the command, and
     // the row is pruned before the bus reads it.
     var vanishing =
-        new ForwardingEventStore(events) {
+        new FaultInjectingEventStore(events) {
           @Override
           public IdempotentAppendResult appendWithKey(
               StreamId streamId,
@@ -379,7 +379,7 @@ class CommandNamingEdgeCasesTest {
           }
         };
     var queue =
-        new ForwardingDeadLetterQueue(deadLetters) {
+        new FaultInjectingDeadLetterQueue(deadLetters) {
           @Override
           public Set<String> storedCommandTypes() {
             return Set.of("com.example.Orders$Place");
@@ -389,7 +389,7 @@ class CommandNamingEdgeCasesTest {
         closed(
             DeadLetterRetryRunner.builder()
                 .deadLetterQueue(queue)
-                .commandBus(new ForwardingCommandBus(bus))
+                .commandBus(new FaultInjectingCommandBus(bus))
                 .commandTypeRegistry(strict)
                 .objectMapper(new ObjectMapper())
                 .pollInterval(Duration.ofMinutes(1))

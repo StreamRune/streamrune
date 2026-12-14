@@ -19,7 +19,7 @@ import org.streamrune.core.types.ProjectionName;
  * throwing default. A subclass may override a method to observe, block or fail it; {@code super}
  * applies the schedule, {@link #delegate} does not.
  */
-public class ForwardingProjectionDeadLetterStore implements ProjectionDeadLetterStore {
+public class FaultInjectingProjectionDeadLetterStore implements ProjectionDeadLetterStore {
 
   private static final Set<String> METHODS =
       FaultSchedule.methodsOf(ProjectionDeadLetterStore.class);
@@ -35,7 +35,7 @@ public class ForwardingProjectionDeadLetterStore implements ProjectionDeadLetter
    *
    * @param delegate the store to forward to
    */
-  public ForwardingProjectionDeadLetterStore(ProjectionDeadLetterStore delegate) {
+  public FaultInjectingProjectionDeadLetterStore(ProjectionDeadLetterStore delegate) {
     this(delegate, FaultSchedule.none());
   }
 
@@ -48,7 +48,7 @@ public class ForwardingProjectionDeadLetterStore implements ProjectionDeadLetter
    * @throws IllegalArgumentException if {@code schedule} names a method {@link
    *     ProjectionDeadLetterStore} does not have
    */
-  public ForwardingProjectionDeadLetterStore(
+  public FaultInjectingProjectionDeadLetterStore(
       ProjectionDeadLetterStore delegate, FaultSchedule schedule) {
     this.delegate = Objects.requireNonNull(delegate, "delegate is required");
     this.schedule = Objects.requireNonNull(schedule, "schedule is required").forMethods(METHODS);

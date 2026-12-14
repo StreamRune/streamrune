@@ -37,7 +37,7 @@ import org.streamrune.runtime.SagaStepLockFixture.Opened;
 import org.streamrune.runtime.SagaStepLockFixture.Release;
 import org.streamrune.runtime.SagaStepLockFixture.Reserve;
 import org.streamrune.runtime.SagaStepLockFixture.State;
-import org.streamrune.test.ForwardingSagaStore;
+import org.streamrune.test.FaultInjectingSagaStore;
 
 /**
  * One poll cycle of {@link SagaTimeoutRunner} queries again at once while each batch comes back
@@ -138,7 +138,7 @@ class SagaTimeoutRunnerDrainTest {
       var reads = new AtomicLong();
       var queries = new CopyOnWriteArrayList<Integer>();
       SagaStore failingReads =
-          new ForwardingSagaStore(p.rows) {
+          new FaultInjectingSagaStore(p.rows) {
             @Override
             public <S extends SagaState> Optional<LoadedSaga<S>> load(
                 SagaId id, SagaType type, Class<S> stateType) {

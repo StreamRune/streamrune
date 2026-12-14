@@ -227,7 +227,7 @@ class DeadLetterNotRoutedTest {
       failing.set(false);
       var entry = dlq.all().getFirst();
 
-      var overDecorator = runner(new org.streamrune.test.ForwardingCommandBus(orders), false);
+      var overDecorator = runner(new org.streamrune.test.FaultInjectingCommandBus(orders), false);
 
       assertThat(overDecorator.retry(entry.commandId())).isEqualTo(RetryOutcome.NOT_ROUTED);
       assertThat(dlq.all())

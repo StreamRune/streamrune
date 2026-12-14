@@ -27,7 +27,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.SagaStepLockFixture.Opened;
 import org.streamrune.runtime.SagaStepLockFixture.Refund;
 import org.streamrune.runtime.SagaStepLockFixture.State;
-import org.streamrune.test.ForwardingSagaStore;
+import org.streamrune.test.FaultInjectingSagaStore;
 
 /**
  * One cycle of {@link SagaCompensationRetrySweeper} queries again at once while each batch comes
@@ -68,7 +68,7 @@ class SagaCompensationRetrySweeperDrainTest {
   }
 
   /** A store that records the limit of every {@code findCompensating}. */
-  private static final class CountingStore extends ForwardingSagaStore {
+  private static final class CountingStore extends FaultInjectingSagaStore {
     final List<Integer> queries = new CopyOnWriteArrayList<>();
 
     CountingStore(SagaStore delegate) {

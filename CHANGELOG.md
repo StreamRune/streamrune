@@ -1210,10 +1210,10 @@ method, the defaults included, on the calling thread (the class javadoc of each 
 `ForwardingCommandBus` in `streamrune-core` is the base class of a production bus decorator: it
 forwards every `CommandBus` method, the wiring probes included, and forwards a method added in a
 later release as well, so a decorator that extends it keeps reporting the wrapped bus's answers.
-`ForwardingCommandBus` and `ForwardingEventStore` in `streamrune-test` (the former built on the
-core class) forward every method too and inject faults. So does every decorator
-StreamRune ships (the caching crypto engine, the query-bus and projection decorators, the
-Micronaut default read-model store and the others): `check` fails when one leaves a method of the
+`FaultInjectingCommandBus` and `FaultInjectingEventStore` in `streamrune-test` (the former built on
+the core class) forward every method too, and inject faults. Every decorator StreamRune ships (the
+caching crypto engine, the query-bus and projection decorators, the Micronaut default read-model
+store and the others) forwards every method as well: `check` fails when one leaves a method of the
 interface it decorates to the interface's default. See [API stability](README.md#api-stability).
 
 ### Requirements

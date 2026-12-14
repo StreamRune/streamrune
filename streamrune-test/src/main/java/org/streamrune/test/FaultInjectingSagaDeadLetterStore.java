@@ -23,7 +23,7 @@ import org.streamrune.core.types.SagaType;
  * may override a method to observe, block or fail it; {@code super} applies the schedule, {@link
  * #delegate} does not.
  */
-public class ForwardingSagaDeadLetterStore implements SagaDeadLetterStore {
+public class FaultInjectingSagaDeadLetterStore implements SagaDeadLetterStore {
 
   private static final Set<String> METHODS = FaultSchedule.methodsOf(SagaDeadLetterStore.class);
 
@@ -38,7 +38,7 @@ public class ForwardingSagaDeadLetterStore implements SagaDeadLetterStore {
    *
    * @param delegate the store to forward to
    */
-  public ForwardingSagaDeadLetterStore(SagaDeadLetterStore delegate) {
+  public FaultInjectingSagaDeadLetterStore(SagaDeadLetterStore delegate) {
     this(delegate, FaultSchedule.none());
   }
 
@@ -50,7 +50,7 @@ public class ForwardingSagaDeadLetterStore implements SagaDeadLetterStore {
    * @throws IllegalArgumentException if {@code schedule} names a method {@link SagaDeadLetterStore}
    *     does not have
    */
-  public ForwardingSagaDeadLetterStore(SagaDeadLetterStore delegate, FaultSchedule schedule) {
+  public FaultInjectingSagaDeadLetterStore(SagaDeadLetterStore delegate, FaultSchedule schedule) {
     this.delegate = Objects.requireNonNull(delegate, "delegate is required");
     this.schedule = Objects.requireNonNull(schedule, "schedule is required").forMethods(METHODS);
   }
