@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.EventStore;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
@@ -68,8 +69,13 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * sagas that are not over, or saga dead letters, of a saga type no {@link SagaRunner} bean drives
  * ({@link SagaTypeOwnership#requireNoUnclaimedRows}), unless {@code
  * streamrune.saga.other-service-types} lists the type or another process holds its lease live, and
- * reports a {@code SagaTimeoutRunner} bean of a saga type no {@code SagaRunner} bean drives. With
- * {@code streamrune.saga.enabled=false} the process keeps no sagas and runs no check.
+ * reports a {@code SagaTimeoutRunner} bean of a saga type no {@code SagaRunner} bean drives. It
+ * reads the stores after the schema migration: it obtains the {@link EventStore} bean first, whose
+ * creation applies the migration of the selected backend, so a first start on a fresh database
+ * reads empty tables; a store whose saga types cannot be read refuses the start. The report sees
+ * the {@code SagaTimeoutRunner} beans Micronaut injects into a {@code List}: beans of a factory or
+ * a {@code @Singleton} class, not runtime singletons registered with {@code registerSingleton}.
+ * With {@code streamrune.saga.enabled=false} the process keeps no sagas and runs no check.
  *
  * <p><b>Leadership.</b> With a real {@link SubscriptionLeadership} bean (not the always-leading
  * {@code NOOP}), the same hook logs one WARN per {@link SagaRunner} that carries no lease: its saga
@@ -97,6 +103,7 @@ public class SagaEventPathRetentionConfigurer
   private final BeanProvider<SagaStore> sagaStore;
   private final BeanProvider<SagaDeadLetterStore> deadLetterStore;
   private final List<String> otherServiceTypes;
+  private final BeanProvider<EventStore> eventStore;
 
   public SagaEventPathRetentionConfigurer(
       List<SagaRunner<?>> sagaRunners,
@@ -108,7 +115,8 @@ public class SagaEventPathRetentionConfigurer
       BeanProvider<SagaStore> sagaStore,
       BeanProvider<SagaDeadLetterStore> deadLetterStore,
       @Nullable @Property(name = "streamrune.saga.other-service-types")
-          List<String> otherServiceTypes) {
+          List<String> otherServiceTypes,
+      BeanProvider<EventStore> eventStore) {
     this.sagaRunners = sagaRunners;
     this.properties = properties;
     this.environment = environment;
@@ -118,6 +126,7 @@ public class SagaEventPathRetentionConfigurer
     this.sagaStore = sagaStore;
     this.deadLetterStore = deadLetterStore;
     this.otherServiceTypes = otherServiceTypes != null ? otherServiceTypes : List.of();
+    this.eventStore = eventStore;
   }
 
   // The validators' tier: a lower value than the listeners that start the integration's runners
@@ -142,6 +151,10 @@ public class SagaEventPathRetentionConfigurer
     SagaTypeOwnership.requireOneRunnerPerSagaType(runners);
     SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(runners, timeoutRunners);
     if (properties.sagaEnabled() && sagaStore != null) {
+      // The event store's creation applies the schema migration: the stores are read after it.
+      if (eventStore != null) {
+        eventStore.orElse(null);
+      }
       SagaTypeOwnership.requireNoUnclaimedRows(
           runners,
           timeoutRunners,

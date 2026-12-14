@@ -101,6 +101,7 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
   static final String UNGATED_SAGA_RUNNER = "contract.ungated-saga-runner";
 
   static final String SAGA_STORE_NOBODY_DRIVES = "contract.saga-store-nobody-drives";
+  static final String UNREADABLE_SAGA_STORE = "contract.unreadable-saga-store";
   static final String TIMEOUT_RUNNER_NOBODY_DRIVES = "contract.timeout-runner-nobody-drives";
 
   /** The property that declares the {@link ApplicationBeans#sagaWithSubscription()} of a start. */
@@ -254,6 +255,12 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     @Requires(property = SAGA_STORE_NOBODY_DRIVES, value = "true")
     org.streamrune.core.saga.SagaStore sagaStoreWithASagaNobodyDrives() {
       return new ContractBeans.SagaStoreWithASagaNobodyDrives().get();
+    }
+
+    @Singleton
+    @Requires(property = UNREADABLE_SAGA_STORE, value = "true")
+    org.streamrune.core.saga.SagaStore unreadableSagaStore() {
+      return new ContractBeans.UnreadableSagaStore().get();
     }
 
     @Singleton
@@ -450,6 +457,8 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
         configuration.put(UNGATED_SAGA_RUNNER, "true");
       } else if (beanClass == ContractBeans.SagaStoreWithASagaNobodyDrives.class) {
         configuration.put(SAGA_STORE_NOBODY_DRIVES, "true");
+      } else if (beanClass == ContractBeans.UnreadableSagaStore.class) {
+        configuration.put(UNREADABLE_SAGA_STORE, "true");
       } else if (beanClass == ContractBeans.TimeoutRunnerOfASagaNobodyDrives.class) {
         configuration.put(TIMEOUT_RUNNER_NOBODY_DRIVES, "true");
       } else if (beanClass == SagaWithSubscription.class) {

@@ -242,7 +242,7 @@ class OpenTelemetryAutoConfigurationTest {
 
   @Test
   void anApplicationAdvisoryLockerTracesItsAcquisitions() throws SQLException {
-    DataSource unreachable = mock(DataSource.class);
+    DataSource unreachable = mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     when(unreachable.getConnection()).thenThrow(new SQLException("no database"));
     runner
         .withBean(OpenTelemetry.class, OpenTelemetryAutoConfigurationTest::openTelemetry)
@@ -335,7 +335,7 @@ class OpenTelemetryAutoConfigurationTest {
   static class StubDataSourceConfig {
     @Bean
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
   }
 

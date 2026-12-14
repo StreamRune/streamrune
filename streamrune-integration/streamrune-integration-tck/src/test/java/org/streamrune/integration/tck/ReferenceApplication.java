@@ -188,7 +188,9 @@ final class ReferenceApplication implements Application {
     RUNNER_READS_THE_BUS_NAMES,
     UNCLAIMED_SAGA_TYPES_REFUSED,
     OTHER_SERVICE_TYPES_READ,
-    TIMEOUT_RUNNERS_COMPARED
+    TIMEOUT_RUNNERS_COMPARED,
+    UNREADABLE_SAGA_STORE_REFUSED,
+    SAGA_STORES_READ_AFTER_THE_MIGRATION
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -491,18 +493,30 @@ final class ReferenceApplication implements Application {
                 + " match no SagaRunner of this application");
       }
     }
+    if (dataSource != null && !keeps(Rule.SAGA_STORES_READ_AFTER_THE_MIGRATION)) {
+      logLines.add(
+          "WARN org.streamrune.runtime.SagaTypeOwnership: The saga types stored by the saga store"
+              + " could not be read before the schema migration");
+    }
     List<SagaStore> stores = beansOf(SagaStore.class);
     if (keeps(Rule.UNCLAIMED_SAGA_TYPES_REFUSED) && !stores.isEmpty()) {
       String listed = properties.get("streamrune.saga.other-service-types");
-      SagaTypeOwnership.requireNoUnclaimedRows(
-          runners,
-          timeoutRunners,
-          stores.getFirst(),
-          null,
-          leadership,
-          listed == null || !keeps(Rule.OTHER_SERVICE_TYPES_READ)
-              ? List.of()
-              : List.of(listed.split(",")));
+      try {
+        SagaTypeOwnership.requireNoUnclaimedRows(
+            runners,
+            timeoutRunners,
+            stores.getFirst(),
+            null,
+            leadership,
+            listed == null || !keeps(Rule.OTHER_SERVICE_TYPES_READ)
+                ? List.of()
+                : List.of(listed.split(",")));
+      } catch (IllegalStateException unreadable) {
+        if (keeps(Rule.UNREADABLE_SAGA_STORE_REFUSED)
+            || !unreadable.getMessage().contains("cannot be read")) {
+          throw unreadable;
+        }
+      }
     }
   }
 

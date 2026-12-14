@@ -39,7 +39,9 @@ class BeanValidationNoProviderTest {
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore);
 
   @Test

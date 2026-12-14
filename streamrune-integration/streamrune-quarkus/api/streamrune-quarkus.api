@@ -28,7 +28,7 @@ public class org.streamrune.quarkus.SagaCompensationRetryLifecycle
 
 public class org.streamrune.quarkus.SagaEventPathRetentionConfigurer
   protected <init>()
-  public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.SubscriptionLeadership>, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.AppendSignal>, java.util.List<org.streamrune.runtime.SagaTimeoutRunner<?>>, jakarta.enterprise.inject.Instance<org.streamrune.core.saga.SagaStore>, jakarta.enterprise.inject.Instance<org.streamrune.core.saga.SagaDeadLetterStore>)
+  public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.SubscriptionLeadership>, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.AppendSignal>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.SagaTimeoutRunner<?>>, jakarta.enterprise.inject.Instance<org.streamrune.core.saga.SagaStore>, jakarta.enterprise.inject.Instance<org.streamrune.core.saga.SagaDeadLetterStore>, jakarta.enterprise.inject.Instance<org.streamrune.core.EventStore>)
   public void apply(io.quarkus.runtime.StartupEvent)
 
 public class org.streamrune.quarkus.SagaStateCryptoValidator

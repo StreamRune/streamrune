@@ -35,7 +35,9 @@ class OutboxMetricsWiringAutoConfigurationTest {
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
           .withBean(OutboxStore.class, InMemoryOutboxStore::new)
           .withBean(OutboxPublisher.class, () -> (OutboxPublisher) entry -> {})
@@ -94,12 +96,17 @@ class OutboxMetricsWiringAutoConfigurationTest {
     // constructor argument and the registered meters.
     new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-        .withBean(DataSource.class, () -> mock(DataSource.class))
+        .withBean(
+            DataSource.class, () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(OutboxPublisher.class, () -> (OutboxPublisher) entry -> {})
         .withPropertyValues("streamrune.outbox.enabled=true", "streamrune.outbox.flush-interval=1h")
         .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
-        .withBean(PostgresOutboxStore.class, () -> new PostgresOutboxStore(mock(DataSource.class)))
+        .withBean(
+            PostgresOutboxStore.class,
+            () ->
+                new PostgresOutboxStore(
+                    mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS)))
         .withPropertyValues("streamrune.outbox.skipped-retention-max-age=45d")
         .run(
             ctx -> {

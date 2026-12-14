@@ -387,11 +387,11 @@ class SagaUnclaimedTypesStartupCheckTest {
   }
 
   /**
-   * A store whose saga types cannot be read now (an unreachable database, a schema not created yet)
-   * skips its part of the check with a WARN naming the failure.
+   * A store whose saga types cannot be read (an unreachable database, a missing schema) refuses the
+   * start: the check cannot tell it from a store that holds nothing a release does not drive.
    */
   @Test
-  void aStoreWhoseSagaTypesCannotBeRead_skipsTheCheckWithAWarn() {
+  void aStoreWhoseSagaTypesCannotBeRead_refusesTheStart() {
     var unreachable =
         new ForwardingSagaStore(store) {
           @Override
@@ -400,20 +400,35 @@ class SagaUnclaimedTypesStartupCheckTest {
                 "Failed to read the stored saga types");
           }
         };
-    row(REFUND, "r-1", SagaStatus.RUNNING);
+    var unreachableEntries =
+        new org.streamrune.test.ForwardingSagaDeadLetterStore(deadLetters) {
+          @Override
+          public Map<String, Long> storedSagaTypes() {
+            throw new org.streamrune.core.EventStoreException(
+                "Failed to read the saga types of the saga dead letters");
+          }
+        };
 
-    assertThatCode(
+    assertThatThrownBy(
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(
                     List.of(runner(FULFILLMENT)), List.of(), unreachable, null, null, List.of()))
-        .doesNotThrowAnyException();
-    assertThat(warnings())
-        .singleElement()
-        .satisfies(
-            w ->
-                assertThat(w)
-                    .contains("could not be read")
-                    .contains("Failed to read the stored saga types"));
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("cannot be read, so the startup check for sagas of a saga type")
+        .hasMessageContaining("Failed to read the stored saga types")
+        .hasCauseInstanceOf(org.streamrune.core.EventStoreException.class);
+    assertThatThrownBy(
+            () ->
+                SagaTypeOwnership.requireNoUnclaimedRows(
+                    List.of(runner(FULFILLMENT)),
+                    List.of(),
+                    store,
+                    unreachableEntries,
+                    null,
+                    List.of()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("Failed to read the saga types of the saga dead letters");
+    assertThat(warnings()).isEmpty();
   }
 
   @Test

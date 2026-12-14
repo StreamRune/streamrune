@@ -36,7 +36,9 @@ class InlineProjectionCommandBusCycleTest {
       new ApplicationContextRunner()
           .withConfiguration(
               AutoConfigurations.of(StreamRuneAutoConfiguration.class, ProjectionAutoConfig.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> mock(EventStore.class))
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore);
 

@@ -76,7 +76,9 @@ class SpringBackendWiringTest {
               "streamrune.event-audit-enabled=true",
               "streamrune.projection-dlq-enabled=true")
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> mock(EventStore.class));
 
   /**
@@ -383,12 +385,14 @@ class SpringBackendWiringTest {
   static class ApplicationPostgresStores {
     @Bean
     PostgresCommandInbox applicationInbox() {
-      return new PostgresCommandInbox(mock(DataSource.class));
+      return new PostgresCommandInbox(
+          mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
     }
 
     @Bean
     PostgresSagaDeadLetterStore applicationSagaDeadLetterStore() {
-      return new PostgresSagaDeadLetterStore(mock(DataSource.class));
+      return new PostgresSagaDeadLetterStore(
+          mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
     }
   }
 
@@ -423,7 +427,8 @@ class SpringBackendWiringTest {
 
   @Test
   void anApplicationDeclaredPostgresOutboxStoreIsStillWired() {
-    var outboxStore = new PostgresOutboxStore(mock(DataSource.class));
+    var outboxStore =
+        new PostgresOutboxStore(mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
     OutboxEventMapper mapper = event -> List.of();
     runner
         .withBean(PostgresOutboxStore.class, () -> outboxStore)
@@ -446,7 +451,9 @@ class SpringBackendWiringTest {
           .withConfiguration(
               AutoConfigurations.of(
                   CryptoPropertiesConfiguration.class, AwsKmsCryptoEngineConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withPropertyValues(
               "streamrune.crypto.aws.enabled=true",
               "streamrune.crypto.aws.region=us-west-2",

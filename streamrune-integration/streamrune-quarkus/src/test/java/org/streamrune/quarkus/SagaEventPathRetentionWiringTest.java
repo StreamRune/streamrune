@@ -44,6 +44,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.runtime.SagaEventPathRetention;
 import org.streamrune.runtime.SagaLeaseWiring;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.SagaEnvelopes;
@@ -176,10 +177,20 @@ class SagaEventPathRetentionWiringTest {
     when(instance.get()).thenReturn(leadership);
     Instance<AppendSignal> noSignal = mock(Instance.class);
     when(noSignal.isUnsatisfied()).thenReturn(true);
+    Instance<SagaTimeoutRunner<?>> noTimeoutRunners = mock(Instance.class);
+    when(noTimeoutRunners.stream()).thenAnswer(invocation -> java.util.stream.Stream.empty());
     Instance<SagaStore> noSagaStore = mock(Instance.class);
     Instance<SagaDeadLetterStore> noDeadLetterStore = mock(Instance.class);
     return new SagaEventPathRetentionConfigurer(
-        runners, properties, instance, null, noSignal, List.of(), noSagaStore, noDeadLetterStore);
+        runners,
+        properties,
+        instance,
+        null,
+        noSignal,
+        noTimeoutRunners,
+        noSagaStore,
+        noDeadLetterStore,
+        mock(Instance.class));
   }
 
   /**
@@ -297,13 +308,13 @@ class SagaEventPathRetentionWiringTest {
   }
 
   /**
-   * Two runners over one saga state class and one store are one saga type with two sets of logic:
-   * the configurer throws, and the failure names the state class and both sagas. The runners are
-   * built by hand here; {@link SagaTypeOwnershipContainerWiringTest} declares them as beans and
-   * starts the container.
+   * Two runners of one saga type over one store are one saga type with two sets of logic: the
+   * configurer throws, and the failure names the saga type and both sagas. The runners are built by
+   * hand here; {@link SagaTypeOwnershipContainerWiringTest} declares them as beans and starts the
+   * container.
    */
   @Test
-  void twoSagaRunnersOverOneStateClassAndOneStore_areRefusedByTheConfigurer() {
+  void twoSagaRunnersOfOneSagaTypeOverOneStore_areRefusedByTheConfigurer() {
     var store = new InMemorySagaStore();
     var configurer =
         configurer(

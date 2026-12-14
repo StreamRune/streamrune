@@ -3,6 +3,7 @@ package org.streamrune.spring;
 import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.streamrune.core.EventStore;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
@@ -18,8 +19,12 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * bean drives ({@link SagaTypeOwnership#reportTimeoutRunnersWithoutASagaRunner}).
  *
  * <p>Runs after all singletons are instantiated, so every runner bean is visible, and before {@code
- * SmartLifecycle} starts any subscription. With {@code streamrune.saga.enabled=false}, or without a
- * {@link SagaStore} bean, the process keeps no sagas and runs no check.
+ * SmartLifecycle} starts any subscription. It reads the stores after the schema migration: it
+ * obtains the {@link EventStore} bean first, whose creation applies the migration of the selected
+ * backend ({@code streamrune.event-store.schema.auto-initialize}), so a first start on a fresh
+ * database reads empty tables. A store whose saga types cannot be read refuses the start. With
+ * {@code streamrune.saga.enabled=false}, or without a {@link SagaStore} bean, the process keeps no
+ * sagas and runs no check.
  */
 public class SagaTypeOwnershipValidator implements SmartInitializingSingleton {
 
@@ -28,6 +33,7 @@ public class SagaTypeOwnershipValidator implements SmartInitializingSingleton {
   private final ObjectProvider<SagaStore> sagaStore;
   private final ObjectProvider<SagaDeadLetterStore> deadLetterStore;
   private final ObjectProvider<SubscriptionLeadership> leadership;
+  private final ObjectProvider<EventStore> eventStore;
   private final StreamRuneProperties properties;
 
   public SagaTypeOwnershipValidator(
@@ -36,12 +42,14 @@ public class SagaTypeOwnershipValidator implements SmartInitializingSingleton {
       ObjectProvider<SagaStore> sagaStore,
       ObjectProvider<SagaDeadLetterStore> deadLetterStore,
       ObjectProvider<SubscriptionLeadership> leadership,
+      ObjectProvider<EventStore> eventStore,
       StreamRuneProperties properties) {
     this.sagaRunners = sagaRunners;
     this.timeoutRunners = timeoutRunners;
     this.sagaStore = sagaStore;
     this.deadLetterStore = deadLetterStore;
     this.leadership = leadership;
+    this.eventStore = eventStore;
     this.properties = properties;
   }
 
@@ -53,6 +61,8 @@ public class SagaTypeOwnershipValidator implements SmartInitializingSingleton {
     if (!properties.saga().enabled()) {
       return;
     }
+    // The event store's creation applies the schema migration: the stores are read after it.
+    eventStore.getIfAvailable();
     SagaTypeOwnership.requireNoUnclaimedRows(
         runners,
         timeouts,

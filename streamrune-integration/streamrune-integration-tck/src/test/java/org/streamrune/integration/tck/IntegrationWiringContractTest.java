@@ -173,6 +173,9 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
           this::aSagaOfATypeNoRunnerDrivesRefusesStartWithTheLineToAdd;
       case OTHER_SERVICE_TYPES_READ -> this::aSagaTypeListedAsAnotherServicesStarts;
       case TIMEOUT_RUNNERS_COMPARED -> this::aTimeoutRunnerOfASagaNoRunnerDrivesIsReported;
+      case UNREADABLE_SAGA_STORE_REFUSED -> this::aSagaStoreThatCannotBeReadRefusesStart;
+      case SAGA_STORES_READ_AFTER_THE_MIGRATION ->
+          this::aFirstStartOnAFreshDatabaseReadsTheSagaStoresWithoutAWarning;
     };
   }
 

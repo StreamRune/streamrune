@@ -196,7 +196,7 @@ class SagaTypeOwnershipTest {
   }
 
   @Test
-  void twoRunnersOverOneStateClassAndOneStore_areRefused_andTheMessageNamesBoth() {
+  void twoRunnersOfOneSagaTypeOverOneStore_areRefused_andTheMessageNamesBoth() {
     var store = new InMemorySagaStore();
     var order = runner(new OrderOrchestrator(), store);
     var refund = refundRunner(store);
@@ -224,7 +224,7 @@ class SagaTypeOwnershipTest {
   }
 
   @Test
-  void runnersOfDifferentStateClassesOverOneStore_areAccepted() {
+  void runnersOfDifferentSagaTypesOverOneStore_areAccepted() {
     var store = new InMemorySagaStore();
 
     assertThatCode(
@@ -238,7 +238,7 @@ class SagaTypeOwnershipTest {
 
   /** Two stores share no row, so one saga type may run over each. */
   @Test
-  void runnersOfOneStateClassOverDifferentStores_areAccepted() {
+  void runnersOfOneSagaTypeOverDifferentStores_areAccepted() {
     assertThatCode(
             () ->
                 SagaTypeOwnership.requireOneRunnerPerSagaType(

@@ -1398,9 +1398,16 @@ public class StreamRuneAutoConfiguration {
       ObjectProvider<SagaStore> sagaStore,
       ObjectProvider<SagaDeadLetterStore> deadLetterStore,
       ObjectProvider<org.streamrune.core.subscription.SubscriptionLeadership> leadership,
+      ObjectProvider<EventStore> eventStore,
       StreamRuneProperties properties) {
     return new SagaTypeOwnershipValidator(
-        sagaRunners, timeoutRunners, sagaStore, deadLetterStore, leadership, properties);
+        sagaRunners,
+        timeoutRunners,
+        sagaStore,
+        deadLetterStore,
+        leadership,
+        eventStore,
+        properties);
   }
 
   /**

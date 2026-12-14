@@ -38,10 +38,9 @@ import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 
 /**
- * The startup refusal of two saga runners over one saga state class, in the integration's DEFAULT
- * wiring and in a real application context: the application declares two {@code SagaRunner} beans
- * that each take the integration's own {@code SagaStore} bean as a parameter, and the context is
- * started.
+ * The startup refusal of two saga runners of one saga type, in the integration's DEFAULT wiring and
+ * in a real application context: the application declares two {@code SagaRunner} beans that each
+ * take the integration's own {@code SagaStore} bean as a parameter, and the context is started.
  *
  * <p>{@link SagaEventPathRetentionWiringTest} calls the configurer with runners built by hand; it
  * shows neither that the container collects the application's runner beans for the check nor that
@@ -157,7 +156,7 @@ class SagaTypeOwnershipContainerWiringTest {
   static class Infrastructure {
     @Singleton
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
 
     @Singleton
@@ -166,7 +165,7 @@ class SagaTypeOwnershipContainerWiringTest {
     }
   }
 
-  /** Two sagas over one state class, each runner built from the integration's saga store. */
+  /** Two sagas of one saga type, each runner built from the integration's saga store. */
   @Factory
   @Requires(property = "spec.name", value = "saga-ownership-one-state-class")
   static class TwoRunnersOverOneStateClass {
@@ -192,7 +191,7 @@ class SagaTypeOwnershipContainerWiringTest {
     }
   }
 
-  /** Two sagas, a state class each, both runners built from the integration's saga store. */
+  /** Two sagas, a saga type each, both runners built from the integration's saga store. */
   @Factory
   @Requires(property = "spec.name", value = "saga-ownership-two-state-classes")
   static class TwoRunnersOverTwoStateClasses {
@@ -210,7 +209,7 @@ class SagaTypeOwnershipContainerWiringTest {
   }
 
   /**
-   * One state class over two stores that share no row: the integration's, and one of the
+   * One saga type over two stores that share no row: the integration's, and one of the
    * application's own.
    */
   @Factory
@@ -252,7 +251,7 @@ class SagaTypeOwnershipContainerWiringTest {
   }
 
   @Test
-  void twoRunnerBeansOverOneStateClass_eachTakingTheIntegrationsSagaStore_stopTheStart() {
+  void twoRunnerBeansOfOneSagaType_eachTakingTheIntegrationsSagaStore_stopTheStart() {
     var thrown =
         assertThrows(
             RuntimeException.class,
@@ -286,14 +285,14 @@ class SagaTypeOwnershipContainerWiringTest {
   }
 
   @Test
-  void twoRunnerBeansOverTwoStateClasses_start() {
+  void twoRunnerBeansOfTwoSagaTypes_start() {
     try (var ctx = ApplicationContext.run(application("saga-ownership-two-state-classes", false))) {
       assertEquals(2, ctx.getBeansOfType(SagaRunner.class).size());
     }
   }
 
   @Test
-  void twoRunnerBeansOverOneStateClassAndTwoStores_start() {
+  void twoRunnerBeansOfOneSagaTypeOverTwoStores_start() {
     try (var ctx = ApplicationContext.run(application("saga-ownership-two-stores", false))) {
       assertEquals(2, ctx.getBeansOfType(SagaRunner.class).size());
     }
@@ -308,7 +307,7 @@ class SagaTypeOwnershipContainerWiringTest {
   void theRefusalRunsAheadOfTheListenersThatStartRunners() {
     int refusal =
         new SagaEventPathRetentionConfigurer(
-                List.of(), null, null, null, null, null, null, null, null)
+                List.of(), null, null, null, null, null, null, null, null, null)
             .getOrder();
     int runnerStarter =
         new StreamRuneLifecycle(null, null, null, null, null, null, null, null, null).getOrder();

@@ -5,6 +5,7 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.Instance;
 import jakarta.interceptor.Interceptor;
 import java.time.Duration;
@@ -13,6 +14,7 @@ import java.util.Locale;
 import org.eclipse.microprofile.config.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.EventStore;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
@@ -65,8 +67,11 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * sagas that are not over, or saga dead letters, of a saga type no {@link SagaRunner} bean drives
  * ({@link SagaTypeOwnership#requireNoUnclaimedRows}), unless {@code
  * streamrune.saga.other-service-types} lists the type or another process holds its lease live, and
- * reports a {@code SagaTimeoutRunner} bean of a saga type no {@code SagaRunner} bean drives. With
- * {@code streamrune.saga.enabled=false} the process keeps no sagas and runs no check.
+ * reports a {@code SagaTimeoutRunner} bean of a saga type no {@code SagaRunner} bean drives. It
+ * reads the stores after the schema migration: it obtains the {@link EventStore} bean first, whose
+ * creation applies the migration of the selected backend, so a first start on a fresh database
+ * reads empty tables; a store whose saga types cannot be read refuses the start. With {@code
+ * streamrune.saga.enabled=false} the process keeps no sagas and runs no check.
  *
  * <p><b>Append signal.</b> The same hook hands the {@link AppendSignal} bean to every runner
  * ({@link SagaAppendSignal}), so a saga's polling subscription that names no signal itself is woken
@@ -103,9 +108,10 @@ public class SagaEventPathRetentionConfigurer {
   private final Instance<SubscriptionLeadership> leadership;
   private final Instance<Config> config;
   private final Instance<AppendSignal> appendSignal;
-  private final List<SagaTimeoutRunner<?>> timeoutRunners;
+  private final Instance<SagaTimeoutRunner<?>> timeoutRunners;
   private final Instance<SagaStore> sagaStore;
   private final Instance<SagaDeadLetterStore> deadLetterStore;
+  private final Instance<EventStore> eventStore;
 
   @jakarta.inject.Inject
   public SagaEventPathRetentionConfigurer(
@@ -114,9 +120,10 @@ public class SagaEventPathRetentionConfigurer {
       Instance<SubscriptionLeadership> leadership,
       Instance<Config> config,
       Instance<AppendSignal> appendSignal,
-      @All List<SagaTimeoutRunner<?>> timeoutRunners,
+      @Any Instance<SagaTimeoutRunner<?>> timeoutRunners,
       Instance<SagaStore> sagaStore,
-      Instance<SagaDeadLetterStore> deadLetterStore) {
+      Instance<SagaDeadLetterStore> deadLetterStore,
+      Instance<EventStore> eventStore) {
     this.sagaRunners = sagaRunners;
     this.properties = properties;
     this.leadership = leadership;
@@ -125,6 +132,7 @@ public class SagaEventPathRetentionConfigurer {
     this.timeoutRunners = timeoutRunners;
     this.sagaStore = sagaStore;
     this.deadLetterStore = deadLetterStore;
+    this.eventStore = eventStore;
   }
 
   /**
@@ -142,9 +150,10 @@ public class SagaEventPathRetentionConfigurer {
     this.leadership = null;
     this.config = null;
     this.appendSignal = null;
-    this.timeoutRunners = List.of();
+    this.timeoutRunners = null;
     this.sagaStore = null;
     this.deadLetterStore = null;
+    this.eventStore = null;
   }
 
   /**
@@ -157,11 +166,17 @@ public class SagaEventPathRetentionConfigurer {
    */
   public void apply(@Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent event) {
     SagaTypeOwnership.requireOneRunnerPerSagaType(sagaRunners);
-    SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(sagaRunners, timeoutRunners);
+    // Every timeout runner, whatever its qualifiers, as the command-name validators read the buses.
+    List<SagaTimeoutRunner<?>> timeouts = timeoutRunners.stream().toList();
+    SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(sagaRunners, timeouts);
     if (properties.saga().enabled()) {
+      // The event store's creation applies the schema migration: the stores are read after it.
+      if (eventStore.isResolvable()) {
+        eventStore.get();
+      }
       SagaTypeOwnership.requireNoUnclaimedRows(
           sagaRunners,
-          timeoutRunners,
+          timeouts,
           sagaStore.isResolvable() ? sagaStore.get() : null,
           deadLetterStore.isResolvable() ? deadLetterStore.get() : null,
           LeadershipInstances.resolve(leadership),

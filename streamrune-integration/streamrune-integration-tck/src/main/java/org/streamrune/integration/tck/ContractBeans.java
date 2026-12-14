@@ -14,6 +14,7 @@ import java.lang.reflect.Type;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -30,6 +31,7 @@ import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.ProjectionConfig;
 import org.streamrune.core.SimpleCommandTypeRegistry;
@@ -1234,6 +1236,22 @@ public final class ContractBeans {
           new ContractSagaState(SagaStatus.RUNNING),
           SagaStatus.RUNNING);
       return store;
+    }
+  }
+
+  /**
+   * A {@link SagaStore} whose saga types cannot be read, as a store over an unreachable database or
+   * a schema that does not exist answers.
+   */
+  public static final class UnreadableSagaStore implements Supplier<SagaStore> {
+    @Override
+    public SagaStore get() {
+      return new org.streamrune.test.ForwardingSagaStore(new InMemorySagaStore()) {
+        @Override
+        public Map<String, Map<SagaStatus, Long>> storedSagaTypes() {
+          throw new EventStoreException("Failed to read the stored saga types");
+        }
+      };
     }
   }
 

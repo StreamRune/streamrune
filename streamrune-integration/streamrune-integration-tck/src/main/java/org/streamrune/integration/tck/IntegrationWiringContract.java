@@ -1047,6 +1047,39 @@ public abstract class IntegrationWiringContract {
   }
 
   /**
+   * A saga store whose saga types cannot be read (an unreachable database, a schema that does not
+   * exist) refuses the start: the check cannot tell it from a store that holds nothing it refuses.
+   */
+  @Test
+  public void aSagaStoreThatCannotBeReadRefusesStart() {
+    try (Application application =
+        start(null, Map.of(), Set.of(ContractBeans.UnreadableSagaStore.class))) {
+      assertRefused(
+          application,
+          "cannot be read, so the startup check for sagas of a saga type no SagaRunner drives",
+          "Failed to read the stored saga types");
+    }
+  }
+
+  /**
+   * The check runs after the schema migration: a first start on a fresh database reads the saga
+   * tables the migration created and logs no warning about them.
+   */
+  @Test
+  public void aFirstStartOnAFreshDatabaseReadsTheSagaStoresWithoutAWarning() {
+    try (Application application = start(database(), Map.of(), Set.of())) {
+      assertStarted(application);
+      List<String> lines = application.startupLogLines();
+      assertTrue(
+          lines.stream()
+              .noneMatch(line -> line.startsWith("WARN") && line.contains("SagaTypeOwnership")),
+          () ->
+              "the start must log no WARN of the saga type check; it logged:\n  "
+                  + String.join("\n  ", lines));
+    }
+  }
+
+  /**
    * A saga type {@code streamrune.saga.other-service-types} lists is another service's: its sagas
    * are left alone and the start goes on.
    */

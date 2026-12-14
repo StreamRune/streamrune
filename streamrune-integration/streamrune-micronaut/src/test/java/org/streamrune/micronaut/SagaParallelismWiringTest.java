@@ -143,7 +143,21 @@ class SagaParallelismWiringTest {
     EventStore eventStore() {
       return mock(EventStore.class);
     }
+
+    // The pools of these cases reach no database: the saga stores the startup check reads are the
+    // application's own, in memory.
+    @Singleton
+    org.streamrune.core.saga.SagaStore sagaStore() {
+      return SAGA_ROWS;
+    }
+
+    @Singleton
+    org.streamrune.core.saga.SagaDeadLetterStore sagaDeadLetterStore() {
+      return new InMemorySagaDeadLetterStore(SAGA_ROWS);
+    }
   }
+
+  private static final InMemorySagaStore SAGA_ROWS = new InMemorySagaStore();
 
   /** The state of a second saga type, so two runners can be bound side by side. */
   record OtherState(SagaStatus status, String id) implements org.streamrune.core.saga.SagaState {}

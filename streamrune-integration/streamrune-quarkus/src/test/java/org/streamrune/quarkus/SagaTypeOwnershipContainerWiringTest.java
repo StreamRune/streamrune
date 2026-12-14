@@ -34,10 +34,10 @@ import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 
 /**
- * The startup refusal of two saga runners over one saga state class, in the integration's DEFAULT
- * wiring and in a real Arc container: the application declares two {@code SagaRunner} producers
- * that each take the integration's own {@code SagaStore} bean as a parameter — the shape a Quarkus
- * application writes — and the startup event is fired.
+ * The startup refusal of two saga runners of one saga type, in the integration's DEFAULT wiring and
+ * in a real Arc container: the application declares two {@code SagaRunner} producers that each take
+ * the integration's own {@code SagaStore} bean as a parameter — the shape a Quarkus application
+ * writes — and the startup event is fired.
  *
  * <p>{@link SagaEventPathRetentionWiringTest} builds the configurer by hand around one store; it
  * shows neither that the container hands the two producers one store, nor that it collects the
@@ -156,14 +156,22 @@ class SagaTypeOwnershipContainerWiringTest {
 
   /**
    * What a Quarkus application supplies that raw Arc cannot: the {@code DataSource} and the bound
-   * configuration. Every other bean, the {@code SagaStore} among them, is the integration's own.
+   * configuration, and an event store, so that no schema is migrated over the mock data source.
+   * Every other bean, the {@code SagaStore} among them, is the integration's own; the mock answers
+   * its read of the stored saga types with no row.
    */
   @ApplicationScoped
   public static class Infrastructure {
     @Produces
     @Singleton
     public DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
+    }
+
+    @Produces
+    @Singleton
+    public org.streamrune.core.EventStore eventStore() {
+      return mock(org.streamrune.core.EventStore.class);
     }
 
     @Produces
@@ -173,7 +181,7 @@ class SagaTypeOwnershipContainerWiringTest {
     }
   }
 
-  /** Two sagas over one state class, each runner built from the integration's saga store. */
+  /** Two sagas of one saga type, each runner built from the integration's saga store. */
   public static class TwoRunnersOverOneStateClass {
     @Produces
     @Singleton
@@ -190,7 +198,7 @@ class SagaTypeOwnershipContainerWiringTest {
     }
   }
 
-  /** Two sagas, a state class each, both runners built from the integration's saga store. */
+  /** Two sagas, a saga type each, both runners built from the integration's saga store. */
   public static class TwoRunnersOverTwoStateClasses {
     @Produces
     @Singleton
@@ -207,7 +215,7 @@ class SagaTypeOwnershipContainerWiringTest {
     }
   }
 
-  /** One state class over two stores of the application's own: the runners share no row. */
+  /** One saga type over two stores of the application's own: the runners share no row. */
   public static class TwoRunnersOverTwoStores {
     @Produces
     @Singleton
@@ -238,7 +246,7 @@ class SagaTypeOwnershipContainerWiringTest {
   }
 
   @Test
-  void twoRunnerBeansOverOneStateClass_eachTakingTheIntegrationsSagaStore_failTheStartup()
+  void twoRunnerBeansOfOneSagaType_eachTakingTheIntegrationsSagaStore_failTheStartup()
       throws Exception {
     try (var arc =
         RealArcTestContainer.boot(
@@ -275,7 +283,7 @@ class SagaTypeOwnershipContainerWiringTest {
   }
 
   @Test
-  void twoRunnerBeansOverTwoStateClasses_start() throws Exception {
+  void twoRunnerBeansOfTwoSagaTypes_start() throws Exception {
     try (var arc =
         RealArcTestContainer.boot(
             List.of(
@@ -288,7 +296,7 @@ class SagaTypeOwnershipContainerWiringTest {
   }
 
   @Test
-  void twoRunnerBeansOverOneStateClassAndTwoStoresOfTheApplication_start() throws Exception {
+  void twoRunnerBeansOfOneSagaTypeOverTwoStoresOfTheApplication_start() throws Exception {
     try (var arc =
         RealArcTestContainer.boot(
             List.of(

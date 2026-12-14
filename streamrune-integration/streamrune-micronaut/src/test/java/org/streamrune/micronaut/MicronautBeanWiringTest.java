@@ -1234,7 +1234,7 @@ class MicronautBeanWiringTest {
 
     @Singleton
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
 
     // See WithDataSourceFixture: the command bus the startup validators resolve needs an event
@@ -1272,7 +1272,7 @@ class MicronautBeanWiringTest {
 
     @Singleton
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
 
     @Singleton
@@ -1294,7 +1294,7 @@ class MicronautBeanWiringTest {
     // this reproduces the split resolution, not merely an absent default.
     @Singleton
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
 
     @Singleton
@@ -1615,7 +1615,7 @@ class MicronautBeanWiringTest {
 
     @Singleton
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
 
     @Singleton
@@ -1745,7 +1745,7 @@ class MicronautBeanWiringTest {
 
     @Singleton
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
 
     // The startup validators resolve the command bus; an EventStore of its own lets the bus be
@@ -1766,7 +1766,7 @@ class MicronautBeanWiringTest {
     // user's bean wins on precedence, not because the default was gated out.
     @Singleton
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
 
     // See WithDataSourceFixture: the command bus the startup validators resolve needs an event
@@ -2307,7 +2307,7 @@ class MicronautBeanWiringTest {
 
     @Singleton
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
 
     // The application's store, named postgres, replaces the default one, which would be created

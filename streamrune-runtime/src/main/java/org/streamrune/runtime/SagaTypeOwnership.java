@@ -156,9 +156,10 @@ public final class SagaTypeOwnership {
    * (a replica of the previous release restarting while the next one leads the type, or the next
    * release starting while the previous one still leads a type it removed): it is logged at WARN
    * and the start goes on. A type with only terminal rows is logged at WARN with the runbook. A
-   * store that cannot report its saga types ({@link UnsupportedOperationException}), or whose saga
-   * types cannot be read now (an unreachable database, a schema not created yet), skips its part of
-   * the check with a WARN.
+   * store that cannot report its saga types ({@link UnsupportedOperationException}, an optional
+   * capability) skips its part of the check with a WARN. A store whose saga types cannot be read
+   * (an unreachable database, a missing schema) refuses the start: call the check after the schema
+   * migration.
    *
    * <p>The refusal names each type with its row count per status and its dead letters, the runbook,
    * and the property line that lifts it — {@value #OTHER_SERVICE_TYPES_PROPERTY} merged with {@code
@@ -172,7 +173,7 @@ public final class SagaTypeOwnership {
    * @param leadership the process's leadership; {@code null} grants no exemption
    * @param otherServiceTypes the saga types another service drives over the same database; {@code
    *     null} is none
-   * @throws IllegalStateException if a saga type is refused
+   * @throws IllegalStateException if a saga type is refused, or a store's saga types cannot be read
    */
   public static void requireNoUnclaimedRows(
       Collection<? extends SagaRunner<?>> sagaRunners,
@@ -336,8 +337,7 @@ public final class SagaTypeOwnership {
           sagaStore.getClass().getName());
       return Map.of();
     } catch (RuntimeException unreadable) {
-      warnUnreadable(sagaStore, unreadable);
-      return Map.of();
+      throw unreadable(sagaStore, unreadable);
     }
   }
 
@@ -354,22 +354,26 @@ public final class SagaTypeOwnership {
           deadLetterStore.getClass().getName());
       return Map.of();
     } catch (RuntimeException unreadable) {
-      warnUnreadable(deadLetterStore, unreadable);
-      return Map.of();
+      throw unreadable(deadLetterStore, unreadable);
     }
   }
 
   /**
-   * A store whose saga types cannot be read now — the database is unreachable, or its schema is not
-   * created yet (a first start that migrates it later) — skips its part of the check: a schema not
-   * created holds no saga, and an outage is met by the runners themselves.
+   * A store whose saga types cannot be read — the database is unreachable, or its schema does not
+   * exist — refuses the start: the check cannot tell a store that holds no saga of a type nothing
+   * drives from one it cannot see. The integrations run the check after the event store has applied
+   * the schema migration, so a first start on a fresh database reads empty tables.
    */
-  private static void warnUnreadable(Object store, RuntimeException unreadable) {
-    LOG.warn(
-        "The saga types of {} could not be read; the startup check for sagas of a saga type no"
-            + " SagaRunner drives is skipped for it: {}",
-        store.getClass().getName(),
-        unreadable.toString());
+  static IllegalStateException unreadable(Object store, RuntimeException cause) {
+    return new IllegalStateException(
+        "The saga types stored by "
+            + store.getClass().getName()
+            + " cannot be read, so the startup check for sagas of a saga type no SagaRunner"
+            + " drives cannot run: "
+            + cause.getMessage()
+            + ". Make the database reachable, with the schema of db/streamrune-migration (or of"
+            + " the SQLite baseline) applied, and start again.",
+        cause);
   }
 
   /**

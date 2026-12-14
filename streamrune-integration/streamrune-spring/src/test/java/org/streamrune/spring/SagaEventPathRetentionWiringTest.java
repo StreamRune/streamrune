@@ -163,7 +163,9 @@ class SagaEventPathRetentionWiringTest {
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> mock(EventStore.class))
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
           .withBean(SagaStore.class, InMemorySagaStore::new);
@@ -494,11 +496,11 @@ class SagaEventPathRetentionWiringTest {
   }
 
   /**
-   * Two runner beans over one saga state class and one store are one saga type with two sets of
-   * logic: the context does not start, and the failure names the state class and both sagas.
+   * Two runner beans of one saga type over one store are one saga type with two sets of logic: the
+   * context does not start, and the failure names the saga type and both sagas.
    */
   @Test
-  void twoSagaRunnerBeansOverOneStateClassAndOneStore_stopTheContext() {
+  void twoSagaRunnerBeansOfOneSagaTypeOverOneStore_stopTheContext() {
     var store = new InMemorySagaStore();
     runner
         .withBean(
@@ -518,9 +520,9 @@ class SagaEventPathRetentionWiringTest {
                     .hasMessageContaining(EventDataRoutingOrchestrator.class.getName()));
   }
 
-  /** The same state class over two stores shares no row: both beans are wired. */
+  /** The same saga type over two stores shares no row: both beans are wired. */
   @Test
-  void twoSagaRunnerBeansOverOneStateClassAndTwoStores_start() {
+  void twoSagaRunnerBeansOfOneSagaTypeOverTwoStores_start() {
     runner
         .withBean(
             "firstSagaRunner",

@@ -156,7 +156,8 @@ class OffRequestAuthorizationTest {
     return runner
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withPropertyValues(PROPERTIES)
-        .withBean(DataSource.class, () -> mock(DataSource.class))
+        .withBean(
+            DataSource.class, () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
         .withBean(EventStore.class, () -> eventStore)
         .withBean(EventTypeRegistry.class, () -> TYPES)
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
