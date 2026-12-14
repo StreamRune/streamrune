@@ -25,6 +25,8 @@ import org.streamrune.core.AggregateLocker;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.CommandInterceptor;
+import org.streamrune.core.CommandNames;
+import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterRetryPolicy;
 import org.streamrune.core.EventStore;
@@ -60,6 +62,7 @@ import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
 import org.streamrune.integration.BackendSelection;
 import org.streamrune.integration.CommandDeadLetterRetentionValidator;
+import org.streamrune.integration.CommandNamesWiring;
 import org.streamrune.integration.ConfigurationSpelling;
 import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MisspelledPropertyNames;
@@ -83,6 +86,7 @@ import org.streamrune.integration.tck.ContractBeans.DispatchingRoute;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.DeciderRegistration;
+import org.streamrune.runtime.DerivedCommandTypes;
 import org.streamrune.runtime.GraalJitGuard;
 import org.streamrune.runtime.InlineProjectionInterceptor;
 import org.streamrune.runtime.LocalStripedLocker;
@@ -168,7 +172,15 @@ final class ReferenceApplication implements Application {
     APPENDS_WAKE_THE_RELAY,
     APPLICATION_APPEND_SIGNAL_WINS,
     EVENT_TYPE_REGISTRY_DECLARED,
-    COMMAND_BUS_BUILT_AT_START
+    COMMAND_BUS_BUILT_AT_START,
+    COMMAND_NAMES_APPLIED,
+    COMMAND_TYPE_REGISTRY_APPLIED,
+    ONE_SOURCE_OF_COMMAND_NAMES,
+    ONE_COMMAND_NAMES,
+    IGNORED_COMMAND_NAMES_REFUSED,
+    EVERY_BUS_BUILT_WITH_THE_NAMES,
+    BUSES_NAME_ALIKE,
+    RUNNER_READS_THE_BUS_NAMES
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -255,12 +267,16 @@ final class ReferenceApplication implements Application {
       buildDeadLetterRetry();
       // An application that breaks the rule builds its bus when the first command needs it, which
       // the start never reaches: whatever its builder refuses is refused after the start.
-      if (commandBus == null && keeps(Rule.COMMAND_BUS_BUILT_AT_START)) {
+      // A command bus the application builds itself takes the place of the integration's.
+      if (commandBus == null
+          && keeps(Rule.COMMAND_BUS_BUILT_AT_START)
+          && beansOf(VirtualThreadCommandBus.class).isEmpty()) {
         commandBus = commandBusBuilder().build();
       }
       if (commandBus != null) {
         beans.add(commandBus);
       }
+      validateCommandNames();
       createBusDependentBeans(extraBeans);
       startTracedRunners();
       startRunner();
@@ -748,7 +764,55 @@ final class ReferenceApplication implements Application {
     for (DeciderRegistration<?, ?, ?> registration : beansOf(DeciderRegistration.class)) {
       register(bus, registration);
     }
+    // The application's command names, or its explicit command registry: one of either.
+    List<CommandNames> names = beansOf(CommandNames.class);
+    List<CommandTypeRegistry> registries = beansOf(CommandTypeRegistry.class);
+    if (keeps(Rule.ONE_COMMAND_NAMES)) {
+      CommandNamesWiring.requireOneOfEach(names, registries);
+    }
+    if (keeps(Rule.ONE_SOURCE_OF_COMMAND_NAMES)) {
+      CommandNamesWiring.requireNotBoth(names, registries);
+    }
+    if (!names.isEmpty() && keeps(Rule.COMMAND_NAMES_APPLIED)) {
+      bus.commandNames(names.getFirst());
+    }
+    if (!registries.isEmpty() && keeps(Rule.COMMAND_TYPE_REGISTRY_APPLIED)) {
+      bus.commandTypeRegistry(registries.getFirst());
+    }
     return bus;
+  }
+
+  /**
+   * The integration's start-up check of the command names over every command bus of the
+   * application, its own or the application's, unless a rule is broken.
+   */
+  private void validateCommandNames() {
+    List<CommandNamesWiring.Bus> buses =
+        beansOf(VirtualThreadCommandBus.class).stream()
+            .map(
+                bus ->
+                    new CommandNamesWiring.Bus(
+                        bus.commandNames(), bus.commandTypeRegistry(), bus.commandTypes()))
+            .toList();
+    List<CommandNames> names = beansOf(CommandNames.class);
+    List<CommandTypeRegistry> registries = beansOf(CommandTypeRegistry.class);
+    if (keeps(Rule.ONE_COMMAND_NAMES)) {
+      CommandNamesWiring.requireOneOfEach(names, registries);
+    }
+    if (keeps(Rule.ONE_SOURCE_OF_COMMAND_NAMES)) {
+      CommandNamesWiring.requireNotBoth(names, registries);
+    }
+    if (keeps(Rule.IGNORED_COMMAND_NAMES_REFUSED)) {
+      CommandNamesWiring.requireEveryBusBuiltWith(
+          keeps(Rule.EVERY_BUS_BUILT_WITH_THE_NAMES) || buses.isEmpty()
+              ? buses
+              : buses.subList(0, 1),
+          names,
+          registries);
+    }
+    if (keeps(Rule.BUSES_NAME_ALIKE)) {
+      CommandNamesWiring.requireAlike(buses);
+    }
   }
 
   /**
@@ -919,6 +983,15 @@ final class ReferenceApplication implements Application {
           DeadLetterRetryRunner.builder()
               .deadLetterQueue(queues.getFirst())
               .commandBus(commandBus)
+              // An application that breaks the rule reads the queue with the default names.
+              .commandTypeRegistry(
+                  keeps(Rule.RUNNER_READS_THE_BUS_NAMES)
+                      ? null
+                      : DerivedCommandTypes.from(
+                          beansOf(DeciderRegistration.class).stream()
+                              .<DeciderRegistration<?, ?, ?>>map(r -> r)
+                              .toList(),
+                          CommandNames.builder().build()))
               .objectMapper(DeadLetterRetryRunner.createObjectMapper(null))
               .policy(policy)
               .inboxRetentionMaxAge(window)

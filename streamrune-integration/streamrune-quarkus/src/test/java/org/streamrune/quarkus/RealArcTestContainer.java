@@ -471,6 +471,9 @@ final class RealArcTestContainer implements AutoCloseable {
                       .scope(jakarta.inject.Singleton.class)
                       .unremovable();
               bean.params().forEach(configurator::param);
+              // Arc derives a synthetic bean's identifier from its types and qualifiers: two beans
+              // of one type (two command buses an application builds) need their own.
+              configurator.identifier(bean.implementation().getName() + bean.params());
               @SuppressWarnings({"unchecked", "rawtypes"})
               Class<? extends io.quarkus.arc.BeanCreator<Object>> creator = (Class) bean.creator();
               configurator.creator(creator).done();
