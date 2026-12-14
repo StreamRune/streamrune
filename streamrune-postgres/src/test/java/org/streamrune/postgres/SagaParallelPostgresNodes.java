@@ -70,7 +70,7 @@ import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.runtime.SagaTimeoutRunnerTestAccess;
 import org.streamrune.runtime.VirtualThreadCommandBus;
-import org.streamrune.test.ForwardingCommandBus;
+import org.streamrune.test.FaultInjectingCommandBus;
 import org.streamrune.test.MutableClock;
 import org.streamrune.test.TestEventTypes;
 
@@ -696,7 +696,7 @@ final class SagaParallelPostgresNodes {
       SagaOrchestrator<ParState> saga = orchestrator(shape);
       CommandBus bus =
           new CrashingBus(
-              new ForwardingCommandBus(realBus) {
+              new FaultInjectingCommandBus(realBus) {
                 @Override
                 public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
                   commands.add(command);

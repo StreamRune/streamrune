@@ -64,7 +64,7 @@ class InMemorySagaDeadLetterStoreTest {
     var armed = new AtomicBoolean();
     var stores = new ArrayList<InMemorySagaDeadLetterStore>();
     SagaStore rewritingWhileJudged =
-        new ForwardingSagaStore(sagaStore) {
+        new FaultInjectingSagaStore(sagaStore) {
           @Override
           public Optional<SagaStore.RowFacts> loadRowFacts(SagaId sagaId, SagaType sagaType) {
             if (armed.compareAndSet(true, false)) {

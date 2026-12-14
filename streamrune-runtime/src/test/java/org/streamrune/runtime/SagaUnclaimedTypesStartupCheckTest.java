@@ -32,7 +32,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.SubscriptionName;
-import org.streamrune.test.ForwardingSagaStore;
+import org.streamrune.test.FaultInjectingSagaStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.ScriptedSubscriptionLeadership;
@@ -346,7 +346,7 @@ class SagaUnclaimedTypesStartupCheckTest {
     row(FULFILLMENT, "f-1", SagaStatus.RUNNING);
     List<String> counted = new java.util.ArrayList<>();
     var counting =
-        new org.streamrune.test.ForwardingSagaStore(store) {
+        new org.streamrune.test.FaultInjectingSagaStore(store) {
           @Override
           public long countByStatus(SagaType sagaType, SagaStatus status) {
             counted.add(sagaType.value() + "=" + status);
@@ -374,7 +374,7 @@ class SagaUnclaimedTypesStartupCheckTest {
   @Test
   void aStoredValueOutsideTheSagaNameSyntax_refusesTheStart() {
     var odd =
-        new org.streamrune.test.ForwardingSagaStore(store) {
+        new org.streamrune.test.FaultInjectingSagaStore(store) {
           @Override
           public java.util.Set<String> storedSagaTypes() {
             return java.util.Set.of("Order Saga");
@@ -399,7 +399,7 @@ class SagaUnclaimedTypesStartupCheckTest {
   void aStoreThatCannotCountTheSagasOfATypeNothingDrives_refusesTheStart() {
     row(REFUND, "r-1", SagaStatus.RUNNING);
     var uncounted =
-        new org.streamrune.test.ForwardingSagaStore(store) {
+        new org.streamrune.test.FaultInjectingSagaStore(store) {
           @Override
           public long countByStatus(SagaType sagaType, SagaStatus status) {
             throw new UnsupportedOperationException("no counts");
@@ -572,7 +572,7 @@ class SagaUnclaimedTypesStartupCheckTest {
   @Test
   void aStoreThatCannotReportItsSagaTypes_skipsTheCheckWithAWarn() {
     var blind =
-        new ForwardingSagaStore(store) {
+        new FaultInjectingSagaStore(store) {
           @Override
           public java.util.Set<String> storedSagaTypes() {
             throw new UnsupportedOperationException("not reported");
@@ -602,7 +602,7 @@ class SagaUnclaimedTypesStartupCheckTest {
   @Test
   void aStoreWhoseSagaTypesCannotBeRead_refusesTheStart() {
     var unreachable =
-        new ForwardingSagaStore(store) {
+        new FaultInjectingSagaStore(store) {
           @Override
           public java.util.Set<String> storedSagaTypes() {
             throw new org.streamrune.core.EventStoreException(
@@ -610,7 +610,7 @@ class SagaUnclaimedTypesStartupCheckTest {
           }
         };
     var unreachableEntries =
-        new org.streamrune.test.ForwardingSagaDeadLetterStore(deadLetters) {
+        new org.streamrune.test.FaultInjectingSagaDeadLetterStore(deadLetters) {
           @Override
           public java.util.Set<String> storedSagaTypes() {
             throw new org.streamrune.core.EventStoreException(
@@ -775,7 +775,7 @@ class SagaUnclaimedTypesStartupCheckTest {
     row(REFUND, "r-1", SagaStatus.COMPLETED);
     List<String> reads = new java.util.ArrayList<>();
     var wrapper =
-        new org.streamrune.test.ForwardingSagaStore(store) {
+        new org.streamrune.test.FaultInjectingSagaStore(store) {
           @Override
           public java.util.Set<String> storedSagaTypes() {
             reads.add("wrapper");

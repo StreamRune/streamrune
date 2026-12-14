@@ -27,9 +27,9 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.test.FaultInjectingDeadLetterQueue;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.FaultSchedule;
-import org.streamrune.test.ForwardingDeadLetterQueue;
-import org.streamrune.test.ForwardingEventStore;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
@@ -59,8 +59,8 @@ class CommandDeadLetteredExceptionTest {
 
   private final InMemoryCommandInbox inbox = new InMemoryCommandInbox();
   private final AtomicReference<EventStoreException> storeFailure = new AtomicReference<>();
-  private final ForwardingEventStore store =
-      new ForwardingEventStore(
+  private final FaultInjectingEventStore store =
+      new FaultInjectingEventStore(
           new InMemoryEventStore(TYPES).withCommandInbox(inbox),
           FaultSchedule.none()
               .throwing(
@@ -151,7 +151,9 @@ class CommandDeadLetteredExceptionTest {
   @Test
   void aFailedPublish_propagatesTheFailureItself_withThePublishFailureAttached() {
     var bus =
-        bus(new ForwardingDeadLetterQueue(deadLetters, FaultSchedule.none().failAlways("publish")));
+        bus(
+            new FaultInjectingDeadLetterQueue(
+                deadLetters, FaultSchedule.none().failAlways("publish")));
 
     Throwable thrown =
         catchThrowable(() -> bus.execute(new Adjust("c-5", 5), IdempotencyKey.of("op-5")));

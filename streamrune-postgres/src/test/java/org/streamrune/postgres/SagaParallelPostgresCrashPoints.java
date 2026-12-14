@@ -28,18 +28,18 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SagaType;
-import org.streamrune.test.ForwardingCommandBus;
-import org.streamrune.test.ForwardingOffsetStore;
-import org.streamrune.test.ForwardingSagaDeadLetterStore;
-import org.streamrune.test.ForwardingSagaStore;
+import org.streamrune.test.FaultInjectingCommandBus;
+import org.streamrune.test.FaultInjectingOffsetStore;
+import org.streamrune.test.FaultInjectingSagaDeadLetterStore;
+import org.streamrune.test.FaultInjectingSagaStore;
 
 /**
  * The crash points of the runtime's parallel crash-point test ({@code CrashingStores} in the
  * runtime's tests, which this module's tests cannot see), over PostgreSQL stores: a decorated call
  * throws {@link NodeCrashed} at its point, and every later call of that node does too. The
- * decorators are subclasses of the kit's — {@link ForwardingSagaStore}, {@link
- * ForwardingSagaDeadLetterStore}, {@link ForwardingOffsetStore}, {@link ForwardingCommandBus} —
- * that call {@code super} and throw before or after it.
+ * decorators are subclasses of the kit's — {@link FaultInjectingSagaStore}, {@link
+ * FaultInjectingSagaDeadLetterStore}, {@link FaultInjectingOffsetStore}, {@link
+ * FaultInjectingCommandBus} — that call {@code super} and throw before or after it.
  */
 final class SagaParallelPostgresCrashPoints {
 
@@ -180,7 +180,7 @@ final class SagaParallelPostgresCrashPoints {
   }
 
   /** A node's view of the saga rows. */
-  static final class CrashingSagaStore extends ForwardingSagaStore {
+  static final class CrashingSagaStore extends FaultInjectingSagaStore {
     private final Crash crash;
 
     CrashingSagaStore(SagaStore rows, Crash crash) {
@@ -346,7 +346,7 @@ final class SagaParallelPostgresCrashPoints {
   }
 
   /** A node's view of the dead-letter store. */
-  static final class CrashingDeadLetters extends ForwardingSagaDeadLetterStore {
+  static final class CrashingDeadLetters extends FaultInjectingSagaDeadLetterStore {
     private final Crash crash;
 
     CrashingDeadLetters(SagaDeadLetterStore deadLetters, Crash crash) {
@@ -449,7 +449,7 @@ final class SagaParallelPostgresCrashPoints {
   }
 
   /** A node's view of the checkpoints. */
-  static final class CrashingOffsets extends ForwardingOffsetStore {
+  static final class CrashingOffsets extends FaultInjectingOffsetStore {
     private final Crash crash;
 
     CrashingOffsets(OffsetStore offsets, Crash crash) {
@@ -482,7 +482,7 @@ final class SagaParallelPostgresCrashPoints {
   }
 
   /** A node's bus: a command is named by its class's simple name, its saga by {@code sagaOf}. */
-  static final class CrashingBus extends ForwardingCommandBus {
+  static final class CrashingBus extends FaultInjectingCommandBus {
     private final Crash crash;
     private final Function<Command, String> sagaOf;
 

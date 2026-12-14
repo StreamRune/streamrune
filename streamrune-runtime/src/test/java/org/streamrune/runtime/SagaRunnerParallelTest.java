@@ -437,7 +437,7 @@ class SagaRunnerParallelTest {
 
   /** A saga store whose classifier counts an SQLState XX000 anywhere in the chain. */
   private SagaStore storeCountingXx000() {
-    return new org.streamrune.test.ForwardingSagaStore(rows) {
+    return new org.streamrune.test.FaultInjectingSagaStore(rows) {
       @Override
       public ConnectionFailureClassifier connectionFailureClassifier() {
         return f -> {
@@ -484,7 +484,7 @@ class SagaRunnerParallelTest {
   @Test
   void aStoreThatAnswersNoClassifierCountsAsGeneric() throws Exception {
     SagaStore answersNull =
-        new org.streamrune.test.ForwardingSagaStore(rows) {
+        new org.streamrune.test.FaultInjectingSagaStore(rows) {
           @Override
           public ConnectionFailureClassifier connectionFailureClassifier() {
             return null;
@@ -504,7 +504,7 @@ class SagaRunnerParallelTest {
   void theSagaStoresClassifierIsReadOnce_andNotAtTheBuild() throws Exception {
     AtomicInteger reads = new AtomicInteger();
     SagaStore counting =
-        new org.streamrune.test.ForwardingSagaStore(rows) {
+        new org.streamrune.test.FaultInjectingSagaStore(rows) {
           @Override
           public ConnectionFailureClassifier connectionFailureClassifier() {
             reads.incrementAndGet();
@@ -658,7 +658,7 @@ class SagaRunnerParallelTest {
     // when the null-saga entry is written: commands seen, steps started, and on which thread
     List<String> whenQuarantined = new ArrayList<>();
     var recordingDeadLetters =
-        new org.streamrune.test.ForwardingSagaDeadLetterStore(deadLetters) {
+        new org.streamrune.test.FaultInjectingSagaDeadLetterStore(deadLetters) {
           @Override
           public void publish(SagaDeadLetterEntry entry) {
             if (entry.sagaId() == null) {
@@ -712,9 +712,9 @@ class SagaRunnerParallelTest {
   }
 
   /** A dead-letter store whose null-saga writes throw {@code failure}. */
-  private org.streamrune.test.ForwardingSagaDeadLetterStore quarantineFailing(
+  private org.streamrune.test.FaultInjectingSagaDeadLetterStore quarantineFailing(
       RuntimeException failure) {
-    return new org.streamrune.test.ForwardingSagaDeadLetterStore(deadLetters) {
+    return new org.streamrune.test.FaultInjectingSagaDeadLetterStore(deadLetters) {
       @Override
       public void publish(SagaDeadLetterEntry entry) {
         if (entry.sagaId() == null) {
@@ -1137,7 +1137,7 @@ class SagaRunnerParallelTest {
   @Test
   void aCheckedExceptionOfAStepLeavesTheListenerAsItWasThrown() {
     SagaStore throwingChecked =
-        new org.streamrune.test.ForwardingSagaStore(rows) {
+        new org.streamrune.test.FaultInjectingSagaStore(rows) {
           @Override
           public <S extends SagaState> Optional<LoadedSaga<S>> load(
               SagaId sagaId, SagaType sagaType, Class<S> stateType) {
@@ -1162,7 +1162,7 @@ class SagaRunnerParallelTest {
   @Test
   void aStoreWhoseClassifierReadThrowsOnAWorkerFailsAndStopsThePage() throws Exception {
     SagaStore throwingRead =
-        new org.streamrune.test.ForwardingSagaStore(rows) {
+        new org.streamrune.test.FaultInjectingSagaStore(rows) {
           @Override
           public ConnectionFailureClassifier connectionFailureClassifier() {
             throw new IllegalStateException("no classifier");

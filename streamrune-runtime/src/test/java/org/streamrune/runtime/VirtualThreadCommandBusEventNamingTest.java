@@ -25,7 +25,7 @@ import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
-import org.streamrune.test.ForwardingEventStore;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.TestEventTypes;
@@ -57,7 +57,7 @@ class VirtualThreadCommandBusEventNamingTest {
   record Count(int value) implements AggregateState {}
 
   /** Counts the append calls that reach the store. */
-  static final class CountingStore extends ForwardingEventStore {
+  static final class CountingStore extends FaultInjectingEventStore {
     final AtomicInteger appends = new AtomicInteger();
 
     CountingStore(EventStore delegate) {

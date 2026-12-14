@@ -373,8 +373,10 @@ license.
   `sagaFenceStorageIdentity()`. A decorator that leaves the probes to their defaults reports a bus
   without a command inbox and without a saga fence: `SagaRunner` and `SagaTimeoutRunner` refuse it at
   `build()` with a message that names the bus class and the decorator case. `ForwardingCommandBus`
-  (`streamrune-test`) forwards them all. An `EventStore` decorator likewise forwards every method,
-  `sagaFenceStorageIdentity()` included (`ForwardingEventStore`).
+  (`streamrune-core`) forwards them all, and a method added in a later release as well: it is the
+  base class of a bus decorator, and `FaultInjectingCommandBus` (`streamrune-test`) extends it with
+  a `FaultSchedule`. An `EventStore` decorator likewise forwards every method,
+  `sagaFenceStorageIdentity()` included (`FaultInjectingEventStore`).
 - Circuit breaker: `CLOSED → OPEN` after `failureThreshold` consecutive infrastructure failures,
   `HALF_OPEN` after `cooldown` with exactly one probe (30 s probe timeout). Business rejections
   (`DomainException`, `IllegalArgumentException`, a `SubjectForgottenException` in the cause chain)
@@ -436,7 +438,7 @@ license.
   publish, so the send whose publish stored nothing is answered with the entry that holds the
   command. The lookup is `DeadLetterQueue.findByIdempotencyKey(IdempotencyKey)`, an optional
   capability (the default throws `UnsupportedOperationException`, and the bus then stores an entry
-  for every failed send, as for an unkeyed command); `ForwardingDeadLetterQueue` forwards it. The
+  for every failed send, as for an unkeyed command); `FaultInjectingDeadLetterQueue` forwards it. The
   bus answers such a re-send by the
   rules of `VirtualThreadCommandBus.Builder.deadLetterRetryPolicy(…)` and `inboxRetentionMaxAge(…)`;
   the Spring, Quarkus and Micronaut integrations hand the bus the retry runner's policy and window
@@ -1753,9 +1755,9 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   `InMemoryOffsetStore`, `InMemoryProjectionRepository` (a fencing-capable processor and its own offset
   store, for `TRANSACTIONAL_LOCAL` unit tests without Docker), `InMemoryProjectionDeadLetterStore`,
   `InMemorySagaStore`, `InMemorySagaDeadLetterStore`.
-- Fault injection: `ForwardingEventStore`, `ForwardingSagaStore`, `ForwardingSagaDeadLetterStore`,
-  `ForwardingDeadLetterQueue`, `ForwardingOffsetStore`, `ForwardingProjectionDeadLetterStore`,
-  `ForwardingOutboxStore` and `ForwardingCommandBus` forward every method of their port to a
+- Fault injection: `FaultInjectingEventStore`, `FaultInjectingSagaStore`, `FaultInjectingSagaDeadLetterStore`,
+  `FaultInjectingDeadLetterQueue`, `FaultInjectingOffsetStore`, `FaultInjectingProjectionDeadLetterStore`,
+  `FaultInjectingOutboxStore` and `FaultInjectingCommandBus` forward every method of their port to a
   delegate, the default methods included (the bus both `execute` methods, with the same command
   instance and key, on the calling thread), and consult a `FaultSchedule`: `failOnce`, `failAt` and
   `failAlways` throw before the delegate runs, `crashAfter` lets it write and then throws,

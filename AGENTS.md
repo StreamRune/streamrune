@@ -208,12 +208,14 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
     runner), `EventStreamFixtures` (an event stream recorded to a JSON file and replayed);
   - `MutableClock`: tests advance time instead of sleeping. The runners, the outbox poller, the
     subscriptions and `StreamRune` take it through `clock(Clock)` on their builders;
-  - fault injection: `ForwardingEventStore`, `ForwardingSagaStore`,
-    `ForwardingSagaDeadLetterStore`, `ForwardingDeadLetterQueue`, `ForwardingOffsetStore`,
-    `ForwardingProjectionDeadLetterStore` and `ForwardingOutboxStore` forward every method of
+  - fault injection: `FaultInjectingEventStore`, `FaultInjectingSagaStore`,
+    `FaultInjectingSagaDeadLetterStore`, `FaultInjectingDeadLetterQueue`, `FaultInjectingOffsetStore`,
+    `FaultInjectingProjectionDeadLetterStore` and `FaultInjectingOutboxStore` forward every method of
     their port to a delegate and consult a `FaultSchedule` (`failOnce`, `failAt`, `failAlways`,
-    `crashAfter`; `InjectedFaultException`); `ForwardingCommandBus` does the same for the command
-    bus and is the base class of a bus decorator;
+    `crashAfter`; `InjectedFaultException`); `FaultInjectingCommandBus` does the same for the
+    command bus and is the base class of a bus decorator in a test. It extends
+    `ForwardingCommandBus` of `streamrune-core`, the fault-free base class of a bus decorator in an
+    application;
   - recording doubles: `RecordingStreamRuneMetrics` (every metrics call under its `MetricNames`
     meter) and `ScriptedSubscriptionLeadership` (a lease the test grants, denies and revokes);
   - `EventPayloadAssertions` for payload round trips and `SagaEnvelopes` for the envelopes of a
@@ -238,7 +240,7 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
 - **Durable multi-step flows.** A flow that writes in more than one step (an append and an offset, a
   claim and a publish, a saga step and its command) lists its crash points, one after each write,
   and has a test per crash point that stops the flow there, runs it again and asserts that it
-  converges. `FaultSchedule.crashAfter(method)` on the forwarding store of the write stops it
+  converges. `FaultSchedule.crashAfter(method)` on the fault-injecting store of the write stops it
   there; `SagaFixture.redeliver()` delivers a saga's events again at the same offsets.
 - **PostgreSQL containers** come from `PostgresTestImage.container()` (image from
   `-PpostgresImage`, no SSL request, port published on loopback), and a module whose tests start

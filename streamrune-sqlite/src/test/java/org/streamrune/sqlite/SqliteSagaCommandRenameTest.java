@@ -43,7 +43,7 @@ import org.streamrune.runtime.LocalStripedLocker;
 import org.streamrune.runtime.SagaDeadLetterReplayer;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.VirtualThreadCommandBus;
-import org.streamrune.test.ForwardingSagaDeadLetterStore;
+import org.streamrune.test.FaultInjectingSagaDeadLetterStore;
 
 /**
  * A saga's forward command renamed between two releases, on SQLite: committed as {@code ShipOrder}
@@ -347,7 +347,7 @@ class SqliteSagaCommandRenameTest {
 
       // Release N+1 lost the name; its first delivery stops between the entry and the fault.
       var crashing =
-          new ForwardingSagaDeadLetterStore(sagaDeadLetters) {
+          new FaultInjectingSagaDeadLetterStore(sagaDeadLetters) {
             @Override
             public void publishShielded(SagaDeadLetterEntry entry) {
               super.publishShielded(entry);

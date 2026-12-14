@@ -888,18 +888,18 @@ void concurrentAppend_throwsOptimisticLockException() {
 
 ### Store failures and crash points with FaultSchedule
 
-Every store port has a forwarding decorator in the kit — `ForwardingEventStore`,
-`ForwardingSagaStore`, `ForwardingSagaDeadLetterStore`, `ForwardingDeadLetterQueue`,
-`ForwardingOffsetStore`, `ForwardingProjectionDeadLetterStore`, `ForwardingOutboxStore` — that
-forwards every method of its interface, the default methods included, and consults a
+Every store port has a fault-injecting decorator in the kit — `FaultInjectingEventStore`,
+`FaultInjectingSagaStore`, `FaultInjectingSagaDeadLetterStore`, `FaultInjectingDeadLetterQueue`,
+`FaultInjectingOffsetStore`, `FaultInjectingProjectionDeadLetterStore`,
+`FaultInjectingOutboxStore` — that forwards every method of its interface, the default methods included, and consults a
 `FaultSchedule` on each call. A method is named by its Java name; the overloads of a name share it:
 
 ```java
 var faults = FaultSchedule.none()
     .failOnce("append")                 // the next append throws before anything is stored
     .crashAfter("saveOffset");          // the next checkpoint is stored, then the call throws
-var events = new ForwardingEventStore(new InMemoryEventStore(TYPES), faults);
-var offsets = new ForwardingOffsetStore(new InMemoryOffsetStore(), faults);
+var events = new FaultInjectingEventStore(new InMemoryEventStore(TYPES), faults);
+var offsets = new FaultInjectingOffsetStore(new InMemoryOffsetStore(), faults);
 
 // ... run the code under test, catch InjectedFaultException where the "crash" stops it,
 // run it again over the same stores, assert that it converges ...
@@ -912,16 +912,16 @@ assertEquals(2, faults.calls("append"));
 name fails where it is written. A flow that writes in more than one step has a crash point after
 each write; `crashAfter` stops it there.
 
-### Command bus decorators with ForwardingCommandBus
+### Command bus decorators with FaultInjectingCommandBus
 
-`ForwardingCommandBus` does the same for the command bus: both `execute` methods and the two wiring
+`FaultInjectingCommandBus` does the same for the command bus: both `execute` methods and the two wiring
 probes, `supportsIdempotentExecution()` and `sagaFenceStorageIdentity()`, reach the wrapped bus on
 the calling thread, and each call consults the `FaultSchedule` (`"execute"` names both `execute`
 methods). A saga runner accepts it wherever it accepts the wrapped bus. Subclass it to observe or
 fail a command, and hand `super` the command and the key you received:
 
 ```java
-class CountingBus extends ForwardingCommandBus {
+class CountingBus extends FaultInjectingCommandBus {
   final AtomicInteger keyed = new AtomicInteger();
 
   CountingBus(CommandBus delegate) {
@@ -936,9 +936,12 @@ class CountingBus extends ForwardingCommandBus {
 }
 ```
 
-A decorator of your own that implements `CommandBus` directly forwards the same four methods: one
-that leaves the probes to their defaults reports a bus without an inbox and without a saga fence,
-and `SagaRunner.Builder.build()` refuses it.
+A decorator in application code extends `org.streamrune.core.ForwardingCommandBus` instead: the
+same forwarding without a `FaultSchedule`, in `streamrune-core`, and the class the test one extends.
+It forwards a method added to `CommandBus` in a later release as well. A decorator that implements
+`CommandBus` directly forwards the same four methods itself: one that leaves the probes to their
+defaults reports a bus without an inbox and without a saga fence, and `SagaRunner.Builder.build()`
+refuses it.
 
 ---
 
@@ -1124,10 +1127,10 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `InMemoryCommandInbox` | A `CommandInbox`; the in-memory event store appends and claims under one lock. |
 | `InMemoryDeadLetterQueue` | A `DeadLetterQueue` that stamps `publishedAt` from the `Clock` it is given. |
 | `InMemoryOutboxStore` | An `OutboxStore` with the claim, lease and ordering rules of `PostgresOutboxStore`, its retry times taken from the `Clock` it is given. |
-| `ForwardingOutboxStore` | An `OutboxStore` that forwards every call to a delegate and injects the faults of a `FaultSchedule`; or override one method to make that call fail, block or record. |
-| `ForwardingEventStore`, `ForwardingSagaStore`, `ForwardingSagaDeadLetterStore`, `ForwardingDeadLetterQueue`, `ForwardingOffsetStore`, `ForwardingProjectionDeadLetterStore` | The same for the other store ports: every method forwarded, the default methods included, each call consulting the `FaultSchedule`. |
-| `ForwardingCommandBus` | A `CommandBus` that forwards both `execute` methods and the wiring probes `supportsIdempotentExecution()` and `sagaFenceStorageIdentity()` to a delegate on the calling thread, each call consulting the `FaultSchedule`; the base class of a bus decorator. |
-| `FaultSchedule` | The faults a forwarding store injects — `failOnce`, `failAt`, `failAlways`, `crashAfter`, `throwing` — and the count of every call. |
+| `FaultInjectingOutboxStore` | An `OutboxStore` that forwards every call to a delegate and injects the faults of a `FaultSchedule`; or override one method to make that call fail, block or record. |
+| `FaultInjectingEventStore`, `FaultInjectingSagaStore`, `FaultInjectingSagaDeadLetterStore`, `FaultInjectingDeadLetterQueue`, `FaultInjectingOffsetStore`, `FaultInjectingProjectionDeadLetterStore` | The same for the other store ports: every method forwarded, the default methods included, each call consulting the `FaultSchedule`. |
+| `FaultInjectingCommandBus` | A `CommandBus` that forwards both `execute` methods and the wiring probes `supportsIdempotentExecution()` and `sagaFenceStorageIdentity()` to a delegate on the calling thread, each call consulting the `FaultSchedule`; the base class of a bus decorator in a test. It extends `ForwardingCommandBus` of `streamrune-core`, the base class of a bus decorator in an application. |
+| `FaultSchedule` | The faults a fault-injecting store injects — `failOnce`, `failAt`, `failAlways`, `crashAfter`, `throwing` — and the count of every call. |
 | `InjectedFaultException` | What a `FaultSchedule` throws unless it names another failure. |
 | `RecordingStreamRuneMetrics` | A `StreamRuneMetrics` that records every call under its `MetricNames` meter and tags; `assertIncremented`, `count`, `total`, `lastGauge`. |
 | `ScriptedSubscriptionLeadership` | A `SubscriptionLeadership` the test grants, denies and revokes, counting attempts, acquisitions and resignations; `granting()` starts granting, the constructor denying. |
@@ -1197,10 +1200,10 @@ A test of what happens when one store call fails schedules the fault, or overrid
 
 ```java
 var failingDelivery =
-    new ForwardingOutboxStore(new InMemoryOutboxStore(), FaultSchedule.none().failOnce("markDelivered"));
+    new FaultInjectingOutboxStore(new InMemoryOutboxStore(), FaultSchedule.none().failOnce("markDelivered"));
 
 var customised =
-    new ForwardingOutboxStore(new InMemoryOutboxStore()) {
+    new FaultInjectingOutboxStore(new InMemoryOutboxStore()) {
       @Override
       public boolean markDelivered(OutboxEntryId id, String claimedBy) {
         throw new IllegalStateException("simulated crash after the publish");

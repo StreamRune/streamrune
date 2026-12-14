@@ -14,21 +14,21 @@ import org.streamrune.core.projection.ProjectionCheckpointSaveException;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 
-class ForwardingOffsetStoreTest {
+class FaultInjectingOffsetStoreTest {
 
   private static final ProjectionName ORDERS = ProjectionName.of("orders");
 
   @Test
   void everyMethodOfTheInterfaceIsOverridden_resetAndSubscriptionCheckpointIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        OffsetStore.class, ForwardingOffsetStore.class, 4);
+        OffsetStore.class, FaultInjectingOffsetStore.class, 4);
   }
 
   @Test
   void everyMethodForwardsToTheSameMethodOfTheDelegate() {
     ForwardingDecoratorChecks.assertEveryMethodForwards(
         OffsetStore.class,
-        ForwardingOffsetStore::new,
+        FaultInjectingOffsetStore::new,
         Map.of(
             "subscriptionCheckpoint",
             (answer, result, decorator) -> {
@@ -43,7 +43,7 @@ class ForwardingOffsetStoreTest {
   @Test
   void everyMethodConsultsTheScheduleUnderItsOwnName() {
     ForwardingDecoratorChecks.assertEveryMethodConsultsTheSchedule(
-        OffsetStore.class, ForwardingOffsetStore::new);
+        OffsetStore.class, FaultInjectingOffsetStore::new);
   }
 
   /**
@@ -55,7 +55,7 @@ class ForwardingOffsetStoreTest {
   void aFaultOnSaveOffset_firesThroughTheSubscriptionCheckpointPair() {
     var offsets = new InMemoryOffsetStore();
     var forwarding =
-        new ForwardingOffsetStore(offsets, FaultSchedule.none().failOnce("saveOffset"));
+        new FaultInjectingOffsetStore(offsets, FaultSchedule.none().failOnce("saveOffset"));
     CheckpointTarget pair = forwarding.subscriptionCheckpoint();
 
     var failure =
@@ -79,7 +79,7 @@ class ForwardingOffsetStoreTest {
   void failOnce_failsTheFirstSaveBeforeTheCheckpointMoves_andTheSecondSucceeds() {
     var offsets = new InMemoryOffsetStore();
     var forwarding =
-        new ForwardingOffsetStore(offsets, FaultSchedule.none().failOnce("saveOffset"));
+        new FaultInjectingOffsetStore(offsets, FaultSchedule.none().failOnce("saveOffset"));
 
     assertThrows(
         InjectedFaultException.class, () -> forwarding.saveOffset(ORDERS, GlobalOffset.of(5)));
@@ -94,7 +94,7 @@ class ForwardingOffsetStoreTest {
   void crashAfter_leavesTheCheckpointSaved_andThrows() {
     var offsets = new InMemoryOffsetStore();
     var forwarding =
-        new ForwardingOffsetStore(offsets, FaultSchedule.none().crashAfter("saveOffset"));
+        new FaultInjectingOffsetStore(offsets, FaultSchedule.none().crashAfter("saveOffset"));
 
     assertThrows(
         InjectedFaultException.class, () -> forwarding.saveOffset(ORDERS, GlobalOffset.of(5)));
@@ -105,7 +105,7 @@ class ForwardingOffsetStoreTest {
   @Test
   void reset_reachesTheDelegatesRewind() {
     var offsets = new InMemoryOffsetStore();
-    var forwarding = new ForwardingOffsetStore(offsets);
+    var forwarding = new FaultInjectingOffsetStore(offsets);
     forwarding.saveOffset(ORDERS, GlobalOffset.of(5));
 
     forwarding.reset(ORDERS);
@@ -119,6 +119,6 @@ class ForwardingOffsetStoreTest {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> new ForwardingOffsetStore(new InMemoryOffsetStore(), misspelled));
+        () -> new FaultInjectingOffsetStore(new InMemoryOffsetStore(), misspelled));
   }
 }

@@ -27,7 +27,7 @@ import org.streamrune.core.outbox.OutboxStore;
  * the counts reach the delegate's implementation, never the defaults of {@link OutboxStore}. In a
  * subclass, {@code super} applies the schedule, {@link #delegate} does not.
  */
-public class ForwardingOutboxStore implements OutboxStore {
+public class FaultInjectingOutboxStore implements OutboxStore {
 
   private static final Set<String> METHODS = FaultSchedule.methodsOf(OutboxStore.class);
 
@@ -42,7 +42,7 @@ public class ForwardingOutboxStore implements OutboxStore {
    *
    * @param delegate the store to forward to
    */
-  public ForwardingOutboxStore(OutboxStore delegate) {
+  public FaultInjectingOutboxStore(OutboxStore delegate) {
     this(delegate, FaultSchedule.none());
   }
 
@@ -54,7 +54,7 @@ public class ForwardingOutboxStore implements OutboxStore {
    * @throws IllegalArgumentException if {@code schedule} names a method {@link OutboxStore} does
    *     not have
    */
-  public ForwardingOutboxStore(OutboxStore delegate, FaultSchedule schedule) {
+  public FaultInjectingOutboxStore(OutboxStore delegate, FaultSchedule schedule) {
     this.delegate = Objects.requireNonNull(delegate, "delegate is required");
     this.schedule = Objects.requireNonNull(schedule, "schedule is required").forMethods(METHODS);
   }

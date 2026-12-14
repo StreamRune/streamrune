@@ -37,18 +37,19 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.runtime.SagaParallelFixtures.ParState;
 import org.streamrune.runtime.SagaParallelFixtures.World;
-import org.streamrune.test.ForwardingCommandBus;
-import org.streamrune.test.ForwardingOffsetStore;
-import org.streamrune.test.ForwardingSagaDeadLetterStore;
+import org.streamrune.test.FaultInjectingCommandBus;
+import org.streamrune.test.FaultInjectingOffsetStore;
+import org.streamrune.test.FaultInjectingSagaDeadLetterStore;
 
 /**
  * Stops a node at a named point: the decorated call throws {@link NodeCrashed}, and every later
  * call of that node does too. A node is a {@link SagaRunner} and its {@link
  * PollingEventSubscription} over the shared stores of a {@link World}, built from subclasses of the
- * kit's decorators — {@link org.streamrune.test.ForwardingSagaStore}, {@link
- * ForwardingSagaDeadLetterStore}, {@link ForwardingOffsetStore} and {@link ForwardingCommandBus} —
- * that call {@code super} and throw {@link NodeCrashed} before or after it at their point. There is
- * no hand-written forwarding: the kit's decorators are held to the SPI by their own tests.
+ * kit's decorators — {@link org.streamrune.test.FaultInjectingSagaStore}, {@link
+ * FaultInjectingSagaDeadLetterStore}, {@link FaultInjectingOffsetStore} and {@link
+ * FaultInjectingCommandBus} — that call {@code super} and throw {@link NodeCrashed} before or after
+ * it at their point. There is no hand-written forwarding: the kit's decorators are held to the SPI
+ * by their own tests.
  *
  * <p>A crashed node is abandoned: its threads end on the same {@link Error}, nothing of it runs
  * again, and a test builds a fresh node with no crash point over the same stores. A point counts
@@ -428,7 +429,7 @@ final class CrashingStores {
   }
 
   /** A node's view of the world's saga rows. */
-  static final class NodeSagaStore extends org.streamrune.test.ForwardingSagaStore {
+  static final class NodeSagaStore extends org.streamrune.test.FaultInjectingSagaStore {
     private final Node node;
 
     NodeSagaStore(Node node, SagaStore rows) {
@@ -594,7 +595,7 @@ final class CrashingStores {
   }
 
   /** A node's view of the world's dead-letter store. */
-  static final class NodeDeadLetters extends ForwardingSagaDeadLetterStore {
+  static final class NodeDeadLetters extends FaultInjectingSagaDeadLetterStore {
     private final Node node;
 
     NodeDeadLetters(Node node, SagaDeadLetterStore deadLetters) {
@@ -697,7 +698,7 @@ final class CrashingStores {
   }
 
   /** A node's view of the world's checkpoints. */
-  static final class NodeOffsets extends ForwardingOffsetStore {
+  static final class NodeOffsets extends FaultInjectingOffsetStore {
     private final Node node;
 
     NodeOffsets(Node node, OffsetStore offsets) {
@@ -730,7 +731,7 @@ final class CrashingStores {
   }
 
   /** A node's bus: a command is named by its class's simple name, its saga by its data. */
-  static final class NodeBus extends ForwardingCommandBus {
+  static final class NodeBus extends FaultInjectingCommandBus {
     private final Node node;
 
     NodeBus(Node node, CommandBus processBus) {

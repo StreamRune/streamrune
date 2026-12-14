@@ -24,7 +24,7 @@ import org.streamrune.runtime.NamingQuarantineFixtures.FlowState;
 import org.streamrune.runtime.NamingQuarantineFixtures.Node;
 import org.streamrune.runtime.NamingQuarantineFixtures.World;
 import org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome;
-import org.streamrune.test.ForwardingSagaDeadLetterStore;
+import org.streamrune.test.FaultInjectingSagaDeadLetterStore;
 
 /**
  * A naming quarantine of a correlated step: the start event's command commits, its reply {@code
@@ -141,7 +141,7 @@ class SagaCorrelatedStepQuarantineTest {
   }
 
   private static SagaDeadLetterStore crashAfterPublish(SagaDeadLetterStore store) {
-    return new ForwardingSagaDeadLetterStore(store) {
+    return new FaultInjectingSagaDeadLetterStore(store) {
       @Override
       public void publishShielded(SagaDeadLetterEntry entry) {
         super.publishShielded(entry);

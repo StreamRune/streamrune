@@ -33,7 +33,7 @@ import org.streamrune.core.tracing.TraceScope;
 import org.streamrune.core.tracing.TracingArea;
 import org.streamrune.core.types.SpanId;
 import org.streamrune.core.types.TraceId;
-import org.streamrune.test.ForwardingOutboxStore;
+import org.streamrune.test.FaultInjectingOutboxStore;
 import org.streamrune.test.InMemoryOutboxStore;
 
 /**
@@ -125,7 +125,7 @@ class OutboxPollerTracingTest {
     // returned, while the relay marks the batch delivered: e-2 is released, not delivered.
     var late = new java.util.concurrent.atomic.AtomicReference<Runnable>(() -> {});
     OutboxStore marking =
-        new ForwardingOutboxStore(store) {
+        new FaultInjectingOutboxStore(store) {
           @Override
           public int markDeliveredAll(java.util.Collection<OutboxEntryId> ids, String claimedBy) {
             int marked = super.markDeliveredAll(ids, claimedBy);
@@ -313,7 +313,7 @@ class OutboxPollerTracingTest {
     save("e-1");
     SpanLink malformed = new SpanLink(TraceId.of("from-a-header"), SpanId.of("abc"));
     OutboxStore corrupting =
-        new ForwardingOutboxStore(store) {
+        new FaultInjectingOutboxStore(store) {
           @Override
           public List<OutboxEntry> loadPending(int limit) {
             return super.loadPending(limit).stream().map(e -> e.withTraceLink(malformed)).toList();

@@ -48,7 +48,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
-import org.streamrune.test.ForwardingCommandBus;
+import org.streamrune.test.FaultInjectingCommandBus;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
@@ -453,7 +453,7 @@ final class SagaParallelFixtures {
     }
 
     private CommandBus recording(CommandBus delegate) {
-      return new ForwardingCommandBus(delegate) {
+      return new FaultInjectingCommandBus(delegate) {
         @Override
         public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
           commands.add(command);

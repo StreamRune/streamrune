@@ -32,7 +32,7 @@ import org.streamrune.runtime.NamingQuarantineFixtures.Node;
 import org.streamrune.runtime.NamingQuarantineFixtures.ShipOrder;
 import org.streamrune.runtime.NamingQuarantineFixtures.World;
 import org.streamrune.runtime.SagaCommandDispatch.CompensationOutcome;
-import org.streamrune.test.ForwardingCommandBus;
+import org.streamrune.test.FaultInjectingCommandBus;
 
 /**
  * The verdicts on a naming or registration refusal: the saga forward classifier quarantines it
@@ -120,7 +120,7 @@ class SagaNamingRefusalClassificationTest {
     World w = new World();
     Node node = w.node(BROKEN);
     CommandBus refusing =
-        new ForwardingCommandBus(node.bus()) {
+        new FaultInjectingCommandBus(node.bus()) {
           @Override
           public <C extends org.streamrune.core.Command> CommandResult execute(
               C command, IdempotencyKey key) {

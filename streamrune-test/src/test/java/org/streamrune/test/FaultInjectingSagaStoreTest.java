@@ -13,7 +13,7 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.SagaType;
 
-class ForwardingSagaStoreTest {
+class FaultInjectingSagaStoreTest {
 
   record State(SagaStatus status) implements SagaState {}
 
@@ -23,24 +23,25 @@ class ForwardingSagaStoreTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_theDefaultsIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        SagaStore.class, ForwardingSagaStore.class, 21);
+        SagaStore.class, FaultInjectingSagaStore.class, 21);
   }
 
   @Test
   void everyMethodForwardsToTheSameMethodOfTheDelegate() {
-    ForwardingDecoratorChecks.assertEveryMethodForwards(SagaStore.class, ForwardingSagaStore::new);
+    ForwardingDecoratorChecks.assertEveryMethodForwards(
+        SagaStore.class, FaultInjectingSagaStore::new);
   }
 
   @Test
   void everyMethodConsultsTheScheduleUnderItsOwnName() {
     ForwardingDecoratorChecks.assertEveryMethodConsultsTheSchedule(
-        SagaStore.class, ForwardingSagaStore::new);
+        SagaStore.class, FaultInjectingSagaStore::new);
   }
 
   @Test
   void failOnce_failsTheFirstCreateBeforeTheRowIsWritten_andTheSecondSucceeds() {
     var rows = new InMemorySagaStore();
-    var forwarding = new ForwardingSagaStore(rows, FaultSchedule.none().failOnce("create"));
+    var forwarding = new FaultInjectingSagaStore(rows, FaultSchedule.none().failOnce("create"));
 
     assertThrows(
         InjectedFaultException.class,
@@ -55,7 +56,7 @@ class ForwardingSagaStoreTest {
   @Test
   void crashAfter_leavesTheRowWritten_andThrows() {
     var rows = new InMemorySagaStore();
-    var forwarding = new ForwardingSagaStore(rows, FaultSchedule.none().crashAfter("create"));
+    var forwarding = new FaultInjectingSagaStore(rows, FaultSchedule.none().crashAfter("create"));
 
     assertThrows(
         InjectedFaultException.class,
@@ -68,21 +69,21 @@ class ForwardingSagaStoreTest {
   void theStorageIdentity_isTheDelegatesRows() {
     var rows = new InMemorySagaStore();
 
-    assertSame(rows.storageIdentity(), new ForwardingSagaStore(rows).storageIdentity());
+    assertSame(rows.storageIdentity(), new FaultInjectingSagaStore(rows).storageIdentity());
   }
 
   @Test
   void theConnectionFailureClassifier_isTheDelegates() {
     ConnectionFailureClassifier own = failure -> false;
     var rows =
-        new ForwardingSagaStore(new InMemorySagaStore()) {
+        new FaultInjectingSagaStore(new InMemorySagaStore()) {
           @Override
           public ConnectionFailureClassifier connectionFailureClassifier() {
             return own;
           }
         };
 
-    assertSame(own, new ForwardingSagaStore(rows).connectionFailureClassifier());
+    assertSame(own, new FaultInjectingSagaStore(rows).connectionFailureClassifier());
   }
 
   @Test
@@ -91,6 +92,6 @@ class ForwardingSagaStoreTest {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> new ForwardingSagaStore(new InMemorySagaStore(), misspelled));
+        () -> new FaultInjectingSagaStore(new InMemorySagaStore(), misspelled));
   }
 }

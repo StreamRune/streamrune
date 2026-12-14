@@ -1282,7 +1282,7 @@ public final class ContractBeans {
   public static final class UnreadableSagaStore implements Supplier<SagaStore> {
     @Override
     public SagaStore get() {
-      return new org.streamrune.test.ForwardingSagaStore(new InMemorySagaStore()) {
+      return new org.streamrune.test.FaultInjectingSagaStore(new InMemorySagaStore()) {
         @Override
         public java.util.Set<String> storedSagaTypes() {
           throw new EventStoreException("Failed to read the stored saga types");

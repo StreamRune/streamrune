@@ -37,7 +37,7 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
-import org.streamrune.test.ForwardingCommandBus;
+import org.streamrune.test.FaultInjectingCommandBus;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
@@ -369,7 +369,7 @@ class CommandNamingBusTest {
   @Test
   void aRunnerOnADecoratedBusRequiresTheRegistryAndOneThatDisagreesWithTheBusIsRefused() {
     var bus = build(builder());
-    var decorated = new ForwardingCommandBus(bus);
+    var decorated = new FaultInjectingCommandBus(bus);
 
     assertThrows(IllegalArgumentException.class, () -> runner(decorated).build());
     assertSame(
@@ -470,7 +470,7 @@ class CommandNamingBusTest {
   void theStartUpCheckIsSkippedForAQueueThatDoesNotListItsNames() {
     var bus = build(builder());
     var queue =
-        new org.streamrune.test.ForwardingDeadLetterQueue(deadLetters) {
+        new org.streamrune.test.FaultInjectingDeadLetterQueue(deadLetters) {
           @Override
           public java.util.Set<String> storedCommandTypes() {
             throw new UnsupportedOperationException("not listed");
@@ -494,7 +494,7 @@ class CommandNamingBusTest {
   void aFailingStartUpReadIsReportedAndDoesNotStopTheRunner() {
     var bus = build(builder());
     var queue =
-        new org.streamrune.test.ForwardingDeadLetterQueue(deadLetters) {
+        new org.streamrune.test.FaultInjectingDeadLetterQueue(deadLetters) {
           @Override
           public java.util.Set<String> storedCommandTypes() {
             throw new IllegalStateException("database down");

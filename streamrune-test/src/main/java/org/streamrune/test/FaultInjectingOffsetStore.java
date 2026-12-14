@@ -19,7 +19,7 @@ import org.streamrune.core.types.ProjectionName;
  * processor. A subclass may override a method to observe, block or fail it; {@code super} applies
  * the schedule, {@link #delegate} does not.
  */
-public class ForwardingOffsetStore implements OffsetStore {
+public class FaultInjectingOffsetStore implements OffsetStore {
 
   private static final Set<String> METHODS = FaultSchedule.methodsOf(OffsetStore.class);
 
@@ -34,7 +34,7 @@ public class ForwardingOffsetStore implements OffsetStore {
    *
    * @param delegate the store to forward to
    */
-  public ForwardingOffsetStore(OffsetStore delegate) {
+  public FaultInjectingOffsetStore(OffsetStore delegate) {
     this(delegate, FaultSchedule.none());
   }
 
@@ -46,7 +46,7 @@ public class ForwardingOffsetStore implements OffsetStore {
    * @throws IllegalArgumentException if {@code schedule} names a method {@link OffsetStore} does
    *     not have
    */
-  public ForwardingOffsetStore(OffsetStore delegate, FaultSchedule schedule) {
+  public FaultInjectingOffsetStore(OffsetStore delegate, FaultSchedule schedule) {
     this.delegate = Objects.requireNonNull(delegate, "delegate is required");
     this.schedule = Objects.requireNonNull(schedule, "schedule is required").forMethods(METHODS);
   }

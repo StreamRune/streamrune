@@ -7,12 +7,12 @@ import org.streamrune.core.CommandBus;
 import org.streamrune.core.types.IdempotencyKey;
 
 /**
- * A {@link CommandBus} that forwards every call to a delegate and injects the faults of a {@link
- * FaultSchedule}: the base class of a bus decorator in a test, and a model of what a decorator in
- * an application forwards.
+ * A {@link org.streamrune.core.ForwardingCommandBus} that injects the faults of a {@link
+ * FaultSchedule}: the base class of a bus decorator in a test. A decorator in an application
+ * extends {@link org.streamrune.core.ForwardingCommandBus} itself, which forwards without faults.
  *
  * <pre>{@code
- * class CountingBus extends ForwardingCommandBus {
+ * class CountingBus extends FaultInjectingCommandBus {
  *   final AtomicInteger dispatched = new AtomicInteger();
  *
  *   CountingBus(CommandBus delegate) {
@@ -33,15 +33,13 @@ import org.streamrune.core.types.IdempotencyKey;
  * implementation, never the defaults of {@link CommandBus}. A saga runner therefore accepts the
  * decorator wherever it accepts the delegate (see the decorator section of {@link CommandBus}). A
  * subclass may override a method to observe, block or fail it; {@code super} applies the schedule,
- * {@link #delegate} does not. A subclass that overrides {@code execute} hands the delegate the
- * command instance and the key it received.
+ * {@link #delegate()} does not. A subclass that overrides {@code execute} hands the delegate the
+ * command instance and the key it received. This class overrides every method itself, so each one
+ * consults the schedule; the base class alone would forward a method added later without faults.
  */
-public class ForwardingCommandBus implements CommandBus {
+public class FaultInjectingCommandBus extends org.streamrune.core.ForwardingCommandBus {
 
   private static final Set<String> METHODS = FaultSchedule.methodsOf(CommandBus.class);
-
-  /** The bus every call is forwarded to. */
-  protected final CommandBus delegate;
 
   /** The faults injected into the forwarded calls, and their count. */
   protected final FaultSchedule schedule;
@@ -51,7 +49,7 @@ public class ForwardingCommandBus implements CommandBus {
    *
    * @param delegate the bus to forward to
    */
-  public ForwardingCommandBus(CommandBus delegate) {
+  public FaultInjectingCommandBus(CommandBus delegate) {
     this(delegate, FaultSchedule.none());
   }
 
@@ -63,28 +61,28 @@ public class ForwardingCommandBus implements CommandBus {
    * @throws IllegalArgumentException if {@code schedule} names a method {@link CommandBus} does not
    *     have
    */
-  public ForwardingCommandBus(CommandBus delegate, FaultSchedule schedule) {
-    this.delegate = Objects.requireNonNull(delegate, "delegate is required");
+  public FaultInjectingCommandBus(CommandBus delegate, FaultSchedule schedule) {
+    super(delegate);
     this.schedule = Objects.requireNonNull(schedule, "schedule is required").forMethods(METHODS);
   }
 
   @Override
   public <C extends Command> CommandResult execute(C command) {
-    return schedule.call("execute", () -> delegate.execute(command));
+    return schedule.call("execute", () -> delegate().execute(command));
   }
 
   @Override
   public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
-    return schedule.call("execute", () -> delegate.execute(command, key));
+    return schedule.call("execute", () -> delegate().execute(command, key));
   }
 
   @Override
   public boolean supportsIdempotentExecution() {
-    return schedule.call("supportsIdempotentExecution", delegate::supportsIdempotentExecution);
+    return schedule.call("supportsIdempotentExecution", delegate()::supportsIdempotentExecution);
   }
 
   @Override
   public Object sagaFenceStorageIdentity() {
-    return schedule.call("sagaFenceStorageIdentity", delegate::sagaFenceStorageIdentity);
+    return schedule.call("sagaFenceStorageIdentity", delegate()::sagaFenceStorageIdentity);
   }
 }

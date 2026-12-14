@@ -37,7 +37,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.SagaForwardFenceDispatchTest.MarkerCapturingBus;
-import org.streamrune.test.ForwardingCommandBus;
+import org.streamrune.test.FaultInjectingCommandBus;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
@@ -197,8 +197,8 @@ class SagaForwardFenceBuilderTest {
                 + " fences (PostgresEventStore; in tests InMemoryEventStore.withSagaStore("
                 + "theSagaStore)), or switch the fence off for this runner with"
                 + " SagaRunner.Builder.forwardFence(false). A decorator in front of a bus that"
-                + " fences forwards sagaFenceStorageIdentity() to it, as ForwardingCommandBus of"
-                + " streamrune-test does.");
+                + " fences forwards sagaFenceStorageIdentity() to it; one that extends"
+                + " org.streamrune.core.ForwardingCommandBus does.");
   }
 
   /** Forwards both execute methods and leaves the two wiring probes to their defaults. */
@@ -233,8 +233,8 @@ class SagaForwardFenceBuilderTest {
                 + " reports none (CommandBus.supportsIdempotentExecution() is false). Configure a"
                 + " CommandInbox on the CommandBus (VirtualThreadCommandBus.builder()"
                 + ".commandInbox(...)). A decorator in front of such a bus forwards"
-                + " supportsIdempotentExecution() and sagaFenceStorageIdentity() to it, as"
-                + " ForwardingCommandBus of streamrune-test does.");
+                + " supportsIdempotentExecution() and sagaFenceStorageIdentity() to it; one that"
+                + " extends org.streamrune.core.ForwardingCommandBus does.");
   }
 
   @Test
@@ -252,13 +252,23 @@ class SagaForwardFenceBuilderTest {
         .hasMessageStartingWith(
             "saga command dispatch requires idempotent execution, and "
                 + ProbeHidingDecorator.class.getName())
-        .hasMessageContaining("ForwardingCommandBus");
+        .hasMessageContaining("org.streamrune.core.ForwardingCommandBus");
   }
 
   @Test
   void aForwardingCommandBus_isAcceptedWhereverItsDelegateIs() {
     SagaRunner<State> runner =
-        runner(rows, new ForwardingCommandBus(busFencingAgainst(rows))).build();
+        runner(rows, new FaultInjectingCommandBus(busFencingAgainst(rows))).build();
+
+    assertThat(SagaForwardFenceDefault.effectiveOf(runner)).isTrue();
+  }
+
+  @Test
+  void aDecoratorExtendingTheCoreForwardingBase_isAcceptedWhereverItsDelegateIs() {
+    // A production decorator's base class, with nothing overridden: the probes reach the delegate.
+    var decorator = new org.streamrune.core.ForwardingCommandBus(busFencingAgainst(rows)) {};
+
+    SagaRunner<State> runner = runner(rows, decorator).build();
 
     assertThat(SagaForwardFenceDefault.effectiveOf(runner)).isTrue();
   }

@@ -365,7 +365,7 @@ class OutboxFailedReplayerTest {
     seedFailed("b", 5); // b1..b5 FAILED, increasing seq
     var casCalls = new ArrayList<String>();
     var spy =
-        new org.streamrune.test.ForwardingOutboxStore(store) {
+        new org.streamrune.test.FaultInjectingOutboxStore(store) {
           @Override
           public boolean skipFailed(OutboxEntryId id, String skippedBy, String reason) {
             casCalls.add(id.value());
@@ -394,7 +394,7 @@ class OutboxFailedReplayerTest {
   void skipFailed_bulk_rerunAfterPartialRun_skipsOnlyRowsStillFailed() {
     seedFailed("p", 4); // p1..p4
     var crashAfterTwo =
-        new org.streamrune.test.ForwardingOutboxStore(store) {
+        new org.streamrune.test.FaultInjectingOutboxStore(store) {
           int writes;
 
           @Override

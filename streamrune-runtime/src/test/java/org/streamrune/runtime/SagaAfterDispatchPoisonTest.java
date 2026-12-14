@@ -47,9 +47,9 @@ import org.streamrune.runtime.NamingQuarantineFixtures.ShipOrder;
 import org.streamrune.runtime.NamingQuarantineFixtures.World;
 import org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome;
 import org.streamrune.runtime.SagaDeadLetterReplayer.ResumeOutcome;
-import org.streamrune.test.ForwardingCommandBus;
-import org.streamrune.test.ForwardingSagaDeadLetterStore;
-import org.streamrune.test.ForwardingSagaStore;
+import org.streamrune.test.FaultInjectingCommandBus;
+import org.streamrune.test.FaultInjectingSagaDeadLetterStore;
+import org.streamrune.test.FaultInjectingSagaStore;
 
 /**
  * Every poison raised after forward commands of its trigger may have been stored publishes its
@@ -115,7 +115,7 @@ class SagaAfterDispatchPoisonTest {
     AtomicBoolean fenceOnce = new AtomicBoolean(true);
     Function<CommandBus, CommandBus> fencing =
         bus ->
-            new ForwardingCommandBus(bus) {
+            new FaultInjectingCommandBus(bus) {
               @Override
               public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
                 if (command instanceof ShipOrder && fenceOnce.getAndSet(false)) {
@@ -141,7 +141,7 @@ class SagaAfterDispatchPoisonTest {
     World w = new World();
     AtomicBoolean failOnce = new AtomicBoolean(true);
     SagaStore failingWrite =
-        new ForwardingSagaStore(w.sagas) {
+        new FaultInjectingSagaStore(w.sagas) {
           @Override
           public void applyEvent(
               SagaId sagaId,
@@ -173,7 +173,7 @@ class SagaAfterDispatchPoisonTest {
     World w = new World();
     w.deciders.rejectShipping = true;
     SagaStore failingClaim =
-        new ForwardingSagaStore(w.sagas) {
+        new FaultInjectingSagaStore(w.sagas) {
           @Override
           public void claimCompensating(
               SagaId sagaId,
@@ -272,7 +272,7 @@ class SagaAfterDispatchPoisonTest {
     World w = new World();
     AtomicBoolean failTerminalWrites = new AtomicBoolean();
     SagaStore failing =
-        new ForwardingSagaStore(w.sagas) {
+        new FaultInjectingSagaStore(w.sagas) {
           @Override
           public void applyEvent(
               SagaId sagaId,
@@ -319,7 +319,7 @@ class SagaAfterDispatchPoisonTest {
     AtomicBoolean failLoads = new AtomicBoolean();
     AtomicBoolean loseOnce = new AtomicBoolean(true);
     SagaStore losing =
-        new ForwardingSagaStore(w.sagas) {
+        new FaultInjectingSagaStore(w.sagas) {
           @Override
           public void applyEvent(
               SagaId sagaId,
@@ -371,7 +371,7 @@ class SagaAfterDispatchPoisonTest {
     AtomicBoolean fenceOnce = new AtomicBoolean(true);
     Function<CommandBus, CommandBus> fencing =
         bus ->
-            new ForwardingCommandBus(bus) {
+            new FaultInjectingCommandBus(bus) {
               @Override
               public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
                 if (command instanceof ShipOrder && fenceOnce.getAndSet(false)) {
@@ -383,7 +383,7 @@ class SagaAfterDispatchPoisonTest {
               }
             };
     SagaStore unreadable =
-        new ForwardingSagaStore(w.sagas) {
+        new FaultInjectingSagaStore(w.sagas) {
           @Override
           public <T extends SagaState> Optional<LoadedSaga<T>> load(
               SagaId sagaId, SagaType sagaType, Class<T> stateType) {
@@ -438,7 +438,7 @@ class SagaAfterDispatchPoisonTest {
   }
 
   private static SagaDeadLetterStore crashAfterPublish(SagaDeadLetterStore store) {
-    return new ForwardingSagaDeadLetterStore(store) {
+    return new FaultInjectingSagaDeadLetterStore(store) {
       @Override
       public void publishShielded(SagaDeadLetterEntry entry) {
         super.publishShielded(entry);

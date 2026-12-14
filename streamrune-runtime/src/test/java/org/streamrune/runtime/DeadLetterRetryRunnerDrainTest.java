@@ -30,7 +30,7 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
-import org.streamrune.test.ForwardingDeadLetterQueue;
+import org.streamrune.test.FaultInjectingDeadLetterQueue;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.MutableClock;
 
@@ -48,7 +48,7 @@ class DeadLetterRetryRunnerDrainTest {
   private final InMemoryDeadLetterQueue entries = new InMemoryDeadLetterQueue(clock);
   private final List<Integer> reads = new CopyOnWriteArrayList<>();
   private final DeadLetterQueue dlq =
-      new ForwardingDeadLetterQueue(entries) {
+      new FaultInjectingDeadLetterQueue(entries) {
         @Override
         public List<DeadLetterEntry> readRetryable(
             int maxRetries, int limit, boolean includeUnkeyed, Instant keyedCutoff) {

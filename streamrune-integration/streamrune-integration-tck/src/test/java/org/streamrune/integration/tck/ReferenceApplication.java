@@ -108,7 +108,7 @@ import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.TracingProjectionDecorator;
 import org.streamrune.runtime.TracingSettings;
 import org.streamrune.runtime.VirtualThreadCommandBus;
-import org.streamrune.test.ForwardingEventStore;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 
@@ -710,7 +710,7 @@ final class ReferenceApplication implements Application {
 
   /** {@code store} giving the stores' append signal after each append, as SQLite's does. */
   private EventStore signalling(EventStore store) {
-    return new ForwardingEventStore(store) {
+    return new FaultInjectingEventStore(store) {
       @Override
       public AppendResult append(
           StreamId streamId, List<org.streamrune.core.EventEnvelope> events, Version expected) {
@@ -769,7 +769,7 @@ final class ReferenceApplication implements Application {
     OutboxEventMapper mapper = mappers.getFirst();
     OutboxStore outbox = outboxes.getFirst();
     boolean atomic = keeps(Rule.OUTBOX_IN_THE_APPEND);
-    return new ForwardingEventStore(store) {
+    return new FaultInjectingEventStore(store) {
       @Override
       public AppendResult append(
           StreamId streamId, List<org.streamrune.core.EventEnvelope> events, Version expected) {

@@ -24,9 +24,9 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.CommandDeadLetteredException.PendingOutcome;
+import org.streamrune.test.FaultInjectingDeadLetterQueue;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.FaultSchedule;
-import org.streamrune.test.ForwardingDeadLetterQueue;
-import org.streamrune.test.ForwardingEventStore;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
@@ -62,7 +62,7 @@ class DeadLetterOneEntryPerKeyTest {
           .throwing(() -> new EventStoreException("connection reset by peer"))
           .failAlways("appendWithKey")
           .failAlways("append");
-  private final ForwardingEventStore store = new ForwardingEventStore(events, outage);
+  private final FaultInjectingEventStore store = new FaultInjectingEventStore(events, outage);
   private final InMemoryDeadLetterQueue deadLetters = new InMemoryDeadLetterQueue();
 
   @Test
@@ -212,7 +212,7 @@ class DeadLetterOneEntryPerKeyTest {
     var bothLookedUp = new java.util.concurrent.CyclicBarrier(2);
     var lookedUp = ThreadLocal.withInitial(() -> false);
     var queue =
-        new ForwardingDeadLetterQueue(deadLetters) {
+        new FaultInjectingDeadLetterQueue(deadLetters) {
           @Override
           public List<DeadLetterEntry> findByIdempotencyKey(IdempotencyKey key) {
             List<DeadLetterEntry> found = super.findByIdempotencyKey(key);
@@ -236,7 +236,7 @@ class DeadLetterOneEntryPerKeyTest {
         VirtualThreadCommandBus.builder()
             .eventTypeRegistry(TestEventTypes.simpleNames())
             .eventStore(
-                new ForwardingEventStore(
+                new FaultInjectingEventStore(
                     new InMemoryEventStore(TYPES).withCommandInbox(otherInbox), outage))
             .commandInbox(otherInbox)
             .deadLetterQueue(queue)
@@ -318,7 +318,7 @@ class DeadLetterOneEntryPerKeyTest {
   @Test
   void aFailedLookup_storesTheEntry() {
     var faults = FaultSchedule.none();
-    var queue = new ForwardingDeadLetterQueue(deadLetters, faults);
+    var queue = new FaultInjectingDeadLetterQueue(deadLetters, faults);
     var bus = bus(queue).build();
     var key = IdempotencyKey.of("op-lookup-down");
     faults.failOnce("findByIdempotencyKey");
@@ -339,7 +339,7 @@ class DeadLetterOneEntryPerKeyTest {
   @Test
   void aFailedLookup_againstAHeldCommand_isAnsweredWithTheStoredEntry() {
     var faults = FaultSchedule.none();
-    var queue = new ForwardingDeadLetterQueue(deadLetters, faults);
+    var queue = new FaultInjectingDeadLetterQueue(deadLetters, faults);
     var bus = bus(queue).build();
     var key = IdempotencyKey.of("op-lookup-down-again");
     var first = deadLettered(() -> bus.execute(new Adjust("c-10b", 5), key));
@@ -360,7 +360,7 @@ class DeadLetterOneEntryPerKeyTest {
   @Test
   void aFailedReadAfterThePublish_answersWithThisSendsEntry() {
     var queue =
-        new ForwardingDeadLetterQueue(deadLetters) {
+        new FaultInjectingDeadLetterQueue(deadLetters) {
           private int lookups;
 
           @Override

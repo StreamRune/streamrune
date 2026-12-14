@@ -368,7 +368,7 @@ class OutboxPollerTest {
     // window the poller cannot know, so build() refuses it and names the offending store. A
     // non-positive Duration remains the deliberate opt-out.
     var nullLeaseStore =
-        new org.streamrune.test.ForwardingOutboxStore(afStore()) {
+        new org.streamrune.test.FaultInjectingOutboxStore(afStore()) {
           @Override
           public Duration claimLease() {
             return null;
@@ -391,7 +391,7 @@ class OutboxPollerTest {
     // zero in-flight horizon never trips the guard, but the relay still reads the lease to bound
     // its publish deadline, so a store that cannot state one is refused at wiring.
     var nullLeaseStore =
-        new org.streamrune.test.ForwardingOutboxStore(afStore()) {
+        new org.streamrune.test.FaultInjectingOutboxStore(afStore()) {
           @Override
           public Duration claimLease() {
             return null;
@@ -414,7 +414,7 @@ class OutboxPollerTest {
     // another (or under null) later.
     var reads = new java.util.concurrent.atomic.AtomicInteger();
     var countingStore =
-        new org.streamrune.test.ForwardingOutboxStore(afStore()) {
+        new org.streamrune.test.FaultInjectingOutboxStore(afStore()) {
           @Override
           public Duration claimLease() {
             reads.incrementAndGet();
@@ -3421,7 +3421,7 @@ class OutboxPollerTest {
     // A store that does not say which ordering it enforces fails at wiring, like the claimLease
     // precedent: the poller logs and reasons about the mode, so it must be stated.
     var noModeStore =
-        new org.streamrune.test.ForwardingOutboxStore(afStore()) {
+        new org.streamrune.test.FaultInjectingOutboxStore(afStore()) {
           @Override
           public org.streamrune.core.outbox.OutboxOrderingMode orderingMode() {
             throw new UnsupportedOperationException("orderingMode is not implemented");
@@ -3446,7 +3446,7 @@ class OutboxPollerTest {
     // exactly that. Treating it as "not strict" would relay availability-first over a store whose
     // ordering the poller cannot know, so build() refuses it and names the offending store.
     var nullModeStore =
-        new org.streamrune.test.ForwardingOutboxStore(afStore()) {
+        new org.streamrune.test.FaultInjectingOutboxStore(afStore()) {
           @Override
           public org.streamrune.core.outbox.OutboxOrderingMode orderingMode() {
             return null;
@@ -3605,7 +3605,7 @@ class OutboxPollerTest {
   void sampleObservability_degradesWhenStoreCannotSampleBlockage_warnsOnceNamingTheConsequence() {
     var calls = new java.util.concurrent.atomic.AtomicInteger();
     var noSample =
-        new org.streamrune.test.ForwardingOutboxStore(afStore()) {
+        new org.streamrune.test.FaultInjectingOutboxStore(afStore()) {
           @Override
           public BlockageSample sampleBlockage() {
             calls.incrementAndGet();
@@ -3705,7 +3705,7 @@ class OutboxPollerTest {
   void legacyCheck_retriesNextCycleWhenTheReadThrows_armsAfterSuccess() {
     var calls = new java.util.concurrent.atomic.AtomicInteger();
     var flaky =
-        new org.streamrune.test.ForwardingOutboxStore(strictStore()) {
+        new org.streamrune.test.FaultInjectingOutboxStore(strictStore()) {
           @Override
           public BlockageSample sampleBlockage() {
             if (calls.incrementAndGet() == 1) {

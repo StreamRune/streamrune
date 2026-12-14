@@ -39,7 +39,7 @@ import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.StreamId;
-import org.streamrune.test.ForwardingOutboxStore;
+import org.streamrune.test.FaultInjectingOutboxStore;
 import org.streamrune.test.InMemoryOutboxStore;
 
 /**
@@ -713,7 +713,7 @@ class OutboxPollerWakeUpTest {
   }
 
   /** The in-memory store, counting its claims and, when told to, failing them. */
-  private static final class ClaimCountingStore extends ForwardingOutboxStore {
+  private static final class ClaimCountingStore extends FaultInjectingOutboxStore {
     final AtomicInteger claims = new AtomicInteger();
     final List<Long> claimedAt = new CopyOnWriteArrayList<>();
     final AtomicReference<Thread> thread = new AtomicReference<>();

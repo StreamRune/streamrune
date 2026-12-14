@@ -558,25 +558,7 @@ public static final record org.streamrune.test.EventStreamFixtures$StoredEvent
   public org.streamrune.core.types.StreamId streamId()
   public org.streamrune.core.types.Version version()
 
-public final class org.streamrune.test.FaultSchedule
-  public int calls()
-  public int calls(java.lang.String)
-  public org.streamrune.test.FaultSchedule crashAfter(java.lang.String)
-  public org.streamrune.test.FaultSchedule failAlways(java.lang.String)
-  public org.streamrune.test.FaultSchedule failAt(java.lang.String, int)
-  public org.streamrune.test.FaultSchedule failOnce(java.lang.String)
-  public org.streamrune.test.FaultSchedule throwing(java.util.function.Supplier<? extends java.lang.RuntimeException>)
-  public static org.streamrune.test.FaultSchedule none()
-  public void reset()
-
-public abstract class org.streamrune.test.ForgottenSubjectStoreContract
-  protected abstract org.streamrune.crypto.ForgottenSubjectStore newStore()
-  protected boolean durable()
-  protected org.streamrune.crypto.ForgottenSubjectStore sameStateNewInstance(org.streamrune.crypto.ForgottenSubjectStore)
-  public <init>()
-
-public class org.streamrune.test.ForwardingCommandBus implements org.streamrune.core.CommandBus
-  protected final org.streamrune.core.CommandBus delegate
+public class org.streamrune.test.FaultInjectingCommandBus extends org.streamrune.core.ForwardingCommandBus
   protected final org.streamrune.test.FaultSchedule schedule
   public <C extends org.streamrune.core.Command> org.streamrune.core.CommandBus$CommandResult execute(C)
   public <C extends org.streamrune.core.Command> org.streamrune.core.CommandBus$CommandResult execute(C, org.streamrune.core.types.IdempotencyKey)
@@ -585,7 +567,7 @@ public class org.streamrune.test.ForwardingCommandBus implements org.streamrune.
   public boolean supportsIdempotentExecution()
   public java.lang.Object sagaFenceStorageIdentity()
 
-public class org.streamrune.test.ForwardingDeadLetterQueue implements org.streamrune.core.DeadLetterQueue
+public class org.streamrune.test.FaultInjectingDeadLetterQueue implements org.streamrune.core.DeadLetterQueue
   protected final org.streamrune.core.DeadLetterQueue delegate
   protected final org.streamrune.test.FaultSchedule schedule
   public <init>(org.streamrune.core.DeadLetterQueue)
@@ -602,7 +584,7 @@ public class org.streamrune.test.ForwardingDeadLetterQueue implements org.stream
   public void publish(org.streamrune.core.DeadLetterQueue$DeadLetterPublishRequest)
   public void updateAttempts(org.streamrune.core.types.CommandId, int, java.time.Instant)
 
-public class org.streamrune.test.ForwardingEventStore implements org.streamrune.core.EventStore
+public class org.streamrune.test.FaultInjectingEventStore implements org.streamrune.core.EventStore
   protected final org.streamrune.core.EventStore delegate
   protected final org.streamrune.test.FaultSchedule schedule
   public <init>(org.streamrune.core.EventStore)
@@ -620,7 +602,7 @@ public class org.streamrune.test.ForwardingEventStore implements org.streamrune.
   public void saveSnapshot(org.streamrune.core.types.StreamId, org.streamrune.core.types.Version, org.streamrune.core.AggregateState)
   public void saveSnapshot(org.streamrune.core.types.StreamId, org.streamrune.core.types.Version, org.streamrune.core.AggregateState, int)
 
-public class org.streamrune.test.ForwardingOffsetStore implements org.streamrune.core.projection.OffsetStore
+public class org.streamrune.test.FaultInjectingOffsetStore implements org.streamrune.core.projection.OffsetStore
   protected final org.streamrune.core.projection.OffsetStore delegate
   protected final org.streamrune.test.FaultSchedule schedule
   public <init>(org.streamrune.core.projection.OffsetStore)
@@ -630,7 +612,7 @@ public class org.streamrune.test.ForwardingOffsetStore implements org.streamrune
   public void reset(org.streamrune.core.types.ProjectionName)
   public void saveOffset(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
 
-public class org.streamrune.test.ForwardingOutboxStore implements org.streamrune.core.outbox.OutboxStore
+public class org.streamrune.test.FaultInjectingOutboxStore implements org.streamrune.core.outbox.OutboxStore
   protected final org.streamrune.core.outbox.OutboxStore delegate
   protected final org.streamrune.test.FaultSchedule schedule
   public <init>(org.streamrune.core.outbox.OutboxStore)
@@ -655,7 +637,7 @@ public class org.streamrune.test.ForwardingOutboxStore implements org.streamrune
   public void delete(org.streamrune.core.outbox.OutboxEntryId)
   public void save(org.streamrune.core.outbox.OutboxEntry)
 
-public class org.streamrune.test.ForwardingProjectionDeadLetterStore implements org.streamrune.core.projection.ProjectionDeadLetterStore
+public class org.streamrune.test.FaultInjectingProjectionDeadLetterStore implements org.streamrune.core.projection.ProjectionDeadLetterStore
   protected final org.streamrune.core.projection.ProjectionDeadLetterStore delegate
   protected final org.streamrune.test.FaultSchedule schedule
   public <init>(org.streamrune.core.projection.ProjectionDeadLetterStore)
@@ -666,7 +648,7 @@ public class org.streamrune.test.ForwardingProjectionDeadLetterStore implements 
   public void discard(org.streamrune.core.types.ProjectionName, org.streamrune.core.types.GlobalOffset)
   public void save(org.streamrune.core.projection.ProjectionDeadLetterEntry)
 
-public class org.streamrune.test.ForwardingSagaDeadLetterStore implements org.streamrune.core.saga.SagaDeadLetterStore
+public class org.streamrune.test.FaultInjectingSagaDeadLetterStore implements org.streamrune.core.saga.SagaDeadLetterStore
   protected final org.streamrune.core.saga.SagaDeadLetterStore delegate
   protected final org.streamrune.test.FaultSchedule schedule
   public <init>(org.streamrune.core.saga.SagaDeadLetterStore)
@@ -686,7 +668,7 @@ public class org.streamrune.test.ForwardingSagaDeadLetterStore implements org.st
   public void publishShielded(org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry)
   public void setResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset, org.streamrune.core.saga.SagaId)
 
-public class org.streamrune.test.ForwardingSagaStore implements org.streamrune.core.saga.SagaStore
+public class org.streamrune.test.FaultInjectingSagaStore implements org.streamrune.core.saga.SagaStore
   protected final org.streamrune.core.saga.SagaStore delegate
   protected final org.streamrune.test.FaultSchedule schedule
   public <S extends org.streamrune.core.saga.SagaState> java.util.Optional<org.streamrune.core.saga.LoadedSaga<S>> load(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, java.lang.Class<S>)
@@ -712,6 +694,23 @@ public class org.streamrune.test.ForwardingSagaStore implements org.streamrune.c
   public void delete(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType)
   public void setDeadLetterPending(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, boolean)
   public void update(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaState, org.streamrune.core.saga.SagaStatus, long)
+
+public final class org.streamrune.test.FaultSchedule
+  public int calls()
+  public int calls(java.lang.String)
+  public org.streamrune.test.FaultSchedule crashAfter(java.lang.String)
+  public org.streamrune.test.FaultSchedule failAlways(java.lang.String)
+  public org.streamrune.test.FaultSchedule failAt(java.lang.String, int)
+  public org.streamrune.test.FaultSchedule failOnce(java.lang.String)
+  public org.streamrune.test.FaultSchedule throwing(java.util.function.Supplier<? extends java.lang.RuntimeException>)
+  public static org.streamrune.test.FaultSchedule none()
+  public void reset()
+
+public abstract class org.streamrune.test.ForgottenSubjectStoreContract
+  protected abstract org.streamrune.crypto.ForgottenSubjectStore newStore()
+  protected boolean durable()
+  protected org.streamrune.crypto.ForgottenSubjectStore sameStateNewInstance(org.streamrune.crypto.ForgottenSubjectStore)
+  public <init>()
 
 public final class org.streamrune.test.InMemoryCommandBus implements org.streamrune.core.CommandBus, java.lang.AutoCloseable
   public <C extends org.streamrune.core.Command, S extends org.streamrune.core.AggregateState, E extends org.streamrune.core.DomainEvent> org.streamrune.test.InMemoryCommandBus register(org.streamrune.test.InMemoryCommandBus$DeciderRegistration<C, S, E>)

@@ -41,7 +41,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
-import org.streamrune.test.ForwardingEventStore;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 
@@ -63,8 +63,8 @@ class PollingEventSubscriptionReadFailureTest {
   private final InMemoryEventStore events = new InMemoryEventStore(TYPES);
   private final AtomicBoolean readFails = new AtomicBoolean(true);
   private final AtomicBoolean transientFailure = new AtomicBoolean();
-  private final ForwardingEventStore store =
-      new ForwardingEventStore(events) {
+  private final FaultInjectingEventStore store =
+      new FaultInjectingEventStore(events) {
         @Override
         public List<EventEnvelope> readGlobalStream(GlobalOffset afterOffset, int maxCount) {
           if (readFails.get()) {

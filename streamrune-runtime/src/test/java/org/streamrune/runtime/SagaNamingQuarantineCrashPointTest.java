@@ -26,9 +26,9 @@ import org.streamrune.runtime.NamingQuarantineFixtures.ReserveStock;
 import org.streamrune.runtime.NamingQuarantineFixtures.ShipOrder;
 import org.streamrune.runtime.NamingQuarantineFixtures.World;
 import org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome;
-import org.streamrune.test.ForwardingCommandBus;
-import org.streamrune.test.ForwardingSagaDeadLetterStore;
-import org.streamrune.test.ForwardingSagaStore;
+import org.streamrune.test.FaultInjectingCommandBus;
+import org.streamrune.test.FaultInjectingSagaDeadLetterStore;
+import org.streamrune.test.FaultInjectingSagaStore;
 
 /**
  * The crash points of a naming quarantine and of its replay: a process stops at one of them (the
@@ -173,7 +173,7 @@ class SagaNamingQuarantineCrashPointTest {
   private static Function<CommandBus, CommandBus> crashOnCommand(
       Class<? extends Command> type, boolean afterItRan) {
     return bus ->
-        new ForwardingCommandBus(bus) {
+        new FaultInjectingCommandBus(bus) {
           @Override
           public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
             if (type.isInstance(command) && !afterItRan) {
@@ -189,7 +189,7 @@ class SagaNamingQuarantineCrashPointTest {
   }
 
   private static SagaDeadLetterStore crashOnPublish(SagaDeadLetterStore store, boolean after) {
-    return new ForwardingSagaDeadLetterStore(store) {
+    return new FaultInjectingSagaDeadLetterStore(store) {
       @Override
       public void publishShielded(SagaDeadLetterEntry entry) {
         if (!after) {
@@ -202,7 +202,7 @@ class SagaNamingQuarantineCrashPointTest {
   }
 
   private static SagaStore crashAfterFault(SagaStore store) {
-    return new ForwardingSagaStore(store) {
+    return new FaultInjectingSagaStore(store) {
       @Override
       public boolean markFaulted(SagaId sagaId, SagaType sagaType, long expectedVersion) {
         super.markFaulted(sagaId, sagaType, expectedVersion);
@@ -213,7 +213,7 @@ class SagaNamingQuarantineCrashPointTest {
 
   /** A store that stops after the first event write of a replay. */
   static SagaStore crashAfterReplayedEventWrite(SagaStore store) {
-    return new ForwardingSagaStore(store) {
+    return new FaultInjectingSagaStore(store) {
       private boolean crashed;
 
       @Override
@@ -234,7 +234,7 @@ class SagaNamingQuarantineCrashPointTest {
   }
 
   private static SagaStore crashBeforeEventWrite(SagaStore store) {
-    return new ForwardingSagaStore(store) {
+    return new FaultInjectingSagaStore(store) {
       @Override
       public void applyEvent(
           SagaId sagaId,

@@ -14,7 +14,7 @@ import org.streamrune.core.outbox.OutboxStatus;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.StreamId;
-import org.streamrune.test.ForwardingOutboxStore;
+import org.streamrune.test.FaultInjectingOutboxStore;
 import org.streamrune.test.InMemoryOutboxStore;
 
 /**
@@ -94,7 +94,7 @@ class OutboxOrderingCrashPointTest {
           .isTrue();
     }
     var crashAfterTwo =
-        new ForwardingOutboxStore(store) {
+        new FaultInjectingOutboxStore(store) {
           int resets;
 
           @Override

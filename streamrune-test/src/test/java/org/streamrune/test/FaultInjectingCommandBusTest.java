@@ -22,7 +22,7 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 
-class ForwardingCommandBusTest {
+class FaultInjectingCommandBusTest {
 
   private static final EventTypeRegistry TYPES =
       SimpleEventTypeRegistry.builder()
@@ -68,26 +68,26 @@ class ForwardingCommandBusTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_theProbesIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        CommandBus.class, ForwardingCommandBus.class, 4);
+        CommandBus.class, FaultInjectingCommandBus.class, 4);
   }
 
   @Test
   void everyMethodForwardsToTheSameMethodOfTheDelegate() {
     ForwardingDecoratorChecks.assertEveryMethodForwards(
-        CommandBus.class, ForwardingCommandBus::new);
+        CommandBus.class, FaultInjectingCommandBus::new);
   }
 
   @Test
   void everyMethodConsultsTheScheduleUnderItsOwnName() {
     ForwardingDecoratorChecks.assertEveryMethodConsultsTheSchedule(
-        CommandBus.class, ForwardingCommandBus::new);
+        CommandBus.class, FaultInjectingCommandBus::new);
   }
 
   @Test
   void failOnce_failsTheFirstCommandBeforeItRuns_andTheSecondSucceeds() {
     var store = new InMemoryEventStore(TYPES);
     var faults = FaultSchedule.none().failOnce("execute");
-    var forwarding = new ForwardingCommandBus(bus(store), faults);
+    var forwarding = new FaultInjectingCommandBus(bus(store), faults);
     StreamId cart = StreamId.of(CART, AggregateId.of("cart-1"));
 
     assertThrows(InjectedFaultException.class, () -> forwarding.execute(new OpenCart("cart-1")));
@@ -119,12 +119,13 @@ class ForwardingCommandBusTest {
             return fenceIdentity;
           }
         };
-    var forwarding = new ForwardingCommandBus(keyed);
+    var forwarding = new FaultInjectingCommandBus(keyed);
 
     assertTrue(forwarding.supportsIdempotentExecution());
     assertSame(fenceIdentity, forwarding.sagaFenceStorageIdentity());
     assertFalse(
-        new ForwardingCommandBus(bus(new InMemoryEventStore(TYPES))).supportsIdempotentExecution());
+        new FaultInjectingCommandBus(bus(new InMemoryEventStore(TYPES)))
+            .supportsIdempotentExecution());
   }
 
   @Test
@@ -147,7 +148,7 @@ class ForwardingCommandBusTest {
         };
     var counted = new ArrayList<Command>();
     var decorator =
-        new ForwardingCommandBus(recording) {
+        new FaultInjectingCommandBus(recording) {
           @Override
           public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
             counted.add(command);
@@ -171,6 +172,6 @@ class ForwardingCommandBusTest {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> new ForwardingCommandBus(bus(new InMemoryEventStore(TYPES)), misspelled));
+        () -> new FaultInjectingCommandBus(bus(new InMemoryEventStore(TYPES)), misspelled));
   }
 }

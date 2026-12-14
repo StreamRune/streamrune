@@ -27,7 +27,7 @@ import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.SubscriptionName;
-import org.streamrune.test.ForwardingEventStore;
+import org.streamrune.test.FaultInjectingEventStore;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryOffsetStore;
 
@@ -68,7 +68,7 @@ class StopInterruptLogTest {
    * An event store whose global reads block, once armed, until the reading thread is interrupted,
    * and then fail as a JDBC read does.
    */
-  private static final class InterruptibleReads extends ForwardingEventStore {
+  private static final class InterruptibleReads extends FaultInjectingEventStore {
     final AtomicBoolean armed = new AtomicBoolean();
     final CountDownLatch inTheRead = new CountDownLatch(1);
 

@@ -201,7 +201,8 @@ are read-only for applications: the configuration keys are API, the types' const
 Interfaces that applications implement (an `EventStore`, a `CommandBus` decorator, a
 `CommandInterceptor`, a `SagaStore` and the other ports) may gain new `default` methods in a minor
 release. A class that implements such an interface keeps compiling; a decorator forwards a new
-method once it wants the delegate's answer instead of the default.
+method once it wants the delegate's answer instead of the default. A `CommandBus` decorator that
+extends `ForwardingCommandBus` (`streamrune-core`) gets every method forwarded, new ones included.
 
 Some interfaces are provided by StreamRune only: applications call them and do not implement them,
 and they may gain abstract methods in a minor release. They are `StreamRuneBackend`,
