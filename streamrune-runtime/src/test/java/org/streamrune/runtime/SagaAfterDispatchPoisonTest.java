@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
@@ -24,8 +25,10 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
+import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry;
 import org.streamrune.core.saga.SagaForwardFencedException;
@@ -302,6 +305,129 @@ class SagaAfterDispatchPoisonTest {
     assertThat(node.replayer().replayAll(sagaId("a")))
         .doesNotContain(ReplayOutcome.STALE_REDRIVE_BLOCKED);
     assertThat(w.row("a").status()).isEqualTo(SagaStatus.COMPLETED);
+  }
+
+  /**
+   * The step's event write loses its compare-and-swap after every forward command committed, and
+   * the step run again fails to read the row. That poison is raised on the second attempt of a step
+   * whose first attempt stored commands, so it is flagged after dispatch and anchored at the
+   * trigger, and a replay past the window from it is refused.
+   */
+  @Test
+  void aPoisonOfAStepRunAgainAfterALostCompareAndSwapIsAnchoredAtTheTrigger() {
+    World w = new World();
+    AtomicBoolean failLoads = new AtomicBoolean();
+    AtomicBoolean loseOnce = new AtomicBoolean(true);
+    SagaStore losing =
+        new ForwardingSagaStore(w.sagas) {
+          @Override
+          public void applyEvent(
+              SagaId sagaId,
+              SagaType sagaType,
+              SagaState state,
+              SagaStatus status,
+              long expectedVersion,
+              AppliedEvent applied) {
+            if (loseOnce.getAndSet(false)) {
+              failLoads.set(true);
+              throw new OptimisticLockException("lost to another writer");
+            }
+            super.applyEvent(sagaId, sagaType, state, status, expectedVersion, applied);
+          }
+
+          @Override
+          public <T extends SagaState> Optional<LoadedSaga<T>> load(
+              SagaId sagaId, SagaType sagaType, Class<T> stateType) {
+            if (failLoads.get()) {
+              throw deterministicConversionFailure(sagaId);
+            }
+            return super.load(sagaId, sagaType, stateType);
+          }
+        };
+    Node node = w.node(FIXED, bus -> bus, losing, w.sagaDeadLetters);
+    node.place("a", true);
+    node.deliver();
+    failLoads.set(false);
+
+    SagaDeadLetterEntry entry = w.entries("a").getFirst();
+    assertThat(entry.errorType()).isEqualTo(SagaStateSerializationException.class.getName());
+    assertThat(entry.firstReplayStartedAt()).isEqualTo(w.placedAt("a"));
+    assertThat(w.deciders.notify.decisions).as("the first attempt stored its commands").hasValue(1);
+
+    w.clock.advance(Duration.ofDays(8));
+    assertThat(node.replayer().replayAll(sagaId("a")))
+        .containsExactly(ReplayOutcome.STALE_REDRIVE_BLOCKED);
+  }
+
+  /**
+   * A forward command is refused as fenced, and the row read after the refusal fails its
+   * conversion: the commands before the refused one are stored, so the poison is anchored at the
+   * trigger.
+   */
+  @Test
+  void aConversionFailureOfTheReadAfterAFenceRefusalIsAnchoredAtTheTrigger() {
+    World w = new World();
+    AtomicBoolean failLoads = new AtomicBoolean();
+    AtomicBoolean fenceOnce = new AtomicBoolean(true);
+    Function<CommandBus, CommandBus> fencing =
+        bus ->
+            new ForwardingCommandBus(bus) {
+              @Override
+              public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
+                if (command instanceof ShipOrder && fenceOnce.getAndSet(false)) {
+                  failLoads.set(true);
+                  throw new SagaForwardFencedException(
+                      SagaOrigin.dispatchedBy(SAGA_TYPE, sagaId("a")));
+                }
+                return super.execute(command, key);
+              }
+            };
+    SagaStore unreadable =
+        new ForwardingSagaStore(w.sagas) {
+          @Override
+          public <T extends SagaState> Optional<LoadedSaga<T>> load(
+              SagaId sagaId, SagaType sagaType, Class<T> stateType) {
+            if (failLoads.get()) {
+              throw deterministicConversionFailure(sagaId);
+            }
+            return super.load(sagaId, sagaType, stateType);
+          }
+        };
+    Node node = w.node(FIXED, fencing, unreadable, w.sagaDeadLetters);
+    node.place("a", true);
+    node.deliver();
+    failLoads.set(false);
+
+    SagaDeadLetterEntry entry = w.entries("a").getFirst();
+    assertThat(entry.errorType()).isEqualTo(SagaStateSerializationException.class.getName());
+    assertThat(entry.firstReplayStartedAt()).isEqualTo(w.placedAt("a"));
+
+    w.clock.advance(Duration.ofDays(8));
+    assertThat(node.replayer().replayAll(sagaId("a")))
+        .containsExactly(ReplayOutcome.STALE_REDRIVE_BLOCKED);
+  }
+
+  /**
+   * An event timestamped ahead of the runner's clock: the anchor is the runner's instant, so the
+   * guard still counts the window from the first run, and a replay a window later is refused.
+   */
+  @Test
+  void anEventTimestampedAheadOfTheRunnersClockIsAnchoredAtTheRunnersInstant() {
+    World w = new World();
+    Instant runnerNow = w.clock.instant();
+    w.clock.advance(Duration.ofDays(1));
+    Node broken = w.node(BROKEN);
+    broken.place("a", true); // the event carries a timestamp one day ahead
+    w.clock.setInstant(runnerNow);
+    broken.deliver();
+
+    SagaDeadLetterEntry entry = w.entries("a").getFirst();
+    assertThat(w.placedAt("a")).isAfter(runnerNow);
+    assertThat(entry.firstReplayStartedAt()).isEqualTo(runnerNow);
+
+    w.clock.advance(Duration.ofDays(7).plusHours(1));
+    assertThat(w.node(FIXED).replayer().replayAll(sagaId("a")))
+        .containsExactly(ReplayOutcome.STALE_REDRIVE_BLOCKED);
   }
 
   /** A process stopping at a point. */

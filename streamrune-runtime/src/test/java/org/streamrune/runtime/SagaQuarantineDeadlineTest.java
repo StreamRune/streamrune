@@ -209,6 +209,57 @@ class SagaQuarantineDeadlineTest {
     assertThat(w.row("a").status()).isEqualTo(SagaStatus.COMPLETED);
   }
 
+  /**
+   * Two poll cycles of one runner overlap: the first selects the saga past its deadline, the saga
+   * is quarantined and replayed, and a second cycle runs to its end before the first claims. Each
+   * cycle keeps its own cutoff, so the first still leaves the restarted saga alone.
+   */
+  @Test
+  void anOverlappingPollCycleDoesNotTakeTheFirstCyclesCutoff() {
+    World w = new World();
+    Node stopped =
+        w.node(
+            BROKEN,
+            bus ->
+                new ForwardingCommandBus(bus) {
+                  @Override
+                  public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
+                    throw new SagaNamingQuarantineCrashPointTest.Crash("before " + command);
+                  }
+                },
+            w.sagas,
+            w.sagaDeadLetters);
+    stopped.place("a", true);
+    try {
+      stopped.deliver();
+    } catch (SagaNamingQuarantineCrashPointTest.Crash expected) {
+      // the genesis-pending row, RUNNING
+    }
+    w.clock.advance(Duration.ofMinutes(10));
+
+    AtomicReference<Node> poll = new AtomicReference<>();
+    AtomicBoolean once = new AtomicBoolean(true);
+    SagaStore secondCycleInsideTheFirst =
+        new ForwardingSagaStore(w.sagas) {
+          @Override
+          public List<SagaId> findTimedOut(SagaType sagaType, Instant cutoff, int limit) {
+            List<SagaId> selected = super.findTimedOut(sagaType, cutoff, limit);
+            if (once.getAndSet(false)) {
+              w.node(BROKEN).deliver();
+              w.node(FIXED).replayer().replayAll(sagaId("a"));
+              poll.get().timeouts().pollCycle(cutoff); // a second cycle, run to its end
+            }
+            return selected;
+          }
+        };
+    poll.set(w.node(FIXED, bus -> bus, w.sagas, w.sagaDeadLetters, secondCycleInsideTheFirst));
+    poll.get().timeouts().pollCycle(cutoff(w));
+
+    assertThat(once).isFalse();
+    assertThat(w.row("a").status()).isEqualTo(SagaStatus.RUNNING);
+    assertThat(w.deciders.refund.decisions).as("nothing compensated").hasValue(0);
+  }
+
   /** The cutoff of a poll now: the saga's five-minute timeout before the clock. */
   private static Instant cutoff(World w) {
     return w.clock.instant().minus(Duration.ofMinutes(5));

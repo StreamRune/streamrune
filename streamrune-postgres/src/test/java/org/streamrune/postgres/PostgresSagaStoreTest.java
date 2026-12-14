@@ -745,16 +745,17 @@ class PostgresSagaStoreTest {
         .containsExactly(oldest, middle);
   }
 
-  // --- Absolute (start-instant) timeout for progress sagas ---
+  // --- The deadline start, not inactivity, for progress sagas ---
 
   @Test
   void findTimedOut_multiStepRunningSaga_timesOutOnAbsoluteStartInstant_notInactivity()
       throws Exception {
-    // A multi-step saga that keeps receiving events: started 2h ago (created_at), but a fresh
-    // correlated event bumped updated_at only 5 min ago. With a 1h timeout (cutoff = now-1h) the
-    // documented "time in a non-terminal state" contract (SagaDecider#timeout) is ABSOLUTE from the
-    // saga's start, so this saga has blown its 1h SLA and MUST be selected — even though it was
-    // active 5 min ago. Fails under the pre-fix inactivity (updated_at) reading.
+    // A multi-step saga that keeps receiving events: its deadline started 2h ago (deadline_from),
+    // but a fresh correlated event bumped updated_at only 5 min ago. With a 1h timeout (cutoff =
+    // now-1h) the "time in a non-terminal state" contract (SagaDecider#timeout) is measured from
+    // the
+    // deadline start, which activity does not move, so this saga has blown its 1h SLA and MUST be
+    // selected — even though it was active 5 min ago. An inactivity (updated_at) reading fails it.
     var type = SagaType.of("MultiStepAbsoluteSaga");
     var saga = SagaId.of("multistep-running-absolute");
     sagaStore.create(saga, type, new TestSagaState(SagaStatus.RUNNING, "o"), SagaStatus.RUNNING);

@@ -295,12 +295,11 @@ class InMemorySagaStoreTest {
 
   @Test
   void update_doesNotResetTheAbsoluteTimeout_ofARunningSaga() {
-    // Resaving a RUNNING saga (a progress event) advances updated_at but MUST NOT
-    // reset
-    // its absolute start-instant deadline — otherwise a multi-step saga that keeps receiving events
-    // never times out (a past bug). Started at T0, resaved at T0+31m; at that same instant a
-    // 30m timeout (cutoff T0+1m) already deems it timed out, because created_at (T0) is the
-    // reference for STARTED/RUNNING.
+    // Resaving a RUNNING saga (a progress event) advances updated_at but MUST NOT move its
+    // deadline start — otherwise a multi-step saga that keeps receiving events never times out.
+    // Started at T0, resaved at T0+31m; at that same instant a 30m timeout (cutoff T0+1m) already
+    // deems it timed out, because the deadline start (T0, deadlineFrom) is the reference for
+    // STARTED/RUNNING; only a write out of FAULTED moves it.
     var clock = MutableClock.startingAt(Instant.parse("2026-01-01T00:00:00Z"));
     var s = new InMemorySagaStore(clock);
     var id = SagaId.of("active");
@@ -312,7 +311,7 @@ class InMemorySagaStoreTest {
         SagaType.of("OrderSaga"),
         new TimedState(id, SagaStatus.RUNNING),
         SagaStatus.RUNNING,
-        1L); // progress → updatedAt now, but the absolute deadline is unchanged
+        1L); // progress → updatedAt now, but the deadline start is unchanged
 
     Instant cutoff = clock.instant().minus(Duration.ofMinutes(30));
     assertEquals(List.of(id), s.findTimedOut(SagaType.of("OrderSaga"), cutoff, 10));
@@ -351,12 +350,12 @@ class InMemorySagaStoreTest {
 
   @Test
   void findTimedOut_runningSaga_absoluteFromStart_survivesActivity() {
-    // A multi-step RUNNING saga that keeps receiving events must still time out on its
-    // ABSOLUTE start-instant deadline (SagaDecider#timeout = "time in a non-terminal state"), not
-    // be
-    // kept perpetually fresh by activity. Started at T0, an event bumps updated_at at T0+45m; at
-    // T0+90m with a 60m timeout (cutoff T0+30m) it has blown its SLA and MUST be selected. Fails
-    // under the pre-fix inactivity (updated_at) reading (updated_at T0+45m is after cutoff T0+30m).
+    // A multi-step RUNNING saga that keeps receiving events must still time out on its deadline
+    // start (SagaDecider#timeout = "time in a non-terminal state"), not be kept perpetually fresh
+    // by
+    // activity. Started at T0, an event bumps updated_at at T0+45m; at T0+90m with a 60m timeout
+    // (cutoff T0+30m) it has blown its SLA and MUST be selected. An inactivity (updated_at) reading
+    // fails it (updated_at T0+45m is after cutoff T0+30m).
     var clock = MutableClock.startingAt(Instant.parse("2026-01-01T00:00:00Z"));
     var s = new InMemorySagaStore(clock);
     var id = SagaId.of("multistep");
