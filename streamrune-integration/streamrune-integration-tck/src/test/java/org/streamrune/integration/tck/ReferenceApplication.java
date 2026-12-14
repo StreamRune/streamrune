@@ -180,6 +180,8 @@ final class ReferenceApplication implements Application {
     IGNORED_COMMAND_NAMES_REFUSED,
     EVERY_BUS_BUILT_WITH_THE_NAMES,
     BUSES_NAME_ALIKE,
+    BUSES_SHARE_NO_NAME,
+    ONE_COMMAND_TYPE_REGISTRY,
     RUNNER_READS_THE_BUS_NAMES
   }
 
@@ -768,7 +770,10 @@ final class ReferenceApplication implements Application {
     List<CommandNames> names = beansOf(CommandNames.class);
     List<CommandTypeRegistry> registries = beansOf(CommandTypeRegistry.class);
     if (keeps(Rule.ONE_COMMAND_NAMES)) {
-      CommandNamesWiring.requireOneOfEach(names, registries);
+      CommandNamesWiring.requireOneOfEach(names, List.of());
+    }
+    if (keeps(Rule.ONE_COMMAND_TYPE_REGISTRY)) {
+      CommandNamesWiring.requireOneOfEach(List.of(), registries);
     }
     if (keeps(Rule.ONE_SOURCE_OF_COMMAND_NAMES)) {
       CommandNamesWiring.requireNotBoth(names, registries);
@@ -797,7 +802,10 @@ final class ReferenceApplication implements Application {
     List<CommandNames> names = beansOf(CommandNames.class);
     List<CommandTypeRegistry> registries = beansOf(CommandTypeRegistry.class);
     if (keeps(Rule.ONE_COMMAND_NAMES)) {
-      CommandNamesWiring.requireOneOfEach(names, registries);
+      CommandNamesWiring.requireOneOfEach(names, List.of());
+    }
+    if (keeps(Rule.ONE_COMMAND_TYPE_REGISTRY)) {
+      CommandNamesWiring.requireOneOfEach(List.of(), registries);
     }
     if (keeps(Rule.ONE_SOURCE_OF_COMMAND_NAMES)) {
       CommandNamesWiring.requireNotBoth(names, registries);
@@ -812,6 +820,9 @@ final class ReferenceApplication implements Application {
     }
     if (keeps(Rule.BUSES_NAME_ALIKE)) {
       CommandNamesWiring.requireAlike(buses);
+    }
+    if (keeps(Rule.BUSES_SHARE_NO_NAME)) {
+      CommandNamesWiring.requireOneClassPerName(buses);
     }
   }
 

@@ -446,6 +446,72 @@ public final class ContractBeans {
     }
   }
 
+  /**
+   * A second explicit command registry of the application, beside {@link ContractCommandTypes}: it
+   * names {@link ContractCommand} by its simple name.
+   */
+  public static final class OtherContractCommandTypes implements Supplier<CommandTypeRegistry> {
+    @Override
+    public CommandTypeRegistry get() {
+      return SimpleCommandTypeRegistry.builder().registerCommand(ContractCommand.class).build();
+    }
+  }
+
+  /** Another bounded context of the application, with a command of the same simple name. */
+  public static final class OtherContext {
+
+    private OtherContext() {}
+
+    /**
+     * A command whose simple name is the one of the contract's {@link
+     * ContractBeans.ContractCommand}.
+     */
+    public record ContractCommand(String id) implements Command {}
+  }
+
+  /**
+   * A {@link VirtualThreadCommandBus} the application builds itself for {@link
+   * OtherContext.ContractCommand}, without command names: it writes that class under the name the
+   * contract's own {@link ContractCommand} is written under on {@link ApplicationCommandBus}.
+   */
+  public static final class ApplicationCommandBusOfAnotherContext
+      implements Supplier<VirtualThreadCommandBus> {
+    @Override
+    public VirtualThreadCommandBus get() {
+      var types = new ContractEventTypes().get();
+      return VirtualThreadCommandBus.builder()
+          .eventStore(new InMemoryEventStore(types))
+          .eventTypeRegistry(types)
+          .register(
+              AggregateType.of("other_context"),
+              OtherContext.ContractCommand.class,
+              command -> AggregateId.of(command.id()),
+              new OtherContextDecider())
+          .build();
+    }
+  }
+
+  /** Stores one event per command of the other context and keeps no state. */
+  static final class OtherContextDecider
+      implements Decider<
+          OtherContext.ContractCommand, ContractCommandState, ContractCommandExecuted> {
+    @Override
+    public ContractCommandState initialState() {
+      return new ContractCommandState();
+    }
+
+    @Override
+    public List<ContractCommandExecuted> decide(
+        OtherContext.ContractCommand command, ContractCommandState state) {
+      return List.of(new ContractCommandExecuted(command.id()));
+    }
+
+    @Override
+    public ContractCommandState evolve(ContractCommandState state, ContractCommandExecuted event) {
+      return state;
+    }
+  }
+
   private static VirtualThreadCommandBus applicationCommandBus(CommandNames names) {
     var registration = new ContractCommandRegistration().get();
     var types = new ContractEventTypes().get();

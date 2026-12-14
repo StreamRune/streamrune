@@ -166,6 +166,8 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case EVERY_BUS_BUILT_WITH_THE_NAMES ->
           this::everyCommandBusOfTheApplicationIsBuiltWithTheCommandNamesBean;
       case BUSES_NAME_ALIKE -> this::twoCommandBusesThatNameACommandDifferentlyRefuseStart;
+      case BUSES_SHARE_NO_NAME -> this::twoCommandBusesThatGiveOneNameToTwoClassesRefuseStart;
+      case ONE_COMMAND_TYPE_REGISTRY -> this::twoCommandTypeRegistryBeansRefuseStart;
       case RUNNER_READS_THE_BUS_NAMES -> this::theRetryRunnerReadsTheNamesOfTheCommandBus;
     };
   }

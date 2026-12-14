@@ -66,6 +66,7 @@ import org.streamrune.integration.tck.ContractBeans.AcceptingOutboxPublisher;
 import org.streamrune.integration.tck.ContractBeans.ApplicationAppendSignal;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBus;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusNamedOtherwise;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusOfAnotherContext;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusWithTheNames;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationContinuousRunner;
@@ -96,7 +97,9 @@ import org.streamrune.integration.tck.ContractBeans.IdentifiedCallers;
 import org.streamrune.integration.tck.ContractBeans.NameResolvingEventTypes;
 import org.streamrune.integration.tck.ContractBeans.NoEventTypeRegistry;
 import org.streamrune.integration.tck.ContractBeans.OpenTelemetryBean;
+import org.streamrune.integration.tck.ContractBeans.OtherContext;
 import org.streamrune.integration.tck.ContractBeans.OtherContractCommandNames;
+import org.streamrune.integration.tck.ContractBeans.OtherContractCommandTypes;
 import org.streamrune.integration.tck.ContractBeans.OutboxStoreBean;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
 import org.streamrune.integration.tck.ContractBeans.SagaWithBuilderParallelism;
@@ -358,6 +361,25 @@ public abstract class IntegrationWiringContract {
   }
 
   /**
+   * Two {@code CommandTypeRegistry} beans: which registry the bus named commands through would
+   * depend on the order the container lists them in, so the start is refused with the message of
+   * {@code CommandNamesWiring.twoCommandTypeRegistries}.
+   */
+  @Test
+  public void twoCommandTypeRegistryBeansRefuseStart() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                ContractCommandRegistration.class,
+                ContractCommandTypes.class,
+                OtherContractCommandTypes.class))) {
+      assertRefused(application, CommandNamesWiring.twoCommandTypeRegistries(2));
+    }
+  }
+
+  /**
    * A command bus the application builds itself takes the place of the integration's. A {@code
    * CommandNames} or {@code CommandTypeRegistry} bean it was not built with would be silently
    * unused, so the start is refused with the message of {@code
@@ -425,6 +447,29 @@ public abstract class IntegrationWiringContract {
           "Two VirtualThreadCommandBus beans name " + ContractCommand.class.getName(),
           "'" + ContractCommand.class.getSimpleName() + "'",
           "'" + ApplicationCommandBusNamedOtherwise.NAME + "'");
+    }
+  }
+
+  /**
+   * Two command buses that give one name to two classes — two bounded contexts, each with a command
+   * of one simple name — would store two commands under one name in the dead-letter queue and the
+   * audit log they share, and a runner would replay one as the other: the start is refused, and the
+   * refusal names the name and both classes.
+   */
+  @Test
+  public void twoCommandBusesThatGiveOneNameToTwoClassesRefuseStart() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(ApplicationCommandBus.class, ApplicationCommandBusOfAnotherContext.class))) {
+      assertRefused(
+          application,
+          "Two VirtualThreadCommandBus beans give the name '"
+              + ContractCommand.class.getSimpleName()
+              + "' to two classes",
+          ContractCommand.class.getName(),
+          OtherContext.ContractCommand.class.getName());
     }
   }
 
