@@ -88,26 +88,38 @@ class AppendBackOffTest {
     };
   }
 
-  /** The sleep ends at the deadline, and the append that then has no time left gives up. */
+  /**
+   * The sleep ends at the deadline, and the append that then has no time left gives up.
+   *
+   * <p>The bounds read the clock only on the side that time cannot move against: a sleep is never
+   * longer than the time that was left before its pause began, and never shorter than the jittered
+   * sleep or the time still left once it begins, whichever is less. A stalled thread moves neither
+   * bound past the other.
+   */
   @Test
   void noSleepEndsPastTheDeadline() {
+    long start = System.nanoTime();
     AppendDeadline deadline = AppendDeadline.start(StatementTimeout.of(Duration.ofMillis(60)));
+    long[] leftBeforeThePause = new long[1];
     AppendBackOff backOff =
         new AppendBackOff(
             deadline,
             always(Math.nextDown(1.0)),
             sleep -> {
+              long unclipped = fullJitterSleep(sleeps.size());
               assertThat(sleep.toNanos())
-                  .isLessThanOrEqualTo(deadline.remainingNanos() + 5_000_000);
+                  .as("sleep %d", sleeps.size())
+                  .isLessThanOrEqualTo(leftBeforeThePause[0])
+                  .isGreaterThanOrEqualTo(Math.min(unclipped, deadline.remainingNanos()));
               sleeps.add(sleep);
               AppendBackOff.sleep(sleep);
             });
-    long start = System.nanoTime();
 
     Throwable thrown =
         catchThrowable(
             () -> {
               while (true) {
+                leftBeforeThePause[0] = deadline.remainingNanos();
                 backOff.pause("its saga's fence lock", "test:x");
               }
             });
@@ -120,9 +132,19 @@ class AppendBackOffTest {
         .isExactlyInstanceOf(SQLTimeoutException.class)
         .hasFieldOrPropertyWithValue("SQLState", "57014")
         .hasNoCause();
-    assertThat(Duration.ofNanos(System.nanoTime() - start))
-        .isBetween(Duration.ofMillis(55), Duration.ofMillis(500));
     assertThat(deadline.expired()).isTrue();
+    assertThat(Duration.ofNanos(System.nanoTime() - start))
+        .as("the append gave up no earlier than its deadline")
+        .isGreaterThanOrEqualTo(Duration.ofMillis(60));
+    assertThat(sleeps.stream().mapToLong(Duration::toNanos).sum())
+        .as("the sleeps together fit in the deadline")
+        .isLessThanOrEqualTo(Duration.ofMillis(60).toNanos());
+  }
+
+  /** The {@code n}th sleep, counted from 0, when the jitter is at its top end. */
+  private static long fullJitterSleep(int n) {
+    long full = Math.min(1_000_000L << Math.min(n, 6), 50_000_000L);
+    return full / 2 + (long) (Math.nextDown(1.0) * (full / 2));
   }
 
   @Test
