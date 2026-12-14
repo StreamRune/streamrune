@@ -2263,8 +2263,8 @@ tasks.register("postgresTest") {
 // (main, test, jmh, any other source set):
 //   1. no source constructs a PostgreSQLContainer itself: it takes one from
 //      `PostgresTestImage.container()`, which also keeps its connections reliable on a busy machine
-//      (no SSL request, port published on loopback). No source names a `"postgres:<tag>"` image
-//      literal (the shared class itself aside);
+//      (no SSL request, port published on loopback); a mention in a comment or a string does not
+//      count. No source names a `"postgres:<tag>"` image literal (the shared class itself aside);
 //   2. only a module in `postgresBackedModules` constructs or imports PostgreSQLContainer — a
 //      module outside it would get neither the shared class nor the postgres-17 job's coverage
 //      (a Javadoc mention does not count).
@@ -2295,6 +2295,10 @@ val verifyPostgresTestImage =
             }
             val imageLiteral = Regex(""""(?:docker\.io/)?(?:library/)?postgres:[0-9A-Za-z][0-9A-Za-z._-]*"""")
             val container = Regex("""new\s+(?:[\w.]+\.)?PostgreSQLContainer\b""")
+            // Both container rules read the code only: string literals, comments and Javadoc are
+            // blanked first, so a mention such as "never new PostgreSQLContainer" breaks nothing.
+            // The image rule reads the text as it is, string literals included.
+            val notCode = Regex(""""(?:\\.|[^"\\\n])*"|/\*[\s\S]*?\*/|//[^\n]*""")
             // A construction or an import starts/uses a container; a bare mention (Javadoc) does not.
             val usesContainer = Regex("""new\s+(?:[\w.]+\.)?PostgreSQLContainer\b|import\s+[\w.]+\.PostgreSQLContainer\s*;""")
             val violations = mutableListOf<String>()
@@ -2304,11 +2308,12 @@ val verifyPostgresTestImage =
                 if (file == sharedClass) return@forEach
                 scanned++
                 val text = file.readText()
+                val code = notCode.replace(text, " ")
                 val module =
                     srcDirByModule.entries
                         .first { (_, dir) -> file.toPath().startsWith(dir.toPath()) }.key
                 val where = file.relativeTo(root).path
-                if (usesContainer.containsMatchIn(text)) {
+                if (usesContainer.containsMatchIn(code)) {
                     containers++
                     if (module !in backed) {
                         violations +=
@@ -2317,7 +2322,7 @@ val verifyPostgresTestImage =
                                 "the postgres-17 CI leg"
                     }
                 }
-                container.findAll(text).forEach {
+                container.findAll(code).forEach {
                     violations +=
                         "$where: new PostgreSQLContainer(...) — take the container from " +
                             "PostgresTestImage.container()"
