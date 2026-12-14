@@ -58,7 +58,7 @@ public final class TraceAttributes {
 
   // ==================== Command span (TracingCommandInterceptor) ====================
 
-  /** Simple class name of the executing command. */
+  /** The executing command's name in the command bus's command type registry. */
   public static final String COMMAND_TYPE = "streamrune.command.type";
 
   /** The id assigned to this command execution; an identifier. */
@@ -99,7 +99,7 @@ public final class TraceAttributes {
   /**
    * Span name for one command execution.
    *
-   * @param commandType the simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    * @return {@code command/{commandType}}
    */
   public static String commandSpanName(String commandType) {

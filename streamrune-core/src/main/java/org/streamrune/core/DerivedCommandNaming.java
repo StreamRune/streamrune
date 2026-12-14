@@ -167,6 +167,23 @@ public final class DerivedCommandNaming {
             (type, name) ->
                 named.putIfAbsent(type, new Candidate(name, new Origin(Source.NAME, null), null)));
     requireOneClassPerName(named);
+    names
+        .aliases()
+        .forEach(
+            (alias, type) -> {
+              if (!named.containsKey(type)) {
+                throw new IllegalStateException(
+                    ("CommandNames.alias(\"%s\", %s) gives a former name to %s, which has no"
+                            + " command name: no registration names it. Give it one with"
+                            + " CommandNames.name(\"%s\", %s)")
+                        .formatted(
+                            CommandNameRules.render(alias),
+                            CommandNameRules.classLiteral(type),
+                            type.getName(),
+                            CommandNameRules.simpleNameOrPlaceholder(type),
+                            CommandNameRules.classLiteral(type)));
+              }
+            });
     var builder = SimpleCommandTypeRegistry.builder();
     named.forEach((type, candidate) -> builder.registerCommand(candidate.name, type));
     names.aliases().forEach((alias, type) -> builder.registerCommandAlias(alias, type));
@@ -231,6 +248,84 @@ public final class DerivedCommandNaming {
             unnamed.stream().map(Class::getName).collect(Collectors.joining(", ")));
   }
 
+  /**
+   * Checks a name a registry gave {@code type} against the command name rules of {@link
+   * SimpleCommandTypeRegistry.Builder}: present, non-blank, at most {@value
+   * CommandInbox#MAX_COMMAND_TYPE_LENGTH} code points, the characters a command name may hold, not
+   * the reserved {@code GDPR_} prefix.
+   *
+   * @param registry the registry that gave the name, named in the refusal
+   * @param type the class it named
+   * @param name the name it gave; may be {@code null}
+   * @return {@code name}
+   * @throws IllegalArgumentException naming the registry, the class and the rule
+   */
+  public static String requireValidName(CommandTypeRegistry registry, Class<?> type, String name) {
+    Objects.requireNonNull(registry, "registry is required");
+    Objects.requireNonNull(type, "type is required");
+    if (name == null) {
+      throw new IllegalArgumentException(
+          "The command type registry %s answered no name for %s: commandTypeOf returns a name or throws UnregisteredCommandClassException"
+              .formatted(registry.getClass().getName(), type.getName()));
+    }
+    try {
+      return CommandNameRules.requireValid(name, type);
+    } catch (IllegalArgumentException refused) {
+      throw new IllegalArgumentException(
+          "The command type registry %s gave a name the command name rules refuse: %s"
+              .formatted(registry.getClass().getName(), refused.getMessage()),
+          refused);
+    }
+  }
+
+  /**
+   * Checks every name an explicit registry gives the classes the bus routes by {@code commandRoots}
+   * and the classes it registers, with {@link #requireValidName}.
+   *
+   * @param registry the explicit registry the bus is built with
+   * @param commandRoots the command roots the deciders are registered for
+   * @throws IllegalStateException for the first name the rules refuse
+   */
+  public static void requireValidNames(
+      CommandTypeRegistry registry, Collection<Class<?>> commandRoots) {
+    var named = new LinkedHashSet<Class<?>>(registry.registeredTypes());
+    for (Class<?> root : commandRoots) {
+      var walk = new Walk();
+      walk.visitRoot(root);
+      named.addAll(walk.nameable);
+    }
+    for (Class<?> type : named) {
+      String name;
+      try {
+        name = registry.commandTypeOf(type);
+      } catch (UnregisteredCommandClassException | UnsupportedOperationException _) {
+        continue;
+      }
+      try {
+        requireValidName(registry, type, name);
+      } catch (IllegalArgumentException refused) {
+        throw new IllegalStateException(refused.getMessage(), refused);
+      }
+    }
+  }
+
+  /**
+   * The types among the registered {@code commandRoots} and the leaves of sealed ones whose
+   * implementations or subclasses cannot be listed, as {@link Derived#unenumerable()} lists them.
+   *
+   * @param commandRoots the command roots the deciders are registered for
+   * @return the types, in walk order
+   */
+  public static List<Class<?>> unenumerable(Collection<Class<?>> commandRoots) {
+    var unenumerable = new LinkedHashSet<Class<?>>();
+    for (Class<?> root : commandRoots) {
+      var walk = new Walk();
+      walk.visitRoot(root);
+      unenumerable.addAll(walk.unenumerable);
+    }
+    return List.copyOf(unenumerable);
+  }
+
   private record Candidate(String name, Origin origin, Class<?> root) {}
 
   private static Candidate candidateOf(
@@ -251,7 +346,21 @@ public final class DerivedCommandNaming {
         return new Candidate(name, new Origin(Source.NAMING, namingRoot), root);
       }
     }
-    return new Candidate(type.getSimpleName(), new Origin(Source.DEFAULT_RULE, null), root);
+    String simpleName = type.getSimpleName();
+    try {
+      CommandNameRules.requireValid(simpleName, type);
+    } catch (IllegalArgumentException refused) {
+      throw new IllegalArgumentException(
+          ("%s has no default command name the rules accept (the default is its simple name): %s."
+                  + " Give it a name with CommandNames.name(\"%s\", %s)")
+              .formatted(
+                  type.getName(),
+                  refused.getMessage(),
+                  CommandNameRules.suggestedName(type),
+                  CommandNameRules.classLiteral(type)),
+          refused);
+    }
+    return new Candidate(simpleName, new Origin(Source.DEFAULT_RULE, null), root);
   }
 
   private static void requireOneClassPerName(Map<Class<?>, Candidate> named) {
@@ -262,11 +371,27 @@ public final class DerivedCommandNaming {
           if (first == null) {
             return;
           }
-          boolean bothDerived = named.get(first).origin.derived() && candidate.origin.derived();
+          Origin firstOrigin = named.get(first).origin;
+          if (firstOrigin.derived() && candidate.origin.derived()) {
+            throw new IllegalStateException(
+                CommandNameRules.collisionMessage(candidate.name, first, type, ""));
+          }
+          // A name entry meets the default name of another class (two name entries, and a name
+          // entry and a naming function, are refused by CommandNames itself).
+          Class<?> pinned = firstOrigin.derived() ? type : first;
+          Class<?> defaulted = firstOrigin.derived() ? first : type;
           throw new IllegalStateException(
-              bothDerived
-                  ? CommandNameRules.collisionMessage(candidate.name, first, type, "")
-                  : CommandNameRules.duplicateMessage(candidate.name, first, type));
+              ("Command name '%s' is given to %s by CommandNames.name and is the default name (the"
+                      + " simple name) of %s. Give %s a name of its own as well, e.g."
+                      + " CommandNames.name(\"%s\", %s), or give %s another name")
+                  .formatted(
+                      CommandNameRules.render(candidate.name),
+                      pinned.getName(),
+                      defaulted.getName(),
+                      defaulted.getName(),
+                      CommandNameRules.suggestedName(defaulted),
+                      CommandNameRules.classLiteral(defaulted),
+                      pinned.getName()));
         });
   }
 

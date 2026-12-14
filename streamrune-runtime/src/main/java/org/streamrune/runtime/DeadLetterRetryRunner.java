@@ -432,8 +432,17 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
           "DeadLetterRetryRunner already started — call start() exactly once");
     }
     running = true;
-    reportUnansweredStoredNames();
-    pollThread = Thread.ofVirtual().name("streamrune-dlq-retry").start(this::runPollLoop);
+    // The start-up check of the stored names is the poll thread's first step: start() does no
+    // storage I/O on the caller's thread, and nothing the check meets can leave the runner started
+    // without its poll thread.
+    pollThread =
+        Thread.ofVirtual()
+            .name("streamrune-dlq-retry")
+            .start(
+                () -> {
+                  reportUnansweredStoredNames();
+                  runPollLoop();
+                });
   }
 
   /**
@@ -441,10 +450,20 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
    * DeadLetterQueue#storedCommandTypes()}) and names, at {@code ERROR}, those no command class this
    * runner's registry knows answers to: their entries cannot be replayed until a release registers
    * the name again, as the class's name or an alias. A queue that does not support the read is
-   * skipped with an {@code INFO} line, and a failing read with a {@code WARN}: the check is
-   * advisory and never stops the runner.
+   * skipped with an {@code INFO} line, and any other failure of the check with a {@code WARN}: the
+   * check is advisory and never stops the runner. It runs as the first step of the poll thread.
    */
   void reportUnansweredStoredNames() {
+    try {
+      reportUnansweredStoredNamesUnguarded();
+    } catch (RuntimeException checkFailure) {
+      LOG.warn(
+          "The start-up check of the command types stored in the dead letter queue failed: {}",
+          LogSanitizer.sanitizeFreeText(String.valueOf(checkFailure.getMessage())));
+    }
+  }
+
+  private void reportUnansweredStoredNamesUnguarded() {
     Set<String> stored;
     try {
       stored = deadLetterQueue.storedCommandTypes();
@@ -471,9 +490,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       LOG.error(
           "The dead letter queue holds entries under {} command type{} that no registered command"
               + " answers to: {}. Their replays execute nothing and count no attempt until a"
-              + " release answers to the name: if a command class was renamed, keep its stored"
-              + " name with CommandNames.name(\"<stored name>\", <class>) or"
-              + " CommandNames.alias(\"<stored name>\", <class>); if the command was removed,"
+              + " release answers to the name. If this replica runs an older release than the one"
+              + " that stored them (a rolling deployment, a rollback), they replay once a replica"
+              + " of that release holds the runner's lease. If a command class was renamed, keep"
+              + " its stored name with CommandNames.name(\"<stored name>\", <class>) or"
+              + " CommandNames.alias(\"<stored name>\", <class>). Only if the command was removed,"
               + " discard its entries (streamrune.dlq.unknown_command_type counts the replays)",
           unanswered.size(),
           unanswered.size() == 1 ? "" : "s",
@@ -1001,8 +1022,10 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     LOG.warn(
         "{} DLQ entr{} of this cycle's page {} not replayed: no registered command answers to"
             + " the stored command type{} {}. No attempt is counted; each is replayed again after"
-            + " its backoff. Keep a renamed command's stored name with CommandNames.name or"
-            + " CommandNames.alias (streamrune.dlq.unknown_command_type counts them).",
+            + " its backoff. A replica of an older release than the one that stored them replays"
+            + " them once a replica of that release holds the lease; a renamed command keeps its"
+            + " stored name with CommandNames.name or CommandNames.alias"
+            + " (streamrune.dlq.unknown_command_type counts them).",
         unknown,
         unknown == 1 ? "y" : "ies",
         unknown == 1 ? "was" : "were",
@@ -1190,16 +1213,18 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       boolean onDemand,
       String forcedBy,
       ReaderBehindTally readerBehind) {
-    // Before anything else: a stale keyed entry must not reach the bus, and the refusal leaves the
-    // entry exactly as it was (no attempt bump — the entry has not failed, it cannot be replayed
-    // safely), so a crash at any point here converges trivially: the rerun refuses again.
-    RetryOutcome refused = refusalOf(entry, force, onDemand, forcedBy);
-    if (refused != null) {
-      return refused;
-    }
+    // A stored name no registered command answers to executes nothing, so it is answered first:
+    // after the refusals, a forced replay would announce a run that does not happen.
     Optional<Class<?>> commandClass = commandTypes.resolveCommandType(entry.commandType());
     if (commandClass.isEmpty()) {
       return unknownCommandTypeOutcome(entry, onDemand, readerBehind);
+    }
+    // Then: a stale keyed entry must not reach the bus, and the refusal leaves the entry exactly as
+    // it was (no attempt bump — the entry has not failed, it cannot be replayed safely), so a crash
+    // at any point here converges trivially: the rerun refuses again.
+    RetryOutcome refused = refusalOf(entry, force, onDemand, forcedBy);
+    if (refused != null) {
+      return refused;
     }
     Command command = replayableCommand(entry, commandClass.get());
     if (command == null) {
@@ -1437,11 +1462,15 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     // re-published as a fresh DLQ entry (retry storm); attempts are tracked on this entry.
     ScopedValue.Carrier carrier =
         ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, Boolean.TRUE);
-    // The entry's stream, so the bus refuses a replay whose command targets another stream before
-    // anything is looked up or executed: a name reused for another class, or pinned on the wrong
-    // one, cannot replay one aggregate's command against another.
+    // The replayed command and its entry's stream, so the bus refuses this command, and no command
+    // it dispatches while it runs, when it targets another stream than the entry: a name reused
+    // for another class, or pinned on the wrong one, cannot replay one aggregate's command against
+    // another.
     if (entry.streamId() != null) {
-      carrier = carrier.where(VirtualThreadCommandBus.DLQ_REPLAY_STREAM, entry.streamId());
+      carrier =
+          carrier.where(
+              VirtualThreadCommandBus.DLQ_REPLAY_ENTRY,
+              new VirtualThreadCommandBus.ReplayedEntry(command, entry.streamId()));
     }
     // Rebind the original request context persisted on the entry. Without it the replay runs
     // anonymous: events lose correlation and fail-closed authorization rejects @RequireRole
@@ -2270,12 +2299,17 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
 
     /**
      * Sets the registry that resolves an entry's stored command type to the class its payload is
-     * read as. A runner that replays on a {@link VirtualThreadCommandBus} or a {@link StreamRune}
-     * takes that bus's registry ({@link VirtualThreadCommandBus#commandTypes()}), and needs none;
-     * for any other {@link CommandBus} (a decorator, a container's client proxy) this is required.
-     * Given beside such a bus, {@link #build()} refuses a registry that does not resolve every
-     * canonical name of the bus's registry to the same class, and the runner reads with the one
-     * given.
+     * read as, for a runner whose {@link CommandBus} does not expose its registry: a decorator, a
+     * container's client proxy. A runner that replays on a {@link VirtualThreadCommandBus} or a
+     * {@link StreamRune} always reads with that bus's registry ({@link
+     * VirtualThreadCommandBus#commandTypes()}) and needs none; given one beside such a bus, {@link
+     * #build()} only checks it against the bus's and reads with the bus's.
+     *
+     * <p>The check compares canonical names in both directions: every class of the bus's registry
+     * resolves under its canonical name to itself in the given registry, and every class of the
+     * given registry resolves under its canonical name to itself in the bus's. A {@link
+     * CommandTypeRegistry} does not list its aliases, so they are not compared; since the bus's
+     * registry is the one read, the given registry's aliases are never used.
      *
      * @param commandTypeRegistry the registry; {@code null} clears it
      * @return this builder
@@ -2367,24 +2401,36 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       if (commandTypeRegistry == null || commandTypeRegistry == busTypes) {
         return busTypes;
       }
-      for (Class<?> type : busTypes.registeredTypes()) {
-        String name = busTypes.commandTypeOf(type);
-        Optional<Class<?>> resolved = commandTypeRegistry.resolveCommandType(name);
+      requireSameCanonicalNames(busTypes, commandTypeRegistry, "its command bus", "the given");
+      requireSameCanonicalNames(commandTypeRegistry, busTypes, "the given registry", "the bus's");
+      // Only the bus's registry resolves the bus's entries: the given one was an argument to check.
+      return busTypes;
+    }
+
+    /**
+     * Refuses when a canonical name of {@code from} resolves, in {@code to}, to another class or to
+     * none.
+     */
+    private static void requireSameCanonicalNames(
+        CommandTypeRegistry from, CommandTypeRegistry to, String fromLabel, String toLabel) {
+      for (Class<?> type : from.registeredTypes()) {
+        String name = from.commandTypeOf(type);
+        Optional<Class<?>> resolved = to.resolveCommandType(name);
         if (resolved.isEmpty() || resolved.get() != type) {
           throw new IllegalArgumentException(
-              ("The command type registry given to the dead-letter runner (%s) resolves the"
-                      + " command name '%s' of its command bus to %s, while the bus names %s with"
-                      + " it: the runner would read the bus's entries as other classes. Build the"
-                      + " runner without commandTypeRegistry(...), so it reads with the bus's"
-                      + " registry, or pass the registry the bus was built with")
+              ("The command type registry given to the dead-letter runner disagrees with the"
+                      + " registry of its command bus: %s names %s '%s', and %s registry resolves"
+                      + " that name to %s. The runner reads with the bus's registry; build it"
+                      + " without commandTypeRegistry(...), or pass the registry the bus was built"
+                      + " with")
                   .formatted(
-                      commandTypeRegistry.getClass().getName(),
+                      fromLabel,
+                      type.getName(),
                       LogSanitizer.sanitizeForLog(name),
-                      resolved.map(Class::getName).orElse("no class"),
-                      type.getName()));
+                      toLabel,
+                      resolved.map(Class::getName).orElse("no class")));
         }
       }
-      return commandTypeRegistry;
     }
 
     public DeadLetterRetryRunner build() {

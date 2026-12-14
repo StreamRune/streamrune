@@ -27,6 +27,14 @@ public interface CommandTypeRegistry {
    * Returns the canonical name of {@code commandClass}: the name a command of exactly that class is
    * stored under.
    *
+   * <p>A name follows the rules of {@link SimpleCommandTypeRegistry.Builder}: non-blank, at most
+   * {@value CommandInbox#MAX_COMMAND_TYPE_LENGTH} code points, its first character one a Java
+   * identifier can start with, every other one part of a Java identifier and neither a control, a
+   * format nor a default-ignorable character, or one of {@code .}, {@code -} and {@code :}; not
+   * starting with {@code GDPR_} in any letter case. The command bus checks the name of every class
+   * it routes when it is built and of every command it dispatches, and refuses a command whose name
+   * breaks a rule with {@link UnregisteredCommandClassException} before anything is written.
+   *
    * @param commandClass the class of the command to dispatch
    * @return the canonical name of {@code commandClass}
    * @throws UnregisteredCommandClassException if the registry has no canonical name for {@code

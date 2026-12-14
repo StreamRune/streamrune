@@ -800,9 +800,10 @@ final class SagaCommandDispatch {
    * whatever the dead-letter split says of them: the bus's refusal of the bindings the dispatch
    * made ({@link #isBindingRefusal}), and a naming refusal ({@link #namingRefusal}: an event class
    * with no name, a name the store's registry does not know, a stored name this release does not
-   * resolve). Counted, a refusal that persists is faulted for an operator past the sweeper's
-   * give-up horizon instead of being re-driven without end, and {@code
-   * SagaDeadLetterReplayer.resumeFaulted} completes the episode after the fix.
+   * resolve, a command class with no name or no decider, a key recorded on the command's stream
+   * under a command name this release does not know). Counted, a refusal that persists is faulted
+   * for an operator past the sweeper's give-up horizon instead of being re-driven without end, and
+   * {@code SagaDeadLetterReplayer.resumeFaulted} completes the episode after the fix.
    *
    * @param failure the exception a compensation command dispatch threw (never null)
    */

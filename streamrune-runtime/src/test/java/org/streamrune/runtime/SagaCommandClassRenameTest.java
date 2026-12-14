@@ -63,7 +63,10 @@ class SagaCommandClassRenameTest {
   public record ShipOrder(String orderId) implements Command {}
 
   /** Release N+1: the same command after a rename. */
-  public record ShipOrderV2(String orderId) implements Command {}
+  public record ShipOrderV2(String orderId) implements Shipping {}
+
+  /** A non-sealed root of shipping commands: its implementations are named one by one. */
+  public interface Shipping extends Command {}
 
   public record Charge(String orderId) implements Command {}
 
@@ -360,6 +363,66 @@ class SagaCommandClassRenameTest {
     assertThat(shipped.get()).as("the renamed command is decided once").isEqualTo(1);
     assertThat(unshipped.get()).isZero();
     assertThat(events.readStream(PAYMENT_STREAM, Version.initial(), 9)).hasSize(1);
+  }
+
+  /** Replays the saga's dead letters on {@code release} and delivers the payment events. */
+  private void replayOn(VirtualThreadCommandBus release, boolean renamed) {
+    var runner = runner(release, renamed);
+    var replayer =
+        SagaDeadLetterReplayer.builder()
+            .sagaDeadLetterStore(sagaDeadLetters)
+            .sagaStore(sagas)
+            .eventStore(events)
+            .sagaRunner(runner)
+            .build();
+    assertThat(replayer.replayAll(SAGA))
+        .containsExactly(SagaDeadLetterReplayer.ReplayOutcome.REPLAYED);
+    deliverPaymentEvents(runner);
+  }
+
+  private void assertQuarantinedBy(Class<?> failure) {
+    assertThat(status()).isEqualTo(SagaStatus.FAULTED);
+    assertThat(sagaDeadLetters.findAll(10))
+        .singleElement()
+        .satisfies(entry -> assertThat(entry.errorType()).isEqualTo(failure.getName()));
+    assertThat(orderEvents()).as("nothing is compensated").containsExactly("OrderShipped");
+    assertThat(unshipped.get()).isZero();
+  }
+
+  @Test
+  void aForwardCommandWithoutADeciderIsQuarantinedAndAReplayAfterTheFixCompletesTheSaga() {
+    releaseNShipsAndIsRedelivered();
+
+    try (var withoutShipping = release(CommandNames.builder().build())) {
+      runner(withoutShipping, false).asEventListener().onEvents(List.of(startEvent));
+    }
+    assertQuarantinedBy(org.streamrune.core.NoDeciderException.class);
+
+    try (var fixed = release(CommandNames.builder().build(), ShipOrder.class)) {
+      replayOn(fixed, false);
+    }
+    assertThat(status()).isEqualTo(SagaStatus.COMPLETED);
+    assertThat(shipped.get()).as("ShipOrder decided once").isEqualTo(1);
+  }
+
+  @Test
+  void aForwardCommandWithoutANameIsQuarantinedAndAReplayAfterThePinCompletesTheSaga() {
+    releaseNShipsAndIsRedelivered();
+
+    // Release N+1 routes shipping through a non-sealed root and names none of its classes.
+    try (var unnamed = release(CommandNames.builder().build(), Shipping.class)) {
+      runner(unnamed, true).asEventListener().onEvents(List.of(startEvent));
+    }
+    assertQuarantinedBy(org.streamrune.core.UnregisteredCommandClassException.class);
+
+    try (var pinned =
+        release(
+            CommandNames.builder().name("ShipOrder", ShipOrderV2.class).build(), Shipping.class)) {
+      replayOn(pinned, true);
+    }
+    assertThat(status()).isEqualTo(SagaStatus.COMPLETED);
+    assertThat(orderEvents()).containsExactly("OrderShipped");
+    assertThat(shipped.get()).as("the renamed command is decided once").isEqualTo(1);
   }
 
   @Test

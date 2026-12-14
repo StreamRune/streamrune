@@ -618,9 +618,7 @@ class VirtualThreadCommandBusTest {
     assertEquals(1, dlqEntries.size());
     assertEquals(StreamId.of(FAILING, AggregateId.of("fail-1")), dlqEntries.getFirst().streamId());
     assertEquals(AggregateId.of("fail-1"), dlqEntries.getFirst().aggregateId());
-    // The bus persists the FULLY-QUALIFIED class name (not the simple name), so DLQ replay
-    // resolves by FQN and same-simple-name commands across packages can never route to the wrong
-    // decider.
+    // The bus stores the command's name in its registry: by the default rule, the simple name.
     assertEquals("Fail", dlqEntries.getFirst().commandType());
     // The bus must capture the bound request context onto the DLQ entry so a replay can rebind it
     // (events keep correlation; fail-closed authz re-evaluates as the original user).

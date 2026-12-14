@@ -598,9 +598,11 @@ public interface EventStore {
    * "Already claimed" is only a replay when the claiming row was recorded by the SAME {@code
    * commandType} on the SAME {@code streamId}. Implementations must call {@link
    * CommandInbox.InboxResult#requireBoundTo} on the recorded row before returning {@code
-   * alreadyApplied() == true}, and so propagate its {@link IllegalArgumentException} on a mismatch.
-   * Returning the recorded offsets unverified reports a fabricated success to a caller whose events
-   * were never appended and never will be — the key is permanently claimed — and hands it another
+   * alreadyApplied() == true}, and so propagate its {@link IdempotencyKeyConflictException} (an
+   * {@link IllegalArgumentException}) on a mismatch, unwrapped: the command bus re-examines that
+   * exception type, which answers a row recorded under an alias of the command's name. Returning
+   * the recorded offsets unverified reports a fabricated success to a caller whose events were
+   * never appended and never will be — the key is permanently claimed — and hands it another
    * aggregate's stream metadata. This is not merely the command bus's sequential pre-check
    * duplicated: two concurrent executions of one key both miss that pre-check, so this method is
    * the ONLY place their collision can be caught. The check is a pure comparison of two columns the
@@ -618,9 +620,10 @@ public interface EventStore {
    * @throws NullPointerException if {@code streamId}, {@code events}, {@code expectedVersion},
    *     {@code idempotencyKey} or {@code commandType} is {@code null}, checked in that order and
    *     also for an empty {@code events} list, before anything is written or the key is claimed
-   * @throws IllegalArgumentException if {@code idempotencyKey} is already recorded against a
-   *     different command type or a different stream, or if {@code commandType} is longer than
-   *     {@value CommandInbox#MAX_COMMAND_TYPE_LENGTH} characters
+   * @throws IdempotencyKeyConflictException if {@code idempotencyKey} is already recorded against a
+   *     different command type or a different stream
+   * @throws IllegalArgumentException if {@code commandType} is longer than {@value
+   *     CommandInbox#MAX_COMMAND_TYPE_LENGTH} characters
    */
   default IdempotentAppendResult appendWithKey(
       StreamId streamId,

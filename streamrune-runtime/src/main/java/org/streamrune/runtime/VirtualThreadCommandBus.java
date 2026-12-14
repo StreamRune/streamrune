@@ -2,6 +2,7 @@ package org.streamrune.runtime;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.lang.reflect.Modifier;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -82,6 +83,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.StorableJson;
 
 /**
@@ -124,18 +126,38 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   @Internal public static final ScopedValue<Boolean> DLQ_REPLAY = ScopedValue.newInstance();
 
   /**
-   * The stream of the dead-letter entry a replay re-dispatches, bound beside {@link #DLQ_REPLAY} by
-   * {@link DeadLetterRetryRunner}. The bus refuses a replayed command whose registration and id
-   * extractor give another stream, before the inbox lookup and the interceptors: the entry's stream
-   * is its second discriminator, as the stream of an inbox row is, and a command name reused for
-   * another class over time, or a name pinned on the wrong class, targets another stream whenever
-   * the two classes target different aggregate types or ids.
+   * The command a dead-letter replay re-dispatches and the stream of its entry, bound beside {@link
+   * #DLQ_REPLAY} by {@link DeadLetterRetryRunner}. The bus refuses that command, and only that
+   * instance, when its registration and id extractor give another stream than the entry's, before
+   * the inbox lookup and the interceptors: the entry's stream is its second discriminator, as the
+   * stream of an inbox row is, and a command name reused for another class over time, or a name
+   * pinned on the wrong class, targets another stream whenever the two classes target different
+   * aggregate types or ids. A command the replayed one dispatches while it runs (from an
+   * interceptor, an inline projection, a listener on the same thread) is another instance and is
+   * not compared: it targets its own stream by design.
    *
    * <p>Bound by the runtime only; application code does not bind it.
    *
    * @hidden
    */
-  @Internal public static final ScopedValue<StreamId> DLQ_REPLAY_STREAM = ScopedValue.newInstance();
+  @Internal
+  public static final ScopedValue<ReplayedEntry> DLQ_REPLAY_ENTRY = ScopedValue.newInstance();
+
+  /**
+   * The command a dead-letter replay re-dispatches, as the runner deserialized it, and the stream
+   * its entry was stored for.
+   *
+   * @param command the replayed command instance
+   * @param streamId the entry's stream
+   * @hidden
+   */
+  @Internal
+  public record ReplayedEntry(Command command, StreamId streamId) {
+    public ReplayedEntry {
+      Objects.requireNonNull(command, "command is required");
+      Objects.requireNonNull(streamId, "streamId is required");
+    }
+  }
 
   /**
    * Default {@link Builder#dlqEligible(Predicate)}: excludes permanent rejections — {@link
@@ -645,7 +667,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             "idExtractor returned null for command: " + command.getClass().getSimpleName());
       }
       StreamId streamId = StreamId.of(reg.aggregateType(), aggregateId);
-      refuseAReplayOnAnotherStream(commandType, streamId);
+      refuseAReplayOnAnotherStream(command, commandType, streamId);
       return new CommandTarget<>(reg, commandType, aggregateId, streamId);
     } catch (RuntimeException e) {
       metrics.recordCommandFailed();
@@ -673,8 +695,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * @throws UnregisteredCommandClassException if the registry has no name for the class
    */
   private String nameOf(Class<?> commandClass) {
+    String name;
     try {
-      return commandTypes.commandTypeOf(commandClass);
+      name = commandTypes.commandTypeOf(commandClass);
     } catch (UnsupportedOperationException cannotName) {
       throw new UnregisteredCommandClassException(
           commandClass,
@@ -686,20 +709,33 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
               + " Implement commandTypeOf(Class) for every command class the bus routes",
           cannotName);
     }
+    try {
+      // The rules every stored name follows: a custom registry is held to them as the shipped
+      // builders are, before the name reaches the inbox, the queue, a span or a metric tag.
+      return DerivedCommandNaming.requireValidName(commandTypes, commandClass, name);
+    } catch (IllegalArgumentException refused) {
+      throw new UnregisteredCommandClassException(commandClass, refused.getMessage(), refused);
+    }
   }
 
   /**
    * Refuses a dead-letter replay whose command targets another stream than the entry it replays
-   * ({@link #DLQ_REPLAY_STREAM}). Nothing of the command is looked up or written.
+   * ({@link #DLQ_REPLAY_ENTRY}): the replayed instance only, never a command it dispatches while it
+   * runs. Nothing of the command is looked up or written.
    *
    * @throws IllegalStateException naming both streams
    */
-  private static void refuseAReplayOnAnotherStream(String commandType, StreamId streamId) {
+  private static void refuseAReplayOnAnotherStream(
+      Command command, String commandType, StreamId streamId) {
     if (!Boolean.TRUE.equals(ScopedValueReads.valueOrNull(DLQ_REPLAY))) {
       return;
     }
-    StreamId entryStream = ScopedValueReads.valueOrNull(DLQ_REPLAY_STREAM);
-    if (entryStream == null || entryStream.equals(streamId)) {
+    ReplayedEntry replayed = ScopedValueReads.valueOrNull(DLQ_REPLAY_ENTRY);
+    if (replayed == null || replayed.command() != command) {
+      return;
+    }
+    StreamId entryStream = replayed.streamId();
+    if (entryStream.equals(streamId)) {
       return;
     }
     throw new IllegalStateException(
@@ -1987,7 +2023,10 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
         throw conflict(lostClaim);
       }
       CommandInbox.InboxResult recorded =
-          commandInbox.find(key).orElseThrow(() -> conflict(lostClaim));
+          // A claimed key whose row is gone (pruned a moment after the claim) is answered as the
+          // stores answer it: a retriable failure, under which a repeated append claims the key
+          // anew; never as a conflict, which a saga would compensate.
+          commandInbox.find(key).orElseThrow(() -> EventAppendSupport.inboxConflictWithoutRow(key));
       if (!isRecordedFor(command, streamId, recorded.commandType(), recorded.streamId())) {
         throw conflict(lostClaim);
       }
@@ -3063,7 +3102,6 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       return !registry.isEmpty();
     }
 
-    /** Sets the aggregate locker for concurrency control. */
     /**
      * Sets the command names the application chooses itself, applied to the registry the bus
      * derives from its decider registrations ({@link DerivedCommandTypes}): pins, naming functions
@@ -3118,12 +3156,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           throw new IllegalStateException(
               DerivedCommandNaming.coverageMessage(commandTypeRegistry, unnamed));
         }
+        DerivedCommandNaming.requireValidNames(commandTypeRegistry, roots);
         return commandTypeRegistry;
       }
       return DerivedCommandTypes.from(
           registry.values(), commandNames != null ? commandNames : CommandNames.builder().build());
     }
 
+    /** Sets the aggregate locker for concurrency control. */
     public Builder locker(AggregateLocker locker) {
       this.locker = locker;
       return this;
@@ -3616,7 +3656,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       }
       requireAuthorizationEnforcement();
       resolvedCommandTypes = resolveCommandTypes();
-      logCommandNames(resolvedCommandTypes);
+      logCommandNames(resolvedCommandTypes, List.copyOf(registry.keySet()));
       for (var reg : registry.values()) {
         LOG.info(
             "Registered aggregate type '{}' for command root {} ({} registrations)",
@@ -3627,24 +3667,53 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       return new VirtualThreadCommandBus(this, tracedInterceptors(), graalJitAllowed);
     }
 
-    /** Logs once at {@code INFO} the command names the bus uses and where each came from. */
-    private static void logCommandNames(CommandTypeRegistry commandTypes) {
+    /**
+     * Logs once at {@code INFO} the command names the bus uses and where each came from, with the
+     * types whose unnamed implementations or subclasses are refused at dispatch; and at {@code
+     * WARN} every registered root that routes nothing: an interface or abstract root to which no
+     * class the registry names is assignable, so every command through it is refused.
+     */
+    private static void logCommandNames(CommandTypeRegistry commandTypes, List<Class<?>> roots) {
+      List<Class<?>> unenumerable = DerivedCommandNaming.unenumerable(roots);
       if (commandTypes instanceof DerivedCommandTypes derived) {
         LOG.info("{}", derived.describe());
-        return;
-      }
-      StringBuilder line = new StringBuilder("Command names in use (explicit registry): ");
-      boolean first = true;
-      for (Class<?> type : commandTypes.registeredTypes()) {
-        if (!first) {
-          line.append(", ");
+      } else {
+        StringBuilder line = new StringBuilder("Command names in use (explicit registry): ");
+        boolean first = true;
+        for (Class<?> type : commandTypes.registeredTypes()) {
+          if (!first) {
+            line.append(", ");
+          }
+          first = false;
+          line.append(type.getName())
+              .append(" -> ")
+              .append(LogSanitizer.sanitizeForLog(commandTypes.commandTypeOf(type)));
         }
-        first = false;
-        line.append(type.getName())
-            .append(" -> ")
-            .append(LogSanitizer.sanitizeForLog(commandTypes.commandTypeOf(type)));
+        if (first) {
+          line.append("none");
+        }
+        if (!unenumerable.isEmpty()) {
+          line.append(". Refused at dispatch unless the registry names them: ")
+              .append(DerivedCommandTypes.describeUnenumerable(unenumerable));
+        }
+        LOG.info("{}", line);
       }
-      LOG.info("{}", first ? line.append("none") : line);
+      for (Class<?> root : roots) {
+        if (root.isSealed() || !(root.isInterface() || Modifier.isAbstract(root.getModifiers()))) {
+          continue;
+        }
+        boolean routesANamedClass =
+            commandTypes.registeredTypes().stream().anyMatch(root::isAssignableFrom);
+        if (!routesANamedClass) {
+          LOG.warn(
+              "The decider registration of {} routes no command: it is an interface or an abstract"
+                  + " class whose implementations the bus cannot list, and no class assignable to"
+                  + " it has a command name, so every command through it is refused at dispatch."
+                  + " Name its implementations with CommandNames.name (or registerCommand on an"
+                  + " explicit registry), or register a sealed root",
+              root.getName());
+        }
+      }
     }
   }
 }

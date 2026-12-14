@@ -239,7 +239,7 @@ class DerivedCommandNamingTest {
   }
 
   @Test
-  void aNameThatEqualsTheDefaultNameOfAnotherClassIsADuplicate() {
+  void aNameThatEqualsTheDefaultNameOfAnotherClassNamesTheClassThatNeedsANameOfItsOwn() {
     var refused =
         assertThrows(
             IllegalStateException.class,
@@ -248,9 +248,101 @@ class DerivedCommandNamingTest {
                     List.of(Orders.Cancel.class, Refund.class),
                     CommandNames.builder().name("Cancel", Refund.class).build()));
 
-    assertTrue(
-        refused.getMessage().startsWith("Duplicate command name: 'Cancel' is already registered"),
+    assertEquals(
+        "Command name 'Cancel' is given to "
+            + Refund.class.getName()
+            + " by CommandNames.name and is the default name (the simple name) of "
+            + Orders.Cancel.class.getName()
+            + ". Give "
+            + Orders.Cancel.class.getName()
+            + " a name of its own as well, e.g. CommandNames.name(\"OrdersCancel\", "
+            + Orders.Cancel.class.getCanonicalName()
+            + ".class), or give "
+            + Refund.class.getName()
+            + " another name",
         refused.getMessage());
+  }
+
+  @Test
+  void anAliasOfAClassWithoutANameNamesTheEntryThatGivesItOne() {
+    var refused =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                DerivedCommandNaming.derive(
+                    List.of(OrderCommand.class),
+                    CommandNames.builder().alias("Wrap", GiftWrap.class).build()));
+
+    assertEquals(
+        "CommandNames.alias(\"Wrap\", "
+            + GiftWrap.class.getCanonicalName()
+            + ".class) gives a former name to "
+            + GiftWrap.class.getName()
+            + ", which has no command name: no registration names it. Give it one with"
+            + " CommandNames.name(\"GiftWrap\", "
+            + GiftWrap.class.getCanonicalName()
+            + ".class)",
+        refused.getMessage());
+  }
+
+  record GDPR_Erase(String id) implements Command {}
+
+  @Test
+  void aDefaultNameTheRulesRefuseNamesTheEntryThatGivesAnother() {
+    var refused =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> DerivedCommandNaming.derive(List.of(GDPR_Erase.class), none()));
+
+    assertTrue(
+        refused
+            .getMessage()
+            .startsWith(
+                GDPR_Erase.class.getName()
+                    + " has no default command name the rules accept (the default is its simple"
+                    + " name): "),
+        refused.getMessage());
+    assertTrue(
+        refused
+            .getMessage()
+            .endsWith(
+                ". Give it a name with CommandNames.name(\"DerivedCommandNamingTestGDPR_Erase\", "
+                    + GDPR_Erase.class.getCanonicalName()
+                    + ".class)"),
+        refused.getMessage());
+    var named =
+        DerivedCommandNaming.derive(
+            List.of(GDPR_Erase.class),
+            CommandNames.builder().name("Erase", GDPR_Erase.class).build());
+    assertEquals("Erase", named.registry().commandTypeOf(GDPR_Erase.class));
+  }
+
+  @Test
+  void aCustomRegistrysNamesAreHeldToTheRules() {
+    var registry =
+        SimpleCommandTypeRegistry.builder().registerCommand("Refund", Refund.class).build();
+    assertEquals("Refund", DerivedCommandNaming.requireValidName(registry, Refund.class, "Refund"));
+    var noName =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> DerivedCommandNaming.requireValidName(registry, Refund.class, null));
+    assertTrue(noName.getMessage().contains("answered no name for " + Refund.class.getName()));
+    var refused =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> DerivedCommandNaming.requireValidName(registry, Refund.class, "GDPR_Refund"));
+    assertTrue(
+        refused
+            .getMessage()
+            .startsWith(
+                "The command type registry "
+                    + SimpleCommandTypeRegistry.class.getName()
+                    + " gave a name the command name rules refuse"),
+        refused.getMessage());
+    DerivedCommandNaming.requireValidNames(registry, List.of(Refund.class));
+    assertEquals(
+        List.of(OrderCommand.Extension.class, OrderCommand.Custom.class, PluginCommand.class),
+        DerivedCommandNaming.unenumerable(List.of(OrderCommand.class, PluginCommand.class)));
   }
 
   @Test
@@ -302,16 +394,6 @@ class DerivedCommandNamingTest {
                         .naming(OrderCommand.class, Class::getSimpleName)
                         .build()));
     assertTrue(naming.getMessage().startsWith("CommandNames.naming("), naming.getMessage());
-  }
-
-  @Test
-  void anAliasOfAClassWithoutANameIsRefused() {
-    assertThrows(
-        IllegalStateException.class,
-        () ->
-            DerivedCommandNaming.derive(
-                List.of(OrderCommand.class),
-                CommandNames.builder().alias("Wrap", GiftWrap.class).build()));
   }
 
   @Test

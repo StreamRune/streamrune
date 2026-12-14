@@ -109,14 +109,18 @@ public final class DerivedCommandTypes implements CommandTypeRegistry {
     }
     return line
         + ". Refused at dispatch unless named with CommandNames.name: "
-        + derived.unenumerable().stream()
-            .map(
-                type ->
-                    (type.isInterface()
-                                || java.lang.reflect.Modifier.isAbstract(type.getModifiers())
-                            ? "implementations of "
-                            : "subclasses of ")
-                        + type.getName())
-            .collect(Collectors.joining(", "));
+        + describeUnenumerable(derived.unenumerable());
+  }
+
+  /** "implementations of X, subclasses of Y" for the types a derivation cannot enumerate. */
+  static String describeUnenumerable(List<Class<?>> unenumerable) {
+    return unenumerable.stream()
+        .map(
+            type ->
+                (type.isInterface() || java.lang.reflect.Modifier.isAbstract(type.getModifiers())
+                        ? "implementations of "
+                        : "subclasses of ")
+                    + type.getName())
+        .collect(Collectors.joining(", "));
   }
 }
