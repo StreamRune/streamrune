@@ -25,9 +25,11 @@ import org.streamrune.core.types.Version;
  *       replay through it with the entry's key.
  * </ul>
  *
- * <p>{@code ForwardingCommandBus} in {@code streamrune-test} forwards all of them and is a base
- * class for such a decorator. A new method added to this interface comes with a {@code default}; a
- * decorator forwards it as well once it wants the wrapped bus's answer.
+ * <p>{@link ForwardingCommandBus} forwards all of them and is the base class for such a decorator.
+ * A new method added to this interface comes with a {@code default}, and {@link
+ * ForwardingCommandBus} forwards it in the same release, so a decorator that extends it reports the
+ * wrapped bus's answer after an upgrade; one that implements this interface directly forwards it
+ * itself.
  */
 public interface CommandBus {
 

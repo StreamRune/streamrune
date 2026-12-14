@@ -2542,8 +2542,8 @@ public final class SagaRunner<S extends SagaState> {
                 + " reports none (CommandBus.supportsIdempotentExecution() is false). Configure a"
                 + " CommandInbox on the CommandBus (VirtualThreadCommandBus.builder()"
                 + ".commandInbox(...)). A decorator in front of such a bus forwards"
-                + " supportsIdempotentExecution() and sagaFenceStorageIdentity() to it, as"
-                + " ForwardingCommandBus of streamrune-test does.");
+                + " supportsIdempotentExecution() and sagaFenceStorageIdentity() to it; one that"
+                + " extends org.streamrune.core.ForwardingCommandBus does.");
       }
     }
 
@@ -2566,8 +2566,8 @@ public final class SagaRunner<S extends SagaState> {
                 + " bus over an event store that fences (PostgresEventStore; in tests"
                 + " InMemoryEventStore.withSagaStore(theSagaStore)), or switch the fence off for"
                 + " this runner with SagaRunner.Builder.forwardFence(false). A decorator in front"
-                + " of a bus that fences forwards sagaFenceStorageIdentity() to it, as"
-                + " ForwardingCommandBus of streamrune-test does.");
+                + " of a bus that fences forwards sagaFenceStorageIdentity() to it; one that"
+                + " extends org.streamrune.core.ForwardingCommandBus does.");
       }
       if (!fence.equals(sagaStore.storageIdentity())) {
         throw new IllegalStateException(

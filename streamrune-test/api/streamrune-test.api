@@ -575,8 +575,7 @@ public abstract class org.streamrune.test.ForgottenSubjectStoreContract
   protected org.streamrune.crypto.ForgottenSubjectStore sameStateNewInstance(org.streamrune.crypto.ForgottenSubjectStore)
   public <init>()
 
-public class org.streamrune.test.ForwardingCommandBus implements org.streamrune.core.CommandBus
-  protected final org.streamrune.core.CommandBus delegate
+public class org.streamrune.test.ForwardingCommandBus extends org.streamrune.core.ForwardingCommandBus
   protected final org.streamrune.test.FaultSchedule schedule
   public <C extends org.streamrune.core.Command> org.streamrune.core.CommandBus$CommandResult execute(C)
   public <C extends org.streamrune.core.Command> org.streamrune.core.CommandBus$CommandResult execute(C, org.streamrune.core.types.IdempotencyKey)

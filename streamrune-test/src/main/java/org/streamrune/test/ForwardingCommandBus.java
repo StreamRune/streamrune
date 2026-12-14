@@ -8,8 +8,9 @@ import org.streamrune.core.types.IdempotencyKey;
 
 /**
  * A {@link CommandBus} that forwards every call to a delegate and injects the faults of a {@link
- * FaultSchedule}: the base class of a bus decorator in a test, and a model of what a decorator in
- * an application forwards.
+ * FaultSchedule}: the base class of a bus decorator in a test. It extends {@link
+ * org.streamrune.core.ForwardingCommandBus}, the base class of a bus decorator in an application,
+ * which forwards without faults.
  *
  * <pre>{@code
  * class CountingBus extends ForwardingCommandBus {
@@ -36,12 +37,9 @@ import org.streamrune.core.types.IdempotencyKey;
  * {@link #delegate} does not. A subclass that overrides {@code execute} hands the delegate the
  * command instance and the key it received.
  */
-public class ForwardingCommandBus implements CommandBus {
+public class ForwardingCommandBus extends org.streamrune.core.ForwardingCommandBus {
 
   private static final Set<String> METHODS = FaultSchedule.methodsOf(CommandBus.class);
-
-  /** The bus every call is forwarded to. */
-  protected final CommandBus delegate;
 
   /** The faults injected into the forwarded calls, and their count. */
   protected final FaultSchedule schedule;
@@ -64,7 +62,7 @@ public class ForwardingCommandBus implements CommandBus {
    *     have
    */
   public ForwardingCommandBus(CommandBus delegate, FaultSchedule schedule) {
-    this.delegate = Objects.requireNonNull(delegate, "delegate is required");
+    super(delegate);
     this.schedule = Objects.requireNonNull(schedule, "schedule is required").forMethods(METHODS);
   }
 

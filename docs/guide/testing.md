@@ -936,9 +936,12 @@ class CountingBus extends ForwardingCommandBus {
 }
 ```
 
-A decorator of your own that implements `CommandBus` directly forwards the same four methods: one
-that leaves the probes to their defaults reports a bus without an inbox and without a saga fence,
-and `SagaRunner.Builder.build()` refuses it.
+A decorator in application code extends `org.streamrune.core.ForwardingCommandBus` instead: the
+same forwarding without a `FaultSchedule`, in `streamrune-core`, and the class the test one extends.
+It forwards a method added to `CommandBus` in a later release as well. A decorator that implements
+`CommandBus` directly forwards the same four methods itself: one that leaves the probes to their
+defaults reports a bus without an inbox and without a saga fence, and `SagaRunner.Builder.build()`
+refuses it.
 
 ---
 

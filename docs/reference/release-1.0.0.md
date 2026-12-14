@@ -373,7 +373,9 @@ license.
   `sagaFenceStorageIdentity()`. A decorator that leaves the probes to their defaults reports a bus
   without a command inbox and without a saga fence: `SagaRunner` and `SagaTimeoutRunner` refuse it at
   `build()` with a message that names the bus class and the decorator case. `ForwardingCommandBus`
-  (`streamrune-test`) forwards them all. An `EventStore` decorator likewise forwards every method,
+  (`streamrune-core`) forwards them all, and a method added in a later release as well: it is the
+  base class of a bus decorator, and the `ForwardingCommandBus` of `streamrune-test` extends it with
+  a `FaultSchedule`. An `EventStore` decorator likewise forwards every method,
   `sagaFenceStorageIdentity()` included (`ForwardingEventStore`).
 - Circuit breaker: `CLOSED → OPEN` after `failureThreshold` consecutive infrastructure failures,
   `HALF_OPEN` after `cooldown` with exactly one probe (30 s probe timeout). Business rejections

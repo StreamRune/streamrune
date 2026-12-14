@@ -1206,8 +1206,12 @@ gain `default` methods in a minor release. The interfaces StreamRune alone imple
 existing constructors stay; record patterns are not covered), public enums may gain constants
 except the closed `CommandBus.ShortCircuitReason`, `SortDirection` and `SpanKind`, and sealed hierarchies may gain permitted
 subtypes. A `CommandBus` or `EventStore` decorator forwards every
-method, the defaults included, on the calling thread (the class javadoc of each says why);
-`ForwardingCommandBus` and `ForwardingEventStore` in `streamrune-test` do. So does every decorator
+method, the defaults included, on the calling thread (the class javadoc of each says why).
+`ForwardingCommandBus` in `streamrune-core` is the base class of a production bus decorator: it
+forwards every `CommandBus` method, the wiring probes included, and forwards a method added in a
+later release as well, so a decorator that extends it keeps reporting the wrapped bus's answers.
+`ForwardingCommandBus` and `ForwardingEventStore` in `streamrune-test` (the former built on the
+core class) forward every method too and inject faults. So does every decorator
 StreamRune ships (the caching crypto engine, the query-bus and projection decorators, the
 Micronaut default read-model store and the others): `check` fails when one leaves a method of the
 interface it decorates to the interface's default. See [API stability](README.md#api-stability).

@@ -197,8 +197,8 @@ class SagaForwardFenceBuilderTest {
                 + " fences (PostgresEventStore; in tests InMemoryEventStore.withSagaStore("
                 + "theSagaStore)), or switch the fence off for this runner with"
                 + " SagaRunner.Builder.forwardFence(false). A decorator in front of a bus that"
-                + " fences forwards sagaFenceStorageIdentity() to it, as ForwardingCommandBus of"
-                + " streamrune-test does.");
+                + " fences forwards sagaFenceStorageIdentity() to it; one that extends"
+                + " org.streamrune.core.ForwardingCommandBus does.");
   }
 
   /** Forwards both execute methods and leaves the two wiring probes to their defaults. */
@@ -233,8 +233,8 @@ class SagaForwardFenceBuilderTest {
                 + " reports none (CommandBus.supportsIdempotentExecution() is false). Configure a"
                 + " CommandInbox on the CommandBus (VirtualThreadCommandBus.builder()"
                 + ".commandInbox(...)). A decorator in front of such a bus forwards"
-                + " supportsIdempotentExecution() and sagaFenceStorageIdentity() to it, as"
-                + " ForwardingCommandBus of streamrune-test does.");
+                + " supportsIdempotentExecution() and sagaFenceStorageIdentity() to it; one that"
+                + " extends org.streamrune.core.ForwardingCommandBus does.");
   }
 
   @Test
@@ -259,6 +259,16 @@ class SagaForwardFenceBuilderTest {
   void aForwardingCommandBus_isAcceptedWhereverItsDelegateIs() {
     SagaRunner<State> runner =
         runner(rows, new ForwardingCommandBus(busFencingAgainst(rows))).build();
+
+    assertThat(SagaForwardFenceDefault.effectiveOf(runner)).isTrue();
+  }
+
+  @Test
+  void aDecoratorExtendingTheCoreForwardingBase_isAcceptedWhereverItsDelegateIs() {
+    // A production decorator's base class, with nothing overridden: the probes reach the delegate.
+    var decorator = new org.streamrune.core.ForwardingCommandBus(busFencingAgainst(rows)) {};
+
+    SagaRunner<State> runner = runner(rows, decorator).build();
 
     assertThat(SagaForwardFenceDefault.effectiveOf(runner)).isTrue();
   }
