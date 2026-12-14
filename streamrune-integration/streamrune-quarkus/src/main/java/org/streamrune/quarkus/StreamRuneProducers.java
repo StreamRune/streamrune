@@ -1726,9 +1726,11 @@ public class StreamRuneProducers {
    *
    * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command type through
    * the registry the command bus names every command with. It reads it from a {@code
-   * VirtualThreadCommandBus}; for a bus it cannot read it from, it is given the registry of the
-   * {@code VirtualThreadCommandBus} bean, else the application's {@code CommandTypeRegistry} bean
-   * ({@link #replayRegistry}).
+   * VirtualThreadCommandBus}; for a bus it cannot read it from, it is given the application's
+   * {@code CommandTypeRegistry} bean, else the registry of the one {@code VirtualThreadCommandBus}
+   * bean, and the start is refused when there is neither or several buses ({@link
+   * #replayRegistry}). Several {@code @Default} command buses refuse the start too: the runner
+   * could not choose the one to replay on.
    *
    * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
    *     encryption would persist {@code @Encrypted} DLQ payloads as PLAINTEXT
@@ -1743,9 +1745,16 @@ public class StreamRuneProducers {
       Instance<org.streamrune.core.subscription.SubscriptionLeadership> leadershipInstance,
       Instance<org.streamrune.core.StreamRuneMetrics> metricsInstance,
       Instance<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthInstance,
-      Instance<VirtualThreadCommandBus> commandBuses,
+      @Any Instance<VirtualThreadCommandBus> commandBuses,
       Instance<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries,
       StreamRuneQuarkusProperties properties) {
+    if (properties.deadLetter().enabled() && dlq.isResolvable() && commandBus.isAmbiguous()) {
+      throw new IllegalStateException(
+          "Several CommandBus beans are @Default, so the dead-letter retry runner cannot choose the"
+              + " one to replay dead-lettered commands on. Keep one command bus @Default and give"
+              + " every other one a qualifier of its own, or set"
+              + " streamrune.dead-letter.enabled=false.");
+    }
     if (!properties.deadLetter().enabled() || !dlq.isResolvable() || !commandBus.isResolvable()) {
       return null;
     }
@@ -1805,13 +1814,12 @@ public class StreamRuneProducers {
   }
 
   /**
-   * The registry the dead-letter retry runner reads stored command names with when the command bus
-   * it replays on is not a {@link VirtualThreadCommandBus} (an application's decorator), which the
-   * runner cannot read the registry from: the registry of the {@code VirtualThreadCommandBus} bean
-   * (buses that are several name alike, {@link StreamRuneCommandNamesValidator}), else the
-   * application's {@code CommandTypeRegistry} bean. {@code null} when the runner reads the bus
-   * itself, or when neither exists — the runner's builder then refuses the bus, naming the registry
-   * it needs.
+   * The registry the dead-letter retry runner reads stored command names with: {@code null} when
+   * the command bus it replays on is a {@link VirtualThreadCommandBus}, which the runner reads
+   * itself; otherwise (an application's decorator) the one {@code
+   * CommandNamesWiring.replayRegistry} chooses from the {@code CommandTypeRegistry} bean and the
+   * {@code VirtualThreadCommandBus} beans, whatever their qualifiers, refusing the start when it
+   * cannot choose one.
    */
   static org.streamrune.core.CommandTypeRegistry replayRegistry(
       org.streamrune.core.CommandBus commandBus,
@@ -1820,12 +1828,10 @@ public class StreamRuneProducers {
     if (commandBus instanceof VirtualThreadCommandBus) {
       return null;
     }
-    var buses = commandBuses.stream().toList();
-    if (!buses.isEmpty()) {
-      return buses.getFirst().commandTypes();
-    }
-    var registries = commandTypeRegistries.stream().toList();
-    return registries.size() == 1 ? registries.getFirst() : null;
+    return org.streamrune.integration.CommandNamesWiring.replayRegistry(
+        commandBus.getClass(),
+        commandBuses.stream().map(VirtualThreadCommandBus::commandTypes).toList(),
+        commandTypeRegistries.stream().toList());
   }
 
   /**

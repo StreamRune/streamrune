@@ -1306,7 +1306,7 @@ class StreamRuneProducersTest {
   }
 
   @Test
-  void theRetryRunnerOverAnotherBusReadsTheRegistryOfTheCommandBusBean() {
+  void theRetryRunnerOverAnotherBusReadsTheRegistryBeanElseTheCommandBusBeans() {
     var busTypes = org.streamrune.core.SimpleCommandTypeRegistry.builder().build();
     var bus = mock(VirtualThreadCommandBus.class);
     when(bus.commandTypes()).thenReturn(busTypes);
@@ -1316,13 +1316,41 @@ class StreamRuneProducersTest {
     // The runner reads a VirtualThreadCommandBus itself.
     assertNull(StreamRuneProducers.replayRegistry(bus, satisfied(bus), satisfied(declared)));
     assertSame(
-        busTypes,
+        declared,
         StreamRuneProducers.replayRegistry(decorator, satisfied(bus), satisfied(declared)));
     assertSame(
-        declared,
-        StreamRuneProducers.replayRegistry(decorator, unsatisfied(), satisfied(declared)));
-    // Neither: the runner's builder refuses the bus, naming the registry it needs.
-    assertNull(StreamRuneProducers.replayRegistry(decorator, unsatisfied(), unsatisfied()));
+        busTypes, StreamRuneProducers.replayRegistry(decorator, satisfied(bus), unsatisfied()));
+    // Neither: the start is refused with what to declare.
+    var refused =
+        assertThrows(
+            IllegalStateException.class,
+            () -> StreamRuneProducers.replayRegistry(decorator, unsatisfied(), unsatisfied()));
+    assertEquals(
+        org.streamrune.integration.CommandNamesWiring.noReplayRegistry(decorator.getClass()),
+        refused.getMessage());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void severalDefaultCommandBusesRefuseTheRetryRunner() {
+    Instance<org.streamrune.core.CommandBus> ambiguous = mock(Instance.class);
+    when(ambiguous.isAmbiguous()).thenReturn(true);
+    var refused =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                new StreamRuneProducers()
+                    .deadLetterRetryRunner(
+                        satisfied(mock(org.streamrune.core.DeadLetterQueue.class)),
+                        ambiguous,
+                        unsatisfied(),
+                        unsatisfied(),
+                        unsatisfied(),
+                        unsatisfied(),
+                        unsatisfied(),
+                        unsatisfied(),
+                        TestProperties.defaults()));
+    assertTrue(refused.getMessage().contains("Several CommandBus beans are @Default"));
   }
 
   @SuppressWarnings("unchecked")

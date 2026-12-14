@@ -3,7 +3,9 @@ package org.streamrune.quarkus;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.Instance;
 import jakarta.interceptor.Interceptor;
 import java.util.List;
@@ -35,7 +37,10 @@ public class StreamRuneCommandNamesValidator {
   private final Instance<CommandTypeRegistry> commandTypeRegistries;
 
   /**
-   * Creates the validator.
+   * Creates the validator. Every injection point takes the beans whatever their qualifiers: an
+   * unqualified {@code Instance} would see only the {@code @Default} beans, and miss a second bus
+   * the application qualifies so that it is not injected in the first one's place, or a qualified
+   * {@code CommandNames} bean the integration's bus never takes.
    *
    * @param commandBuses every command bus of the application
    * @param commandNames every {@code CommandNames} bean
@@ -43,9 +48,9 @@ public class StreamRuneCommandNamesValidator {
    */
   @jakarta.inject.Inject
   public StreamRuneCommandNamesValidator(
-      Instance<VirtualThreadCommandBus> commandBuses,
-      Instance<CommandNames> commandNames,
-      Instance<CommandTypeRegistry> commandTypeRegistries) {
+      @Any Instance<VirtualThreadCommandBus> commandBuses,
+      @Any Instance<CommandNames> commandNames,
+      @Any Instance<CommandTypeRegistry> commandTypeRegistries) {
     this.commandBuses = commandBuses;
     this.commandNames = commandNames;
     this.commandTypeRegistries = commandTypeRegistries;
@@ -72,6 +77,8 @@ public class StreamRuneCommandNamesValidator {
    */
   public void validate(
       @Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent event) {
+    requireSingleton(commandNames, "CommandNames");
+    requireSingleton(commandTypeRegistries, "CommandTypeRegistry");
     List<CommandNamesWiring.Bus> buses =
         commandBuses.stream()
             .map(
@@ -81,5 +88,17 @@ public class StreamRuneCommandNamesValidator {
             .toList();
     CommandNamesWiring.check(
         buses, commandNames.stream().toList(), commandTypeRegistries.stream().toList());
+  }
+
+  /**
+   * Refuses a {@code @Dependent} bean up front: every injection point, the bus's included, gets an
+   * instance of its own, so the check by instance could not tell it from a bus built without it.
+   */
+  private static void requireSingleton(Instance<?> beans, String beanType) {
+    for (Instance.Handle<?> handle : beans.handles()) {
+      if (handle.getBean().getScope() == Dependent.class) {
+        throw new IllegalStateException(CommandNamesWiring.notASingleton(beanType));
+      }
+    }
   }
 }

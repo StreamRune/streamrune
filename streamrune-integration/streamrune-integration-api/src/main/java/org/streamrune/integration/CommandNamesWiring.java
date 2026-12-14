@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import org.streamrune.core.CommandNames;
 import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.Internal;
@@ -29,10 +30,17 @@ import org.streamrune.core.Internal;
  *       names every command itself;
  *   <li>a bean that a command bus of the application was not built with ({@link
  *       #requireEveryBusBuiltWith}): a bus the application builds itself takes the place of the
- *       integration's, and the bean would be silently unused;
- *   <li>two command buses that give one command class two names ({@link #requireAlike}): buses that
- *       share an inbox, a dead-letter queue or an audit log must store one name per command.
+ *       integration's, and the bean would be silently unused; a bus built with another instance of
+ *       the bean, which is not a singleton then; and a {@code CommandNames} bean in an application
+ *       without a command bus;
+ *   <li>two command buses that give one command class two names ({@link #requireAlike}), or one
+ *       name to two classes ({@link #requireOneClassPerName}): buses that share an inbox, a
+ *       dead-letter queue or an audit log must store one name per command, and read each name as
+ *       one class.
  * </ul>
+ *
+ * <p>{@link #replayRegistry} chooses the registry a dead-letter retry runner reads with when the
+ * command bus it replays on is not a {@code VirtualThreadCommandBus}.
  *
  * @hidden
  */
@@ -82,6 +90,7 @@ public final class CommandNamesWiring {
     requireNotBoth(commandNames, commandTypeRegistries);
     requireEveryBusBuiltWith(buses, commandNames, commandTypeRegistries);
     requireAlike(buses);
+    requireOneClassPerName(buses);
   }
 
   /**
@@ -120,26 +129,36 @@ public final class CommandNamesWiring {
 
   /**
    * Refuses a {@code CommandNames} or {@code CommandTypeRegistry} bean that a command bus of the
-   * application was not built with: not with that instance. An application without a command bus is
-   * not refused: a {@code CommandTypeRegistry} bean then serves a dead-letter retry runner over
-   * another kind of bus.
+   * application was not built with: not with that instance. A bus built with another instance of
+   * equal content was given a second instance of the bean, which is then not a singleton. A {@code
+   * CommandNames} bean in an application without a command bus is refused too: only a bus applies
+   * it. A {@code CommandTypeRegistry} bean without a command bus is not refused: it then serves a
+   * dead-letter retry runner over another kind of bus.
    *
    * @param buses every command bus of the application
    * @param commandNames every {@code CommandNames} bean
    * @param commandTypeRegistries every {@code CommandTypeRegistry} bean
-   * @throws IllegalStateException with {@link #ignoredCommandNames} or {@link
-   *     #ignoredCommandTypeRegistry}
+   * @throws IllegalStateException with {@link #ignoredCommandNames}, {@link
+   *     #ignoredCommandTypeRegistry}, {@link #notASingleton} or {@link #unusedCommandNames}
    */
   public static void requireEveryBusBuiltWith(
       List<Bus> buses,
       Collection<CommandNames> commandNames,
       Collection<CommandTypeRegistry> commandTypeRegistries) {
     for (CommandNames names : commandNames) {
+      if (buses.isEmpty()) {
+        throw new IllegalStateException(unusedCommandNames());
+      }
       int ignoring = 0;
       for (Bus bus : buses) {
-        if (bus.commandNames().orElse(null) != names) {
-          ignoring++;
+        CommandNames given = bus.commandNames().orElse(null);
+        if (given == names) {
+          continue;
         }
+        if (given != null && sameNames(given, names)) {
+          throw new IllegalStateException(notASingleton("CommandNames"));
+        }
+        ignoring++;
       }
       if (ignoring > 0) {
         throw new IllegalStateException(ignoredCommandNames(ignoring, buses.size()));
@@ -148,13 +167,42 @@ public final class CommandNamesWiring {
     for (CommandTypeRegistry registry : commandTypeRegistries) {
       int ignoring = 0;
       for (Bus bus : buses) {
-        if (bus.commandTypeRegistry().orElse(null) != registry) {
-          ignoring++;
+        CommandTypeRegistry given = bus.commandTypeRegistry().orElse(null);
+        if (given == registry) {
+          continue;
         }
+        if (given != null && sameNames(given, registry)) {
+          throw new IllegalStateException(notASingleton("CommandTypeRegistry"));
+        }
+        ignoring++;
       }
       if (ignoring > 0) {
         throw new IllegalStateException(ignoredCommandTypeRegistry(ignoring, buses.size()));
       }
+    }
+  }
+
+  /** Whether two {@code CommandNames} hold the same names, namings and aliases. */
+  private static boolean sameNames(CommandNames one, CommandNames other) {
+    return one.names().equals(other.names())
+        && one.aliases().equals(other.aliases())
+        && one.namingRoots().equals(other.namingRoots());
+  }
+
+  /** Whether two registries name the same classes alike. */
+  private static boolean sameNames(CommandTypeRegistry one, CommandTypeRegistry other) {
+    try {
+      if (!Set.copyOf(one.registeredTypes()).equals(Set.copyOf(other.registeredTypes()))) {
+        return false;
+      }
+      for (Class<?> commandClass : one.registeredTypes()) {
+        if (!one.commandTypeOf(commandClass).equals(other.commandTypeOf(commandClass))) {
+          return false;
+        }
+      }
+      return true;
+    } catch (RuntimeException e) {
+      return false;
     }
   }
 
@@ -182,6 +230,64 @@ public final class CommandNamesWiring {
         }
       }
     }
+  }
+
+  /**
+   * Refuses two command buses that give one name to two classes: a name one bus writes for a class
+   * must, when the other bus resolves it at all, as a canonical name or as an alias, resolve to the
+   * same class. Both directions are checked.
+   *
+   * @param buses every command bus of the application
+   * @throws IllegalStateException with {@link #busesCollide}
+   */
+  public static void requireOneClassPerName(List<Bus> buses) {
+    for (int i = 0; i < buses.size(); i++) {
+      for (int j = 0; j < buses.size(); j++) {
+        if (i == j) {
+          continue;
+        }
+        CommandTypeRegistry writer = buses.get(i).commandTypes();
+        CommandTypeRegistry reader = buses.get(j).commandTypes();
+        List<Class<?>> written = new ArrayList<>(writer.registeredTypes());
+        written.sort(Comparator.comparing(Class::getName));
+        for (Class<?> commandClass : written) {
+          String name = writer.commandTypeOf(commandClass);
+          Optional<Class<?>> read = reader.resolveCommandType(name);
+          if (read.isPresent() && read.get() != commandClass) {
+            throw new IllegalStateException(busesCollide(name, commandClass, read.get()));
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * The registry a dead-letter retry runner reads stored command names with when the command bus it
+   * replays on is not a {@code VirtualThreadCommandBus}, which the runner cannot read the registry
+   * from: the application's {@code CommandTypeRegistry} bean, which every bus is built with, else
+   * the registry of the one {@code VirtualThreadCommandBus} bean.
+   *
+   * @param commandBus the class of the command bus the runner replays on
+   * @param busRegistries the registries of the application's {@code VirtualThreadCommandBus} beans
+   * @param commandTypeRegistries the application's {@code CommandTypeRegistry} beans, at most one
+   * @return the registry the runner reads with
+   * @throws IllegalStateException with {@link #noReplayRegistry} when there is neither, or {@link
+   *     #replayRegistryAmbiguous} when there are several buses and no registry bean
+   */
+  public static CommandTypeRegistry replayRegistry(
+      Class<?> commandBus,
+      List<CommandTypeRegistry> busRegistries,
+      Collection<CommandTypeRegistry> commandTypeRegistries) {
+    if (commandTypeRegistries.size() == 1) {
+      return commandTypeRegistries.iterator().next();
+    }
+    if (busRegistries.size() == 1) {
+      return busRegistries.getFirst();
+    }
+    if (busRegistries.size() > 1) {
+      throw new IllegalStateException(replayRegistryAmbiguous(commandBus, busRegistries.size()));
+    }
+    throw new IllegalStateException(noReplayRegistry(commandBus));
   }
 
   /**
@@ -238,8 +344,7 @@ public final class CommandNamesWiring {
         + " not built with it, so the names stored through that bus are not the names the bean"
         + " gives. A command bus the application builds itself takes the place of the"
         + " integration's: give the bean to every such bus (VirtualThreadCommandBus.builder()"
-        + ".commandNames(commandNames)). Declare the bean as a singleton, so that every bus is"
-        + " built with the same instance. Or remove the bean.";
+        + ".commandNames(commandNames)), or remove the bean.";
   }
 
   /**
@@ -256,8 +361,7 @@ public final class CommandNamesWiring {
         + " not built with it, so the names stored through that bus are not the names the bean"
         + " gives. A command bus the application builds itself takes the place of the"
         + " integration's: give the bean to every such bus (VirtualThreadCommandBus.builder()"
-        + ".commandTypeRegistry(registry)). Declare the bean as a singleton, so that every bus is"
-        + " built with the same instance. Or remove the bean.";
+        + ".commandTypeRegistry(registry)), or remove the bean.";
   }
 
   /**
@@ -279,6 +383,96 @@ public final class CommandNamesWiring {
         + " name per command: a key one bus stored is refused by the other, and a dead-letter"
         + " entry one bus stored is unknown to a runner that reads with the other's names. Build"
         + " every bus with the same CommandNames, or the same CommandTypeRegistry.";
+  }
+
+  /**
+   * Two command buses give the name {@code name} to two classes.
+   *
+   * @param name the name
+   * @param one the class one bus writes under the name
+   * @param other the class the other bus reads the name as
+   * @return the message
+   */
+  public static String busesCollide(String name, Class<?> one, Class<?> other) {
+    return "Two VirtualThreadCommandBus beans give the name '"
+        + name
+        + "' to two classes: one writes "
+        + one.getName()
+        + " under it, the other reads it as "
+        + other.getName()
+        + ". Buses that share a command inbox, a dead-letter queue or an audit log must read every"
+        + " name as one class: a dead-letter entry one bus stored would be replayed as the other"
+        + " class, and the audit log would hold two commands under one name. Give one of the"
+        + " classes another name, the same on every bus (CommandNames.name), and build every bus"
+        + " with the same CommandNames.";
+  }
+
+  /**
+   * A command bus was built with another instance of a {@code CommandNames} or {@code
+   * CommandTypeRegistry} bean, with the same names.
+   *
+   * @param beanType {@code CommandNames} or {@code CommandTypeRegistry}
+   * @return the message
+   */
+  public static String notASingleton(String beanType) {
+    return "A VirtualThreadCommandBus bean was built with another instance of the "
+        + beanType
+        + " bean, so the bean is not a singleton: every injection point gets an instance of its"
+        + " own (a producer without a scope on Quarkus, which is @Dependent; a @Bean without a"
+        + " scope on Micronaut; a prototype bean on Spring). The start-up check compares the bean"
+        + " each bus was built with by instance, so that a bus built with other names is never"
+        + " taken for one built with the bean. Declare the bean a singleton: @Singleton, or"
+        + " @ApplicationScoped on Quarkus; on Spring, the default scope.";
+  }
+
+  /**
+   * A {@code CommandNames} bean is declared and the application has no command bus bean.
+   *
+   * @return the message
+   */
+  public static String unusedCommandNames() {
+    return "A CommandNames bean is declared and the application has no VirtualThreadCommandBus"
+        + " bean, so nothing applies the names: only a command bus does. Expose the bus the"
+        + " application builds as a VirtualThreadCommandBus bean, or give the names to the bus"
+        + " directly (VirtualThreadCommandBus.builder().commandNames(commandNames)) and remove the"
+        + " bean.";
+  }
+
+  /**
+   * The dead-letter retry runner replays on a command bus it cannot read the names from, and the
+   * application declares no registry to read them with.
+   *
+   * @param commandBus the class of the command bus the runner replays on
+   * @return the message
+   */
+  public static String noReplayRegistry(Class<?> commandBus) {
+    return "The dead-letter retry runner replays on the CommandBus bean "
+        + commandBus.getName()
+        + ", which is not a VirtualThreadCommandBus, so it cannot read from it the names the bus"
+        + " stores commands under, and the application has no VirtualThreadCommandBus bean and no"
+        + " CommandTypeRegistry bean to read them from. Declare the registry the bus names"
+        + " commands with as a CommandTypeRegistry bean, expose the VirtualThreadCommandBus behind"
+        + " the bean as a bean of its own, declare a DeadLetterRetryRunner bean of your own, or"
+        + " set streamrune.dead-letter.enabled=false.";
+  }
+
+  /**
+   * The dead-letter retry runner replays on a command bus it cannot read the names from, and the
+   * application has several command buses and no registry bean.
+   *
+   * @param commandBus the class of the command bus the runner replays on
+   * @param buses how many {@code VirtualThreadCommandBus} beans the application has
+   * @return the message
+   */
+  public static String replayRegistryAmbiguous(Class<?> commandBus, int buses) {
+    return "The dead-letter retry runner replays on the CommandBus bean "
+        + commandBus.getName()
+        + ", which is not a VirtualThreadCommandBus, and the application has "
+        + buses
+        + " VirtualThreadCommandBus beans: the runner cannot tell which one names the commands it"
+        + " replays, and a name only another of them registers would stay unknown to it. Declare"
+        + " the registry the commands are named with as a CommandTypeRegistry bean and build"
+        + " every bus with it, or declare a DeadLetterRetryRunner bean of your own.";
   }
 
   private static String which(int ignoring, int buses) {

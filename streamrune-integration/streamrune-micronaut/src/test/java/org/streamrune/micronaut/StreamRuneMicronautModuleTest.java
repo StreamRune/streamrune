@@ -1291,7 +1291,7 @@ class StreamRuneMicronautModuleTest {
   }
 
   @Test
-  void theRetryRunnerOverAnotherBusReadsTheRegistryOfTheCommandBusBean() {
+  void theRetryRunnerOverAnotherBusReadsTheRegistryBeanElseTheCommandBusBeans() {
     var busTypes = org.streamrune.core.SimpleCommandTypeRegistry.builder().build();
     var bus = mock(VirtualThreadCommandBus.class);
     when(bus.commandTypes()).thenReturn(busTypes);
@@ -1301,13 +1301,26 @@ class StreamRuneMicronautModuleTest {
     // The runner reads a VirtualThreadCommandBus itself.
     assertNull(StreamRuneMicronautModule.replayRegistry(bus, List.of(bus), List.of(declared)));
     assertSame(
-        busTypes,
+        declared,
         StreamRuneMicronautModule.replayRegistry(decorator, List.of(bus), List.of(declared)));
     assertSame(
-        declared,
-        StreamRuneMicronautModule.replayRegistry(decorator, List.of(), List.of(declared)));
-    // Neither: the runner's builder refuses the bus, naming the registry it needs.
-    assertNull(StreamRuneMicronautModule.replayRegistry(decorator, List.of(), List.of()));
+        busTypes, StreamRuneMicronautModule.replayRegistry(decorator, List.of(bus), List.of()));
+    // Several buses and no registry bean, or neither: the start is refused with what to declare.
+    assertEquals(
+        org.streamrune.integration.CommandNamesWiring.replayRegistryAmbiguous(
+            decorator.getClass(), 2),
+        assertThrows(
+                IllegalStateException.class,
+                () ->
+                    StreamRuneMicronautModule.replayRegistry(
+                        decorator, List.of(bus, bus), List.of()))
+            .getMessage());
+    assertEquals(
+        org.streamrune.integration.CommandNamesWiring.noReplayRegistry(decorator.getClass()),
+        assertThrows(
+                IllegalStateException.class,
+                () -> StreamRuneMicronautModule.replayRegistry(decorator, List.of(), List.of()))
+            .getMessage());
   }
 
   @Test

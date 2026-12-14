@@ -1633,9 +1633,10 @@ public class StreamRuneMicronautModule {
    *
    * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command type through
    * the registry the command bus names every command with. It reads it from a {@code
-   * VirtualThreadCommandBus}; for a bus it cannot read it from, it is given the registry of the
-   * {@code VirtualThreadCommandBus} bean, else the application's {@code CommandTypeRegistry} bean
-   * ({@link #replayRegistry}).
+   * VirtualThreadCommandBus}; for a bus it cannot read it from, it is given the application's
+   * {@code CommandTypeRegistry} bean, else the registry of the one {@code VirtualThreadCommandBus}
+   * bean, and the start is refused when there is neither or several buses ({@link
+   * #replayRegistry}).
    *
    * @param deadLetterQueue the dead letter queue
    * @param commandBus the command bus
@@ -1721,13 +1722,11 @@ public class StreamRuneMicronautModule {
   }
 
   /**
-   * The registry the dead-letter retry runner reads stored command names with when the command bus
-   * it replays on is not a {@link VirtualThreadCommandBus} (an application's decorator), which the
-   * runner cannot read the registry from: the registry of the {@code VirtualThreadCommandBus} bean
-   * (buses that are several name alike, {@link StreamRuneCommandNamesValidator}), else the
-   * application's {@code CommandTypeRegistry} bean. {@code null} when the runner reads the bus
-   * itself, or when neither exists — the runner's builder then refuses the bus, naming the registry
-   * it needs.
+   * The registry the dead-letter retry runner reads stored command names with: {@code null} when
+   * the command bus it replays on is a {@link VirtualThreadCommandBus}, which the runner reads
+   * itself; otherwise (an application's decorator) the one {@code
+   * CommandNamesWiring.replayRegistry} chooses from the {@code CommandTypeRegistry} bean and the
+   * {@code VirtualThreadCommandBus} beans, refusing the start when it cannot choose one.
    */
   static org.streamrune.core.CommandTypeRegistry replayRegistry(
       org.streamrune.core.CommandBus commandBus,
@@ -1736,10 +1735,10 @@ public class StreamRuneMicronautModule {
     if (commandBus instanceof VirtualThreadCommandBus) {
       return null;
     }
-    if (!commandBuses.isEmpty()) {
-      return commandBuses.getFirst().commandTypes();
-    }
-    return commandTypeRegistries.size() == 1 ? commandTypeRegistries.getFirst() : null;
+    return org.streamrune.integration.CommandNamesWiring.replayRegistry(
+        commandBus.getClass(),
+        commandBuses.stream().map(VirtualThreadCommandBus::commandTypes).toList(),
+        commandTypeRegistries);
   }
 
   /**

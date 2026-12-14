@@ -105,8 +105,9 @@ public class StreamRuneLifecycle
   }
 
   // Strictly greater than the validators' order (1000) so Micronaut always notifies
-  // StreamRuneConfigValidator, StreamRuneAuthorizationValidator and SagaStateCryptoValidator FIRST
-  // (Ordered: LOWER value runs first) — without an explicit order their relative sequence was
+  // StreamRuneConfigValidator, StreamRuneAuthorizationValidator, StreamRuneCommandNamesValidator
+  // and SagaStateCryptoValidator FIRST (Ordered: LOWER value runs first) — without an explicit
+  // order their relative sequence was
   // unspecified, so the runners started below (whose first poll, ResilientPollLoop, is immediate)
   // could persist data before a fail-closed validator ever ran. Mirrors Spring, where
   // SmartInitializingSingleton (the validators) always completes before any SmartLifecycle (the

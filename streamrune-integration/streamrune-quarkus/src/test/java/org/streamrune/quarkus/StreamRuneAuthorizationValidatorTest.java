@@ -143,6 +143,54 @@ class StreamRuneAuthorizationValidatorTest {
     }
   }
 
+  /**
+   * A second bus the application qualifies, so that it is not injected by default, is checked too:
+   * the guarded command it runs without enforcement refuses the startup.
+   */
+  @Test
+  void aQualifiedSecondBusRunningAnAnnotatedCommandUnguardedRefusesStartup() throws Exception {
+    try (var arc =
+        RealArcTestContainer.boot(
+            List.of(
+                StreamRuneAuthorizationValidator.class,
+                StreamRuneCommandNamesValidatorTest.SagaBus.class,
+                QualifiedGuardedBus.class))) {
+      Throwable failure =
+          org.assertj.core.api.Assertions.catchThrowable(
+              () ->
+                  arc.container()
+                      .beanManager()
+                      .getEvent()
+                      .select(StartupEvent.class)
+                      .fire(new StartupEvent()));
+
+      assertNotNull(failure, "startup must be refused");
+      Throwable root = failure;
+      while (root.getCause() != null && root.getCause() != root) {
+        root = root.getCause();
+      }
+      assertInstanceOf(IllegalStateException.class, root, String.valueOf(failure));
+      assertTrue(root.getMessage().contains(GuardedCommand.class.getName()), root.getMessage());
+    }
+  }
+
+  /** A default bus with a plain command, and a qualified second bus with the guarded one. */
+  @ApplicationScoped
+  public static class QualifiedGuardedBus {
+    @Produces
+    @Singleton
+    public VirtualThreadCommandBus commandBus() {
+      return busRegistering(PlainCommand.class).build();
+    }
+
+    @Produces
+    @Singleton
+    @StreamRuneCommandNamesValidatorTest.SagaBus
+    public VirtualThreadCommandBus sagaCommandBus() {
+      return busRegistering(GuardedCommand.class).build();
+    }
+  }
+
   @Test
   void startup_passes_whenNoAnnotatedCommands() {
     var validator =

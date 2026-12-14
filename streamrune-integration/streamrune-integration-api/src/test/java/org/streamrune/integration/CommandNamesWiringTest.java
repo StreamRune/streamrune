@@ -109,12 +109,130 @@ class CommandNamesWiringTest {
   }
 
   @Test
-  void aBusBuiltWithAnotherInstanceOfEqualNamesIgnoresTheBean() {
+  void aBusBuiltWithAnotherInstanceOfTheBeanSaysTheBeanIsNotASingleton() {
     CommandNames equal = CommandNames.builder().name("order.Place", Place.class).build();
+    assertEquals(
+        CommandNamesWiring.notASingleton("CommandNames"),
+        refusal(
+            () -> CommandNamesWiring.check(List.of(withNames(equal)), List.of(NAMES), List.of())));
+    CommandTypeRegistry equalRegistry =
+        SimpleCommandTypeRegistry.builder()
+            .registerCommand("order.Place", Place.class)
+            .registerCommand(Cancel.class)
+            .build();
+    assertEquals(
+        CommandNamesWiring.notASingleton("CommandTypeRegistry"),
+        refusal(
+            () ->
+                CommandNamesWiring.check(
+                    List.of(withRegistry(equalRegistry)), List.of(), List.of(EXPLICIT))));
+  }
+
+  @Test
+  void aBusBuiltWithOtherNamesThanTheBeanIgnoresTheBean() {
+    CommandNames other = CommandNames.builder().name("order.PlaceOrder", Place.class).build();
     assertEquals(
         CommandNamesWiring.ignoredCommandNames(1, 1),
         refusal(
-            () -> CommandNamesWiring.check(List.of(withNames(equal)), List.of(NAMES), List.of())));
+            () -> CommandNamesWiring.check(List.of(withNames(other)), List.of(NAMES), List.of())));
+    assertEquals(
+        CommandNamesWiring.ignoredCommandTypeRegistry(1, 1),
+        refusal(
+            () ->
+                CommandNamesWiring.check(
+                    List.of(withRegistry(DEFAULT)), List.of(), List.of(EXPLICIT))));
+    CommandTypeRegistry throwing =
+        new CommandTypeRegistry() {
+          @Override
+          public String commandTypeOf(Class<?> commandClass) {
+            throw new UnsupportedOperationException("no names");
+          }
+
+          @Override
+          public Optional<Class<?>> resolveCommandType(String commandType) {
+            return Optional.empty();
+          }
+
+          @Override
+          public boolean answersTo(Class<?> commandClass, String storedCommandType) {
+            return false;
+          }
+
+          @Override
+          public java.util.Collection<Class<?>> registeredTypes() {
+            return EXPLICIT.registeredTypes();
+          }
+        };
+    assertEquals(
+        CommandNamesWiring.ignoredCommandTypeRegistry(1, 1),
+        refusal(
+            () ->
+                CommandNamesWiring.requireEveryBusBuiltWith(
+                    List.of(withRegistry(throwing)), List.of(), List.of(EXPLICIT))));
+  }
+
+  @Test
+  void aCommandNamesBeanWithoutACommandBusIsRefused() {
+    assertEquals(
+        CommandNamesWiring.unusedCommandNames(),
+        refusal(() -> CommandNamesWiring.check(List.of(), List.of(NAMES), List.of())));
+  }
+
+  @Test
+  void twoBusesThatGiveOneNameToTwoClassesAreRefusedInEitherOrder() {
+    CommandTypeRegistry placeAsCancel =
+        SimpleCommandTypeRegistry.builder().registerCommand("Cancel", Place.class).build();
+    CommandTypeRegistry cancel =
+        SimpleCommandTypeRegistry.builder().registerCommand(Cancel.class).build();
+    var one = new CommandNamesWiring.Bus(Optional.empty(), Optional.empty(), placeAsCancel);
+    var other = new CommandNamesWiring.Bus(Optional.empty(), Optional.empty(), cancel);
+    assertEquals(
+        CommandNamesWiring.busesCollide("Cancel", Place.class, Cancel.class),
+        refusal(() -> CommandNamesWiring.check(List.of(one, other), List.of(), List.of())));
+    assertEquals(
+        CommandNamesWiring.busesCollide("Cancel", Cancel.class, Place.class),
+        refusal(() -> CommandNamesWiring.check(List.of(other, one), List.of(), List.of())));
+  }
+
+  @Test
+  void aNameOneBusWritesThatTheOtherReadsAsAnAliasOfAnotherClassIsRefused() {
+    CommandTypeRegistry writesCancel =
+        SimpleCommandTypeRegistry.builder().registerCommand(Cancel.class).build();
+    CommandTypeRegistry readsCancelAsPlace =
+        SimpleCommandTypeRegistry.builder()
+            .registerCommand(Place.class)
+            .registerCommandAlias("Cancel", Place.class)
+            .build();
+    assertEquals(
+        CommandNamesWiring.busesCollide("Cancel", Cancel.class, Place.class),
+        refusal(
+            () ->
+                CommandNamesWiring.requireOneClassPerName(
+                    List.of(
+                        new CommandNamesWiring.Bus(
+                            Optional.empty(), Optional.empty(), writesCancel),
+                        new CommandNamesWiring.Bus(
+                            Optional.empty(), Optional.empty(), readsCancelAsPlace)))));
+  }
+
+  @Test
+  void theReplayRegistryIsTheRegistryBeanElseTheOneBussElseRefused() {
+    Class<?> decorator = Object.class;
+    assertEquals(
+        EXPLICIT,
+        CommandNamesWiring.replayRegistry(decorator, List.of(DEFAULT, DEFAULT), List.of(EXPLICIT)));
+    assertEquals(
+        DEFAULT, CommandNamesWiring.replayRegistry(decorator, List.of(DEFAULT), List.of()));
+    assertEquals(
+        CommandNamesWiring.replayRegistryAmbiguous(decorator, 2),
+        refusal(
+            () ->
+                CommandNamesWiring.replayRegistry(
+                    decorator, List.of(DEFAULT, EXPLICIT), List.of())));
+    assertEquals(
+        CommandNamesWiring.noReplayRegistry(decorator),
+        refusal(() -> CommandNamesWiring.replayRegistry(decorator, List.of(), List.of())));
+    assertTrue(CommandNamesWiring.noReplayRegistry(decorator).contains("java.lang.Object"));
   }
 
   @Test
@@ -148,17 +266,19 @@ class CommandNamesWiringTest {
   }
 
   @Test
-  void busesThatShareNoClassAreNotCompared() {
+  void busesThatShareNoClassAndNoNameAreAccepted() {
     CommandTypeRegistry placeOnly =
         SimpleCommandTypeRegistry.builder().registerCommand("order.Place", Place.class).build();
     CommandTypeRegistry cancelOnly =
         SimpleCommandTypeRegistry.builder().registerCommand("billing.Cancel", Cancel.class).build();
     assertDoesNotThrow(
         () ->
-            CommandNamesWiring.requireAlike(
+            CommandNamesWiring.check(
                 List.of(
                     new CommandNamesWiring.Bus(Optional.empty(), Optional.empty(), placeOnly),
-                    new CommandNamesWiring.Bus(Optional.empty(), Optional.empty(), cancelOnly))));
+                    new CommandNamesWiring.Bus(Optional.empty(), Optional.empty(), cancelOnly)),
+                List.of(),
+                List.of()));
   }
 
   @Test
