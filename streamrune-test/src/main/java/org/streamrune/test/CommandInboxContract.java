@@ -195,7 +195,7 @@ public abstract class CommandInboxContract {
   protected static final StreamId STREAM_OTHER_TYPE =
       StreamId.of(AggregateType.of("inbox_inventory"), AggregateId.of("p-1"));
 
-  protected static final String COMMAND_TYPE = "com.example.inbox.CreateProduct";
+  protected static final String COMMAND_TYPE = "CreateProduct";
 
   /** A fixed processed time the retention cases age rows to and cut off around. */
   protected static final Instant AGED = Instant.parse("2026-01-01T00:00:00Z");

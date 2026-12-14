@@ -263,7 +263,7 @@ class DeadLetterWiringAutoConfigurationTest {
       Instant at) {
     return new DeadLetterQueue.DeadLetterPublishRequest(
         "{}",
-        FailingCommand.class.getName(),
+        FailingCommand.class.getSimpleName(),
         CommandId.of(commandId),
         StreamId.of(TYPE, AggregateId.of(aggregateId)),
         IllegalStateException.class.getName(),
@@ -541,17 +541,12 @@ class DeadLetterWiringAutoConfigurationTest {
   }
 
   /**
-   * Reproduces the "empty commandTypeRegistry" defect: the auto-configured {@link
-   * DeadLetterRetryRunner} must resolve a DLQ entry's command type using the SAME {@link
-   * DeciderRegistration} beans the auto-configured command bus already consumes, not a hand-built
-   * registry. A DLQ entry is published directly (bypassing the bus) keyed exactly the way {@code
-   * VirtualThreadCommandBus.publishToDeadLetterQueue} keys it — {@code
-   * command.getClass().getName()} — then a single on-demand {@link
-   * DeadLetterRetryRunner#retry(CommandId)} is invoked on the AUTO-CONFIGURED runner bean. Before
-   * the fix, the runner's command-type registry is empty, so the entry is "unknown command type"
-   * and only its failed-attempt count is bumped — the decider never runs and the entry survives.
-   * After the fix, the registry is populated from the injected {@link DeciderRegistration} bean, so
-   * the command resolves, the decider actually executes, and the entry is discarded on success.
+   * The auto-configured {@link DeadLetterRetryRunner} resolves a DLQ entry's command type through
+   * the registry of the auto-configured command bus, which names the commands of the {@link
+   * DeciderRegistration} beans. A DLQ entry is published directly (bypassing the bus) under the
+   * name the bus stores — the command's simple class name, the default rule — then a single
+   * on-demand {@link DeadLetterRetryRunner#retry(CommandId)} is invoked on the AUTO-CONFIGURED
+   * runner bean: the command resolves, the decider executes, and the entry is discarded on success.
    */
   @Test
   void autoConfiguredRunnerResolvesCommandTypeFromDeciderRegistry() {
@@ -595,9 +590,9 @@ class DeadLetterWiringAutoConfigurationTest {
               realDlq.publish(
                   new DeadLetterQueue.DeadLetterPublishRequest(
                       objectMapper.writeValueAsString(command),
-                      // Exactly what VirtualThreadCommandBus.publishToDeadLetterQueue stores:
-                      // its fully-qualified class name, command.getClass().getName().
-                      SucceedingCommand.class.getName(),
+                      // What the bus stores: the command's registered name, by default its
+                      // simple class name.
+                      SucceedingCommand.class.getSimpleName(),
                       commandId,
                       StreamId.of(TYPE, AggregateId.of("agg-1")),
                       "java.lang.IllegalStateException",
@@ -625,10 +620,8 @@ class DeadLetterWiringAutoConfigurationTest {
 
   /**
    * The guides register a decider by its sealed command root ({@code OrderCommand.class}), while
-   * the bus persists the CONCRETE command's fully-qualified name. Seeding the runner with the
-   * root's name alone left every dead-lettered command of the hierarchy unresolvable — retried as
-   * "Unknown command type" until exhausted, never executed. The auto-configured runner must resolve
-   * a concrete permitted command of a sealed registration.
+   * the bus stores the name of the CONCRETE command. The auto-configured runner resolves a concrete
+   * permitted command of a sealed registration through the bus's registry, which names every leaf.
    */
   @Test
   void autoConfiguredRunnerResolvesAConcreteCommandOfASealedDeciderRegistration() {
@@ -665,8 +658,8 @@ class DeadLetterWiringAutoConfigurationTest {
               realDlq.publish(
                   new DeadLetterQueue.DeadLetterPublishRequest(
                       objectMapper.writeValueAsString(new SealedCommand.Ship("agg-2")),
-                      // What the bus persists: the concrete class, not the registered root.
-                      SealedCommand.Ship.class.getName(),
+                      // What the bus persists: the concrete class's name, not the root's.
+                      SealedCommand.Ship.class.getSimpleName(),
                       commandId,
                       StreamId.of(TYPE, AggregateId.of("agg-2")),
                       "java.lang.IllegalStateException",
@@ -745,7 +738,7 @@ class DeadLetterWiringAutoConfigurationTest {
               realDlq.publish(
                   new DeadLetterQueue.DeadLetterPublishRequest(
                       payload,
-                      PiiCommand.class.getName(),
+                      PiiCommand.class.getSimpleName(),
                       commandId,
                       StreamId.of(TYPE, AggregateId.of("agg-1")),
                       "java.lang.IllegalStateException",

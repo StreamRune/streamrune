@@ -783,6 +783,13 @@ public class StreamRuneMicronautModule {
    * bean declares that registry too; an application without deciders that declares none gets an
    * empty one.
    *
+   * <p><b>Command names:</b> the bus names every command through the registry it derives from the
+   * {@link DeciderRegistration} beans, applying the application's {@link
+   * org.streamrune.core.CommandNames} bean when it declares one; or through the application's
+   * {@link org.streamrune.core.CommandTypeRegistry} bean, which names every command itself. One of
+   * either, never both; {@link StreamRuneCommandNamesValidator} refuses a bean that a bus the
+   * application defines itself was not built with.
+   *
    * <p><b>Fail-fast on {@code @Encrypted} command fields:</b> command types are validated at wiring
    * time via {@code CryptoConfigValidator}; if a registered command carries an {@code @Encrypted}
    * field but no {@link CryptoEngine} bean is configured, startup fails instead of silently
@@ -840,11 +847,17 @@ public class StreamRuneMicronautModule {
    * @param allowGraalJit the value of {@value org.streamrune.runtime.GraalJitGuard#ALLOW_PROPERTY}:
    *     {@code true} builds the bus on a JVM {@code GraalJitGuard} refuses
    * @param tracing the tracing it starts its spans through
+   * @param commandNames the application's {@link org.streamrune.core.CommandNames} beans, at most
+   *     one
+   * @param commandTypeRegistries the application's {@link org.streamrune.core.CommandTypeRegistry}
+   *     beans, at most one, and none beside a {@code CommandNames} bean
    * @return a new {@link VirtualThreadCommandBus}
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code
    *     EventTypeRegistryWiringMessages.noRegistry}, or exists and the EventTypeRegistry bean
-   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if multiple
+   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if two {@code
+   *     CommandNames} beans, two {@code CommandTypeRegistry} beans, or one of each exist (the
+   *     messages of {@code CommandNamesWiring}), or the bus refuses the names; if multiple
    *     CryptoEngine beans exist, if a registered command type has an {@code @Encrypted} field with
    *     no CryptoEngine configured, or if {@link org.streamrune.runtime.GraalJitGuard} refuses the
    *     JVM
@@ -867,7 +880,16 @@ public class StreamRuneMicronautModule {
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics,
       @Property(name = org.streamrune.runtime.GraalJitGuard.ALLOW_PROPERTY, defaultValue = "false")
           boolean allowGraalJit,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      List<org.streamrune.core.CommandNames> commandNames,
+      List<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries) {
+
+    // The application's command names, or its explicit command registry: one of either, never
+    // both. Refused here as well as by the validator, because the bus is built before it runs.
+    org.streamrune.integration.CommandNamesWiring.requireOneOfEach(
+        commandNames, commandTypeRegistries);
+    org.streamrune.integration.CommandNamesWiring.requireNotBoth(
+        commandNames, commandTypeRegistries);
 
     // The application's registry names every event its deciders return; an application with a
     // decider and no registry could name none, so its start is refused.
@@ -959,6 +981,8 @@ public class StreamRuneMicronautModule {
     for (DeciderRegistration<?, ?, ?> reg : registrations) {
       registerDecider(builder, reg);
     }
+    commandNames.forEach(builder::commandNames);
+    commandTypeRegistries.forEach(builder::commandTypeRegistry);
 
     return builder.build();
   }
@@ -1607,24 +1631,20 @@ public class StreamRuneMicronautModule {
    * silently make crypto-shredding apply to unrelated app-wide JSON handling (e.g. REST responses)
    * for any record that happens to reuse a command type with an {@code @Encrypted} field.
    *
-   * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command class by its
-   * fully-qualified class name (see {@code VirtualThreadCommandBus.publishToDeadLetterQueue}), and
-   * the registry is keyed by that name. It is seeded here from the same {@link DeciderRegistration}
-   * beans {@link #virtualThreadCommandBus} already consumes, so every command type registered with
-   * the bus is also resolvable by the runner — without this, the registry would be empty and every
-   * retry would be permanently unresolvable. {@link
-   * org.streamrune.runtime.DeadLetterRetryRunner.Builder#registerCommand(Class)} is available for
-   * command types published to the DLQ without a decider registration bean. A registration whose
-   * command type is a sealed root (the usual {@code OrderCommand.class}) makes every permitted
-   * command resolvable, since {@code registerCommand} expands a sealed hierarchy and the bus
-   * persists the concrete class; one registered by a non-sealed supertype cannot be expanded, so
-   * its concrete commands replay only from a runner the application builds and registers them on.
+   * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command type through
+   * the registry the command bus names every command with. It reads it from a {@code
+   * VirtualThreadCommandBus}; for a bus it cannot read it from, it is given the application's
+   * {@code CommandTypeRegistry} bean, else the registry of the one {@code VirtualThreadCommandBus}
+   * bean, and the start is refused when there is neither or several buses ({@link
+   * #replayRegistry}).
    *
    * @param deadLetterQueue the dead letter queue
    * @param commandBus the command bus
    * @param cryptoEngines all registered {@link CryptoEngine} beans (empty if none, one if present,
    *     more than one triggers an {@link IllegalStateException})
-   * @param registrations the list of decider registrations
+   * @param commandBuses the {@link VirtualThreadCommandBus} beans
+   * @param commandTypeRegistries the application's {@link org.streamrune.core.CommandTypeRegistry}
+   *     beans
    * @param properties the StreamRune configuration properties
    * @return a new {@link DeadLetterRetryRunner}
    * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
@@ -1643,7 +1663,8 @@ public class StreamRuneMicronautModule {
       org.streamrune.core.DeadLetterQueue deadLetterQueue,
       org.streamrune.core.CommandBus commandBus,
       List<CryptoEngine> cryptoEngines,
-      List<DeciderRegistration<?, ?, ?>> registrations,
+      List<VirtualThreadCommandBus> commandBuses,
+      List<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries,
       @jakarta.annotation.Nullable
           org.streamrune.core.subscription.SubscriptionLeadership leadership,
       @jakarta.annotation.Nullable org.streamrune.core.StreamRuneMetrics metrics,
@@ -1675,10 +1696,10 @@ public class StreamRuneMicronautModule {
             // absent (behavior unchanged).
             .metrics(metrics != null ? metrics : org.streamrune.core.StreamRuneMetrics.NOOP);
 
-    for (DeciderRegistration<?, ?, ?> reg : registrations) {
-      // registerCommand keys by fully-qualified class name, so replay resolves by FQN and
-      // two commands sharing a simple name across bounded contexts can never collide in the map.
-      builder.registerCommand(reg.commandType());
+    org.streamrune.core.CommandTypeRegistry commandTypes =
+        replayRegistry(commandBus, commandBuses, commandTypeRegistries);
+    if (commandTypes != null) {
+      builder.commandTypeRegistry(commandTypes);
     }
 
     // Thread the single-active-consumer leadership bean (LeaseBasedLeadership when a
@@ -1698,6 +1719,26 @@ public class StreamRuneMicronautModule {
       relayHealth.registerDlqRetryRunner(runner);
     }
     return runner;
+  }
+
+  /**
+   * The registry the dead-letter retry runner reads stored command names with: {@code null} when
+   * the command bus it replays on is a {@link VirtualThreadCommandBus}, which the runner reads
+   * itself; otherwise (an application's decorator) the one {@code
+   * CommandNamesWiring.replayRegistry} chooses from the {@code CommandTypeRegistry} bean and the
+   * {@code VirtualThreadCommandBus} beans, refusing the start when it cannot choose one.
+   */
+  static org.streamrune.core.CommandTypeRegistry replayRegistry(
+      org.streamrune.core.CommandBus commandBus,
+      List<VirtualThreadCommandBus> commandBuses,
+      List<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries) {
+    if (commandBus instanceof VirtualThreadCommandBus) {
+      return null;
+    }
+    return org.streamrune.integration.CommandNamesWiring.replayRegistry(
+        commandBus.getClass(),
+        commandBuses.stream().map(VirtualThreadCommandBus::commandTypes).toList(),
+        commandTypeRegistries);
   }
 
   /**

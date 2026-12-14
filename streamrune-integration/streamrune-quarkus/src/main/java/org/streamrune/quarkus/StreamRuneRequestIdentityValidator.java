@@ -75,7 +75,7 @@ public class StreamRuneRequestIdentityValidator {
   @Inject
   public StreamRuneRequestIdentityValidator(
       RequestIdentityPolicy identityPolicy,
-      Instance<VirtualThreadCommandBus> commandBuses,
+      @jakarta.enterprise.inject.Any Instance<VirtualThreadCommandBus> commandBuses,
       BeanManager beanManager) {
     this.identityPolicy = identityPolicy;
     this.commandBuses = commandBuses;

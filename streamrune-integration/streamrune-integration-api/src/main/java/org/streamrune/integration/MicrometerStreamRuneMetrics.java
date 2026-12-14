@@ -685,9 +685,21 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
         .increment();
   }
 
+  @Override
+  public void recordDeadLetterUnknownCommandType(String commandType) {
+    Counter.builder(meter(MetricNames.DLQ_UNKNOWN_COMMAND_TYPE))
+        .tag(MetricNames.TAG_COMMAND_TYPE, commandTypeTag(commandType))
+        .description(
+            "Dead-letter replays whose stored command type no registered command answers to (no"
+                + " attempt counted; nothing executed)")
+        .register(registry)
+        .increment();
+  }
+
   /**
-   * The {@code command.type} tag value for the command-type family: the simple class name the bus
-   * passes, or {@link #UNKNOWN_TAG_VALUE} when the caller supplied none.
+   * The {@code command.type} tag value for the command-type family: the command name the bus passes
+   * (its name in the bus's command type registry, or the name a dead-letter entry stores), or
+   * {@link #UNKNOWN_TAG_VALUE} when the caller supplied none.
    */
   private static String commandTypeTag(String commandType) {
     return commandType == null || commandType.isBlank() ? UNKNOWN_TAG_VALUE : commandType;

@@ -58,10 +58,12 @@ import org.streamrune.core.types.UserId;
  *       against it. This is the {@code executeAsync} path — the command bus already re-binds the
  *       whole request context onto the async thread, so the captured answer rides along and
  *       off-request execution decides exactly as the request thread did.
- *   <li><b>DLQ-replay system principal</b> — the command is a dead-letter replay that the retry
- *       runner dispatches, {@code honorDlqReplaySystemPrincipal} is on, and {@link
- *       UserRoleResolver#requiresRequestContext()} says the resolver provably cannot answer on this
- *       thread: allow, RECORDED. See the safety argument below.
+ *   <li><b>DLQ-replay system principal</b> — the command is the one a dead-letter replay
+ *       re-dispatches (the command bus binds the replay marker to the first dispatch that is the
+ *       replay alone, never to a command dispatched while it runs; such a command, with a resolver
+ *       that requires a request, is denied at once), {@code honorDlqReplaySystemPrincipal} is on,
+ *       and {@link UserRoleResolver#requiresRequestContext()} says the resolver provably cannot
+ *       answer on this thread: allow, RECORDED. See the safety argument below.
  *   <li><b>Otherwise</b> — {@code resolver.resolve(userId)} and enforce: the ordinary check. A
  *       resolver that is a pure function of the {@code userId} therefore keeps being consulted on
  *       every path, including DLQ replay, so a genuine role revocation still denies a queued
@@ -77,7 +79,10 @@ import org.streamrune.core.types.UserId;
  * AuthorizationException} is) in any case. So a DLQ replay is the framework finishing a unit of
  * work whose authorization was already decided — not a fresh, unauthorized request. Re-deciding it
  * is impossible with a request-scoped resolver and merely optional with a pure one, where it still
- * happens.
+ * happens. The argument holds for the replayed command only: a command it dispatches while it runs
+ * (from an interceptor, an inline projection, a listener) was never decided, so it is checked here
+ * like any other, as the user the replay binds — and with a request-scoped resolver, which cannot
+ * answer on the replay thread, it is denied.
  *
  * <p>The one construction this does not cover is an entry written into the queue by something other
  * than the bus (application code calling {@code DeadLetterQueue.publish} directly, or an operator
@@ -212,6 +217,21 @@ public final class AnnotationAuthorizationInterceptor implements CommandIntercep
 
     UserAuthority authority = requestContext.authority();
     if (authority == null) {
+      if (resolver.requiresRequestContext()
+          && AuthorizationSystemPrincipal.dispatchedWhileAReplayRuns()) {
+        // A command dispatched while a dead-letter replay runs: no request is on the replay
+        // thread, so the resolver cannot answer, and no system principal applies to it. Denied
+        // at once, without touching the resolver's request-scoped state off-request.
+        throw new AuthorizationException(
+            "A command dispatched while a dead-letter replay runs needs a role or a permission,"
+                + " and resolver "
+                + resolver.getClass().getName()
+                + " can answer only on a request: the replay thread has none. Only the command the"
+                + " replay hands the bus runs under the dlq-replay system principal: its instance,"
+                + " an equal copy, or a copy of its class under the replay's key. A decorator"
+                + " between the runner and the bus that hands the bus another command makes it a"
+                + " command like this one");
+      }
       if (honorDlqReplaySystemPrincipal
           && AuthorizationSystemPrincipal.dlqReplay()
           && resolver.requiresRequestContext()) {

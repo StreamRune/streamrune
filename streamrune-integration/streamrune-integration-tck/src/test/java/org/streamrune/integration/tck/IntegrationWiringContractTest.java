@@ -156,6 +156,19 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case APPLICATION_APPEND_SIGNAL_WINS -> this::anApplicationsAppendSignalReplacesTheBackends;
       case EVENT_TYPE_REGISTRY_DECLARED -> this::decidersWithoutAnEventTypeRegistryRefuseStart;
       case COMMAND_BUS_BUILT_AT_START -> this::decidersWithARegistryThatCannotNameEventsRefuseStart;
+      case COMMAND_NAMES_APPLIED -> this::aCommandNamesBeanNamesTheCommandsOfTheIntegrationsBus;
+      case COMMAND_TYPE_REGISTRY_APPLIED ->
+          this::aCommandTypeRegistryBeanNamesTheCommandsOfTheIntegrationsBus;
+      case ONE_SOURCE_OF_COMMAND_NAMES -> this::commandNamesBesideACommandTypeRegistryRefuseStart;
+      case ONE_COMMAND_NAMES -> this::twoCommandNamesBeansRefuseStart;
+      case IGNORED_COMMAND_NAMES_REFUSED ->
+          this::aBeanThatTheApplicationsOwnBusWasNotBuiltWithRefusesStart;
+      case EVERY_BUS_BUILT_WITH_THE_NAMES ->
+          this::everyCommandBusOfTheApplicationIsBuiltWithTheCommandNamesBean;
+      case BUSES_NAME_ALIKE -> this::twoCommandBusesThatNameACommandDifferentlyRefuseStart;
+      case BUSES_SHARE_NO_NAME -> this::twoCommandBusesThatGiveOneNameToTwoClassesRefuseStart;
+      case ONE_COMMAND_TYPE_REGISTRY -> this::twoCommandTypeRegistryBeansRefuseStart;
+      case RUNNER_READS_THE_BUS_NAMES -> this::theRetryRunnerReadsTheNamesOfTheCommandBus;
     };
   }
 

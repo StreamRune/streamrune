@@ -161,6 +161,22 @@ test kit — and the guarantees of the shipped code are described in detail in
 The parts below list its modules, its API stability policy, requirements, known limitations and
 license.
 
+Unreleased fixes to authorization (Fixed):
+
+- **A system principal belongs to its own command, while its dispatch runs.** A dispatch that is a
+  dead-letter replay's command — the runner's instance, an equal copy, or a copy of its class under
+  the replay's key — claims the `dlq-replay` exemption for its run; a saga's principal belongs
+  likewise to the dispatch of the saga's command. A later dispatch of that command after one
+  returned — a decorator's retry after a transient failure — gets it again. A command dispatched
+  while such a dispatch runs (from an interceptor, an inline projection, a listener, `executeAsync`
+  or another bus), whatever it equals and whatever key it carries, and a decorator's own command of
+  another class under the key, is a dispatch like any other: authorized as the bound user, and
+  during a replay its failure is dead-lettered as an entry of its own. A request-scoped role
+  resolver, which cannot answer on the replay thread, denies such a command at once with an
+  `AuthorizationException`; on a saga's background thread, with no user bound, it is refused
+  (`Authentication required`), and on a step an operator drives from a request it is authorized as
+  the operator. Dispatch a follow-up that needs the system's authority from the saga itself.
+
 Unreleased changes to read-model storage:
 
 - **Read-model stores.** A `ReadModelStore` (name, repository, checkpoints, processor, plus
@@ -952,6 +968,77 @@ Unreleased changes to event type names (Changed):
   or `forState`; the constructors take the class, a message and optionally a cause. The guide page
   [Event, command and saga names](docs/guide/advanced/type-names.md) lists the verdicts and the
   remedies.
+- **A command is stored under its registered name.** `VirtualThreadCommandBus` names every command
+  once, at dispatch, through a `CommandTypeRegistry`: the one given to
+  `Builder.commandTypeRegistry(...)` (refused at build when it does not name a command the bus
+  routes), or the one it derives from its decider registrations (`DerivedCommandTypes`) — every
+  concrete class of a sealed command root and every concrete root under its simple name, with the
+  `CommandNames` given to `Builder.commandNames(...)` applied (pins, naming functions of sealed
+  roots, aliases). The two builder methods exclude each other; `StreamRune.Builder` passes both
+  through, and `commandTypes()` on the bus and the facade answers the registry in use. The bus logs
+  the names in use once at `INFO`. That one name is what the command inbox and the dead-letter queue
+  store, what `CommandContext.commandType()` carries (so the audit row, the `command/<name>` span
+  and the `command.type` metric tag), and what an async command's thread is named after; a class
+  moved to another package keeps its name. A command whose class has no name (an implementation of
+  a non-sealed root, a subclass of a non-final class, without a `CommandNames.name`) is refused with
+  `UnregisteredCommandClassException` before anything is written. A keyed re-send whose row was
+  recorded under an alias of its class is answered from the inbox, also when the store's
+  claim-loser branch raised the conflict; any other mismatch is an
+  `IdempotencyKeyConflictException` (an `IllegalArgumentException`) stamped `KNOWN` or `UNKNOWN`.
+  The bus walks the sealed command roots at every build, so a native image must register them for
+  reflection whether or not it runs the authorization interceptor or a dead-letter runner.
+- **What a bus refuses at build.** Two command classes the derivation gives one name (two classes
+  with one simple name, or a naming function's name equal to another class's default) are refused
+  with a message naming the class to give `CommandNames.name`; so is a class whose simple name
+  starts with `GDPR_` in any letter case or breaks the other name rules, a `CommandNames` entry
+  (`name`, `alias` or `naming`) that no decider registration covers, an alias of a class without a
+  name, and a name an explicit `CommandTypeRegistry` gives that breaks the rules (a custom registry
+  is held to them at dispatch as well). A registration whose interface or abstract root no named
+  class implements is logged at `WARN`: every command through it is refused. The test kit's
+  `InMemoryCommandBus` derives the same names and takes `commandNames(...)`, so the same refusals
+  meet a test bus. A custom store's contract suites meet two new requirements:
+  `DeadLetterQueueContract` checks `storedCommandTypes()`, and `EventStoreContract` the type of the
+  key conflict (`IdempotencyKeyConflictException`).
+- **A saga quarantines a lost command name.** A forward command refused with
+  `UnregisteredCommandClassException`, `NoDeciderException`, or an `IdempotencyKeyConflictException`
+  on its own stream stamped `UNKNOWN` (a command class renamed without keeping its stored name)
+  quarantines the saga as an event naming mistake does; a compensation command is re-driven and
+  counted. A key conflict on another stream, or `KNOWN`, still compensates.
+- **The dead-letter runner reads the bus's registry.** `DeadLetterRetryRunner.Builder.registerCommand`
+  is removed: the runner takes the registry of the `VirtualThreadCommandBus` or `StreamRune` it
+  replays on, and needs `commandTypeRegistry(...)` for any other `CommandBus` (refused when it
+  disagrees with the bus's). An entry whose stored name no registered command answers to executes
+  nothing and counts no attempt (`RetryOutcome.UNKNOWN_COMMAND_TYPE`, metric
+  `streamrune.dlq.unknown_command_type`, one `WARN` per poll); at start the runner names such stored
+  names at `ERROR` (`DeadLetterQueue.storedCommandTypes()`). A replay whose command targets another
+  stream than its entry is refused before anything runs. The `command.type` tag of the dead-letter
+  metrics is the stored name.
+- **`StoredNamesAssertion` and `CommandNamesContract` in the test kit.** The assertion compares a
+  bus's `commandTypes()` and an `EventTypeRegistry` with a names file the application commits, and
+  names the pin or alias line that fixes a mismatch.
+- **`CommandContext.commandType()` is the registered name.** An interceptor reads the name the
+  command is stored under — the simple class name unless the application names the command
+  otherwise — not a name derived from the class on its own.
+- **The integrations take the application's command names.** Spring, Quarkus and Micronaut hand a
+  `CommandNames` bean, or an explicit `CommandTypeRegistry` bean, to the command bus they build; the
+  dead-letter runner reads with the bus's registry. A start-up validator in each
+  (`StreamRuneCommandNamesValidator`) refuses two `CommandNames` beans, two `CommandTypeRegistry`
+  beans, one of each, a bean that a `VirtualThreadCommandBus` bean was not built with (a bus the
+  application builds itself takes the integration's place, so the bean would be unused), a bus built
+  with another instance of the bean (beans are compared by instance: a bean that is not a singleton,
+  or a copy given to the builder), a `CommandNames` bean without any command bus, and two buses that
+  name one command class differently or give one name to two classes; every bus is checked whatever
+  its qualifiers. Over a decorator bus the runner reads with the `CommandTypeRegistry` bean, else
+  the one `VirtualThreadCommandBus` bean's registry, and the start is refused when there is neither
+  or several buses; on Quarkus, two `@Default` command buses refuse the runner's start.
+  `DeadLetterRetryRunner.commandTypes()` returns the registry a runner reads with. The integration
+  TCK states these rules.
+- **The Quarkus authorization and request-identity validators check qualified buses.** They read
+  every `VirtualThreadCommandBus` bean whatever its qualifiers, so a second bus the application
+  qualifies is checked like the default one.
+- **The documented query for the GDPR audit rows escapes its underscore.** In a `LIKE` pattern an
+  unescaped `_` matches any character, so the javadoc of `GdprAuditWriter` and the audit guide give
+  `LIKE 'GDPR\_%' ESCAPE '\'`.
 
 ### Modules
 

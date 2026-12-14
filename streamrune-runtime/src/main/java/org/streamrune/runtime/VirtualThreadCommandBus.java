@@ -2,6 +2,7 @@ package org.streamrune.runtime;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.lang.reflect.Modifier;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -37,10 +38,13 @@ import org.streamrune.core.CommandFailureClassification;
 import org.streamrune.core.CommandInbox;
 import org.streamrune.core.CommandInterceptor;
 import org.streamrune.core.CommandInterceptor.CommandContext;
+import org.streamrune.core.CommandNames;
+import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterRetryPolicy;
 import org.streamrune.core.Decider;
 import org.streamrune.core.DeciderRegistrations;
+import org.streamrune.core.DerivedCommandNaming;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.DomainException;
 import org.streamrune.core.EventEnvelope;
@@ -48,6 +52,7 @@ import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.IdGenerator;
+import org.streamrune.core.IdempotencyKeyConflictException;
 import org.streamrune.core.Internal;
 import org.streamrune.core.LockException;
 import org.streamrune.core.NoDeciderException;
@@ -57,6 +62,7 @@ import org.streamrune.core.ScopedValueReads;
 import org.streamrune.core.SnapshotPolicy;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.StreamRuneMetrics;
+import org.streamrune.core.UnregisteredCommandClassException;
 import org.streamrune.core.UnregisteredEventClassException;
 import org.streamrune.core.crypto.SubjectForgottenException;
 import org.streamrune.core.saga.SagaOrigin;
@@ -77,6 +83,7 @@ import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
+import org.streamrune.runtime.jdbc.EventAppendSupport;
 import org.streamrune.runtime.jdbc.StorableJson;
 
 /**
@@ -88,6 +95,16 @@ import org.streamrune.runtime.jdbc.StorableJson;
  * An event whose class the registry has no name for fails the command with {@link
  * org.streamrune.core.UnregisteredEventClassException} before the event store is called, so nothing
  * of the command is written.
+ *
+ * <p>The bus names every command once, when it is dispatched, through its {@link #commandTypes()
+ * CommandTypeRegistry}: before the inbox lookup, the interceptors and the decider. That one name is
+ * what the command inbox records for a keyed command, what a dead-letter entry stores, what {@link
+ * CommandContext#commandType()} carries to the interceptors (the audit row, the {@code
+ * command/<name>} span, the {@code command.type} metric tag) and what the async command's thread is
+ * named after. Without a registry of the application's ({@link Builder#commandTypeRegistry}) the
+ * bus derives one from its decider registrations ({@link DerivedCommandTypes}), with the {@link
+ * Builder#commandNames CommandNames} the application gives. A command whose class has no name is
+ * refused with {@link UnregisteredCommandClassException} before anything about it is written.
  */
 public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBus, AutoCloseable {
 
@@ -98,15 +115,108 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   /**
    * Marker for command executions that replay an existing dead-letter-queue entry. DLQ retry
    * infrastructure (e.g. {@link DeadLetterRetryRunner}) binds this to {@code true} around {@code
-   * execute(...)}: while bound, a failing execution is NOT published to the DLQ again — the retry
-   * infrastructure already tracks attempts on the original entry, and republishing would create a
-   * new entry on every retry cycle (unbounded entry multiplication).
+   * execute(...)}, beside {@link #DLQ_REPLAY_ENTRY}: the replayed command's failure is NOT
+   * published to the DLQ again — the retry infrastructure already tracks attempts on the original
+   * entry, and republishing would create a new entry on every retry cycle (unbounded entry
+   * multiplication) — and an authorization interceptor whose resolver needs a request may complete
+   * it under the {@code dlq-replay} system principal.
+   *
+   * <p>The marker belongs to the replayed command alone. A dispatch that is the replay ({@link
+   * ReplayedEntry#isOf}) while the entry is not claimed claims it for its run, and the claim ends
+   * when that dispatch returns: a decorator's second dispatch of the replayed command (a retry) is
+   * the replay again. Every command dispatched while a claiming dispatch runs (from an interceptor,
+   * an inline projection, a listener on the same thread, an asynchronous dispatch), whatever it
+   * equals and whatever key it carries, binds the marker to {@code false} for its own run. Such a
+   * command is a dispatch like any other: its failure is dead-lettered, and it is authorized as the
+   * user the replay binds, with no system principal. A marker bound without an entry marks no
+   * replay.
    *
    * <p>Bound by the runtime only; application code does not bind it.
    *
    * @hidden
    */
   @Internal public static final ScopedValue<Boolean> DLQ_REPLAY = ScopedValue.newInstance();
+
+  /**
+   * The command a dead-letter replay re-dispatches, the stream of its entry and the key it replays
+   * under, bound beside {@link #DLQ_REPLAY} by {@link DeadLetterRetryRunner}. It tells the replayed
+   * command from the commands dispatched while it runs ({@link ReplayedEntry#isOf}). The bus
+   * refuses the replayed command when its registration and id extractor give another stream than
+   * the entry's, before the inbox lookup and the interceptors: the entry's stream is its second
+   * discriminator, as the stream of an inbox row is, and a command name reused for another class
+   * over time, or a name pinned on the wrong class, targets another stream whenever the two classes
+   * target different aggregate types or ids. A command dispatched while the replayed one runs (from
+   * an interceptor, an inline projection, a listener on the same thread) finds the entry claimed
+   * and is not compared: it targets its own stream by design.
+   *
+   * <p>Bound by the runtime only; application code does not bind it.
+   *
+   * @hidden
+   */
+  @Internal
+  public static final ScopedValue<ReplayedEntry> DLQ_REPLAY_ENTRY = ScopedValue.newInstance();
+
+  /**
+   * The command a dead-letter replay re-dispatches, as the runner deserialized it, the stream its
+   * entry was stored for, and the key the replay runs under.
+   *
+   * @param command the replayed command instance; once claimed, the instance the bus runs
+   * @param streamId the entry's stream, or {@code null} when the entry has none
+   * @param key the key the replay runs under: the entry's own, or {@code dlq-replay:<commandId>}
+   * @param claimed whether a dispatch has claimed the entry: the replayed command is running, and a
+   *     dispatch that finds the entry claimed is a command dispatched while it runs
+   * @hidden
+   */
+  @Internal
+  public record ReplayedEntry(
+      Command command, StreamId streamId, IdempotencyKey key, boolean claimed) {
+    /**
+     * Checks the arguments.
+     *
+     * @throws NullPointerException if {@code command} or {@code key} is {@code null}
+     */
+    public ReplayedEntry {
+      Objects.requireNonNull(command, "command is required");
+      Objects.requireNonNull(key, "key is required");
+    }
+
+    /**
+     * The entry as the runner binds it: not yet claimed by a dispatch.
+     *
+     * @param command the replayed command instance
+     * @param streamId the entry's stream, or {@code null} when the entry has none
+     * @param key the key the replay runs under
+     */
+    public ReplayedEntry(Command command, StreamId streamId, IdempotencyKey key) {
+      this(command, streamId, key, false);
+    }
+
+    /** This entry, claimed by the dispatch of {@code replayedCommand}. */
+    ReplayedEntry claimedBy(Command replayedCommand) {
+      return new ReplayedEntry(replayedCommand, streamId, key, true);
+    }
+
+    /**
+     * Whether a dispatch of {@code candidate} under {@code candidateKey}, met while the entry is
+     * not yet claimed, is the replay of this entry: the instance the runner handed the bus, an
+     * equal command of the same class (a decorator between the runner and the bus that copies it),
+     * or a command of the same class presented under the replay's key (one that rebuilds it). A
+     * dispatch that is claims the entry for its run; whatever is dispatched while it runs is not
+     * compared.
+     *
+     * @param candidate the command being dispatched
+     * @param candidateKey the key it is dispatched under, or {@code null}
+     * @return whether it is the replayed command
+     */
+    public boolean isOf(Command candidate, IdempotencyKey candidateKey) {
+      if (candidate == command) {
+        return true;
+      }
+      // An equal copy, or a copy rebuilt under the replay's key: of the replayed command's class.
+      return candidate.getClass() == command.getClass()
+          && (command.equals(candidate) || (candidateKey != null && key.equals(candidateKey)));
+    }
+  }
 
   /**
    * Default {@link Builder#dlqEligible(Predicate)}: excludes permanent rejections — {@link
@@ -164,6 +274,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
 
   private final EventStore eventStore;
   private final EventTypeRegistry eventTypeRegistry;
+
+  /** The registry every command is named through: the one given, or the derived one. */
+  private final CommandTypeRegistry commandTypes;
+
+  /** What the builder was given, for the integrations' start-up validator; either may be null. */
+  private final CommandNames givenCommandNames;
+
+  private final CommandTypeRegistry givenCommandTypeRegistry;
   private final AggregateLocker locker;
   private final RetryPolicy retryPolicy;
   private final SnapshotPolicy snapshotPolicy;
@@ -229,6 +347,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     this.allowGraalJit = allowGraalJit;
     this.eventStore = builder.eventStore;
     this.eventTypeRegistry = builder.eventTypeRegistry;
+    this.commandTypes = builder.resolvedCommandTypes;
+    this.givenCommandNames = builder.commandNames;
+    this.givenCommandTypeRegistry = builder.commandTypeRegistry;
     this.locker = builder.locker;
     this.retryPolicy = builder.retryPolicy;
     this.snapshotPolicy = builder.snapshotPolicy;
@@ -353,6 +474,20 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     // command dispatched inside this one is not compared with it. Only the saga's own command takes
     // it: a keyed command a bus decorator dispatches first on this thread leaves it in place.
     SagaDispatchOffer dispatched = SagaDispatchOffer.take(command, key);
+    try {
+      return executeKeyed(command, key, dispatched);
+    } finally {
+      // The offer is claimed for the run of this dispatch alone: a command dispatched while it
+      // runs finds none, and a second dispatch of the saga's command by a decorator in front of
+      // the bus (a retry) is the saga's again. Saga dispatch withdraws it when its call returns.
+      if (dispatched != null) {
+        dispatched.giveBack();
+      }
+    }
+  }
+
+  private <C extends Command> CommandResult executeKeyed(
+      C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
     Objects.requireNonNull(key, "idempotencyKey is required");
     if (commandInbox == null) {
       throw new IllegalStateException(
@@ -462,6 +597,43 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   private <C extends Command> CommandResult executeCounted(
       C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
+    if (dispatched == null && StreamRuneContext.isSagaDispatch()) {
+      // A saga's command is running on this thread, and this dispatch did not take its offer: a
+      // command dispatched while it runs (from an interceptor, an inline projection, a listener, an
+      // asynchronous dispatch). The saga marker belongs to the saga's own command alone, so this
+      // one is a dispatch like any other — authorized as the bound user, with no saga system
+      // principal. Its cause stays bound, as a continuation's does: its events carry the saga's
+      // provenance.
+      return ScopedValue.where(StreamRuneContext.SAGA_OWNED, Boolean.FALSE)
+          .call(() -> executeCountedOfItsReplay(command, key, dispatched));
+    }
+    return executeCountedOfItsReplay(command, key, dispatched);
+  }
+
+  /**
+   * Runs the dispatch under the replay marker that belongs to it: the first dispatch that is the
+   * replay claims the entry; any other while the marker is bound — a command dispatched while the
+   * replayed one runs, whatever it equals and whatever key it carries, or a dispatch that finds the
+   * marker with no entry — runs with the marker {@code false}, dead-lettered and authorized like
+   * any other.
+   */
+  private <C extends Command> CommandResult executeCountedOfItsReplay(
+      C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
+    if (!Boolean.TRUE.equals(ScopedValueReads.valueOrNull(DLQ_REPLAY))) {
+      return executeCountedAsDispatched(command, key, dispatched);
+    }
+    ReplayedEntry replayed = ScopedValueReads.valueOrNull(DLQ_REPLAY_ENTRY);
+    if (replayed == null || replayed.claimed() || !replayed.isOf(command, key)) {
+      return ScopedValue.where(DLQ_REPLAY, Boolean.FALSE)
+          .call(() -> executeCountedAsDispatched(command, key, dispatched));
+    }
+    ReplayedEntry claimed = replayed.claimedBy(command);
+    return ScopedValue.where(DLQ_REPLAY_ENTRY, claimed)
+        .call(() -> executeCountedAsDispatched(command, key, dispatched));
+  }
+
+  private <C extends Command> CommandResult executeCountedAsDispatched(
+      C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
     if (BoundCorrelationId.inEffect() != null) {
       return executeCountedUnderItsCorrelationId(command, key, dispatched);
     }
@@ -495,12 +667,13 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       CommandTarget<C> target = resolveTarget(command, key, dispatched);
       DeciderRegistration<C, ?, ?> reg = target.reg();
       StreamId streamId = target.streamId();
+      String commandType = target.commandType();
       CommandId commandId = IdGenerator.generateCommandId();
       Instant commandTimestamp = Instant.now();
       CommandContext beforeCtx =
           new CommandContext(
               command,
-              command.getClass().getSimpleName(),
+              commandType,
               commandId,
               reg.aggregateType(),
               target.aggregateId(),
@@ -513,7 +686,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       String shortCircuitedBy = runBefores(callbacks, beforeCtx, command, commandId, streamId);
 
       if (shortCircuitedBy != null) {
-        return shortCircuit(command, streamId, shortCircuitedBy, callbacks);
+        return shortCircuit(commandType, streamId, shortCircuitedBy, callbacks);
       }
 
       // Idempotency pre-check: runs AFTER the interceptors' before() chain (so authorization,
@@ -524,7 +697,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       // outside the aggregate lock, so a duplicate that OVERLAPS the original misses it — those are
       // caught by the second lookup under the lock in executeWithRetry.
       if (key != null) {
-        CommandResult replayResult = replayIfAlreadyRecorded(command, key, streamId, callbacks);
+        CommandResult replayResult =
+            replayIfAlreadyRecorded(command, commandType, key, streamId, callbacks);
         if (replayResult != null) {
           return replayResult;
         }
@@ -535,7 +709,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
         result =
             executeWithRetry(
                 new CommandDispatch<>(
-                    command, commandId, streamId, commandTimestamp, key, dispatched),
+                    command, commandType, commandId, streamId, commandTimestamp, key, dispatched),
                 reg,
                 // The after() phase, invoked from INSIDE executeWithRetry's
                 // try-with-resources — i.e. while the per-stream lock is still held; see that
@@ -569,9 +743,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     }
   }
 
-  /** The registration, aggregate id and stream id a command targets. */
+  /** The registration, name, aggregate id and stream id a command targets. */
   private record CommandTarget<C extends Command>(
-      DeciderRegistration<C, ?, ?> reg, AggregateId aggregateId, StreamId streamId) {}
+      DeciderRegistration<C, ?, ?> reg,
+      String commandType,
+      AggregateId aggregateId,
+      StreamId streamId) {}
 
   /**
    * Refuses a command whose bindings are not its own, then resolves its registration, aggregate id
@@ -592,12 +769,16 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
         refuseUnlessTheSagaDispatchsBindings(dispatched, command.getClass(), key);
       }
       DeciderRegistration<C, ?, ?> reg = (DeciderRegistration<C, ?, ?>) findRegistration(command);
+      // The command's one name, before anything about it is looked up or written.
+      String commandType = nameOf(command.getClass());
       AggregateId aggregateId = reg.idExtractor().apply(command);
       if (aggregateId == null) {
         throw new IllegalArgumentException(
             "idExtractor returned null for command: " + command.getClass().getSimpleName());
       }
-      return new CommandTarget<>(reg, aggregateId, StreamId.of(reg.aggregateType(), aggregateId));
+      StreamId streamId = StreamId.of(reg.aggregateType(), aggregateId);
+      refuseAReplayOnAnotherStream(command, commandType, streamId);
+      return new CommandTarget<>(reg, commandType, aggregateId, streamId);
     } catch (RuntimeException e) {
       metrics.recordCommandFailed();
       throw e;
@@ -614,6 +795,69 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           "The target of command " + command.getClass().getSimpleName() + " could not be resolved",
           undeclared);
     }
+  }
+
+  /**
+   * The name of {@code commandClass} in this bus's registry. A custom registry whose {@code
+   * commandTypeOf} throws {@link UnsupportedOperationException} cannot name the class: the command
+   * is refused as an unnamed one.
+   *
+   * @throws UnregisteredCommandClassException if the registry has no name for the class
+   */
+  private String nameOf(Class<?> commandClass) {
+    String name;
+    try {
+      name = commandTypes.commandTypeOf(commandClass);
+    } catch (UnsupportedOperationException cannotName) {
+      throw new UnregisteredCommandClassException(
+          commandClass,
+          "The command type registry "
+              + commandTypes.getClass().getName()
+              + " cannot name "
+              + commandClass.getName()
+              + ": CommandTypeRegistry#commandTypeOf(Class) threw UnsupportedOperationException."
+              + " Implement commandTypeOf(Class) for every command class the bus routes",
+          cannotName);
+    }
+    try {
+      // The rules every stored name follows: a custom registry is held to them as the shipped
+      // builders are, before the name reaches the inbox, the queue, a span or a metric tag.
+      return DerivedCommandNaming.requireValidName(commandTypes, commandClass, name);
+    } catch (IllegalArgumentException refused) {
+      throw new UnregisteredCommandClassException(commandClass, refused.getMessage(), refused);
+    }
+  }
+
+  /**
+   * Refuses a dead-letter replay whose command targets another stream than the entry it replays
+   * ({@link #DLQ_REPLAY_ENTRY}): only the dispatch that claimed the entry, never a command
+   * dispatched while it runs. Nothing of the command is looked up or written.
+   *
+   * @throws IllegalStateException naming both streams
+   */
+  private static void refuseAReplayOnAnotherStream(
+      Command command, String commandType, StreamId streamId) {
+    if (!Boolean.TRUE.equals(ScopedValueReads.valueOrNull(DLQ_REPLAY))) {
+      return;
+    }
+    ReplayedEntry replayed = ScopedValueReads.valueOrNull(DLQ_REPLAY_ENTRY);
+    if (replayed == null || replayed.command() != command || replayed.streamId() == null) {
+      return;
+    }
+    StreamId entryStream = replayed.streamId();
+    if (entryStream.equals(streamId)) {
+      return;
+    }
+    throw new IllegalStateException(
+        "The dead-letter entry of command "
+            + commandType
+            + " was stored for stream "
+            + LogSanitizer.sanitizeForLog(entryStream.value())
+            + ", and its replay targets stream "
+            + LogSanitizer.sanitizeForLog(streamId.value())
+            + ": the stored name resolves to a class whose registration targets another stream,"
+            + " so the replay is refused before anything is executed. Check which command class"
+            + " the name is given to, by CommandNames or the command type registry");
   }
 
   /**
@@ -667,8 +911,11 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * the short-circuiting interceptor gets no callback.
    */
   private CommandResult shortCircuit(
-      Command command, StreamId streamId, String shortCircuitedBy, InterceptorCallbacks callbacks) {
-    metrics.recordCommandShortCircuited(command.getClass().getSimpleName());
+      String commandType,
+      StreamId streamId,
+      String shortCircuitedBy,
+      InterceptorCallbacks callbacks) {
+    metrics.recordCommandShortCircuited(commandType);
     CommandResult shortCircuitResult =
         new CommandResult(
             List.of(),
@@ -687,7 +934,11 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * key}, with its interceptors' after() delivered, or {@code null} when nothing is recorded.
    */
   private <C extends Command> CommandResult replayIfAlreadyRecorded(
-      C command, IdempotencyKey key, StreamId streamId, InterceptorCallbacks callbacks) {
+      C command,
+      String commandType,
+      IdempotencyKey key,
+      StreamId streamId,
+      InterceptorCallbacks callbacks) {
     java.util.Optional<CommandInbox.InboxResult> prior;
     try {
       prior = commandInbox.find(key);
@@ -707,10 +958,10 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     if (prior.isEmpty()) {
       return null;
     }
-    metrics.recordInboxReplayHit(command.getClass().getSimpleName());
+    metrics.recordInboxReplayHit(commandType);
     CommandResult replayResult;
     try {
-      replayResult = buildReplayResult(command, key, streamId, prior.get());
+      replayResult = buildReplayResult(command, commandType, key, streamId, prior.get());
     } catch (RuntimeException e) {
       // Key reused across commands (different type, or a different target stream): never
       // leak the stored result to the wrong caller. Treated like any other pre-commit
@@ -911,26 +1162,37 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   /**
    * Builds the result for an idempotency-key HIT: the command already ran under {@code key} and its
    * outcome is recorded in {@code stored}. Verifies FIRST that the row was recorded by this very
-   * command — same command type AND same target stream — through the one shared {@link
-   * CommandInbox.InboxResult#requireBoundTo} guard; a mismatch means the key was reused across
-   * commands, and the stored result must never be leaked to the wrong caller.
+   * command — a command type this command's class answers to ({@link
+   * CommandTypeRegistry#answersTo}: its canonical name or an alias) AND the same target stream —
+   * and refuses any other row with an {@link IdempotencyKeyConflictException} stamped with what the
+   * recorded name is to this bus's registry ({@link #conflict}); the stored result is never leaked
+   * to the wrong caller.
    *
    * <p>This pre-check is NOT the only path that turns a recorded row into a caller-visible result.
    * Two concurrent executions of the same key both MISS it (neither inbox row is committed yet);
    * the loser is then answered by the lookup under the aggregate lock, by the lookup after a
    * decider rejection ({@link #recordedOutcomeAfterRejection}), or — when both reached the append —
-   * by {@link org.streamrune.core.EventStore#appendWithKey}'s claim-loser branch, which without the
-   * guard would return the winner's offsets as a success. Every path calls this same guard with the
+   * by {@link org.streamrune.core.EventStore#appendWithKey}'s claim-loser branch, which compares
+   * the two discriminators exactly ({@link CommandInbox.InboxResult#requireBoundTo}); the bus
+   * re-examines that branch's conflict ({@link #appendWithKeyAnswered}). Every path applies the
    * same two discriminators, so the outcome does not depend on timing. The stream check is part of
    * that: without it this path would replay another aggregate's {@code streamId}, {@code
    * finalVersion} and offsets whenever one key was presented on two streams.
    *
-   * @throws IllegalArgumentException if {@code key} was recorded for a different command type or a
-   *     different stream
+   * @throws IdempotencyKeyConflictException if {@code key} was recorded for a command type this
+   *     command's class does not answer to, or a different stream
    */
-  private static <C extends Command> CommandResult buildReplayResult(
-      C command, IdempotencyKey key, StreamId streamId, CommandInbox.InboxResult stored) {
-    stored.requireBoundTo(command.getClass().getName(), streamId);
+  private <C extends Command> CommandResult buildReplayResult(
+      C command,
+      String commandType,
+      IdempotencyKey key,
+      StreamId streamId,
+      CommandInbox.InboxResult stored) {
+    if (!isRecordedFor(command, streamId, stored.commandType(), stored.streamId())) {
+      throw conflict(
+          new IdempotencyKeyConflictException(
+              key, stored.commandType(), stored.streamId(), commandType, streamId));
+    }
     return new CommandResult(
         List.of(),
         stored.streamId(),
@@ -942,15 +1204,44 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   }
 
   /**
+   * Whether a row recorded under {@code recordedType} on {@code recordedStream} is the command's.
+   */
+  private boolean isRecordedFor(
+      Command command, StreamId streamId, String recordedType, StreamId recordedStream) {
+    return streamId.equals(recordedStream)
+        && commandTypes.answersTo(command.getClass(), recordedType);
+  }
+
+  /**
+   * {@code conflict} stamped with what its recorded command type is to this bus's registry: {@link
+   * IdempotencyKeyConflictException.RecordedName#KNOWN} when it resolves to a registered command
+   * class (another class, or this class on another stream), {@link
+   * IdempotencyKeyConflictException.RecordedName#UNKNOWN} when no registered class answers to it —
+   * the command class was renamed without keeping its stored name, which a saga quarantines instead
+   * of compensating.
+   */
+  private IdempotencyKeyConflictException conflict(IdempotencyKeyConflictException conflict) {
+    boolean known = commandTypes.resolveCommandType(conflict.recordedCommandType()).isPresent();
+    return conflict.withRecordedName(
+        known
+            ? IdempotencyKeyConflictException.RecordedName.KNOWN
+            : IdempotencyKeyConflictException.RecordedName.UNKNOWN);
+  }
+
+  /**
    * Turns a recorded inbox row into the caller-visible replay for a duplicate detected AFTER the
    * pre-execution lookup — under the aggregate lock, or after the decider rejected the duplicate.
    * Same binding guard and the same replay-hit metric as the pre-execution HIT in {@link
    * #executeCounted}, so the three lookups are indistinguishable to the caller and to a dashboard.
    */
   private <C extends Command> CommandResult replayResult(
-      C command, IdempotencyKey key, StreamId streamId, CommandInbox.InboxResult recorded) {
-    CommandResult replay = buildReplayResult(command, key, streamId, recorded);
-    metrics.recordInboxReplayHit(command.getClass().getSimpleName());
+      C command,
+      String commandType,
+      IdempotencyKey key,
+      StreamId streamId,
+      CommandInbox.InboxResult recorded) {
+    CommandResult replay = buildReplayResult(command, commandType, key, streamId, recorded);
+    metrics.recordInboxReplayHit(commandType);
     return replay;
   }
 
@@ -970,13 +1261,17 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * outcome or re-run the rejected decision.
    */
   private <C extends Command> CommandResult recordedOutcomeAfterRejection(
-      C command, IdempotencyKey key, StreamId streamId, RuntimeException rejection) {
+      C command,
+      String commandType,
+      IdempotencyKey key,
+      StreamId streamId,
+      RuntimeException rejection) {
     try {
       java.util.Optional<CommandInbox.InboxResult> recorded = commandInbox.find(key);
       if (recorded.isEmpty()) {
         return null;
       }
-      return replayResult(command, key, streamId, recorded.get());
+      return replayResult(command, commandType, key, streamId, recorded.get());
     } catch (RuntimeException lookupFailure) {
       lookupFailure.addSuppressed(rejection);
       throw lookupFailure;
@@ -1227,10 +1522,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * thrown from this method itself.
    *
    * <p>Caller context that does not cross {@code Thread.start()} is captured at submission: {@link
-   * StreamRuneContext#CURRENT}, {@code DLQ_REPLAY}, {@link StreamRuneContext#SAGA_OWNED} and {@link
-   * StreamRuneContext#CAUSE} are re-bound on the new thread, the trace context is carried by the
-   * {@link Builder#tracing tracing}'s {@link StreamRuneTracing#propagating(Runnable)}, so the
-   * command's span is a child of the caller's, and the configured {@link
+   * StreamRuneContext#CURRENT}, {@code DLQ_REPLAY}, {@code DLQ_REPLAY_ENTRY}, {@link
+   * StreamRuneContext#SAGA_OWNED} and {@link StreamRuneContext#CAUSE} are re-bound on the new
+   * thread, where the dispatch is decided again: a command dispatched asynchronously while a
+   * replayed or a saga's command runs is neither, the trace context is carried by the {@link
+   * Builder#tracing tracing}'s {@link StreamRuneTracing#propagating(Runnable)}, so the command's
+   * span is a child of the caller's, and the configured {@link
    * Builder#asyncTaskWrapper(UnaryOperator) asyncTaskWrapper} can capture other thread-bound state.
    * When {@code CURRENT} is not bound at submission, the {@link
    * Builder#unboundRequestContext(Supplier) unbound-request-context source} is asked on the
@@ -1292,6 +1589,18 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   }
 
   /**
+   * The name an async command's thread carries: the command's name in the registry, or its simple
+   * class name when the registry has none (the dispatch on the thread then refuses the command).
+   */
+  private String threadNameOf(Class<?> commandClass) {
+    try {
+      return commandTypes.commandTypeOf(commandClass);
+    } catch (RuntimeException unnamed) {
+      return commandClass.getSimpleName();
+    }
+  }
+
+  /**
    * Starts the virtual thread that runs {@code task}, the command's prepared runnable. Once the
    * thread is started it alone frees the slot and the in-flight count; when {@code start} throws,
    * the thread never runs and the caller gives them back.
@@ -1299,7 +1608,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   private <C extends Command> void startCommandThread(
       C command, Runnable task, CompletableFuture<CommandResult> future, AdmissionSlot slot) {
     Thread.ofVirtual()
-        .name("streamrune-cmd-" + command.getClass().getSimpleName())
+        .name("streamrune-cmd-" + threadNameOf(command.getClass()))
         .start(
             () -> {
               try {
@@ -1352,13 +1661,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   /**
    * Builds the runnable that {@link #executeAsync} runs on its new virtual thread. Runs on the
    * submitting thread so caller context can be captured before it is lost: ScopedValues ({@link
-   * StreamRuneContext#CURRENT}, {@code DLQ_REPLAY}, {@link StreamRuneContext#SAGA_OWNED}, {@link
-   * StreamRuneContext#CAUSE}) don't inherit across {@code Thread.start()} and are re-bound via a
-   * carrier, the configured {@link Builder#asyncTaskWrapper(java.util.function.UnaryOperator)
-   * asyncTaskWrapper} is applied around them so it can capture other thread-bound caller state, and
-   * the tracing's {@link StreamRuneTracing#propagating(Runnable)} wraps the result: the wrapper
-   * runs under the caller's trace context, so a span it opens nests under the caller's span, and a
-   * context it makes current itself (a fresh root) is the one the command runs under.
+   * StreamRuneContext#CURRENT}, {@code DLQ_REPLAY}, {@code DLQ_REPLAY_ENTRY}, {@link
+   * StreamRuneContext#SAGA_OWNED}, {@link StreamRuneContext#CAUSE}) don't inherit across {@code
+   * Thread.start()} and are re-bound via a carrier, the configured {@link
+   * Builder#asyncTaskWrapper(java.util.function.UnaryOperator) asyncTaskWrapper} is applied around
+   * them so it can capture other thread-bound caller state, and the tracing's {@link
+   * StreamRuneTracing#propagating(Runnable)} wraps the result: the wrapper runs under the caller's
+   * trace context, so a span it opens nests under the caller's span, and a context it makes current
+   * itself (a fresh root) is the one the command runs under.
    */
   private <C extends Command> Runnable prepareAsyncTask(
       C command, CompletableFuture<CommandResult> future, AdmissionSlot slot) {
@@ -1367,6 +1677,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             ? ScopedValueReads.valueOrNull(StreamRuneContext.CURRENT)
             : requestContextOfAnUnboundCaller();
     var capturedDlqReplay = ScopedValueReads.valueOrNull(DLQ_REPLAY);
+    var capturedReplayedEntry = ScopedValueReads.valueOrNull(DLQ_REPLAY_ENTRY);
     var capturedSagaOwned = ScopedValueReads.valueOrNull(StreamRuneContext.SAGA_OWNED);
     var capturedCause = ScopedValueReads.valueOrNull(StreamRuneContext.CAUSE);
     // The slot is freed BEFORE the future completes, on success and failure alike: a stage chained
@@ -1396,6 +1707,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           carrier == null
               ? ScopedValue.where(DLQ_REPLAY, capturedDlqReplay)
               : carrier.where(DLQ_REPLAY, capturedDlqReplay);
+    }
+    // The replayed entry crosses with the marker, so that a command dispatched asynchronously
+    // while a replay runs is told from the replayed command, and is not taken for it.
+    if (capturedReplayedEntry != null) {
+      carrier =
+          carrier == null
+              ? ScopedValue.where(DLQ_REPLAY_ENTRY, capturedReplayedEntry)
+              : carrier.where(DLQ_REPLAY_ENTRY, capturedReplayedEntry);
     }
     if (capturedSagaOwned != null) {
       carrier =
@@ -1427,6 +1746,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * One dispatch of a command as {@link #executeWithRetry} runs it: the command, the ids and
    * timestamp it was given, its idempotency key, and the saga dispatch that handed it over.
    *
+   * @param commandType the command's name in the bus's registry
    * @param key the idempotency key, or {@code null} for an unkeyed command
    * @param dispatched the saga a saga dispatch handed this dispatch, compared with the bindings at
    *     its start, or {@code null}: the events then carry its provenance ({@link EventProvenance})
@@ -1434,6 +1754,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   private record CommandDispatch<C extends Command>(
       C command,
+      String commandType,
       CommandId commandId,
       StreamId streamId,
       Instant commandTimestamp,
@@ -1505,7 +1826,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     IdempotencyKey key = dispatch.key();
     SagaDispatchOffer dispatched = dispatch.dispatched();
     Decider<C, S, E> decider = reg.decider();
-    String commandType = command.getClass().getSimpleName();
+    String commandType = dispatch.commandType();
 
     for (int attempt = 1; attempt <= retryPolicy.maxAttempts(); attempt++) {
       boolean committed = false;
@@ -1529,7 +1850,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             // The binding guard runs first: a key recorded for another command or stream since the
             // pre-execution lookup is refused through the ordinary failure path, because nothing
             // was committed.
-            committedResult = replayResult(command, key, streamId, recorded.get());
+            committedResult = replayResult(command, commandType, key, streamId, recorded.get());
             committed = true;
             postCommitAfterPhase.committed(committedResult);
             postCommitAfterPhase.accept(committedResult);
@@ -1563,7 +1884,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           // the business answer and propagates unchanged.
           CommandResult recordedOutcome;
           try {
-            recordedOutcome = recordedOutcomeAfterRejection(command, key, streamId, rejection);
+            recordedOutcome =
+                recordedOutcomeAfterRejection(command, commandType, key, streamId, rejection);
           } catch (RuntimeException lookupFailure) {
             outcomeUnknownFailure = lookupFailure;
             throw lookupFailure;
@@ -1591,13 +1913,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           }
           // Keyed zero-event: record the key atomically so re-runs short-circuit via inbox.
           var keyed =
-              appendWithKeyTimed(
-                  streamId,
-                  List.of(),
-                  history.version(),
-                  key,
-                  command.getClass().getName(),
-                  dispatched);
+              appendWithKeyAnswered(
+                  command, streamId, List.of(), history.version(), key, commandType, dispatched);
           committed = true;
           committedResult =
               new CommandResult(
@@ -1632,13 +1949,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           return committedResult;
         } else {
           var keyed =
-              appendWithKeyTimed(
-                  streamId,
-                  envelopes,
-                  history.version(),
-                  key,
-                  command.getClass().getName(),
-                  dispatched);
+              appendWithKeyAnswered(
+                  command, streamId, envelopes, history.version(), key, commandType, dispatched);
           committed = true;
           if (keyed.alreadyApplied()) {
             // Concurrent winner recorded it first — return an already-applied result, no
@@ -1653,7 +1965,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
                     key.value(),
                     CommandBus.ShortCircuitReason.IDEMPOTENT_REPLAY);
             postCommitAfterPhase.committed(committedResult);
-            metrics.recordInboxReplayHit(command.getClass().getSimpleName());
+            metrics.recordInboxReplayHit(commandType);
             postCommitAfterPhase.accept(committedResult);
             return committedResult;
           }
@@ -1729,7 +2041,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
                   e);
           DeadLetterRecord interruptedEntry =
               maybePublishToDeadLetterQueue(
-                  command, commandId, streamId, e, attempt, commandTimestamp, key);
+                  command, commandType, commandId, streamId, e, attempt, commandTimestamp, key);
           if (interruptedEntry != null) {
             throw new CommandDeadLetteredException(
                 command,
@@ -1750,7 +2062,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
                     command, commandId, streamId, "Failed to execute command", e);
         DeadLetterRecord entry =
             maybePublishToDeadLetterQueue(
-                command, commandId, streamId, e, attempt, commandTimestamp, key);
+                command, commandType, commandId, streamId, e, attempt, commandTimestamp, key);
         if (entry != null) {
           // The entry is stored, so the command's outcome is pending, not final: a replay of the
           // entry, under the command's own key when it has one, can still apply it. The caller is
@@ -1806,6 +2118,42 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           streamId, envelopes, expectedVersion, key, commandType, fenceOrigin(dispatched, key));
     } finally {
       recordAppendDuration(envelopes, startNanos);
+    }
+  }
+
+  /**
+   * {@link #appendWithKeyTimed}, re-examining the conflict of the store's claim-loser branch. The
+   * store compares the recorded command type exactly; when the row it lost the claim to is this
+   * command's under another name (an alias: two replicas whose registries name the class
+   * differently during a rename sent it at the same moment) on the same stream, the command is
+   * answered from the inbox row as the lookup under the lock answers it — one read, no write. Any
+   * other conflict is rethrown stamped ({@link #conflict}).
+   */
+  private <C extends Command> EventStore.IdempotentAppendResult appendWithKeyAnswered(
+      C command,
+      StreamId streamId,
+      List<EventEnvelope> envelopes,
+      Version expectedVersion,
+      IdempotencyKey key,
+      String commandType,
+      SagaDispatchOffer dispatched) {
+    try {
+      return appendWithKeyTimed(streamId, envelopes, expectedVersion, key, commandType, dispatched);
+    } catch (IdempotencyKeyConflictException lostClaim) {
+      if (!isRecordedFor(
+          command, streamId, lostClaim.recordedCommandType(), lostClaim.recordedStreamId())) {
+        throw conflict(lostClaim);
+      }
+      CommandInbox.InboxResult recorded =
+          // A claimed key whose row is gone (pruned a moment after the claim) is answered as the
+          // stores answer it: a retriable failure, under which a repeated append claims the key
+          // anew; never as a conflict, which a saga would compensate.
+          commandInbox.find(key).orElseThrow(() -> EventAppendSupport.inboxConflictWithoutRow(key));
+      if (!isRecordedFor(command, streamId, recorded.commandType(), recorded.streamId())) {
+        throw conflict(lostClaim);
+      }
+      return new EventStore.IdempotentAppendResult(
+          recorded.globalOffsets(), recorded.finalVersion(), true);
     }
   }
 
@@ -2025,6 +2373,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   private DeadLetterRecord maybePublishToDeadLetterQueue(
       Command command,
+      String commandType,
       CommandId commandId,
       StreamId streamId,
       Exception exception,
@@ -2037,12 +2386,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
               + "infrastructure failure — replaying it would re-run a decision the domain "
               + "already, correctly rejected",
           LogSanitizer.sanitizeForLog(commandId.value()),
-          command.getClass().getSimpleName(),
+          commandType,
           exception.getClass().getSimpleName());
       return null;
     }
     return publishToDeadLetterQueue(
-        command, commandId, streamId, exception, attempts, timestamp, key);
+        command, commandType, commandId, streamId, exception, attempts, timestamp, key);
   }
 
   /**
@@ -2075,6 +2424,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   private DeadLetterRecord publishToDeadLetterQueue(
       Command command,
+      String commandType,
       CommandId commandId,
       StreamId streamId,
       Exception exception,
@@ -2090,7 +2440,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       LOG.debug(
           "Skipping DLQ publish for command {} ({}) — execution replays an existing DLQ entry",
           LogSanitizer.sanitizeForLog(commandId.value()),
-          command.getClass().getSimpleName());
+          commandType);
       return null;
     }
     if (StreamRuneContext.isSagaDispatch()) {
@@ -2106,7 +2456,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           "Skipping DLQ publish for command {} ({}) — saga-owned; the saga subsystem owns its"
               + " recovery (compensation, redelivery, timeout, or the compensation resume paths)",
           LogSanitizer.sanitizeForLog(commandId.value()),
-          command.getClass().getSimpleName());
+          commandType);
       return null;
     }
     if (StreamRuneContext.cause() != null) {
@@ -2124,7 +2474,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           "Skipping DLQ publish for command {} ({}) — a dispatch cause is bound; its caller"
               + " retries it",
           LogSanitizer.sanitizeForLog(commandId.value()),
-          command.getClass().getSimpleName());
+          commandType);
       return null;
     }
     if (key != null) {
@@ -2154,7 +2504,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
               + "metadata-only entry with a JSON-null payload to avoid leaking @Encrypted PII and "
               + "to survive the JSONB payload constraint — never command.toString()",
           LogSanitizer.sanitizeForLog(commandId.value()),
-          command.getClass().getSimpleName(),
+          commandType,
           e.getClass().getName(),
           e);
     }
@@ -2169,7 +2519,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           "The payload of command {} ({}) cannot be stored in the dead letter queue: {}; recording"
               + " a metadata-only entry with a JSON-null payload",
           LogSanitizer.sanitizeForLog(commandId.value()),
-          command.getClass().getSimpleName(),
+          commandType,
           refusal);
     }
     // Capture the bound request context so a replay can rebind the original correlation/user/trace.
@@ -2190,12 +2540,10 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
       deadLetterQueue.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               commandPayload,
-              // Persist the FULLY-QUALIFIED class name (matching what the CommandInbox
-              // already stores), so DLQ replay resolves by FQN. The simple name collides silently
-              // when two bounded contexts declare same-named commands (e.g. orders.CancelCommand vs
-              // billing.CancelCommand) — deserializing one context's payload into the other's
-              // decider commits wrong-context events with no error.
-              command.getClass().getName(),
+              // The command's name in the bus's registry, as the inbox records it: the replay
+              // resolves it, canonical or alias, back to the class through the same registry, and
+              // binds the replay to the entry's stream.
+              commandType,
               commandId,
               streamId,
               exception.getClass().getName(),
@@ -2221,7 +2569,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           return other;
         }
       }
-      metrics.recordDeadLetterPublished(command.getClass().getSimpleName());
+      metrics.recordDeadLetterPublished(commandType);
       // A fresh entry: no replay has been attempted, and its command was first received now. An
       // entry without a payload has nothing a replay could apply: it waits for an operator.
       return new DeadLetterRecord(
@@ -2239,7 +2587,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           "Failed to publish command {} ({}) to the dead letter queue; "
               + "the original command failure still propagates",
           LogSanitizer.sanitizeForLog(commandId.value()),
-          command.getClass().getSimpleName(),
+          commandType,
           e);
       return null;
     }
@@ -2308,17 +2656,16 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   }
 
   /**
-   * Of the entries under a key, the one that holds {@code command} — same command type, same stream
-   * — or {@code null} when none does. Of several (a queue that does not keep one entry per command
-   * under a key) one the retry schedule still replays is chosen, since the command is then queued
-   * for replay.
+   * Of the entries under a key, the one that holds {@code command} — a command type its class
+   * answers to (its canonical name or an alias), same stream — or {@code null} when none does. Of
+   * several (a queue that does not keep one entry per command under a key) one the retry schedule
+   * still replays is chosen, since the command is then queued for replay.
    */
   private DeadLetterQueue.DeadLetterEntry entryOf(
       List<DeadLetterQueue.DeadLetterEntry> underKey, Command command, StreamId streamId) {
-    String commandType = command.getClass().getName();
     DeadLetterQueue.DeadLetterEntry match = null;
     for (DeadLetterQueue.DeadLetterEntry entry : underKey) {
-      if (!commandType.equals(entry.commandType()) || !streamId.equals(entry.streamId())) {
+      if (!isRecordedFor(command, streamId, entry.commandType(), entry.streamId())) {
         continue;
       }
       if (outcomeOf(entry) == CommandDeadLetteredException.PendingOutcome.QUEUED_FOR_REPLAY) {
@@ -2356,11 +2703,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           LogSanitizer.sanitizeFreeText(readFailure.getMessage()));
       return null;
     }
-    String commandType = command.getClass().getName();
     for (DeadLetterQueue.DeadLetterEntry entry : underKey) {
       if (entry.commandId().equals(commandId)
-          && commandType.equals(entry.commandType())
-          && streamId.equals(entry.streamId())) {
+          && isRecordedFor(command, streamId, entry.commandType(), entry.streamId())) {
         return null;
       }
     }
@@ -2747,6 +3092,37 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     return eventTypeRegistry;
   }
 
+  /**
+   * Returns the registry this bus names every command through: the one given to {@link
+   * Builder#commandTypeRegistry}, or the one it derived from its decider registrations and the
+   * {@link Builder#commandNames CommandNames} ({@link DerivedCommandTypes}).
+   *
+   * @return the registry in use; never {@code null}
+   */
+  public CommandTypeRegistry commandTypes() {
+    return commandTypes;
+  }
+
+  /**
+   * Returns the {@link CommandNames} the builder was given ({@link Builder#commandNames}), for a
+   * start-up check that every such bean reached the bus.
+   *
+   * @return the command names given, or empty when none was
+   */
+  public java.util.Optional<CommandNames> commandNames() {
+    return java.util.Optional.ofNullable(givenCommandNames);
+  }
+
+  /**
+   * Returns the registry the builder was given ({@link Builder#commandTypeRegistry}), for a
+   * start-up check that every such bean reached the bus.
+   *
+   * @return the registry given, or empty when the bus derives its own
+   */
+  public java.util.Optional<CommandTypeRegistry> commandTypeRegistry() {
+    return java.util.Optional.ofNullable(givenCommandTypeRegistry);
+  }
+
   /** Builder for {@link VirtualThreadCommandBus}. */
   public static final class Builder {
 
@@ -2763,6 +3139,10 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
 
     private EventStore eventStore;
     private EventTypeRegistry eventTypeRegistry;
+    private CommandNames commandNames;
+    private CommandTypeRegistry commandTypeRegistry;
+    // Set by build(): the registry the bus names its commands through.
+    private CommandTypeRegistry resolvedCommandTypes;
     private AggregateLocker locker;
     private RetryPolicy retryPolicy = RetryPolicy.DEFAULT;
     private SnapshotPolicy snapshotPolicy = SnapshotPolicy.never();
@@ -2842,6 +3222,67 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      */
     boolean hasDeciders() {
       return !registry.isEmpty();
+    }
+
+    /**
+     * Sets the command names the application chooses itself, applied to the registry the bus
+     * derives from its decider registrations ({@link DerivedCommandTypes}): pins, naming functions
+     * of sealed roots, and aliases. Optional; without it every command is named by the default
+     * rule, its simple name. Cannot be combined with {@link #commandTypeRegistry}.
+     *
+     * @param commandNames the command names; {@code null} clears them
+     * @return this builder
+     */
+    public Builder commandNames(CommandNames commandNames) {
+      this.commandNames = commandNames;
+      return this;
+    }
+
+    /**
+     * Sets the registry the bus names every command through, in place of the one it derives from
+     * its decider registrations. Optional. {@link #build()} refuses a registry that does not name
+     * every command the bus routes and can list — every leaf of a sealed registered root and every
+     * concrete registered root — and refuses it beside {@link #commandNames}, which applies to the
+     * derived registry only.
+     *
+     * @param commandTypeRegistry the registry; {@code null} clears it
+     * @return this builder
+     */
+    public Builder commandTypeRegistry(CommandTypeRegistry commandTypeRegistry) {
+      this.commandTypeRegistry = commandTypeRegistry;
+      return this;
+    }
+
+    /**
+     * Resolves the registry the bus names its commands through, and logs the names in use once at
+     * {@code INFO}. {@link StreamRune.Builder} runs it before it creates the event store, so a
+     * refused configuration acquires nothing; {@link #build()} runs it again.
+     *
+     * @throws IllegalStateException if both {@link #commandNames} and {@link #commandTypeRegistry}
+     *     are set, if the given registry does not name a command the bus routes, or if the
+     *     derivation refuses the names
+     */
+    CommandTypeRegistry resolveCommandTypes() {
+      List<Class<?>> roots = List.copyOf(registry.keySet());
+      if (commandTypeRegistry != null) {
+        if (commandNames != null) {
+          throw new IllegalStateException(
+              "The command bus is given both commandNames(...) and commandTypeRegistry(...):"
+                  + " CommandNames apply to the registry the bus derives from its decider"
+                  + " registrations, and an explicit registry names every command itself. Give"
+                  + " the names to the explicit registry (registerCommand, registerCommandAlias),"
+                  + " or drop the registry and keep the CommandNames");
+        }
+        List<Class<?>> unnamed = DerivedCommandNaming.unnamedBy(commandTypeRegistry, roots);
+        if (!unnamed.isEmpty()) {
+          throw new IllegalStateException(
+              DerivedCommandNaming.coverageMessage(commandTypeRegistry, unnamed));
+        }
+        DerivedCommandNaming.requireValidNames(commandTypeRegistry, roots);
+        return commandTypeRegistry;
+      }
+      return DerivedCommandTypes.from(
+          registry.values(), commandNames != null ? commandNames : CommandNames.builder().build());
     }
 
     /** Sets the aggregate locker for concurrency control. */
@@ -2943,12 +3384,15 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * entry would add a second, uncoordinated one: a replay of an existing entry ({@link
      * #DLQ_REPLAY}), a command a saga dispatched ({@link StreamRuneContext#SAGA_OWNED}), and a
      * command dispatched while a {@link StreamRuneContext#CAUSE} is bound — a saga's own dispatch,
+     * a command dispatched while a saga's command runs (from an interceptor, an inline projection),
      * or a listener's continuation of a stored event ({@link
      * StreamRuneContext#continuing(EventEnvelope)}), whether or not a saga caused that event. An
      * entry has no place for the causing event or for a saga origin, so its replay would store the
      * command's events without either; the listener lets a failure that a later attempt can cure
-     * propagate, and its subscription delivers the causing event again. A listener that wants a
-     * failed command parked in the queue dispatches it outside {@code continuing}.
+     * propagate, and its subscription delivers the causing event again. A command dispatched while
+     * a saga's command runs fails to its caller: a caller that swallows the failure (an inline
+     * projection's {@code after()}) loses it. A listener that wants a failed command parked in the
+     * queue dispatches it outside {@code continuing}.
      */
     public Builder deadLetterQueue(DeadLetterQueue deadLetterQueue) {
       this.deadLetterQueue = deadLetterQueue;
@@ -3336,6 +3780,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             "objectMapper is required when a dead-letter queue is configured");
       }
       requireAuthorizationEnforcement();
+      resolvedCommandTypes = resolveCommandTypes();
+      logCommandNames(resolvedCommandTypes, List.copyOf(registry.keySet()));
       for (var reg : registry.values()) {
         LOG.info(
             "Registered aggregate type '{}' for command root {} ({} registrations)",
@@ -3344,6 +3790,55 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
             registry.size());
       }
       return new VirtualThreadCommandBus(this, tracedInterceptors(), graalJitAllowed);
+    }
+
+    /**
+     * Logs once at {@code INFO} the command names the bus uses and where each came from, with the
+     * types whose unnamed implementations or subclasses are refused at dispatch; and at {@code
+     * WARN} every registered root that routes nothing: an interface or abstract root to which no
+     * class the registry names is assignable, so every command through it is refused.
+     */
+    private static void logCommandNames(CommandTypeRegistry commandTypes, List<Class<?>> roots) {
+      List<Class<?>> unenumerable = DerivedCommandNaming.unenumerable(roots);
+      if (commandTypes instanceof DerivedCommandTypes derived) {
+        LOG.info("{}", derived.describe());
+      } else {
+        StringBuilder line = new StringBuilder("Command names in use (explicit registry): ");
+        boolean first = true;
+        for (Class<?> type : commandTypes.registeredTypes()) {
+          if (!first) {
+            line.append(", ");
+          }
+          first = false;
+          line.append(type.getName())
+              .append(" -> ")
+              .append(LogSanitizer.sanitizeForLog(commandTypes.commandTypeOf(type)));
+        }
+        if (first) {
+          line.append("none");
+        }
+        if (!unenumerable.isEmpty()) {
+          line.append(". Refused at dispatch unless the registry names them: ")
+              .append(DerivedCommandTypes.describeUnenumerable(unenumerable));
+        }
+        LOG.info("{}", line);
+      }
+      for (Class<?> root : roots) {
+        if (root.isSealed() || !(root.isInterface() || Modifier.isAbstract(root.getModifiers()))) {
+          continue;
+        }
+        boolean routesANamedClass =
+            commandTypes.registeredTypes().stream().anyMatch(root::isAssignableFrom);
+        if (!routesANamedClass) {
+          LOG.warn(
+              "The decider registration of {} routes no command: it is an interface or an abstract"
+                  + " class whose implementations the bus cannot list, and no class assignable to"
+                  + " it has a command name, so every command through it is refused at dispatch."
+                  + " Name its implementations with CommandNames.name (or registerCommand on an"
+                  + " explicit registry), or register a sealed root",
+              root.getName());
+        }
+      }
     }
   }
 }

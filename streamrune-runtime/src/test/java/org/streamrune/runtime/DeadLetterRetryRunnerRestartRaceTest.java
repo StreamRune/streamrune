@@ -43,6 +43,7 @@ class DeadLetterRetryRunnerRestartRaceTest {
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(blockingDlq)
             .commandBus(bus)
+            .commandTypeRegistry(DeadLetterRetryRunnerTest.typesOf())
             .objectMapper(new ObjectMapper())
             .pollInterval(Duration.ofSeconds(1))
             .build();
@@ -74,6 +75,7 @@ class DeadLetterRetryRunnerRestartRaceTest {
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(blockingDlq)
             .commandBus(bus)
+            .commandTypeRegistry(DeadLetterRetryRunnerTest.typesOf())
             .objectMapper(new ObjectMapper())
             .pollInterval(Duration.ofSeconds(1))
             .build();
@@ -112,6 +114,7 @@ class DeadLetterRetryRunnerRestartRaceTest {
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(blockingDlq)
             .commandBus(bus)
+            .commandTypeRegistry(DeadLetterRetryRunnerTest.typesOf())
             .objectMapper(new ObjectMapper())
             .pollInterval(Duration.ofSeconds(1))
             .build();

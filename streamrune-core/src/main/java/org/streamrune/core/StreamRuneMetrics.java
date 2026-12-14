@@ -11,10 +11,10 @@ import org.streamrune.core.types.SubscriptionName;
  * org.streamrune.core.metrics.MetricNames}.
  *
  * <p>Tagged overloads (e.g. {@link #recordCommandSucceeded(String)}) carry a bounded dimension such
- * as the command's simple class name. Their defaults delegate to the untagged variant, so an
- * implementation that overrides only the untagged methods still records every sample;
- * implementations that want per-type breakdowns override the tagged variants. Tag values must be
- * bounded — never pass unbounded values such as aggregate ids.
+ * as the command's name in the command bus's {@link CommandTypeRegistry}. Their defaults delegate
+ * to the untagged variant, so an implementation that overrides only the untagged methods still
+ * records every sample; implementations that want per-type breakdowns override the tagged variants.
+ * Tag values must be bounded — never pass unbounded values such as aggregate ids.
  *
  * <p>The default no-op implementation does nothing. Use {@code
  * org.streamrune.integration.MicrometerStreamRuneMetrics} for Micrometer-based metrics.
@@ -29,7 +29,7 @@ public interface StreamRuneMetrics {
   /**
    * Records a command dispatch for the given command type.
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    */
   default void recordCommandDispatched(String commandType) {
     recordCommandDispatched();
@@ -41,7 +41,7 @@ public interface StreamRuneMetrics {
   /**
    * Records a successful command execution for the given command type.
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    */
   default void recordCommandSucceeded(String commandType) {
     recordCommandSucceeded();
@@ -53,7 +53,7 @@ public interface StreamRuneMetrics {
   /**
    * Records a failed command execution for the given command type.
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    */
   default void recordCommandFailed(String commandType) {
     recordCommandFailed();
@@ -69,7 +69,7 @@ public interface StreamRuneMetrics {
   /**
    * Records command execution duration for the given command type.
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    * @param durationNanos duration in nanoseconds
    */
   default void recordCommandDuration(String commandType, long durationNanos) {
@@ -79,7 +79,7 @@ public interface StreamRuneMetrics {
   /**
    * Records a command retry attempt (optimistic-lock conflict or lock acquisition failure).
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    */
   default void recordCommandRetried(String commandType) {}
 
@@ -87,7 +87,7 @@ public interface StreamRuneMetrics {
    * Records a command short-circuited by an interceptor (e.g. authorization denial, open circuit
    * breaker). The command was not executed.
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    */
   default void recordCommandShortCircuited(String commandType) {}
 
@@ -114,7 +114,7 @@ public interface StreamRuneMetrics {
   /**
    * Records a command published to the dead-letter queue after retries were exhausted.
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    */
   default void recordDeadLetterPublished(String commandType) {}
 
@@ -126,7 +126,7 @@ public interface StreamRuneMetrics {
    * #recordOutboxDeliveryFailed()} for the outbox). See {@link
    * org.streamrune.core.metrics.MetricNames#DLQ_EXHAUSTED}.
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    */
   default void recordDeadLetterExhausted(String commandType) {}
 
@@ -139,7 +139,7 @@ public interface StreamRuneMetrics {
    * retry never reads such an entry and counts it in {@code streamrune.dlq.awaiting_operator}
    * instead. See {@link org.streamrune.core.metrics.MetricNames#DLQ_STALE_REPLAY_BLOCKED}.
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    */
   default void recordDeadLetterStaleReplayBlocked(String commandType) {}
 
@@ -151,9 +151,21 @@ public interface StreamRuneMetrics {
    * replay, on the schedule and on an operator's retry. See {@link
    * org.streamrune.core.metrics.MetricNames#DLQ_READER_BEHIND}.
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    */
   default void recordDeadLetterReaderBehind(String commandType) {}
+
+  /**
+   * Records a dead-letter replay the retry runner could not resolve: no command class this release
+   * registers answers to the entry's stored command type (a rename without a pin or an alias, a
+   * rollback to a release that does not know a newer command, a removed command). The runner
+   * counted no attempt and executed nothing. Emitted for every such replay, on the schedule and on
+   * an operator's retry. See {@link
+   * org.streamrune.core.metrics.MetricNames#DLQ_UNKNOWN_COMMAND_TYPE}.
+   *
+   * @param commandType the stored command type, as the entry holds it
+   */
+  default void recordDeadLetterUnknownCommandType(String commandType) {}
 
   /**
    * Records time spent waiting to acquire an aggregate lock.
@@ -832,7 +844,7 @@ public interface StreamRuneMetrics {
    * Records a command recognized as a replay via the inbox and not re-executed. See {@link
    * org.streamrune.core.metrics.MetricNames#INBOX_REPLAY_HITS}.
    *
-   * @param commandType simple class name of the command
+   * @param commandType the command's name in the command bus's command type registry
    */
   default void recordInboxReplayHit(String commandType) {}
 

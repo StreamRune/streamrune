@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CyclicBarrier;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,7 +54,7 @@ public abstract class DeadLetterQueueContract {
   private static final Instant T0 = Instant.parse("2026-01-01T00:00:00Z");
   private static final String PAYLOAD = "{\"amount\":42}";
   private static final ObjectMapper JSON = new ObjectMapper();
-  private static final String TYPE = "com.example.PlaceOrder";
+  private static final String TYPE = "PlaceOrder";
 
   /** A fresh, empty queue. */
   protected abstract DeadLetterQueue newQueue();
@@ -233,6 +234,20 @@ public abstract class DeadLetterQueueContract {
     assertEquals(0, e.dlqAttempts());
     assertNull(e.lastAttemptAt());
     assertTrue(e.publishedAt() != null, "the queue stamps publishedAt");
+  }
+
+  @Test
+  void storedCommandTypesListsEveryNameAnEntryIsHeldUnderOnce() {
+    assertEquals(Set.of(), queue.storedCommandTypes());
+    queue.publish(request("c-1", "PlaceOrder", null, null, T0));
+    queue.publish(request("c-2", "order.cancel", stream("o-2"), IdempotencyKey.of("k-2"), T0));
+    queue.publish(request("c-3", "PlaceOrder", null, null, T0));
+    queue.updateAttempts(CommandId.of("c-3"), 99, T0);
+
+    assertEquals(Set.of("PlaceOrder", "order.cancel"), queue.storedCommandTypes());
+
+    queue.discard(CommandId.of("c-2"));
+    assertEquals(Set.of("PlaceOrder"), queue.storedCommandTypes());
   }
 
   @Test
@@ -439,11 +454,11 @@ public abstract class DeadLetterQueueContract {
 
   @Test
   void findByIdempotencyKeyReturnsTheKeysEntriesOldestFirst() {
-    queue.publish(request("c-1", "com.example.A", null, IdempotencyKey.of("k1"), T0));
+    queue.publish(request("c-1", "A", null, IdempotencyKey.of("k1"), T0));
     tick();
-    queue.publish(request("c-2", "com.example.B", null, IdempotencyKey.of("other"), T0));
+    queue.publish(request("c-2", "B", null, IdempotencyKey.of("other"), T0));
     tick();
-    queue.publish(request("c-3", "com.example.B", null, IdempotencyKey.of("k1"), T0));
+    queue.publish(request("c-3", "B", null, IdempotencyKey.of("k1"), T0));
 
     List<DeadLetterEntry> found = queue.findByIdempotencyKey(IdempotencyKey.of("k1"));
 
@@ -481,8 +496,7 @@ public abstract class DeadLetterQueueContract {
   void aDifferentCommandTypeStreamOrKeyStoresAnotherEntry() {
     queue.publish(request("c-1", TYPE, stream("order-1"), IdempotencyKey.of("k1"), T0));
 
-    queue.publish(
-        request("c-2", "com.example.Other", stream("order-1"), IdempotencyKey.of("k1"), T0));
+    queue.publish(request("c-2", "Other", stream("order-1"), IdempotencyKey.of("k1"), T0));
     queue.publish(request("c-3", TYPE, stream("order-2"), IdempotencyKey.of("k1"), T0));
     queue.publish(request("c-4", TYPE, stream("order-1"), IdempotencyKey.of("k2"), T0));
 
@@ -583,7 +597,7 @@ public abstract class DeadLetterQueueContract {
 
     assertThrows(
         EventStoreException.class,
-        () -> queue.publish(request("c-1", "com.example.Other", stream("order-2"), null, T0)));
+        () -> queue.publish(request("c-1", "Other", stream("order-2"), null, T0)));
 
     assertEquals(List.of(before), queue.read(10));
     assertEquals(1, queue.countPending());

@@ -22,13 +22,22 @@ import org.streamrune.core.types.IdempotencyKey;
  * <p><b>Only the saga's own command takes it.</b> A keyed dispatch of another command on the same
  * thread before the saga's — a bus decorator in front of the bus that dispatches an audit or
  * metering command of its own and then delegates — leaves the offer in place: the dispatch takes it
- * only when it carries the saga's command (the same instance) or the saga's key. That other command
- * is dispatched as any command under the saga's bindings is: its events carry the bound saga
- * provenance and it is not fenced, since the forward marker names the saga's key, not its own. The
- * saga's command still takes the offer, is compared with it and is fenced against it, also when a
- * decorator hands it to the bus under another key. A decorator that hands the bus another command
- * object under another key makes the saga's command neither compared nor fenced, as a bus of
- * another kind does: a decorator forwards either the command instance or its key.
+ * only when it carries the saga's command: the same instance, or a command of its class under the
+ * saga's key (a copy a decorator rebuilds). That other command — of another class, also under the
+ * saga's key, on this bus or another — like any command dispatched while the saga's runs, is not
+ * the saga's: the bus binds the saga marker to {@code false} for it, so it is authorized as any
+ * command is, with no saga system principal. Its events carry the bound saga provenance and it is
+ * not fenced, since the forward marker names the saga's key, not its own. The saga's command still
+ * takes the offer, is compared with it and is fenced against it, also when a decorator hands it to
+ * the bus under another key. A decorator that hands the bus another command object under another
+ * key, or that runs it through {@code executeAsync}, makes it an ordinary dispatch: not compared,
+ * not fenced and not the saga's, so a gated command is refused. A decorator forwards the command
+ * instance or its key, on the calling thread.
+ *
+ * <p><b>Taken for the run of the dispatch.</b> The dispatch that takes the offer gives it back when
+ * it returns, so a decorator that dispatches the saga's command again — a retry after a transient
+ * failure — dispatches the saga's command again; what is dispatched while a dispatch of it runs
+ * finds no offer. Saga dispatch withdraws the offer when its own call returns.
  *
  * @param origin the saga the dispatch is made for
  * @param causationId the causation id of the dispatch's cause: the event that caused it, or {@code
@@ -62,11 +71,29 @@ record SagaDispatchOffer(
    */
   static SagaDispatchOffer take(Command command, IdempotencyKey key) {
     SagaDispatchOffer offer = OFFERED.get();
-    if (offer == null || (offer.command() != command && !offer.key().equals(key))) {
+    if (offer == null) {
+      return null;
+    }
+    // The saga's command: the instance, or a copy of its class rebuilt under the saga's key.
+    boolean theSagas =
+        offer.command() == command
+            || (offer.key().equals(key) && offer.command().getClass() == command.getClass());
+    if (!theSagas) {
       return null;
     }
     OFFERED.remove();
     return offer;
+  }
+
+  /**
+   * Gives the offer back when the dispatch that took it returns, unless another one waits: a second
+   * dispatch of the saga's command by a decorator is the saga's again, and saga dispatch withdraws
+   * the offer when its call returns.
+   */
+  void giveBack() {
+    if (OFFERED.get() == null) {
+      OFFERED.set(this);
+    }
   }
 
   /** Withdraws an offer of this thread that was not taken. */

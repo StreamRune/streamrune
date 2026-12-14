@@ -127,7 +127,7 @@ final class CommandNameRules {
     return "U+%04X".formatted(codePoint);
   }
 
-  private static String render(String name) {
+  static String render(String name) {
     return LogSanitizer.sanitizeForLog(name);
   }
 
@@ -315,7 +315,7 @@ final class CommandNameRules {
   }
 
   /** An example name for the newcomer of a collision: its enclosing class or package, then it. */
-  private static String suggestedName(Class<?> type) {
+  static String suggestedName(Class<?> type) {
     var enclosing = type.getEnclosingClass();
     String qualifier =
         enclosing != null ? enclosing.getSimpleName() : lastSegment(type.getPackageName());

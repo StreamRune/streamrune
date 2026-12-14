@@ -124,7 +124,7 @@ class CommandBusUnstorableValueTest {
     List<DeadLetterEntry> entries = deadLetters.read(10);
     assertThat(entries).hasSize(1);
     assertThat(entries.getFirst().commandPayload()).isEqualTo("null");
-    assertThat(entries.getFirst().commandType()).isEqualTo(Note.class.getName());
+    assertThat(entries.getFirst().commandType()).isEqualTo("Note");
     assertThat(entries.getFirst().errorType()).isEqualTo(IllegalStateException.class.getName());
     assertThat(entries.getFirst().errorMessage())
         .isEqualTo(

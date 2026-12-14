@@ -245,6 +245,13 @@ class. An event whose class the registry has no name for fails the command with
 `UnregisteredEventClassException` before anything is written. A store built by the facade from
 `eventStoreFactoryProvider(...)` receives the same registry in its settings (see section 9).
 
+Commands are named too, without a registry to write: the command bus stores each command — in the
+command inbox, the dead-letter queue and the audit log — under its simple class name (`PlaceOrder`),
+derived from the registrations, so moving a command class to another package changes nothing
+stored. Two commands of one simple name are refused when the bus is built, and a renamed class
+keeps its stored name with `commandNames(CommandNames.builder().name("PlaceOrder",
+SubmitOrder.class).build())` (see [Event, command and saga names](guide/advanced/type-names.md)).
+
 ```java
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.types.AggregateId;
@@ -777,8 +784,8 @@ the same for an explicit list. Over-registering a never-serialised type is harml
 **Sealed hierarchies must be registered at the sealed type itself.** StreamRune walks sealed
 hierarchies through `Class.getPermittedSubclasses()`: `SimpleEventTypeRegistry.Builder.registerSealed(OrderEvent.class)`
 names every event the root permits (the name each event is stored under),
-`DeadLetterRetryRunner.Builder.registerCommand(OrderCommand.class)` registers every command the root
-permits (a dead-letter entry names the concrete command class), and the authorization and
+every command bus names every command a registered sealed command root permits (the name the inbox,
+the dead-letter queue and the audit log store) each time it is built, and the authorization and
 `@Encrypted` startup checks inspect every permitted subtype. A GraalVM
 native image answers that call only for a sealed type that is registered for reflection; for any
 other it reports the type as sealed with **no** permitted subclasses (measured on GraalVM CE

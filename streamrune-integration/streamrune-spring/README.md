@@ -14,6 +14,28 @@ store reads the name back through it. An application that declares a `DeciderReg
 no `EventTypeRegistry` bean does not start: the message names the missing bean. There is no
 injectable `StreamRune` bean — the `StreamRune` facade is the programmatic bootstrap API only.
 
+Commands need no registry: the bus stores each command — in the command inbox, the dead-letter
+queue and the audit log — under its simple class name, derived from the `DeciderRegistration`
+beans. To choose names yourself (a renamed class that keeps its stored name, two commands of one
+simple name), declare one `CommandNames` bean, or one explicit `CommandTypeRegistry` bean instead;
+the auto-configuration gives it to the command bus and the dead-letter retry runner reads with the
+same names. `StreamRuneCommandNamesValidator` checks every `VirtualThreadCommandBus` bean, qualified
+or not, and refuses the start for two such beans, one of each, a bean that a bus the application
+builds itself was not built with, a bus built with another instance of the bean (the check compares
+by instance: a bean in the prototype scope, or a copy a `@Bean` method called directly returns in a
+`@Configuration(proxyBeanMethods = false)` — take the bean as a parameter instead), and two buses that name one command differently or give one name
+to two classes. See
+[Event, command and saga names](../../docs/guide/advanced/type-names.md).
+
+```java
+@Bean
+CommandNames commandNames() {
+    return CommandNames.builder()
+        .name("ShipOrder", DispatchOrder.class) // renamed class, stored name kept
+        .build();
+}
+```
+
 ```java
 static final AggregateType ORDER = AggregateType.of("order");
 

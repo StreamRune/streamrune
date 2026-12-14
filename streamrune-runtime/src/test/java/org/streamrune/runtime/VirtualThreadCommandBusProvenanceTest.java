@@ -391,7 +391,9 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
                   + ". Read bound on virtual thread saga-poll: a request context, a dispatch cause"
                   + " of saga "
                   + ORIGIN.sagaId().value()
-                  + ", a saga's dispatch, a correlation id of saga another-saga"),
+                  // The saga marker belongs to the command that takes a saga's dispatch; this one,
+                  // bound with no dispatch handed to the bus, is not a saga's.
+                  + ", not a saga's dispatch, a correlation id of saga another-saga"),
           warnings);
     }
   }

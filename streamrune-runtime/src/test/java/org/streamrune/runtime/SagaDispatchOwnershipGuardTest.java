@@ -216,22 +216,18 @@ class SagaDispatchOwnershipGuardTest {
   }
 
   @Test
-  void asyncDispatchFromASagaScope_keepsTheSagaDispatchMarkerOnTheNewThread() {
+  void asyncDispatchFromASagaScope_isNotTheSagasDispatch() {
     placeOrderAsAlice("order-5");
 
-    assertDoesNotThrow(
-        () ->
-            ScopedValue.where(StreamRuneContext.SAGA_OWNED, Boolean.TRUE)
-                .call(() -> bus.executeAsync(new OrderCommand.ConfirmOrder("order-5")).join()));
-    assertEquals(
-        List.of(OrderEvent.OrderPlaced.class, OrderEvent.OrderConfirmed.class),
-        eventTypes("order-5"));
-
-    // Non-vacuity: the same async dispatch outside a saga scope is denied on the new thread.
+    // The saga marker belongs to the command that takes a saga's dispatch: a command dispatched
+    // asynchronously from a saga's scope is a dispatch like any other, and with no user is denied.
     var failure =
         assertThrows(
             CompletionException.class,
-            () -> bus.executeAsync(new OrderCommand.ConfirmOrder("order-5")).join());
+            () ->
+                ScopedValue.where(StreamRuneContext.SAGA_OWNED, Boolean.TRUE)
+                    .call(() -> bus.executeAsync(new OrderCommand.ConfirmOrder("order-5")).join()));
     assertInstanceOf(AuthorizationException.class, failure.getCause());
+    assertEquals(List.of(OrderEvent.OrderPlaced.class), eventTypes("order-5"));
   }
 }

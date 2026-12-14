@@ -107,7 +107,9 @@ class QuarkusInterceptorOrderingTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP)) {
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied(),
+            unsatisfied())) {
       assertThrows(AuthorizationException.class, () -> bus.execute(new WidgetCommand("w-1")));
       assertTrue(
           saved.stream().anyMatch(e -> e.outcome() == AuditOutcome.FAILURE),
@@ -121,6 +123,7 @@ class QuarkusInterceptorOrderingTest {
     when(inst.isUnsatisfied()).thenReturn(false);
     when(inst.isResolvable()).thenReturn(true);
     when(inst.get()).thenReturn(value);
+    when(inst.stream()).thenAnswer(invocation -> java.util.stream.Stream.of(value));
     return inst;
   }
 

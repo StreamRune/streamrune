@@ -32,7 +32,8 @@ import org.streamrune.core.types.UserId;
  *
  * @param commandId unique ID assigned to the command execution, or {@code null} for query-origin
  *     entries
- * @param commandType simple class name of the command or query
+ * @param commandType the command's name in the command bus's command type registry, or the simple
+ *     class name of a query
  * @param aggregateType the aggregate type the command's registration declares; {@code null} for
  *     query-origin entries and for GDPR entries (which name a subject, not an aggregate)
  * @param aggregateId the id the command targeted (with {@code aggregateType}, its stream); the

@@ -18,7 +18,10 @@ import org.streamrune.core.types.UserId;
  * Builds and writes synthetic {@link AuditEntry} records for GDPR operations. Reuses the existing
  * {@code audit_log} table — no schema change. {@code commandId} is a synthetic UUID prefixed with
  * {@code gdpr-}; {@code aggregateId} is repurposed as the subject ID; {@code commandType} is {@code
- * GDPR_<action>} for greppable filtering ({@code WHERE command_type LIKE 'GDPR_%'}).
+ * GDPR_<action>} for filtering: {@code WHERE command_type LIKE 'GDPR\_%' ESCAPE '\'}, with the
+ * underscore escaped, because an unescaped {@code _} in a {@code LIKE} pattern matches any
+ * character. No command name can start with {@code GDPR_}: the command name rules reserve the
+ * prefix.
  *
  * <p><b>The stored subject id is HASHED, never raw.</b> A subject id may itself be personal data
  * (an email or username), so a GDPR erasure that wrote it verbatim into {@code

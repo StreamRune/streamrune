@@ -176,8 +176,9 @@ public class StreamRuneLifecycle {
   }
 
   // Strictly greater than the validators' Interceptor.Priority.LIBRARY_BEFORE so
-  // CDI/Arc always notifies StreamRuneConfigValidator, StreamRuneAuthorizationValidator and
-  // SagaStateCryptoValidator FIRST — without an explicit @Priority their relative order was
+  // CDI/Arc always notifies StreamRuneConfigValidator, StreamRuneAuthorizationValidator,
+  // StreamRuneCommandNamesValidator and SagaStateCryptoValidator FIRST — without an explicit
+  // @Priority their relative order was
   // unspecified, so the runners started below (whose first poll, ResilientPollLoop, is immediate)
   // could persist data before a fail-closed validator ever ran. Mirrors Spring, where
   // SmartInitializingSingleton (the validators) always completes before any SmartLifecycle (the

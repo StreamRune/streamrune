@@ -1498,6 +1498,13 @@ public class StreamRuneProducers {
    * application that declares a {@link DeciderRegistration} bean declares that registry too; an
    * application without deciders that declares none gets an empty one.
    *
+   * <p><b>Command names:</b> the bus names every command through the registry it derives from the
+   * {@link DeciderRegistration} beans, applying the application's {@link
+   * org.streamrune.core.CommandNames} bean when it declares one; or through the application's
+   * {@link org.streamrune.core.CommandTypeRegistry} bean, which names every command itself. One of
+   * either, never both; {@link StreamRuneCommandNamesValidator} refuses a bean that a bus the
+   * application produces itself was not built with.
+   *
    * <p><b>Interceptor chain:</b> the union of the application's {@link CommandInterceptor} beans
    * and the framework's, collected through {@link CommandInterceptorBeans} rather than an {@code
    * Instance} — Arc's resolution of an {@code Instance} (or {@code @All List}) drops every
@@ -1551,7 +1558,9 @@ public class StreamRuneProducers {
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code
    *     EventTypeRegistryWiringMessages.noRegistry}, or exists and the EventTypeRegistry bean
-   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if multiple
+   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if two {@code
+   *     CommandNames} beans, two {@code CommandTypeRegistry} beans, or one of each exist (the
+   *     messages of {@code CommandNamesWiring}), or the bus refuses the names; if multiple
    *     CryptoEngine beans exist (none resolvable); or if a registered command type has an
    *     {@code @Encrypted} field with no CryptoEngine configured
    */
@@ -1573,7 +1582,19 @@ public class StreamRuneProducers {
       Instance<CommandInbox> commandInboxInstance,
       Instance<org.streamrune.core.DeadLetterQueue> deadLetterQueueInstance,
       Instance<org.streamrune.core.StreamRuneMetrics> metricsInstance,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      Instance<org.streamrune.core.CommandNames> commandNamesInstance,
+      Instance<org.streamrune.core.CommandTypeRegistry> commandTypeRegistryInstance) {
+
+    // The application's command names, or its explicit command registry: one of either, never
+    // both. Refused here as well as by the validator, because the bus is built before it runs.
+    List<org.streamrune.core.CommandNames> commandNames = commandNamesInstance.stream().toList();
+    List<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries =
+        commandTypeRegistryInstance.stream().toList();
+    org.streamrune.integration.CommandNamesWiring.requireOneOfEach(
+        commandNames, commandTypeRegistries);
+    org.streamrune.integration.CommandNamesWiring.requireNotBoth(
+        commandNames, commandTypeRegistries);
 
     // The application's registry names every event its deciders return; an application with a
     // decider and no registry could name none, so its start is refused.
@@ -1673,6 +1694,8 @@ public class StreamRuneProducers {
     for (DeciderRegistration<?, ?, ?> reg : registrations) {
       register(builder, reg);
     }
+    commandNames.forEach(builder::commandNames);
+    commandTypeRegistries.forEach(builder::commandTypeRegistry);
 
     return builder.build();
   }
@@ -1701,18 +1724,13 @@ public class StreamRuneProducers {
    * {@link #sagaStore} wire their mappers, so {@code @Encrypted} command fields round-trip as
    * ciphertext instead of plaintext PII regardless of any application ObjectMapper bean.
    *
-   * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command class by its
-   * fully-qualified class name (see {@code VirtualThreadCommandBus.publishToDeadLetterQueue}), and
-   * the registry is keyed by that name. It is seeded here from the same {@link DeciderRegistration}
-   * beans {@link #virtualThreadCommandBus} already consumes, so every command type registered with
-   * the bus is also resolvable by the runner — without this, the registry would be empty and every
-   * retry would be permanently unresolvable. {@link
-   * org.streamrune.runtime.DeadLetterRetryRunner.Builder#registerCommand(Class)} is available for
-   * command types published to the DLQ without a decider registration bean. A registration whose
-   * command type is a sealed root (the usual {@code OrderCommand.class}) makes every permitted
-   * command resolvable, since {@code registerCommand} expands a sealed hierarchy and the bus
-   * persists the concrete class; one registered by a non-sealed supertype cannot be expanded, so
-   * its concrete commands replay only from a runner the application builds and registers them on.
+   * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command type through
+   * the registry the command bus names every command with. It reads it from a {@code
+   * VirtualThreadCommandBus}; for a bus it cannot read it from, it is given the application's
+   * {@code CommandTypeRegistry} bean, else the registry of the one {@code VirtualThreadCommandBus}
+   * bean, and the start is refused when there is neither or several buses ({@link
+   * #replayRegistry}). Several {@code @Default} command buses refuse the start too: the runner
+   * could not choose the one to replay on.
    *
    * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
    *     encryption would persist {@code @Encrypted} DLQ payloads as PLAINTEXT
@@ -1727,8 +1745,16 @@ public class StreamRuneProducers {
       Instance<org.streamrune.core.subscription.SubscriptionLeadership> leadershipInstance,
       Instance<org.streamrune.core.StreamRuneMetrics> metricsInstance,
       Instance<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthInstance,
-      @All List<DeciderRegistration<?, ?, ?>> registrations,
+      @Any Instance<VirtualThreadCommandBus> commandBuses,
+      Instance<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries,
       StreamRuneQuarkusProperties properties) {
+    if (properties.deadLetter().enabled() && dlq.isResolvable() && commandBus.isAmbiguous()) {
+      throw new IllegalStateException(
+          "Several CommandBus beans are @Default, so the dead-letter retry runner cannot choose the"
+              + " one to replay dead-lettered commands on. Keep one command bus @Default and give"
+              + " every other one a qualifier of its own, or set"
+              + " streamrune.dead-letter.enabled=false.");
+    }
     if (!properties.deadLetter().enabled() || !dlq.isResolvable() || !commandBus.isResolvable()) {
       return null;
     }
@@ -1760,10 +1786,10 @@ public class StreamRuneProducers {
             .inboxRetentionMaxAge(properties.inbox().retentionMaxAge())
             .pollInterval(properties.deadLetter().retryInterval());
 
-    for (DeciderRegistration<?, ?, ?> reg : registrations) {
-      // registerCommand keys by fully-qualified class name, so replay resolves by FQN and
-      // two commands sharing a simple name across bounded contexts can never collide in the map.
-      builder.registerCommand(reg.commandType());
+    org.streamrune.core.CommandTypeRegistry commandTypes =
+        replayRegistry(commandBus.get(), commandBuses, commandTypeRegistries);
+    if (commandTypes != null) {
+      builder.commandTypeRegistry(commandTypes);
     }
 
     // Thread the single-active-consumer leadership bean (LeaseBasedLeadership when a
@@ -1785,6 +1811,27 @@ public class StreamRuneProducers {
       relayHealthInstance.get().registerDlqRetryRunner(runner);
     }
     return runner;
+  }
+
+  /**
+   * The registry the dead-letter retry runner reads stored command names with: {@code null} when
+   * the command bus it replays on is a {@link VirtualThreadCommandBus}, which the runner reads
+   * itself; otherwise (an application's decorator) the one {@code
+   * CommandNamesWiring.replayRegistry} chooses from the {@code CommandTypeRegistry} bean and the
+   * {@code VirtualThreadCommandBus} beans, whatever their qualifiers, refusing the start when it
+   * cannot choose one.
+   */
+  static org.streamrune.core.CommandTypeRegistry replayRegistry(
+      org.streamrune.core.CommandBus commandBus,
+      Instance<VirtualThreadCommandBus> commandBuses,
+      Instance<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries) {
+    if (commandBus instanceof VirtualThreadCommandBus) {
+      return null;
+    }
+    return org.streamrune.integration.CommandNamesWiring.replayRegistry(
+        commandBus.getClass(),
+        commandBuses.stream().map(VirtualThreadCommandBus::commandTypes).toList(),
+        commandTypeRegistries.stream().toList());
   }
 
   /**

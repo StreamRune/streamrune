@@ -535,6 +535,7 @@ class MicrometerStreamRuneMetricsTest {
     metrics.recordDeadLetterExhausted("PlaceOrder");
     metrics.recordDeadLetterStaleReplayBlocked("PlaceOrder");
     metrics.recordDeadLetterReaderBehind("PlaceOrder");
+    metrics.recordDeadLetterUnknownCommandType("PlaceOrder");
     metrics.recordDlqAwaitingOperator(3);
     metrics.recordLockWait(1_000L);
     metrics.recordEventAppended("OrderPlaced");

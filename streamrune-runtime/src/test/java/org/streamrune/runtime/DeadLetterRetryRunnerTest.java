@@ -8,7 +8,6 @@ import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.annotation.JsonBackReference;
 import com.fasterxml.jackson.annotation.JsonManagedReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.lang.invoke.MethodHandles;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -25,13 +24,17 @@ import org.streamrune.core.AggregateState;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandBusClosedException;
+import org.streamrune.core.CommandNames;
+import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.DeadLetterRetryPolicy;
 import org.streamrune.core.Decider;
+import org.streamrune.core.DerivedCommandNaming;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.OptimisticLockException;
+import org.streamrune.core.SimpleCommandTypeRegistry;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.StreamRuneContext.RequestContext;
 import org.streamrune.core.StreamRuneMetrics;
@@ -54,7 +57,6 @@ import org.streamrune.test.InMemoryCryptoEngine;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.MutableClock;
 import org.streamrune.test.TestEventTypes;
-import org.streamrune.test.UnregisteredSealedTypes;
 
 class DeadLetterRetryRunnerTest {
 
@@ -92,8 +94,13 @@ class DeadLetterRetryRunnerTest {
         .objectMapper(objectMapper)
         .policy(policy)
         .pollInterval(Duration.ofMinutes(1))
-        .registerCommand(TestCmd.class)
+        .commandTypeRegistry(typesOf(TestCmd.class))
         .build();
+  }
+
+  /** The registry a bus registered with {@code roots} derives, as its runner reads with it. */
+  static CommandTypeRegistry typesOf(Class<?>... roots) {
+    return DerivedCommandNaming.derive(List.of(roots), CommandNames.builder().build()).registry();
   }
 
   private void publishTestEntry(String id) {
@@ -101,7 +108,7 @@ class DeadLetterRetryRunnerTest {
       dlq.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               objectMapper.writeValueAsString(new TestCmd("hello")),
-              TestCmd.class.getName(),
+              TestCmd.class.getSimpleName(),
               CommandId.of(id),
               StreamId.of(TYPE, AggregateId.of("s1")),
               "Err",
@@ -122,7 +129,7 @@ class DeadLetterRetryRunnerTest {
       dlq.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               objectMapper.writeValueAsString(new TestCmd("hello")),
-              TestCmd.class.getName(),
+              TestCmd.class.getSimpleName(),
               CommandId.of(id),
               StreamId.of(TYPE, AggregateId.of("s1")),
               "Err",
@@ -232,16 +239,23 @@ class DeadLetterRetryRunnerTest {
     public record CancelCommand(String id) implements Command {}
   }
 
-  private DeadLetterRetryRunner fqnRunner() {
-    // Mirrors the auto-configs: the registry is keyed by fully-qualified class name.
+  /** The two CancelCommands under explicit names: their simple names collide. */
+  private static CommandTypeRegistry cancelTypes() {
+    return SimpleCommandTypeRegistry.builder()
+        .registerCommand("orders.Cancel", OrdersNs.CancelCommand.class)
+        .registerCommand("billing.Cancel", BillingNs.CancelCommand.class)
+        .registerCommandAlias("CancelOrder", OrdersNs.CancelCommand.class)
+        .build();
+  }
+
+  private DeadLetterRetryRunner cancelRunner() {
     return DeadLetterRetryRunner.builder()
         .deadLetterQueue(dlq)
         .commandBus(commandBus)
         .objectMapper(objectMapper)
         .policy(policy)
         .pollInterval(Duration.ofMinutes(1))
-        .registerCommand(OrdersNs.CancelCommand.class)
-        .registerCommand(BillingNs.CancelCommand.class)
+        .commandTypeRegistry(cancelTypes())
         .build();
   }
 
@@ -263,51 +277,17 @@ class DeadLetterRetryRunnerTest {
   }
 
   @Test
-  void simpleNameRow_withCollidingRegisteredClasses_isUnresolvable_neverRoutesToEitherDecider()
-      throws Exception {
-    // A commandType that is not a registered class's fully-qualified name is unresolvable. Here it
-    // is the simple name "CancelCommand", which two FQN-registered commands
-    // share: routing the payload to either decider risks committing wrong-context events, so the
-    // runner must execute nothing and record a failed attempt (the entry ages toward discard).
+  void aStoredNameNoRegisteredClassAnswersTo_executesNothingAndCountsNoAttempt() throws Exception {
+    // "CancelCommand" is the simple name both classes share and neither is registered under. The
+    // replay executes nothing, and the failure is not the command's (a missing pin or alias, an
+    // older replica): the attempt count stays, only the attempt time moves, and the metric is
+    // tagged by the stored name.
+    var metrics = new RecordingStreamRuneMetrics();
     publishRaw(
         "CancelCommand",
         objectMapper.writeValueAsString(new OrdersNs.CancelCommand("o-1")),
-        "ambiguous-1");
-
-    fqnRunner().pollCycle();
-
-    verify(commandBus, never()).execute(any(Command.class), any(IdempotencyKey.class));
-    assertEquals(1, dlq.all().size(), "an unresolvable entry must stay queued, not be discarded");
-    assertEquals(
-        1,
-        dlq.all().getFirst().dlqAttempts(),
-        "an unresolvable entry must record a failed attempt");
-  }
-
-  @Test
-  void fqnRow_routesToTheExactRegisteredClass() throws Exception {
-    when(commandBus.supportsIdempotentExecution()).thenReturn(true);
-    when(commandBus.execute(any(Command.class), any(IdempotencyKey.class))).thenReturn(null);
-    // A new-format row stores the FQN → resolves to exactly OrdersNs.CancelCommand, never Billing.
-    publishRaw(
-        OrdersNs.CancelCommand.class.getName(),
-        objectMapper.writeValueAsString(new OrdersNs.CancelCommand("o-9")),
-        "fqn-1");
-
-    fqnRunner().pollCycle();
-
-    ArgumentCaptor<Command> captor = ArgumentCaptor.forClass(Command.class);
-    verify(commandBus).execute(captor.capture(), any(IdempotencyKey.class));
-    assertInstanceOf(OrdersNs.CancelCommand.class, captor.getValue());
-  }
-
-  @Test
-  void registerCommand_keysByTheFullyQualifiedName_soOnlyThePersistedFqnResolves()
-      throws Exception {
-    // registerCommand(Class) is the registry's only entry point and keys by getName() — the
-    // same function the bus applies when it persists the row — so the persisted FQN resolves by
-    // one exact lookup, and nothing else does: a row carrying the simple name of the one
-    // registered class is unresolvable, records a failed attempt, and dispatches nothing.
+        "unknown-1");
+    Instant before = Instant.now();
     var runner =
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(dlq)
@@ -315,27 +295,71 @@ class DeadLetterRetryRunnerTest {
             .objectMapper(objectMapper)
             .policy(policy)
             .pollInterval(Duration.ofMinutes(1))
-            .registerCommand(OrdersNs.CancelCommand.class)
+            .metrics(metrics)
+            .commandTypeRegistry(cancelTypes())
             .build();
+
+    for (int cycle = 0; cycle < 5; cycle++) {
+      runner.pollCycle();
+    }
+
+    verify(commandBus, never()).execute(any(Command.class), any(IdempotencyKey.class));
+    verify(commandBus, never()).execute(any(Command.class));
+    assertEquals(1, dlq.all().size(), "the entry stays queued");
+    var entry = dlq.all().getFirst();
+    assertEquals(0, entry.dlqAttempts(), "no attempt is counted, however often it is met");
+    assertNotNull(entry.lastAttemptAt(), "the attempt time moves the entry off the head");
+    assertFalse(entry.lastAttemptAt().isBefore(before));
+    assertEquals(
+        5, metrics.count("command.dlqUnknownCommandType", "CancelCommand"), "one per replay");
+  }
+
+  @Test
+  void anUnknownNameOnAnOperatorRetry_answersUnknownCommandType() throws Exception {
+    publishRaw(
+        "CancelCommand",
+        objectMapper.writeValueAsString(new OrdersNs.CancelCommand("o-1")),
+        "unknown-1");
+
+    var outcome = cancelRunner().retry(CommandId.of("unknown-1"), true);
+
+    assertEquals(DeadLetterRetryRunner.RetryOutcome.UNKNOWN_COMMAND_TYPE, outcome);
+    assertEquals(0, dlq.all().getFirst().dlqAttempts());
+    verify(commandBus, never()).execute(any(Command.class), any(IdempotencyKey.class));
+  }
+
+  @Test
+  void aStoredName_routesToTheExactClassItNames() throws Exception {
     when(commandBus.supportsIdempotentExecution()).thenReturn(true);
     when(commandBus.execute(any(Command.class), any(IdempotencyKey.class))).thenReturn(null);
     publishRaw(
-        OrdersNs.CancelCommand.class.getName(),
-        objectMapper.writeValueAsString(new OrdersNs.CancelCommand("o-1")),
-        "fqn-1");
-    publishRaw(
-        "CancelCommand",
-        objectMapper.writeValueAsString(new OrdersNs.CancelCommand("o-2")),
-        "simple-1");
+        "orders.Cancel",
+        objectMapper.writeValueAsString(new OrdersNs.CancelCommand("o-9")),
+        "named-1");
 
-    runner.pollCycle();
+    cancelRunner().pollCycle();
 
     ArgumentCaptor<Command> captor = ArgumentCaptor.forClass(Command.class);
     verify(commandBus).execute(captor.capture(), any(IdempotencyKey.class));
-    assertEquals(new OrdersNs.CancelCommand("o-1"), captor.getValue());
-    assertEquals(1, dlq.all().size(), "only the simple-name row stays queued");
-    assertEquals(CommandId.of("simple-1"), dlq.all().getFirst().commandId());
-    assertEquals(1, dlq.all().getFirst().dlqAttempts(), "and it records a failed attempt");
+    assertInstanceOf(OrdersNs.CancelCommand.class, captor.getValue());
+    assertTrue(dlq.all().isEmpty());
+  }
+
+  @Test
+  void anEntryStoredUnderAFormerName_replaysThroughTheAlias() throws Exception {
+    when(commandBus.supportsIdempotentExecution()).thenReturn(true);
+    when(commandBus.execute(any(Command.class), any(IdempotencyKey.class))).thenReturn(null);
+    publishRaw(
+        "CancelOrder",
+        objectMapper.writeValueAsString(new OrdersNs.CancelCommand("o-2")),
+        "alias-1");
+
+    cancelRunner().pollCycle();
+
+    ArgumentCaptor<Command> captor = ArgumentCaptor.forClass(Command.class);
+    verify(commandBus).execute(captor.capture(), any(IdempotencyKey.class));
+    assertEquals(new OrdersNs.CancelCommand("o-2"), captor.getValue());
+    assertTrue(dlq.all().isEmpty(), "the replay succeeded and discarded the entry");
   }
 
   /**
@@ -357,12 +381,7 @@ class DeadLetterRetryRunnerTest {
   }
 
   @Test
-  void registerCommand_sealedRoot_resolvesEveryPermittedCommandByTheFqnTheBusPersists()
-      throws Exception {
-    // The bus persists command.getClass().getName() — the CONCRETE class — while a decider
-    // registration (and therefore the auto-configs' seeding) names the sealed root. Keying only
-    // the root's name left every row of the hierarchy unresolvable: each aged out as "Unknown
-    // command type" without ever executing.
+  void aSealedRoot_resolvesEveryConcreteClassByTheNameTheBusStores() throws Exception {
     var runner =
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(dlq)
@@ -370,24 +389,18 @@ class DeadLetterRetryRunnerTest {
             .objectMapper(objectMapper)
             .policy(policy)
             .pollInterval(Duration.ofMinutes(1))
-            .registerCommand(ShopCommand.class)
+            .commandTypeRegistry(typesOf(ShopCommand.class))
             .build();
     when(commandBus.supportsIdempotentExecution()).thenReturn(true);
     when(commandBus.execute(any(Command.class), any(IdempotencyKey.class))).thenReturn(null);
     var custom = new ShopCommand.Custom();
     custom.id = "c-1";
+    publishRaw("Place", objectMapper.writeValueAsString(new ShopCommand.Place("p-1")), "s-place");
     publishRaw(
-        ShopCommand.Place.class.getName(),
-        objectMapper.writeValueAsString(new ShopCommand.Place("p-1")),
-        "sealed-place");
-    publishRaw(
-        ShopCommand.Refund.Partial.class.getName(),
+        "Partial",
         objectMapper.writeValueAsString(new ShopCommand.Refund.Partial("r-1", 250)),
-        "sealed-partial");
-    publishRaw(
-        ShopCommand.Custom.class.getName(),
-        objectMapper.writeValueAsString(custom),
-        "sealed-custom");
+        "s-partial");
+    publishRaw("Custom", objectMapper.writeValueAsString(custom), "s-custom");
 
     runner.pollCycle();
 
@@ -404,32 +417,24 @@ class DeadLetterRetryRunnerTest {
                 c ->
                     c instanceof ShopCommand.Custom replayedCustom
                         && "c-1".equals(replayedCustom.id)),
-        "the row of a non-sealed permitted class replays");
+        "the row of a non-sealed concrete class replays");
     assertTrue(dlq.all().isEmpty(), "every row of the hierarchy replays and is discarded");
   }
 
   @Test
-  void
-      registerCommand_sealedRootWhosePermittedSubclassesCannotBeRead_refusesInsteadOfRegisteringTheRootAlone() {
-    // The native-image shape: a sealed root not registered for reflection reports isSealed() and
-    // NO permitted subclasses. Registering the root alone left every concrete row of the hierarchy
-    // "Unknown command type" at replay time — measured in the Spring demo's native binary.
-    Class<?> unregistered = UnregisteredSealedTypes.sealedInterface(MethodHandles.lookup());
-    var builder = DeadLetterRetryRunner.builder();
+  void aBusTheRunnerCannotReadTheRegistryFrom_requiresOne() {
+    var builder =
+        DeadLetterRetryRunner.builder()
+            .deadLetterQueue(dlq)
+            .commandBus(commandBus)
+            .objectMapper(objectMapper)
+            .policy(policy)
+            .pollInterval(Duration.ofMinutes(1));
 
-    var thrown =
-        assertThrows(IllegalStateException.class, () -> builder.registerCommand(unregistered));
+    var thrown = assertThrows(IllegalArgumentException.class, builder::build);
 
-    assertTrue(thrown.getMessage().contains(unregistered.getName()), thrown.getMessage());
     assertTrue(
-        thrown.getMessage().contains("dead-letter command registration"), thrown.getMessage());
-  }
-
-  @Test
-  void registerCommand_rejectsANullClass() {
-    var builder = DeadLetterRetryRunner.builder();
-    var thrown = assertThrows(IllegalArgumentException.class, () -> builder.registerCommand(null));
-    assertEquals("commandClass is required", thrown.getMessage());
+        thrown.getMessage().startsWith("commandTypeRegistry is required"), thrown.getMessage());
   }
 
   // ── A VETO on replay is a rejection, not a success ────────────────────
@@ -552,7 +557,7 @@ class DeadLetterRetryRunnerTest {
         .objectMapper(objectMapper)
         .policy(policy)
         .pollInterval(Duration.ofMinutes(1))
-        .registerCommand(TestCmd.class)
+        .commandTypeRegistry(typesOf(TestCmd.class))
         .metrics(metrics)
         .build();
   }
@@ -639,20 +644,17 @@ class DeadLetterRetryRunnerTest {
   }
 
   @Test
-  void dlqExhausted_isTaggedWithSimpleName_matchingThePublishedMetric() throws Exception {
-    // recordDeadLetterPublished tags streamrune.dlq.published with the SIMPLE command name
-    // (VirtualThreadCommandBus uses getSimpleName()), but the entry persists the FQN,
-    // so recordDeadLetterExhausted(entry.commandType()) drifted to the FQN — a dashboard
-    // correlating
-    // published↔exhausted by the command-type tag silently stops matching. The exhausted tag must
-    // be
-    // the simple name too.
+  void dlqExhausted_isTaggedWithTheStoredName_theNameDlqPublishedIsTaggedWith() throws Exception {
+    // The bus tags streamrune.dlq.published with the name it stores on the entry; the exhausted
+    // counter carries the same stored name, so the two join per command.
     var metrics = new RecordingStreamRuneMetrics();
     policy =
         new DeadLetterRetryPolicy(
             3, Duration.ZERO, 2.0, true, DeadLetterRetryPolicy.UnkeyedReplay.AUTOMATIC);
-    String fqn = OrdersNs.CancelCommand.class.getName();
-    publishRaw(fqn, objectMapper.writeValueAsString(new OrdersNs.CancelCommand("o-1")), "cmd-1");
+    publishRaw(
+        "orders.Cancel",
+        objectMapper.writeValueAsString(new OrdersNs.CancelCommand("o-1")),
+        "cmd-1");
     dlq.updateAttempts(CommandId.of("cmd-1"), 2, Instant.now()); // next failure hits maxRetries=3
     when(commandBus.supportsIdempotentExecution()).thenReturn(true);
     when(commandBus.execute(any(Command.class), any(IdempotencyKey.class)))
@@ -664,82 +666,35 @@ class DeadLetterRetryRunnerTest {
         .objectMapper(objectMapper)
         .policy(policy)
         .pollInterval(Duration.ofMinutes(1))
-        .registerCommand(OrdersNs.CancelCommand.class)
+        .commandTypeRegistry(cancelTypes())
         .metrics(metrics)
         .build()
         .pollCycle();
 
     assertEquals(1, metrics.count("command.dlqExhausted"), "the exhaustion counter fired once");
     assertEquals(
-        1,
-        metrics.count("command.dlqExhausted", "CancelCommand"),
-        "the exhausted metric must be tagged with the SIMPLE name (parity with dlq.published)");
-    assertEquals(
-        0,
-        metrics.count("command.dlqExhausted", fqn),
-        "the exhausted metric must NOT be tagged with the FQN");
+        1, metrics.count("command.dlqExhausted", "orders.Cancel"), "tagged with the stored name");
   }
 
   @Test
-  void unresolvableCommandTypeBumpsAttempts() {
-    // An unresolvable command type must NOT starve the queue: it must count as a failed attempt
-    // (recordFailedAttempt), aging toward discard-per-policy exactly like any other failure — a
-    // bare skip that never increments dlqAttempts would let unresolvable entries permanently
-    // occupy the oldest-first, batchSize-bounded readRetryable() window forever.
-    dlq.publish(
-        new DeadLetterQueue.DeadLetterPublishRequest(
-            "{}",
-            "UnknownCmd",
-            CommandId.of("cmd-1"),
-            StreamId.of(TYPE, AggregateId.of("s1")),
-            "Err",
-            "msg",
-            1,
-            Instant.now(),
-            null,
-            null,
-            null,
-            null));
-
-    runner().pollCycle();
-
-    assertEquals(1, dlq.all().size());
-    assertEquals(
-        1, dlq.all().getFirst().dlqAttempts(), "an unresolvable type must bump dlqAttempts");
-    assertNotNull(dlq.all().getFirst().lastAttemptAt());
-    // We must still never execute anything for an unresolvable command type.
-    verifyNoInteractions(commandBus);
-  }
-
-  @Test
-  void unresolvableCommandTypeIsDiscardedOnceMaxRetriesReached() {
-    // Once dlqAttempts reaches maxRetries under a discard-enabled policy, an unresolvable entry
-    // must be discarded per policy exactly like any other exhausted entry — never stuck forever.
+  void anUnknownCommandType_isNeverDiscardedByTheRetryLadder_evenUnderDiscardAfterMaxRetries() {
+    // An entry under a name this release does not know is neither counted nor discarded: a
+    // release that knows the name again (a restored pin, the replica of the newer release) still
+    // replays it. One entry at the last attempt before the ladder ends stays where it is.
     policy =
         new DeadLetterRetryPolicy(
             3, Duration.ZERO, 2.0, true, DeadLetterRetryPolicy.UnkeyedReplay.AUTOMATIC);
-    dlq.publish(
-        new DeadLetterQueue.DeadLetterPublishRequest(
-            "{}",
-            "UnknownCmd",
-            CommandId.of("cmd-1"),
-            StreamId.of(TYPE, AggregateId.of("s1")),
-            "Err",
-            "msg",
-            1,
-            Instant.now(),
-            null,
-            null,
-            null,
-            null));
+    publishRaw("UnknownCmd", "{}", "cmd-1");
     dlq.updateAttempts(CommandId.of("cmd-1"), 2, Instant.now());
 
-    runner().pollCycle();
+    var runner = runner();
+    runner.pollCycle();
+    runner.pollCycle();
 
-    assertTrue(
-        dlq.all().isEmpty(),
-        "an unresolvable entry must be discarded after exhausting retries, like any other entry");
-    verifyNoInteractions(commandBus);
+    assertEquals(1, dlq.all().size(), "the entry is kept");
+    assertEquals(2, dlq.all().getFirst().dlqAttempts(), "its count is unchanged");
+    verify(commandBus, never()).execute(any(Command.class), any(IdempotencyKey.class));
+    verify(commandBus, never()).execute(any(Command.class));
   }
 
   // ========== GDPR: forgotten-subject entries must not be replayed ==========
@@ -762,7 +717,7 @@ class DeadLetterRetryRunnerTest {
         .objectMapper(cryptoAwareMapper)
         .policy(policy)
         .pollInterval(Duration.ofMinutes(1))
-        .registerCommand(PiiCmd.class)
+        .commandTypeRegistry(typesOf(PiiCmd.class))
         .build();
   }
 
@@ -782,7 +737,7 @@ class DeadLetterRetryRunnerTest {
     dlq.publish(
         new DeadLetterQueue.DeadLetterPublishRequest(
             payload,
-            PiiCmd.class.getName(),
+            PiiCmd.class.getSimpleName(),
             CommandId.of("cmd-forgotten"),
             StreamId.of(TYPE, AggregateId.of("s1")),
             "Err",
@@ -825,7 +780,7 @@ class DeadLetterRetryRunnerTest {
     dlq.publish(
         new DeadLetterQueue.DeadLetterPublishRequest(
             payload,
-            NestedPiiCmd.class.getName(),
+            NestedPiiCmd.class.getSimpleName(),
             CommandId.of("cmd-nested-forgotten"),
             StreamId.of(TYPE, AggregateId.of("s1")),
             "Err",
@@ -846,7 +801,7 @@ class DeadLetterRetryRunnerTest {
         .objectMapper(cryptoMapper)
         .policy(policy)
         .pollInterval(Duration.ofMinutes(1))
-        .registerCommand(NestedPiiCmd.class)
+        .commandTypeRegistry(typesOf(NestedPiiCmd.class))
         .build()
         .pollCycle();
 
@@ -867,7 +822,7 @@ class DeadLetterRetryRunnerTest {
     dlq.publish(
         new DeadLetterQueue.DeadLetterPublishRequest(
             payload,
-            PiiCmd.class.getName(),
+            PiiCmd.class.getSimpleName(),
             CommandId.of("cmd-ok"),
             StreamId.of(TYPE, AggregateId.of("s1")),
             "Err",
@@ -917,7 +872,7 @@ class DeadLetterRetryRunnerTest {
     dlq.publish(
         new DeadLetterQueue.DeadLetterPublishRequest(
             mapper.writeValueAsString(twin),
-            commandClass.getName(),
+            commandClass.getSimpleName(),
             CommandId.of(id),
             StreamId.of(TYPE, AggregateId.of("s1")),
             "Err",
@@ -937,7 +892,7 @@ class DeadLetterRetryRunnerTest {
         .objectMapper(mapper)
         .policy(policy)
         .pollInterval(Duration.ofMinutes(1))
-        .registerCommand(commandClass)
+        .commandTypeRegistry(typesOf(commandClass))
         .build();
   }
 
@@ -1600,7 +1555,7 @@ class DeadLetterRetryRunnerTest {
             .objectMapper(objectMapper)
             .policy(policy)
             .pollInterval(Duration.ofMinutes(1))
-            .registerCommand(TestCmd.class)
+            .commandTypeRegistry(typesOf(TestCmd.class))
             .build();
 
     runner.pollCycle();
@@ -1887,9 +1842,9 @@ class DeadLetterRetryRunnerTest {
       realDlq.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               objectMapper.writeValueAsString(new TestCmd("hello")),
-              TestCmd.class.getName(),
+              TestCmd.class.getSimpleName(),
               CommandId.of("cmd-real-1"),
-              StreamId.of(TYPE, AggregateId.of("s1")),
+              StreamId.of(TYPE, AggregateId.of("a1")),
               "Err",
               "msg",
               1,
@@ -1909,7 +1864,7 @@ class DeadLetterRetryRunnerTest {
             .objectMapper(objectMapper)
             .policy(policy)
             .pollInterval(Duration.ofMinutes(1))
-            .registerCommand(TestCmd.class)
+            .commandTypeRegistry(typesOf(TestCmd.class))
             .build();
 
     realRunner.pollCycle();
@@ -2127,9 +2082,9 @@ class DeadLetterRetryRunnerTest {
       realDlq.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               objectMapper.writeValueAsString(new TestCmd("hello")),
-              TestCmd.class.getName(),
+              TestCmd.class.getSimpleName(),
               CommandId.of("cmd-boot-1"),
-              StreamId.of(TYPE, AggregateId.of("s1")),
+              StreamId.of(TYPE, AggregateId.of("a1")),
               "Err",
               "msg",
               1,
@@ -2148,7 +2103,7 @@ class DeadLetterRetryRunnerTest {
             .objectMapper(objectMapper)
             .policy(policy)
             .pollInterval(Duration.ofMinutes(1))
-            .registerCommand(TestCmd.class)
+            .commandTypeRegistry(typesOf(TestCmd.class))
             .build();
 
     var result =
@@ -2207,7 +2162,7 @@ class DeadLetterRetryRunnerTest {
             .objectMapper(objectMapper)
             .policy(policy)
             .pollInterval(Duration.ofMinutes(1))
-            .registerCommand(TestCmd.class)
+            .commandTypeRegistry(typesOf(TestCmd.class))
             .build();
 
     var thrown =
@@ -2284,7 +2239,7 @@ class DeadLetterRetryRunnerTest {
     // The bus dead-letters a command whose payload could not be serialized as metadata only (a
     // JSON null payload). There is no command to replay: the runner must say so and age the entry
     // like any other unreplayable one, without dispatching a null command.
-    publishRaw(TestCmd.class.getName(), "null", "cmd-1");
+    publishRaw(TestCmd.class.getSimpleName(), "null", "cmd-1");
     var appender = attachRunnerLogAppender();
     try {
       runner().pollCycle();
@@ -2336,7 +2291,7 @@ class DeadLetterRetryRunnerTest {
     // unreplayable one until it is exhausted.
     String storedByTheBus = objectMapper.writeValueAsString(new WriteOnlyCmd("widget", 3));
     assertTrue(storedByTheBus.contains("widget"), "the write side succeeds: " + storedByTheBus);
-    publishRaw(WriteOnlyCmd.class.getName(), storedByTheBus, "cmd-1");
+    publishRaw(WriteOnlyCmd.class.getSimpleName(), storedByTheBus, "cmd-1");
     var runner =
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(dlq)
@@ -2344,7 +2299,7 @@ class DeadLetterRetryRunnerTest {
             .objectMapper(objectMapper)
             .policy(policy)
             .pollInterval(Duration.ofMinutes(1))
-            .registerCommand(WriteOnlyCmd.class)
+            .commandTypeRegistry(typesOf(WriteOnlyCmd.class))
             .build();
 
     for (int cycle = 1; cycle <= 3; cycle++) {
@@ -2368,6 +2323,7 @@ class DeadLetterRetryRunnerTest {
           DeadLetterRetryRunner.builder()
               .deadLetterQueue(dlq)
               .commandBus(commandBus)
+              .commandTypeRegistry(typesOf(TestCmd.class))
               .objectMapper(objectMapper)
               .policy(policy)
               .pollInterval(Duration.ofMinutes(1))
@@ -2480,7 +2436,7 @@ class DeadLetterRetryRunnerTest {
             .objectMapper(objectMapper)
             .policy(policy)
             .pollInterval(Duration.ofMillis(10))
-            .registerCommand(TestCmd.class)
+            .commandTypeRegistry(typesOf(TestCmd.class))
             .build();
 
     runner.start();
@@ -2522,7 +2478,7 @@ class DeadLetterRetryRunnerTest {
         .objectMapper(objectMapper)
         .policy(policy)
         .pollInterval(Duration.ofMinutes(1))
-        .registerCommand(TestCmd.class)
+        .commandTypeRegistry(typesOf(TestCmd.class))
         .clock(clock)
         .build();
   }
@@ -2532,7 +2488,7 @@ class DeadLetterRetryRunnerTest {
       queue.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               objectMapper.writeValueAsString(new TestCmd("hello")),
-              TestCmd.class.getName(),
+              TestCmd.class.getSimpleName(),
               CommandId.of(id),
               StreamId.of(TYPE, AggregateId.of("s1")),
               "Err",
@@ -2652,7 +2608,7 @@ class DeadLetterRetryRunnerTest {
             .policy(policy)
             .pollInterval(Duration.ofMinutes(1))
             .batchSize(2)
-            .registerCommand(TestCmd.class)
+            .commandTypeRegistry(typesOf(TestCmd.class))
             .clock(Clock.fixed(T0.plus(Duration.ofSeconds(10)), java.time.ZoneOffset.UTC))
             .build();
 
@@ -2908,7 +2864,7 @@ class DeadLetterRetryRunnerTest {
         .objectMapper(objectMapper)
         .policy(policy)
         .pollInterval(Duration.ofMinutes(1))
-        .registerCommand(TestCmd.class)
+        .commandTypeRegistry(typesOf(TestCmd.class))
         .leadership(leadership)
         .build();
   }
@@ -3030,6 +2986,7 @@ class DeadLetterRetryRunnerTest {
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(dlq)
             .commandBus(commandBus)
+            .commandTypeRegistry(typesOf(TestCmd.class))
             .objectMapper(objectMapper)
             .policy(policy)
             .pollInterval(Duration.ofMinutes(1))
@@ -3050,6 +3007,7 @@ class DeadLetterRetryRunnerTest {
             DeadLetterRetryRunner.builder()
                 .deadLetterQueue(dlq)
                 .commandBus(commandBus)
+                .commandTypeRegistry(typesOf(TestCmd.class))
                 .objectMapper(objectMapper)
                 .policy(policy)
                 .pollInterval(Duration.ofMinutes(1))
@@ -3069,6 +3027,7 @@ class DeadLetterRetryRunnerTest {
             DeadLetterRetryRunner.builder()
                 .deadLetterQueue(dlq)
                 .commandBus(commandBus)
+                .commandTypeRegistry(typesOf(TestCmd.class))
                 .objectMapper(objectMapper)
                 .policy(policy)
                 .pollInterval(Duration.ofMinutes(1))
@@ -3157,6 +3116,7 @@ class DeadLetterRetryRunnerTest {
         DeadLetterRetryRunner.builder()
             .deadLetterQueue(dlq)
             .commandBus(commandBus)
+            .commandTypeRegistry(typesOf(TestCmd.class))
             .objectMapper(objectMapper)
             .policy(policy)
             .pollInterval(Duration.ofMinutes(1))

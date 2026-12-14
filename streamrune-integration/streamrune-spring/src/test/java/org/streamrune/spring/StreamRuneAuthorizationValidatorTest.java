@@ -203,6 +203,18 @@ class StreamRuneAuthorizationValidatorTest {
             });
   }
 
+  /**
+   * (h) A second bus the application qualifies, so that it is not injected in the primary one's
+   * place, is checked too: a qualifier does not hide it from the validator.
+   */
+  @Test
+  void startup_fails_whenAQualifiedSecondBusLacksEnforcement() {
+    runner
+        .withClassLoader(new FilteredClassLoader(SecurityContextHolder.class))
+        .withUserConfiguration(QualifiedSecondBusConfig.class)
+        .run(StreamRuneAuthorizationValidatorTest::assertRefusedAsUnguarded);
+  }
+
   private static void assertRefusedAsUnguarded(AssertableApplicationContext ctx) {
     assertThat(ctx).hasFailed();
     assertThat(rootCause(ctx.getStartupFailure()))
@@ -278,6 +290,32 @@ class StreamRuneAuthorizationValidatorTest {
   static class HandBuiltBusConfig {
     @Bean
     VirtualThreadCommandBus commandBus() {
+      return handBuiltBus().build();
+    }
+  }
+
+  /**
+   * Two buses of the application: the primary one runs only a plain command, the second, under a
+   * qualifier, the guarded one without enforcement.
+   */
+  @Configuration(proxyBeanMethods = false)
+  static class QualifiedSecondBusConfig {
+    @Bean
+    @org.springframework.context.annotation.Primary
+    VirtualThreadCommandBus commandBus() {
+      DeciderRegistration<PlainCommand, TestState, TestEvent> plain =
+          registrationFor(PlainCommand.class);
+      return VirtualThreadCommandBus.builder()
+          .eventTypeRegistry(TestEventTypes.simpleNames())
+          .eventStore(mock(EventStore.class))
+          .register(
+              plain.aggregateType(), plain.commandType(), plain.idExtractor(), plain.decider())
+          .build();
+    }
+
+    @Bean
+    @org.springframework.beans.factory.annotation.Qualifier("saga")
+    VirtualThreadCommandBus sagaCommandBus() {
       return handBuiltBus().build();
     }
   }

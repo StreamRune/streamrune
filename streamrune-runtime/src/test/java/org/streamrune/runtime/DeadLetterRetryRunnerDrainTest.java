@@ -123,7 +123,7 @@ class DeadLetterRetryRunnerDrainTest {
       entries.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               mapper.writeValueAsString(new Cmd("e" + i)),
-              Cmd.class.getName(),
+              Cmd.class.getSimpleName(),
               CommandId.of("cmd-" + i),
               StreamId.of(AggregateType.of("lamp"), AggregateId.of("s" + i)),
               "Err",
@@ -149,7 +149,7 @@ class DeadLetterRetryRunnerDrainTest {
         .pollInterval(Duration.ofMinutes(1))
         .batchSize(batchSize)
         .clock(clock)
-        .registerCommand(Cmd.class);
+        .commandTypeRegistry(DeadLetterRetryRunnerTest.typesOf(Cmd.class));
   }
 
   @Test

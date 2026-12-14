@@ -386,16 +386,17 @@ single source of truth — the table below tracks it):
 | `streamrune.commands.succeeded` | Counter | Commands that completed successfully |
 | `streamrune.commands.failed` | Counter | Commands that failed (after retries) |
 | `streamrune.commands.duration` | Timer | Command execution duration |
-| `streamrune.commands.retried` | Counter | Command retry attempts (optimistic-lock conflicts, lock acquisition failures). Tagged by `command.type` (simple class name) |
-| `streamrune.commands.short.circuited` | Counter | Commands short-circuited by an interceptor (not executed). Tagged by `command.type` (simple class name) |
+| `streamrune.commands.retried` | Counter | Command retry attempts (optimistic-lock conflicts, lock acquisition failures). Tagged by `command.type` (the command's name in the bus's command type registry) |
+| `streamrune.commands.short.circuited` | Counter | Commands short-circuited by an interceptor (not executed). Tagged by `command.type` (the command's name in the bus's command type registry) |
 | `streamrune.commands.async.rejected` | Counter | `executeAsync` calls rejected past the in-flight admission budget (see [Async command admission control](#async-command-admission-control)) — the caller gets an already-failed future carrying `CommandBusOverloadedException`, no command was attempted. A rising rate means sustained overload; tune `streamrune.max-in-flight-async-commands` or add capacity |
 | `streamrune.commands.in_flight` | Gauge | Commands currently admitted through `executeAsync` and not yet complete — the live numerator against the configured `streamrune.max-in-flight-async-commands` ceiling. First `VirtualThreadCommandBus` to register this gauge against a shared `MicrometerStreamRuneMetrics` wins; each of the three integrations wires one bus per context, so this is a note, not a caveat to plan around |
-| `streamrune.dlq.published` | Counter | Commands published to the dead-letter queue. Tagged by `command.type` (simple class name) so it joins `streamrune.dlq.exhausted` per command type — `exhausted / published` for one type is that command's permanent-loss rate through the DLQ. A failed command a saga dispatched, or a listener dispatched inside `StreamRuneContext.continuing`, is not published: it counts in `streamrune.commands.failed` only, and a continuation that keeps failing shows on its subscription (`consecutiveFailures()`, the `subscription.<name>` health detail) |
+| `streamrune.dlq.published` | Counter | Commands published to the dead-letter queue. Tagged by `command.type` (the command's name in the bus's command type registry) so it joins `streamrune.dlq.exhausted` per command type — `exhausted / published` for one type is that command's permanent-loss rate through the DLQ. A failed command a saga dispatched, or a listener dispatched inside `StreamRuneContext.continuing`, is not published: it counts in `streamrune.commands.failed` only, and a continuation that keeps failing shows on its subscription (`consecutiveFailures()`, the `subscription.<name>` health detail) |
 | `streamrune.dlq.exhausted` | Counter | Commands that exhausted every DLQ retry and were **permanently dropped** — the business operation is lost and its domain events were never produced. **Alert on this** (the command-path analog of `outbox.delivery_failed`). Tagged by `command.type` |
 | `streamrune.dlq.pending` | Gauge | Current command dead-letter-queue depth (entries queued for retry/inspection), sampled by `DeadLetterRetryRunner` once per poll cycle, at its start (while it drains a backlog of full batches a sample can be about 11 poll intervals old) — a sustained rise means commands are failing faster than they are retried/resolved; alert alongside `dlq.exhausted`. It counts every queued entry — exhausted entries kept for inspection and entries awaiting an operator included — so alert on `dlq.awaiting_operator` for the latter |
 | `streamrune.dlq.awaiting_operator` | Gauge | Command dead-letter entries the `DeadLetterRetryRunner` will never replay on its schedule and that are not exhausted: unkeyed entries under the default `streamrune.dead-letter.unkeyed-replay=operator-only` (on a bus without a command inbox, keyed ones too), and keyed entries first received longer ago than `streamrune.inbox.retention-max-age`. Each waits for an operator to discard it or retry it with `force`, and none ever reaches `dlq.exhausted`. **Alert on it above zero.** Sampled each poll cycle; untagged; stays at zero for a `DeadLetterQueue` without `countAwaitingOperator` |
 | `streamrune.dlq.stale_replay_blocked` | Counter | Operator retries (`retry(commandId)` without `force`) the `DeadLetterRetryRunner` refused because the entry's command ran under an idempotency key and was first received longer ago than `streamrune.inbox.retention-max-age`, so the inbox might not deduplicate it. Nothing was executed. The schedule skips such entries without counting them here — they are in `dlq.awaiting_operator`. Tagged by `command.type` |
 | `streamrune.dlq.reader_behind` | Counter | Dead-letter replays that failed because the replica running them is behind the stored schema (`RetryOutcome.READER_BEHIND`: the command's aggregate holds an event a newer release stored at a `schema_version` the replica's upcaster chain does not reach), on the schedule and on an operator's `retry(commandId)`. No attempt was counted: the entry keeps its attempt count, records the replay's time and is replayed again after its backoff. Expected while a rolling deployment of an event-schema change keeps the retry runner's lease on a replica of the previous release (see [Rolling out an event-schema change](#rolling-out-an-event-schema-change)); a rate that stays above zero after the rollout ended means the replica holding the lease is still behind. Tagged by `command.type` |
+| `streamrune.dlq.unknown_command_type` | Counter | Dead-letter replays whose stored command type no command class of the release answers to (`RetryOutcome.UNKNOWN_COMMAND_TYPE`: a command renamed without keeping its stored name as a pin or an alias, a replica of an older release replaying an entry a newer one stored, a removed command), on the schedule and on an operator's `retry(commandId)`. Nothing was executed and no attempt was counted: the entry keeps its attempt count, records the replay's time and is replayed again after its backoff. The runner also names such stored names at `ERROR` when it starts. Tagged by `command.type` with the stored name |
 | `streamrune.dlq.swept_rows` | Counter | Command dead-letter-queue rows swept by the housekeeping job |
 | `streamrune.dlq.retry.consecutive_failures` | Gauge | Consecutive poll-cycle failures of the `DeadLetterRetryRunner` — `0` when healthy, rising while the runner is in backoff (DLQ store unreachable); a nonzero value means the runner is DEGRADED but still running |
 | `streamrune.outbox.relay.consecutive_failures` | Gauge | Consecutive poll-cycle failures of the outbox relay (`OutboxPoller`) — `0` when the relay is healthy, rising while it is in backoff (store/broker unreachable). Written at the start of each cycle and whenever the count changes: at once when a cycle fails, and back to `0` as soon as the relay stores the outcome of a batch after a failure, inside a draining cycle rather than at its end. A cycle that stores a batch and then fails still counts as one more failure in a row, so the count and the relay's backoff keep rising across such cycles. The `outbox-relay` health component reads the same count live. Combine with the relay-liveness health check to catch a wholly dead relay thread |
@@ -519,7 +520,7 @@ unaffected, and if a future release starts reporting the real type, traffic simp
 The command-type family follows the same rule the other way round: `commands.retried`,
 `commands.short.circuited` and `dlq.published` are registered at startup as a
 `command_type="unknown"` zero series and then carry the real `command.type` on every sample, and
-`dlq.exhausted`, `dlq.stale_replay_blocked` and `dlq.reader_behind` register each type on first use. Write queries over them as
+`dlq.exhausted`, `dlq.stale_replay_blocked`, `dlq.reader_behind` and `dlq.unknown_command_type` register each type on first use. Write queries over them as
 `sum(rate(streamrune_commands_retried_total[5m]))` for the total or
 `sum by (command_type) (rate(streamrune_commands_retried_total[5m]))` per type — a bare `rate(...)`
 returns one series per command type.
@@ -1552,6 +1553,21 @@ Choose the procedure by the kind of change:
    release A as in release B and in every later schema bump: rows under a name without an upcaster
    are written and read at version 1, and a row stored above that is refused with
    `EventSchemaAheadException`.
+
+   **2c. A command class is moved, renamed or given another name.** A command is stored in the
+   command inbox, the dead-letter queue and the audit log under its registered name: its simple
+   class name unless `CommandNames` or an explicit `CommandTypeRegistry` names it otherwise. A
+   move to another package changes nothing. A rename changes the default name, so pin the name as
+   stored (`CommandNames.builder().name("ShipOrder", DispatchOrder.class)`) in the release that
+   renames the class. A changed name ships in two releases, as an event name does: release A keeps
+   writing the old name and reads the new one as an alias, release B writes the new name and keeps
+   the old one as an alias for at least the inbox retention window
+   (`streamrune.inbox.retention-max-age`) and while dead-letter entries are stored under it. Before
+   a command type is removed, replay or discard its dead-letter entries. A replica that meets a
+   name it does not answer to refuses a keyed re-send (a saga's forward command is quarantined
+   instead), and its dead-letter runner counts the entry as an unknown command type and replays it
+   without counting an attempt once a replica that knows the name holds its lease. See
+   [Event, command and saga names](advanced/type-names.md).
 3. **The aggregate's state class changes shape: bump `snapshotVersion`.** A snapshot is bound
    strictly too, but a field the state class gained binds as `null` from a snapshot the previous
    release wrote, and that snapshot then stands in for the events it covers. Raise the

@@ -229,8 +229,7 @@ class DeadLetterReplaySafetyTest {
               .pollInterval(Duration.ofMinutes(1))
               .clock(runnerClock)
               .metrics(metrics)
-              .inboxRetentionMaxAge(INBOX_WINDOW)
-              .registerCommand(AdjustStock.class);
+              .inboxRetentionMaxAge(INBOX_WINDOW);
       if (policy != null) {
         runnerBuilder.policy(policy);
       }
@@ -258,7 +257,7 @@ class DeadLetterReplaySafetyTest {
         dlq.publish(
             new DeadLetterQueue.DeadLetterPublishRequest(
                 MAPPER.writeValueAsString(command),
-                AdjustStock.class.getName(),
+                AdjustStock.class.getSimpleName(),
                 CommandId.of(commandId),
                 StreamId.of(PRODUCT, AggregateId.of(command.productId())),
                 EventStoreException.class.getName(),
@@ -449,7 +448,6 @@ class DeadLetterReplaySafetyTest {
             .commandBus(h.bus)
             .objectMapper(MAPPER)
             .policy(immediate(UnkeyedReplay.OPERATOR_ONLY))
-            .registerCommand(AdjustStock.class)
             .build();
     h.publish("unkeyed-1", new AdjustStock("p-1", 50), Instant.now(), null);
 
@@ -503,7 +501,6 @@ class DeadLetterReplaySafetyTest {
             .commandBus(h.bus)
             .objectMapper(MAPPER)
             .policy(immediate(UnkeyedReplay.OPERATOR_ONLY))
-            .registerCommand(AdjustStock.class)
             .build();
 
     assertDoesNotThrow(runner::pollCycle);
@@ -671,7 +668,6 @@ class DeadLetterReplaySafetyTest {
             .policy(immediate(UnkeyedReplay.OPERATOR_ONLY))
             .clock(h.runnerClock)
             .inboxRetentionMaxAge(INBOX_WINDOW)
-            .registerCommand(AdjustStock.class)
             .build();
     Instant now = h.runnerClock.instant();
     for (int i = 0; i < 10; i++) {
@@ -809,7 +805,6 @@ class DeadLetterReplaySafetyTest {
                     5, Duration.ofDays(1), 2.0, false, UnkeyedReplay.AUTOMATIC))
             .clock(h.runnerClock)
             .metrics(h.metrics)
-            .registerCommand(AdjustStock.class)
             .build();
     h.publish("u-1", new AdjustStock("u-1", 1), h.runnerClock.instant(), null);
 
@@ -870,7 +865,6 @@ class DeadLetterReplaySafetyTest {
             .objectMapper(MAPPER)
             .policy(immediate(UnkeyedReplay.OPERATOR_ONLY))
             .metrics(h.metrics)
-            .registerCommand(AdjustStock.class)
             .build();
 
     assertDoesNotThrow(runner::pollCycle);
@@ -903,7 +897,6 @@ class DeadLetterReplaySafetyTest {
               .objectMapper(MAPPER)
               .clock(h.runnerClock)
               .inboxRetentionMaxAge(window)
-              .registerCommand(AdjustStock.class)
               .build();
       h.publish(
           "old",

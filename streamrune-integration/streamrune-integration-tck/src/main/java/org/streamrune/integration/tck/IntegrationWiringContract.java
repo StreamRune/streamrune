@@ -56,6 +56,7 @@ import org.streamrune.core.types.ProjectionName;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.UserId;
+import org.streamrune.integration.CommandNamesWiring;
 import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MisspelledPropertyNames;
 import org.streamrune.integration.OutboxWiringMessages;
@@ -63,6 +64,13 @@ import org.streamrune.integration.RequestIdentityPolicy;
 import org.streamrune.integration.SnapshotPurgeSetting;
 import org.streamrune.integration.tck.ContractBeans.AcceptingOutboxPublisher;
 import org.streamrune.integration.tck.ContractBeans.ApplicationAppendSignal;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBus;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusNamedOtherwise;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusOfAnotherContext;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusOfAnotherContextNamedApart;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusOfAnotherContextWithBothContextsTypes;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusWithBothContextsTypes;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusWithTheNames;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationContinuousRunner;
 import org.streamrune.integration.tck.ContractBeans.ApplicationInlineInterceptor;
@@ -70,11 +78,14 @@ import org.streamrune.integration.tck.ContractBeans.ApplicationLocker;
 import org.streamrune.integration.tck.ContractBeans.ApplicationScheduledRunner;
 import org.streamrune.integration.tck.ContractBeans.ApplicationTracing;
 import org.streamrune.integration.tck.ContractBeans.BackendOutboxStore;
+import org.streamrune.integration.tck.ContractBeans.BothContextsCommandTypes;
 import org.streamrune.integration.tck.ContractBeans.BusContinuousProjection;
 import org.streamrune.integration.tck.ContractBeans.BusInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
 import org.streamrune.integration.tck.ContractBeans.ContractCommand;
+import org.streamrune.integration.tck.ContractBeans.ContractCommandNames;
 import org.streamrune.integration.tck.ContractBeans.ContractCommandRegistration;
+import org.streamrune.integration.tck.ContractBeans.ContractCommandTypes;
 import org.streamrune.integration.tck.ContractBeans.ContractEventTypes;
 import org.streamrune.integration.tck.ContractBeans.ContractInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractOutboxMapper;
@@ -90,6 +101,9 @@ import org.streamrune.integration.tck.ContractBeans.IdentifiedCallers;
 import org.streamrune.integration.tck.ContractBeans.NameResolvingEventTypes;
 import org.streamrune.integration.tck.ContractBeans.NoEventTypeRegistry;
 import org.streamrune.integration.tck.ContractBeans.OpenTelemetryBean;
+import org.streamrune.integration.tck.ContractBeans.OtherContext;
+import org.streamrune.integration.tck.ContractBeans.OtherContractCommandNames;
+import org.streamrune.integration.tck.ContractBeans.OtherContractCommandTypes;
 import org.streamrune.integration.tck.ContractBeans.OutboxStoreBean;
 import org.streamrune.integration.tck.ContractBeans.RecordingAuditStore;
 import org.streamrune.integration.tck.ContractBeans.SagaWithBuilderParallelism;
@@ -269,6 +283,250 @@ public abstract class IntegrationWiringContract {
                 NameResolvingEventTypes.class,
                 ContractCommandRegistration.class))) {
       assertRefused(application, "eventTypeOf(Class) threw UnsupportedOperationException");
+    }
+  }
+
+  /**
+   * A {@code CommandNames} bean reaches the command bus the integration builds: the bus stores the
+   * contract command under the name the bean pins, not under its simple class name.
+   */
+  @Test
+  public void aCommandNamesBeanNamesTheCommandsOfTheIntegrationsBus() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(ContractCommandRegistration.class, ContractCommandNames.class))) {
+      assertStarted(application);
+      VirtualThreadCommandBus bus = application.bean(VirtualThreadCommandBus.class);
+      assertEquals(
+          ContractCommandNames.NAME,
+          bus.commandTypes().commandTypeOf(ContractCommand.class),
+          "the bus must name the contract command as the CommandNames bean pins it");
+    }
+  }
+
+  /**
+   * A {@code CommandTypeRegistry} bean reaches the command bus the integration builds, which names
+   * every command through it.
+   */
+  @Test
+  public void aCommandTypeRegistryBeanNamesTheCommandsOfTheIntegrationsBus() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(ContractCommandRegistration.class, ContractCommandTypes.class))) {
+      assertStarted(application);
+      VirtualThreadCommandBus bus = application.bean(VirtualThreadCommandBus.class);
+      assertEquals(
+          ContractCommandTypes.NAME,
+          bus.commandTypes().commandTypeOf(ContractCommand.class),
+          "the bus must name the contract command through the CommandTypeRegistry bean");
+    }
+  }
+
+  /**
+   * A {@code CommandNames} bean beside a {@code CommandTypeRegistry} bean: the names apply to the
+   * registry the bus derives, an explicit registry names every command itself, so the start is
+   * refused with the message of {@code CommandNamesWiring.bothDeclared}.
+   */
+  @Test
+  public void commandNamesBesideACommandTypeRegistryRefuseStart() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                ContractCommandRegistration.class,
+                ContractCommandNames.class,
+                ContractCommandTypes.class))) {
+      assertRefused(application, CommandNamesWiring.bothDeclared());
+    }
+  }
+
+  /**
+   * Two {@code CommandNames} beans: which names the bus stored would depend on the order the
+   * container lists them in, so the start is refused with the message of {@code
+   * CommandNamesWiring.twoCommandNames}.
+   */
+  @Test
+  public void twoCommandNamesBeansRefuseStart() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                ContractCommandRegistration.class,
+                ContractCommandNames.class,
+                OtherContractCommandNames.class))) {
+      assertRefused(application, CommandNamesWiring.twoCommandNames(2));
+    }
+  }
+
+  /**
+   * Two {@code CommandTypeRegistry} beans: which registry the bus named commands through would
+   * depend on the order the container lists them in, so the start is refused with the message of
+   * {@code CommandNamesWiring.twoCommandTypeRegistries}.
+   */
+  @Test
+  public void twoCommandTypeRegistryBeansRefuseStart() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                ContractCommandRegistration.class,
+                ContractCommandTypes.class,
+                OtherContractCommandTypes.class))) {
+      assertRefused(application, CommandNamesWiring.twoCommandTypeRegistries(2));
+    }
+  }
+
+  /**
+   * A command bus the application builds itself takes the place of the integration's. A {@code
+   * CommandNames} or {@code CommandTypeRegistry} bean it was not built with would be silently
+   * unused, so the start is refused with the message of {@code
+   * CommandNamesWiring.ignoredCommandNames} or {@code ignoredCommandTypeRegistry}.
+   */
+  @Test
+  public void aBeanThatTheApplicationsOwnBusWasNotBuiltWithRefusesStart() {
+    try (Application application =
+        start(null, Map.of(), Set.of(ApplicationCommandBus.class, ContractCommandNames.class))) {
+      assertRefused(application, CommandNamesWiring.ignoredCommandNames(1, 1));
+    }
+    try (Application application =
+        start(null, Map.of(), Set.of(ApplicationCommandBus.class, ContractCommandTypes.class))) {
+      assertRefused(application, CommandNamesWiring.ignoredCommandTypeRegistry(1, 1));
+    }
+  }
+
+  /**
+   * An application that builds its own command buses gives its {@code CommandNames} bean to each:
+   * with the bean given to its one bus the application starts and the bus names the contract
+   * command as the bean pins it; with a second bus that lacks the bean the start is refused with
+   * the message of {@code CommandNamesWiring.ignoredCommandNames}.
+   */
+  @Test
+  public void everyCommandBusOfTheApplicationIsBuiltWithTheCommandNamesBean() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(ApplicationCommandBusWithTheNames.class, ContractCommandNames.class))) {
+      assertStarted(application);
+      assertEquals(
+          ContractCommandNames.NAME,
+          application
+              .bean(VirtualThreadCommandBus.class)
+              .commandTypes()
+              .commandTypeOf(ContractCommand.class));
+    }
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                ApplicationCommandBusWithTheNames.class,
+                ApplicationCommandBus.class,
+                ContractCommandNames.class))) {
+      assertRefused(application, CommandNamesWiring.ignoredCommandNames(1, 2));
+    }
+  }
+
+  /**
+   * Two command buses that give one command class two names would store two names for it in the
+   * inbox, the dead-letter queue and the audit log they share: the start is refused, and the
+   * refusal names the class and both names.
+   */
+  @Test
+  public void twoCommandBusesThatNameACommandDifferentlyRefuseStart() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(ApplicationCommandBus.class, ApplicationCommandBusNamedOtherwise.class))) {
+      assertRefused(
+          application,
+          "Two VirtualThreadCommandBus beans name " + ContractCommand.class.getName(),
+          "'" + ContractCommand.class.getSimpleName() + "'",
+          "'" + ApplicationCommandBusNamedOtherwise.NAME + "'");
+    }
+  }
+
+  /**
+   * Two command buses that give one name to two classes — two bounded contexts, each with a command
+   * of one simple name — would store two commands under one name in the dead-letter queue and the
+   * audit log they share, and a runner would replay one as the other: the start is refused, and the
+   * refusal names the name and both classes.
+   */
+  @Test
+  public void twoCommandBusesThatGiveOneNameToTwoClassesRefuseStart() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(ApplicationCommandBus.class, ApplicationCommandBusOfAnotherContext.class))) {
+      assertRefused(
+          application,
+          "Two VirtualThreadCommandBus beans give the name '"
+              + ContractCommand.class.getSimpleName()
+              + "' to two classes",
+          ContractCommand.class.getName(),
+          OtherContext.ContractCommand.class.getName());
+    }
+  }
+
+  /**
+   * What the refusal of two buses that give one name to two classes suggests starts: one {@code
+   * CommandTypeRegistry} bean that names the commands of both buses, every bus built with it; or
+   * command names of its own, no bean's, on the bus that registers the class.
+   */
+  @Test
+  public void twoCommandBusesOfOtherRootsStartWithTheFixTheRefusalSuggests() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                BothContextsCommandTypes.class,
+                ApplicationCommandBusWithBothContextsTypes.class,
+                ApplicationCommandBusOfAnotherContextWithBothContextsTypes.class))) {
+      assertStarted(application);
+    }
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                ApplicationCommandBus.class,
+                ApplicationCommandBusOfAnotherContextNamedApart.class))) {
+      assertStarted(application);
+    }
+  }
+
+  /**
+   * The dead-letter retry runner reads stored command names with the registry the command bus names
+   * commands with: a name the {@code CommandNames} bean pins resolves to its class.
+   */
+  @Test
+  public void theRetryRunnerReadsTheNamesOfTheCommandBus() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                ContractCommandRegistration.class,
+                ContractCommandNames.class,
+                CommandInboxBean.class,
+                DeadLetterQueueBean.class))) {
+      assertStarted(application);
+      DeadLetterRetryRunner runner = application.bean(DeadLetterRetryRunner.class);
+      assertEquals(
+          ContractCommandNames.NAME, runner.commandTypes().commandTypeOf(ContractCommand.class));
+      assertEquals(
+          Optional.of(ContractCommand.class),
+          runner.commandTypes().resolveCommandType(ContractCommandNames.NAME));
     }
   }
 

@@ -562,6 +562,55 @@ application does not start. A custom implementation also implements
 registered type to refuse one with an `@Encrypted` field, and refuses a registry that cannot list
 its types.
 
+#### Command names: `CommandTypeRegistry` and `CommandNames`
+
+A command is stored under a name too: in `command_inbox.command_type` (the binding of an
+idempotency key), in `dead_letter_queue.command_type` (what the retry runner resolves on replay) and
+in `audit_log.command_type`. `CommandTypeRegistry` maps command classes to those names:
+`commandTypeOf(Class)` names a class for the write path (`UnregisteredCommandClassException` when it
+has no name), `resolveCommandType(String)` resolves a stored name, canonical or alias, to an
+`Optional` class, `answersTo(Class, String)` says whether a stored name is the canonical name or an
+alias of exactly that class, and `registeredTypes()` lists the named classes. All four are abstract.
+
+The command bus derives its registry from its decider registrations (`DerivedCommandTypes`): every
+concrete class of a registered sealed root, and every registered concrete root, under its simple
+name. `CommandNames` holds the application's own choices, applied to that derivation:
+
+| `CommandNames.Builder` method | Meaning |
+|---|---|
+| `name(String name, Class<?> commandClass)` | The canonical name of one class in place of the default rule; also names an implementation of a non-sealed root, or a subclass of a non-final class, which the derivation cannot list. |
+| `naming(Class<?> sealedRoot, Function<Class<?>, String> naming)` | A naming function for every leaf of one registered sealed root. |
+| `alias(String formerName, Class<?> commandClass)` | A former name: stored rows under it are read as the class, and it is never written. |
+
+`name` wins over the `naming` of the class's root, which wins over the default rule. The bus
+refuses at `build()` two classes that derive one name, an override for a class no registration
+covers, and a `name` for a sealed type that is not a leaf; a command instance nothing names is
+refused at dispatch, before an interceptor, the inbox or the decider sees it. An explicit registry
+(`SimpleCommandTypeRegistry.builder()` with `registerCommand(String, Class)`, `registerCommand(Class)`,
+`registerCommandAlias(String, Class)`, `registerSealed(Class[, naming])`) replaces the derivation, is
+refused beside `CommandNames`, and must name every command the bus routes and can list.
+
+```java
+VirtualThreadCommandBus bus = VirtualThreadCommandBus.builder()
+    .eventStore(eventStore)
+    .eventTypeRegistry(eventTypes)
+    .commandNames(CommandNames.builder()
+        .name("ShipOrder", DispatchOrder.class)   // a renamed class keeps its stored name
+        .build())
+    .register(AggregateType.of("order"), OrderCommand.class, c -> AggregateId.of(c.orderId()), decider)
+    .build();
+bus.commandTypes();   // the registry in use
+```
+
+A name starts with a character that can start a Java identifier, continues with characters that
+can follow one or `.`, `-`, `:`, contains no invisible (default-ignorable) character, and is at most
+255 characters long; the prefix `GDPR_` is reserved. The bus logs the names in use at `INFO` when
+it is built. `CommandInterceptor.CommandContext#commandType` carries the registered name, as do the
+`command.type` metric tag and the `command/<name>` span. On Spring Boot, Quarkus and Micronaut a
+`CommandNames` or `CommandTypeRegistry` bean reaches the bus the integration builds; see
+[Event, command and saga names](../guide/advanced/type-names.md) for the startup refusals, a
+rename, and the troubleshooting table.
+
 ---
 
 ### 4.3 CommandInterceptor
@@ -831,6 +880,8 @@ an application that needs one of those options builds the bus and its runners di
 | `eventTypeRegistry(EventTypeRegistry)` | The registry the command bus names every event through; for `eventStoreFactory(ConfiguredEventStoreFactory)` and `eventStoreFactoryProvider(...)` also the one `EventStoreSettings.typeRegistry()` carries. Exclusive with `registerEventType` / `registerStateType`. | — (required with `eventStore(...)` and `eventStoreFactory(EventStoreFactory)`) |
 | `registerEventType(String name, Class<?> eventClass)` | Registers an event class under a name in the facade's own registry: the command bus stores its events under that name, and the store the facade builds reads the name back. Factory forms only. With a decider registered and neither this, `registerStateType` nor `eventTypeRegistry(...)` called, `build()` refuses. | — |
 | `registerStateType(String name, Class<?> stateClass)` | Registers a snapshot state class under a name in the facade's own registry: the store the facade builds saves the aggregate's snapshots under that name and reads the name back to the class. Factory forms only. | — |
+| `commandNames(CommandNames)` | The application's command names, applied to the registry the command bus derives from its registrations (see [Command names](#command-names-commandtyperegistry-and-commandnames)). Refused beside `commandTypeRegistry(...)`. `commandTypes()` on the built facade returns the registry in use; a `DeadLetterRetryRunner` on the facade reads with it. | none (every command under its simple name) |
+| `commandTypeRegistry(CommandTypeRegistry)` | An explicit command registry in place of the derived one; `build()` refuses one that does not name every command the bus routes and can list. | none |
 | `register(AggregateType, Class<C>, Function<C,AggregateId>, Decider<C,?,?>)` | Registers a decider for a command type under the aggregate type it belongs to, with a **typed** `AggregateId` extractor function (not a raw `String`). The call refuses (`IllegalArgumentException`) a second registration for the same command type, a command type that overlaps an already-registered one (one is assignable to the other) under a different aggregate type, and a decider instance already registered under a different aggregate type. Several unrelated command roots may share one aggregate type. | — (required per command type) |
 | `commandInbox(CommandInbox)` | The inbox the command bus executes keyed commands with: `execute(command, key)` records each key and answers a repeated key with the recorded result. A saga runner and the dead-letter retry runner need it; `supportsIdempotentExecution()` reports `true` only with it. The event store stores the inbox rows in the transaction of the append (for PostgreSQL, a `PostgresCommandInbox` over the store's `DataSource`). | none (a keyed call is refused) |
 | `locker(AggregateLocker)` | Overrides the default striped in-process locker (`AggregateLocker.acquireLock(StreamId, Duration)` locks one typed stream). | `LocalStripedLocker` with 1024 stripes |

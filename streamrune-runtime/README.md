@@ -66,7 +66,8 @@ CommandBus.CommandResult result = streamRune.execute(new PlaceOrderCommand(order
 | Component | Description |
 |---|---|
 | `StreamRune` | Fluent builder facade, implements `CommandBus` and `AutoCloseable` |
-| `VirtualThreadCommandBus` | Command bus using Java virtual threads for concurrent command processing; names every event it appends through its `EventTypeRegistry` and refuses an event class the registry has no name for before anything is written |
+| `VirtualThreadCommandBus` | Command bus using Java virtual threads for concurrent command processing; names every event it appends through its `EventTypeRegistry` and refuses an event class the registry has no name for before anything is written; names every command once, at dispatch, through its command registry (`commandTypes()`: derived from its registrations with the `CommandNames` given to `commandNames(...)`, or the one given to `commandTypeRegistry(...)`), and stores that name in the inbox, the dead-letter queue and the audit log |
+| `DerivedCommandTypes` | The command registry a bus derives from its decider registrations: every concrete class of a registered sealed root and every registered concrete root under its simple name, with the `CommandNames` overrides applied. A bus walks its sealed command roots every time it is built, so in a native image each sealed root must be registered for reflection |
 | `LocalStripedLocker` | Per-aggregate-ID locking with configurable stripe count (default: 1024) |
 | `ContinuousProjectionRunner` | Runs projections continuously using event subscriptions |
 | `PollingProjectionRunner` | Runs projections by polling the global event stream |
@@ -82,6 +83,7 @@ CommandBus.CommandResult result = streamRune.execute(new PlaceOrderCommand(order
 | `eventTypeRegistry(EventTypeRegistry)` | The registry the command bus names every event through, and the one a factory form's `EventStoreSettings` carries; required with `eventStore(...)` and `eventStoreFactory(EventStoreFactory)`, exclusive with `registerEventType`/`registerStateType` |
 | `registerEventType(String, Class)` / `registerStateType(String, Class)` | Accumulate the facade's own registry, for the factory forms; with a decider registered, `build()` refuses a facade where neither these nor `eventTypeRegistry(...)` configure one |
 | `eventStoreFactoryProvider(settings -> factory)` | Builds the event store factory from the collected settings; the facade calls `create()`, and closes the factory on `close()` when it is `AutoCloseable` |
+| `commandNames(CommandNames)` / `commandTypeRegistry(CommandTypeRegistry)` | The names commands are stored under: overrides of the derived names, or an explicit registry (one or the other); `commandTypes()` on the facade returns the registry in use |
 | `register(AggregateType, Class, Function, Decider)` | Register a decider for a command type under the aggregate type its streams carry (`order` → streams `order:<id>`); refuses a duplicate command type, overlapping command roots under different types, and one decider instance under two types |
 | `commandInbox(CommandInbox)` | The inbox keyed commands (`execute(command, key)`) are recorded in; a saga runner and the dead-letter retry runner need it |
 | `cryptoEngine(CryptoEngine)` | Encryption engine for event payloads (factory forms only) |

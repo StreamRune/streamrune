@@ -294,14 +294,13 @@ investigation, lengthen both.
 The auto-configured `DeadLetterRetryRunner` (Spring/Quarkus/Micronaut) periodically retries
 DLQ entries:
 
-- It learns command types from the same `DeciderRegistration` provider that feeds the command
-  bus's decider registry, so entries resolve to their command class out of the box — manual
-  `Builder.registerCommand(...)` is only needed for advanced/manual wiring. A decider registered by
-  its sealed command root (`OrderCommand.class`) covers every command of the hierarchy, because
-  `registerCommand` also registers each permitted subclass of a sealed class; the concrete commands
-  of a non-sealed supertype must be registered one by one on a runner you build. An entry whose
-  command type still can't be resolved records a failed attempt and ages toward discard like any
-  other failure, instead of sitting at the front of the oldest-first retry batch forever.
+- It reads each entry's stored command type with the registry the command bus names commands
+  with (`VirtualThreadCommandBus#commandTypes`), so the names it reads are the names the bus
+  wrote — the application's `CommandNames` or `CommandTypeRegistry` bean included. A decider
+  registered by its sealed command root (`OrderCommand.class`) covers every command of the
+  hierarchy; the implementations of a non-sealed root are named with `CommandNames.name`. An entry
+  whose stored name no command of the release answers to counts no attempt (see
+  [Unknown command names](#unknown-command-names) below).
 - Under the default policy it replays keyed entries only (see
   [Which entries are replayed automatically](#which-entries-are-replayed-automatically)).
 - Each poll cycle retries up to `batchSize` due entries per batch, one after the other, and queries
@@ -356,6 +355,13 @@ A replay runs as the request that issued the command: the runner rebinds the use
 and trace id recorded on the entry, so the replayed events keep the original correlation and an
 authorization check sees the original user. An entry for a command that ran with no context bound
 (a startup task, a background job) replays with no context bound.
+
+The replay is the replayed command's alone, while its dispatch runs: a dispatch of the replayed
+command (the instance, an equal copy, or a copy of its class under the replay's key) claims it for
+its run, and a decorator's retry of it after that dispatch returned claims it again. A command
+dispatched while it runs — whatever it equals and whatever key it carries — is dead-lettered when it
+fails and authorized like any other, as the entry's user (see
+[Commands that execute off the request thread](authorization.md#commands-that-execute-off-the-request-thread)).
 
 A replay restores those three values and nothing else. An entry has no place for a saga origin or
 for a causing event, and the runner binds neither, so the events of a replayed command carry no
@@ -452,9 +458,8 @@ active):
 ```java
 DeadLetterRetryRunner runner = DeadLetterRetryRunner.builder()
     .deadLetterQueue(deadLetterQueue)
-    .commandBus(commandBus)
+    .commandBus(commandBus)            // reads the bus's command names
     .objectMapper(objectMapper)
-    .registerCommand(PlaceOrder.class)  // keyed by PlaceOrder.class.getName()
     .inboxRetentionMaxAge(Duration.ofDays(7))  // the InboxRetentionSweeper's window
     .build();
 runner.start();                       // background virtual-thread poll loop
@@ -462,17 +467,38 @@ RetryOutcome outcome = runner.retry(CommandId.of("cmd-123"));  // on-demand sing
 runner.close();                       // stop the loop
 ```
 
-`registerCommand(Class)` keys each class by its **fully-qualified name** (`Class#getName()`) —
-the same name the bus persists on each dead-letter row — so an entry resolves by one exact lookup
-and two commands sharing a simple name in different packages never collide. The key cannot be
-chosen by hand. Registering a sealed class also registers every class it permits, recursively. An
-entry whose type names no registered class records a failed attempt and executes nothing.
+The bus stores each entry under the command's registered name — its simple class name unless
+`CommandNames` or an explicit `CommandTypeRegistry` names it otherwise (see
+[Event, command and saga names](type-names.md)) — and the runner resolves the name through the
+registry of the bus it replays on when that bus is a `VirtualThreadCommandBus` or a `StreamRune`
+facade. A runner on another `CommandBus` (a decorator) needs `commandTypeRegistry(...)` with the
+registry the bus names commands with. Beside a bus it can read, the runner always reads with the
+bus's registry: a registry given as well is only compared with it, and `build()` refuses one whose
+canonical names resolve differently in either. `runner.commandTypes()` returns the registry it
+reads with. A replay runs only on the stream the entry was stored for: a command the
+release routes to another stream (a name reused for another class) is refused before the
+interceptors and the decider, and the refusal counts as a failed attempt. The check reaches the
+replayed command when the bus is handed it, an equal copy or the replay's key; a decorator that
+hands the bus another command without the key makes an ordinary dispatch of it.
 
-In a GraalVM native image that expansion works only for a sealed type registered for reflection:
-the image reports any other sealed type as sealed with no permitted subclasses, and
-`registerCommand` refuses it with an `IllegalStateException` instead of registering the root alone
-(which would leave every concrete command of the hierarchy unresolvable). Register the sealed root
-and each nested sealed level — see [Quickstart §10, GraalVM Native Image](../../QUICKSTART.md#10-graalvm-native-image).
+#### Unknown command names
+
+An entry whose stored name no command class of the release answers to (a command renamed without a
+pin or an alias, a removed command, an entry a newer release stored while an older replica holds
+the runner's lease) executes nothing and counts **no** attempt (`RetryOutcome.UNKNOWN_COMMAND_TYPE`):
+it keeps its attempt count, records the replay's time and is met again after its backoff, so it is
+never exhausted, nor discarded under `discardAfterMaxRetries`, for a failure that is not the
+command's. Each poll that meets such entries logs one `WARN` naming the unknown names, and
+`streamrune.dlq.unknown_command_type` counts them by stored name. When it starts, the runner reads
+the distinct stored names once (`DeadLetterQueue#storedCommandTypes`) and logs at `ERROR` those no
+registered command answers to; a queue that cannot list them is skipped with an `INFO`. Pin the
+name or keep it as an alias, and the entry replays under its key.
+
+In a GraalVM native image the command bus walks every sealed command root when it is built, which
+works only for a sealed type registered for reflection: the image reports any other sealed type as
+sealed with no permitted subclasses, and the bus build refuses it with an `IllegalStateException`
+instead of naming the root alone. Register the sealed root and each nested sealed level — see
+[Quickstart §10, GraalVM Native Image](../../QUICKSTART.md#10-graalvm-native-image).
 
 ### Projection dead-letter replay
 

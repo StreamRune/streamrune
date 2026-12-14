@@ -105,7 +105,9 @@ class MicronautInterceptorOrderingTest {
             null,
             null,
             false,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP)) {
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            List.of(),
+            List.of())) {
       assertThrows(AuthorizationException.class, () -> bus.execute(new WidgetCommand("w-1")));
       assertTrue(
           saved.stream().anyMatch(e -> e.outcome() == AuditOutcome.FAILURE),

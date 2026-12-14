@@ -24,12 +24,15 @@ import org.streamrune.core.AggregateState;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandInbox;
+import org.streamrune.core.CommandNames;
+import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.Decider;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.ProjectionConfig;
+import org.streamrune.core.SimpleCommandTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.audit.AuditEntry;
@@ -79,6 +82,7 @@ import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.ScheduledProjectionRunner;
 import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.TracingSettings;
+import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryCryptoEngine;
 import org.streamrune.test.InMemoryDeadLetterQueue;
@@ -345,6 +349,268 @@ public final class ContractBeans {
     public Collection<Class<?>> registeredTypes() {
       return names.registeredTypes();
     }
+  }
+
+  /**
+   * The application's command names: {@link ContractCommand} is stored under {@value #NAME} in
+   * place of its simple class name. Every instance supplies the same {@code CommandNames}, so a
+   * command bus the application builds itself ({@link ApplicationCommandBusWithTheNames}) is built
+   * with the bean.
+   */
+  public static final class ContractCommandNames implements Supplier<CommandNames> {
+
+    /** The name {@link ContractCommand} is stored under. */
+    public static final String NAME = "contract.Command";
+
+    private static final CommandNames NAMES =
+        CommandNames.builder().name(NAME, ContractCommand.class).build();
+
+    @Override
+    public CommandNames get() {
+      return NAMES;
+    }
+  }
+
+  /**
+   * A second {@code CommandNames} of the application, beside {@link ContractCommandNames}: it keeps
+   * {@value #ALIAS} as a former name of {@link ContractCommand}.
+   */
+  public static final class OtherContractCommandNames implements Supplier<CommandNames> {
+
+    /** The former name of {@link ContractCommand}. */
+    public static final String ALIAS = "ContractCommandV1";
+
+    @Override
+    public CommandNames get() {
+      return CommandNames.builder().alias(ALIAS, ContractCommand.class).build();
+    }
+  }
+
+  /**
+   * The application's explicit command registry: it names {@link ContractCommand} {@value #NAME}.
+   * Every instance supplies the same registry.
+   */
+  public static final class ContractCommandTypes implements Supplier<CommandTypeRegistry> {
+
+    /** The name {@link ContractCommand} is stored under. */
+    public static final String NAME = "contract.ExplicitCommand";
+
+    private static final CommandTypeRegistry TYPES =
+        SimpleCommandTypeRegistry.builder().registerCommand(NAME, ContractCommand.class).build();
+
+    @Override
+    public CommandTypeRegistry get() {
+      return TYPES;
+    }
+  }
+
+  /**
+   * A {@link VirtualThreadCommandBus} the application builds itself, over the test kit's in-memory
+   * event store, with {@link ContractCommandRegistration} and no command names: it replaces the
+   * integration's bus, and names {@link ContractCommand} by the default rule.
+   */
+  public static final class ApplicationCommandBus implements Supplier<VirtualThreadCommandBus> {
+    @Override
+    public VirtualThreadCommandBus get() {
+      return applicationCommandBus(null);
+    }
+  }
+
+  /**
+   * A {@link VirtualThreadCommandBus} the application builds itself, as {@link
+   * ApplicationCommandBus}, with the command names {@link ContractCommandNames} supplies.
+   */
+  public static final class ApplicationCommandBusWithTheNames
+      implements Supplier<VirtualThreadCommandBus> {
+    @Override
+    public VirtualThreadCommandBus get() {
+      return applicationCommandBus(new ContractCommandNames().get());
+    }
+  }
+
+  /**
+   * A {@link VirtualThreadCommandBus} the application builds itself, as {@link
+   * ApplicationCommandBus}, with command names of its own that no bean declares: it stores {@link
+   * ContractCommand} under {@value #NAME}.
+   */
+  public static final class ApplicationCommandBusNamedOtherwise
+      implements Supplier<VirtualThreadCommandBus> {
+
+    /** The name this bus stores {@link ContractCommand} under. */
+    public static final String NAME = "contract.OtherCommand";
+
+    @Override
+    public VirtualThreadCommandBus get() {
+      return applicationCommandBus(
+          CommandNames.builder().name(NAME, ContractCommand.class).build());
+    }
+  }
+
+  /**
+   * A second explicit command registry of the application, beside {@link ContractCommandTypes}: it
+   * names {@link ContractCommand} by its simple name.
+   */
+  public static final class OtherContractCommandTypes implements Supplier<CommandTypeRegistry> {
+    @Override
+    public CommandTypeRegistry get() {
+      return SimpleCommandTypeRegistry.builder().registerCommand(ContractCommand.class).build();
+    }
+  }
+
+  /** Another bounded context of the application, with a command of the same simple name. */
+  public static final class OtherContext {
+
+    private OtherContext() {}
+
+    /**
+     * A command whose simple name is the one of the contract's {@link
+     * ContractBeans.ContractCommand}.
+     */
+    public record ContractCommand(String id) implements Command {}
+  }
+
+  /**
+   * A {@link VirtualThreadCommandBus} the application builds itself for {@link
+   * OtherContext.ContractCommand}, without command names: it writes that class under the name the
+   * contract's own {@link ContractCommand} is written under on {@link ApplicationCommandBus}.
+   */
+  public static final class ApplicationCommandBusOfAnotherContext
+      implements Supplier<VirtualThreadCommandBus> {
+    @Override
+    public VirtualThreadCommandBus get() {
+      return otherContextBus(builder -> builder);
+    }
+  }
+
+  /**
+   * {@link ApplicationCommandBusOfAnotherContext} with command names of its own, no bean's: it
+   * stores {@link OtherContext.ContractCommand} under {@value #NAME}, a name {@link
+   * ApplicationCommandBus} gives no class.
+   */
+  public static final class ApplicationCommandBusOfAnotherContextNamedApart
+      implements Supplier<VirtualThreadCommandBus> {
+
+    /** The name this bus stores {@link OtherContext.ContractCommand} under. */
+    public static final String NAME = "other.ContractCommand";
+
+    @Override
+    public VirtualThreadCommandBus get() {
+      return otherContextBus(
+          builder ->
+              builder.commandNames(
+                  CommandNames.builder().name(NAME, OtherContext.ContractCommand.class).build()));
+    }
+  }
+
+  /**
+   * One explicit command registry that names the commands of both contexts: {@link ContractCommand}
+   * by its simple name, {@link OtherContext.ContractCommand} as {@value
+   * ApplicationCommandBusOfAnotherContextNamedApart#NAME}. Every instance supplies the same
+   * registry, which {@link ApplicationCommandBusWithBothContextsTypes} and {@link
+   * ApplicationCommandBusOfAnotherContextWithBothContextsTypes} are built with.
+   */
+  public static final class BothContextsCommandTypes implements Supplier<CommandTypeRegistry> {
+
+    private static final CommandTypeRegistry TYPES =
+        SimpleCommandTypeRegistry.builder()
+            .registerCommand(ContractCommand.class)
+            .registerCommand(
+                ApplicationCommandBusOfAnotherContextNamedApart.NAME,
+                OtherContext.ContractCommand.class)
+            .build();
+
+    @Override
+    public CommandTypeRegistry get() {
+      return TYPES;
+    }
+  }
+
+  /**
+   * {@link ApplicationCommandBus} built with the registry {@link BothContextsCommandTypes} gives.
+   */
+  public static final class ApplicationCommandBusWithBothContextsTypes
+      implements Supplier<VirtualThreadCommandBus> {
+    @Override
+    public VirtualThreadCommandBus get() {
+      var registration = new ContractCommandRegistration().get();
+      var types = new ContractEventTypes().get();
+      return VirtualThreadCommandBus.builder()
+          .eventStore(new InMemoryEventStore(types))
+          .eventTypeRegistry(types)
+          .commandTypeRegistry(new BothContextsCommandTypes().get())
+          .register(
+              registration.aggregateType(),
+              registration.commandType(),
+              registration.idExtractor(),
+              registration.decider())
+          .build();
+    }
+  }
+
+  /**
+   * {@link ApplicationCommandBusOfAnotherContext} built with the registry {@link
+   * BothContextsCommandTypes} gives.
+   */
+  public static final class ApplicationCommandBusOfAnotherContextWithBothContextsTypes
+      implements Supplier<VirtualThreadCommandBus> {
+    @Override
+    public VirtualThreadCommandBus get() {
+      return otherContextBus(
+          builder -> builder.commandTypeRegistry(new BothContextsCommandTypes().get()));
+    }
+  }
+
+  private static VirtualThreadCommandBus otherContextBus(
+      java.util.function.UnaryOperator<VirtualThreadCommandBus.Builder> names) {
+    var types = new ContractEventTypes().get();
+    return names
+        .apply(
+            VirtualThreadCommandBus.builder()
+                .eventStore(new InMemoryEventStore(types))
+                .eventTypeRegistry(types))
+        .register(
+            AggregateType.of("other_context"),
+            OtherContext.ContractCommand.class,
+            command -> AggregateId.of(command.id()),
+            new OtherContextDecider())
+        .build();
+  }
+
+  /** Stores one event per command of the other context and keeps no state. */
+  static final class OtherContextDecider
+      implements Decider<
+          OtherContext.ContractCommand, ContractCommandState, ContractCommandExecuted> {
+    @Override
+    public ContractCommandState initialState() {
+      return new ContractCommandState();
+    }
+
+    @Override
+    public List<ContractCommandExecuted> decide(
+        OtherContext.ContractCommand command, ContractCommandState state) {
+      return List.of(new ContractCommandExecuted(command.id()));
+    }
+
+    @Override
+    public ContractCommandState evolve(ContractCommandState state, ContractCommandExecuted event) {
+      return state;
+    }
+  }
+
+  private static VirtualThreadCommandBus applicationCommandBus(CommandNames names) {
+    var registration = new ContractCommandRegistration().get();
+    var types = new ContractEventTypes().get();
+    var bus =
+        VirtualThreadCommandBus.builder()
+            .eventStore(new InMemoryEventStore(types))
+            .eventTypeRegistry(types)
+            .commandNames(names)
+            .register(
+                registration.aggregateType(),
+                registration.commandType(),
+                registration.idExtractor(),
+                registration.decider());
+    return bus.build();
   }
 
   /**

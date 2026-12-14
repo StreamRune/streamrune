@@ -15,6 +15,20 @@ under the name the registry gives its class, and the event store reads the name 
 same bean. An application that declares a `DeciderRegistration` bean and no `EventTypeRegistry`
 bean does not start: the message names the missing bean.
 
+Commands need no registry: the command bus stores each command — in the command inbox, the
+dead-letter queue and the audit log — under its simple class name, derived from the
+`DeciderRegistration` beans. To choose names yourself, produce one `CommandNames` bean (or one
+explicit `CommandTypeRegistry` bean instead), `@Singleton` or `@ApplicationScoped`; the producer
+gives it to the command bus, and the dead-letter retry runner reads with the same names.
+`StreamRuneCommandNamesValidator` checks every `VirtualThreadCommandBus` bean, whatever its
+qualifiers, and refuses the start for two such beans, one of each, a bean that a bus the
+application produces itself was not built with, a bean without a scope (`@Dependent`: every
+injection point would get an instance of its own, and the check compares by instance, so it is
+refused as not a singleton), and two buses that name one command differently or give one name to
+two classes. With two command buses keep one `@Default` and give the other a qualifier of its own:
+two `@Default` buses refuse the dead-letter retry runner's start. See
+[Event, command and saga names](../../docs/guide/advanced/type-names.md).
+
 ```java
 @Produces
 @Singleton
@@ -685,7 +699,8 @@ bus.
   `META-INF/native-image/<groupId>/<artifactId>/reachability-metadata.json`**:
   `@RegisterForReflection` on a sealed type writes a legacy `reflect-config.json` entry without its
   permitted subclasses, so the image reports the type as sealed with none, and the event type
-  registry's `registerSealed(Root.class)`, the dead-letter runner's `registerCommand(Root.class)`
-  and the `@Encrypted` / authorization startup checks refuse to start the application (see
-  Quickstart §10). The demo's `quarkus-app` does exactly this and its
+  registry's `registerSealed(Root.class)`, the command bus — which names every command of a
+  registered sealed root each time it is built, with or without `AnnotationAuthorizationInterceptor`
+  or a dead-letter runner — and the `@Encrypted` / authorization startup checks refuse to start the
+  application (see Quickstart §10). The demo's `quarkus-app` does exactly this and its
   native smoke test replays a dead-lettered command through its sealed root.

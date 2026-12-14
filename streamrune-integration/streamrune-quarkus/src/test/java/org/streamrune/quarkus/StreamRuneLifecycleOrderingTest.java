@@ -141,6 +141,10 @@ class StreamRuneLifecycleOrderingTest {
     assertTrue(
         authValidator < lifecycleStart,
         "StreamRuneAuthorizationValidator must run before StreamRuneLifecycle.onStart");
+    int commandNamesValidator = priorityOf(StreamRuneCommandNamesValidator.class, "validate");
+    assertTrue(
+        commandNamesValidator < lifecycleStart,
+        "StreamRuneCommandNamesValidator must run before StreamRuneLifecycle.onStart");
     assertTrue(
         cryptoValidator < lifecycleStart,
         "SagaStateCryptoValidator must run before StreamRuneLifecycle.onStart");

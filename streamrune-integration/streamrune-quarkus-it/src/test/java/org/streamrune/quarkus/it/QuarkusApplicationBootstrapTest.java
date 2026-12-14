@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.streamrune.integration.tck.ForgetResultSample;
 import org.streamrune.integration.tck.SubjectExportSample;
 import org.streamrune.runtime.MultiProjectionRunner;
+import org.streamrune.runtime.VirtualThreadCommandBus;
 
 /**
  * Starts a Quarkus application on streamrune-quarkus with Quarkus REST and an Agroal PostgreSQL
@@ -38,6 +39,8 @@ class QuarkusApplicationBootstrapTest {
   @Named("streamRuneMultiProjectionRunner")
   MultiProjectionRunner runner;
 
+  @Inject VirtualThreadCommandBus commandBus;
+
   @TestHTTPResource("/caller")
   URI caller;
 
@@ -49,6 +52,15 @@ class QuarkusApplicationBootstrapTest {
 
   @TestHTTPResource("/forget/without-purgers")
   URI forgottenWithoutPurgers;
+
+  /**
+   * An application-scoped {@code CommandNames} bean reaches the command bus, and the start-up check
+   * of the names, which compares the bean by instance, accepts it.
+   */
+  @Test
+  void anApplicationScopedCommandNamesBeanReachesTheCommandBus() {
+    assertThat(commandBus.commandNames()).isPresent();
+  }
 
   @Test
   void theProjectionKeysOfTheFileAndOfASystemPropertyApply() {

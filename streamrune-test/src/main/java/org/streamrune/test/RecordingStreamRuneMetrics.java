@@ -424,6 +424,11 @@ public class RecordingStreamRuneMetrics implements StreamRuneMetrics {
   }
 
   @Override
+  public void recordDeadLetterUnknownCommandType(String commandType) {
+    record(MetricNames.DLQ_UNKNOWN_COMMAND_TYPE, 1, MetricNames.TAG_COMMAND_TYPE, commandType);
+  }
+
+  @Override
   public void recordLockWait(long durationNanos) {
     record(MetricNames.LOCKS_WAIT, durationNanos);
   }

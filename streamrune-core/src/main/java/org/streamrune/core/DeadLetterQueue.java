@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
@@ -30,8 +31,9 @@ import org.streamrune.core.types.UserId;
  *
  * <p><b>Optional capabilities.</b> The methods that back an optional feature — scheduled DLQ retry
  * ({@link #updateAttempts}, {@link #readRetryable}), the depth gauge ({@link #countPending}),
- * retention pruning ({@link #deleteOlderThan}) and the lookup by key ({@link
- * #findByIdempotencyKey}) — are {@code default} methods that throw {@link
+ * retention pruning ({@link #deleteOlderThan}), the lookup by key ({@link #findByIdempotencyKey})
+ * and the list of stored command types the retry runner checks at start ({@link
+ * #storedCommandTypes}) — are {@code default} methods that throw {@link
  * UnsupportedOperationException}, so an implementation that does not support a feature fails loudly
  * — never silently — when that feature is enabled. Override them to opt in.
  */
@@ -46,10 +48,11 @@ public interface DeadLetterQueue {
    * @param commandPayload serialized command payload (JSON string); must not be null. A store may
    *     normalise the text (whitespace, key order): it reads back as the same JSON document, not
    *     necessarily the same characters.
-   * @param commandType fully-qualified class name ({@link Class#getName()}) of the command; must
-   *     not be null or blank, and at most {@value CommandInbox#MAX_COMMAND_TYPE_LENGTH} characters
-   *     ({@link CommandInbox#requireCommandType}), the width of {@code
-   *     dead_letter_queue.command_type}
+   * @param commandType the command's name in the command bus's {@link CommandTypeRegistry} (its
+   *     canonical name when the entry was stored; a replay resolves it, canonical or alias, back to
+   *     the class); must not be null or blank, and at most {@value
+   *     CommandInbox#MAX_COMMAND_TYPE_LENGTH} characters ({@link CommandInbox#requireCommandType}),
+   *     the width of {@code dead_letter_queue.command_type}
    * @param commandId unique ID of the command; must not be null
    * @param streamId the stream the command targeted — its aggregate type and id — or {@code null}
    *     if not applicable
@@ -174,10 +177,11 @@ public interface DeadLetterQueue {
    * user and the idempotency key, which can be or quote personal data.
    *
    * @param commandId unique identifier for this entry; must not be null
-   * @param commandType fully-qualified class name ({@link Class#getName()}) of the command; must
-   *     not be null or blank, and at most {@value CommandInbox#MAX_COMMAND_TYPE_LENGTH} characters
-   *     ({@link CommandInbox#requireCommandType}), the width of {@code
-   *     dead_letter_queue.command_type}
+   * @param commandType the command's name in the command bus's {@link CommandTypeRegistry} (its
+   *     canonical name when the entry was stored; a replay resolves it, canonical or alias, back to
+   *     the class); must not be null or blank, and at most {@value
+   *     CommandInbox#MAX_COMMAND_TYPE_LENGTH} characters ({@link CommandInbox#requireCommandType}),
+   *     the width of {@code dead_letter_queue.command_type}
    * @param commandPayload serialized command payload (JSON string); must not be null. A store may
    *     normalise the text (whitespace, key order) it was given on publish: it reads back as the
    *     same JSON document, not necessarily the same characters.
@@ -437,6 +441,26 @@ public interface DeadLetterQueue {
         getClass().getName()
             + " does not support countPending() — override it to enable the command DLQ depth"
             + " gauge (streamrune.dlq.pending).");
+  }
+
+  /**
+   * Returns every distinct {@code commandType} the queue holds an entry under, whatever the entry's
+   * attempts. Read-only, like {@link #countPending()}. The {@code DeadLetterRetryRunner} reads it
+   * once when it starts and names, at {@code ERROR}, the stored names no command its registry knows
+   * answers to: entries a replay cannot resolve until a release registers the name again (a missing
+   * pin or alias after a rename, a rollback to a release that does not know a newer command).
+   *
+   * <p>The default throws {@link UnsupportedOperationException}: the runner then skips the check
+   * with an {@code INFO} line; replay is unaffected. Override it to enable the check.
+   *
+   * @return the distinct stored command types, in no particular order
+   * @throws UnsupportedOperationException if the implementation does not support the read
+   */
+  default Set<String> storedCommandTypes() {
+    throw new UnsupportedOperationException(
+        getClass().getName()
+            + " does not support storedCommandTypes() — override it to enable the dead-letter"
+            + " runner's start-up check of the stored command names");
   }
 
   /**

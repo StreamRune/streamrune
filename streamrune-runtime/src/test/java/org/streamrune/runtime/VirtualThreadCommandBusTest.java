@@ -19,6 +19,7 @@ import org.streamrune.core.*;
 import org.streamrune.core.Command;
 import org.streamrune.core.CommandBus.CommandResult;
 import org.streamrune.core.CommandBus.ShortCircuitReason;
+import org.streamrune.core.CommandNames;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.crypto.SubjectForgottenException;
@@ -617,10 +618,8 @@ class VirtualThreadCommandBusTest {
     assertEquals(1, dlqEntries.size());
     assertEquals(StreamId.of(FAILING, AggregateId.of("fail-1")), dlqEntries.getFirst().streamId());
     assertEquals(AggregateId.of("fail-1"), dlqEntries.getFirst().aggregateId());
-    // The bus persists the FULLY-QUALIFIED class name (not the simple name), so DLQ replay
-    // resolves by FQN and same-simple-name commands across packages can never route to the wrong
-    // decider.
-    assertEquals(FailingCommand.Fail.class.getName(), dlqEntries.getFirst().commandType());
+    // The bus stores the command's name in its registry: by the default rule, the simple name.
+    assertEquals("Fail", dlqEntries.getFirst().commandType());
     // The bus must capture the bound request context onto the DLQ entry so a replay can rebind it
     // (events keep correlation; fail-closed authz re-evaluates as the original user).
     // runWithContext
@@ -2427,20 +2426,26 @@ class VirtualThreadCommandBusTest {
 
   // === DLQ replay tests ===
 
+  /** The replay bindings the runner makes around a replayed command. */
+  private static ScopedValue.Carrier replayOf(Command command, String key) {
+    return ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, true)
+        .where(
+            VirtualThreadCommandBus.DLQ_REPLAY_ENTRY,
+            new VirtualThreadCommandBus.ReplayedEntry(
+                command, null, org.streamrune.core.types.IdempotencyKey.of(key)));
+  }
+
   @Test
   void dlqReplayExecutionDoesNotRepublishToDlq() {
     var store = new InMemoryEventStore();
     var dlq = new RecordingDlq();
-    var bus = failingBusBuilder(store).deadLetterQueue(dlq).build();
+    var bus = infraFailingBusBuilder(store).deadLetterQueue(dlq).build();
+    var replayed = new FailingCommand.Fail("fail-replay");
 
     runWithContext(
         () ->
-            ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, true)
-                .run(
-                    () ->
-                        assertThrows(
-                            DomainException.class,
-                            () -> bus.execute(new FailingCommand.Fail("fail-replay")))));
+            replayOf(replayed, "replay-1")
+                .run(() -> assertThrows(RuntimeException.class, () -> bus.execute(replayed))));
 
     assertTrue(
         dlq.entries.isEmpty(),
@@ -2448,25 +2453,42 @@ class VirtualThreadCommandBusTest {
   }
 
   @Test
-  void dlqReplayMarkerPropagatesThroughExecuteAsync() {
+  void aCommandDispatchedAsynchronouslyWhileAReplayRunsIsDeadLettered() {
     var store = new InMemoryEventStore();
     var dlq = new RecordingDlq();
-    var bus = failingBusBuilder(store).deadLetterQueue(dlq).build();
+    var bus = infraFailingBusBuilder(store).deadLetterQueue(dlq).build();
+
+    runWithContext(
+        () ->
+            replayOf(new FailingCommand.Fail("the-replayed-one"), "replay-2")
+                .run(
+                    () -> {
+                      var future = bus.executeAsync(new FailingCommand.Fail("fail-async"));
+                      assertThrows(
+                          java.util.concurrent.ExecutionException.class,
+                          () -> future.get(5, java.util.concurrent.TimeUnit.SECONDS));
+                    }));
+
+    assertEquals(
+        1, dlq.entries.size(), "a command dispatched while a replay runs is not the replay");
+  }
+
+  @Test
+  void aMarkerBoundWithoutAnEntryMarksNoReplay() {
+    var store = new InMemoryEventStore();
+    var dlq = new RecordingDlq();
+    var bus = infraFailingBusBuilder(store).deadLetterQueue(dlq).build();
 
     runWithContext(
         () ->
             ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, true)
                 .run(
-                    () -> {
-                      var future = bus.executeAsync(new FailingCommand.Fail("fail-replay-async"));
-                      var ex =
-                          assertThrows(
-                              java.util.concurrent.ExecutionException.class,
-                              () -> future.get(5, java.util.concurrent.TimeUnit.SECONDS));
-                      assertInstanceOf(DomainException.class, ex.getCause());
-                    }));
+                    () ->
+                        assertThrows(
+                            RuntimeException.class,
+                            () -> bus.execute(new FailingCommand.Fail("no-entry")))));
 
-    assertTrue(dlq.entries.isEmpty(), "DLQ_REPLAY must survive the executeAsync thread hop");
+    assertEquals(1, dlq.entries.size(), "without an entry the dispatch is an ordinary one");
   }
 
   @Test
@@ -2955,6 +2977,8 @@ class VirtualThreadCommandBusTest {
             .locker(new LocalStripedLocker(16))
             .register(A, PolyA.class, c -> AggregateId.of("via-a"), new AnyCommandDecider<PolyA>())
             .register(B, PolyB.class, c -> AggregateId.of("via-b"), new AnyCommandDecider<PolyB>())
+            // Neither root is sealed: the class implementing both is named explicitly.
+            .commandNames(CommandNames.builder().name("PolyCommand", PolyCommand.class).build())
             .build();
 
     var resultAb = new AtomicReference<CommandResult>();
@@ -2976,6 +3000,7 @@ class VirtualThreadCommandBusTest {
             .locker(new LocalStripedLocker(16))
             .register(B, PolyB.class, c -> AggregateId.of("via-b"), new AnyCommandDecider<PolyB>())
             .register(A, PolyA.class, c -> AggregateId.of("via-a"), new AnyCommandDecider<PolyA>())
+            .commandNames(CommandNames.builder().name("PolyCommand", PolyCommand.class).build())
             .build();
 
     var resultBa = new AtomicReference<CommandResult>();

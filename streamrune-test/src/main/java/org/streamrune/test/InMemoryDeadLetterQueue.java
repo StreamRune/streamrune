@@ -8,7 +8,9 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
 import org.streamrune.core.DeadLetterQueue;
 import org.streamrune.core.EventStoreException;
 import org.streamrune.core.StopSignal;
@@ -47,10 +49,12 @@ import org.streamrune.runtime.jdbc.RetentionBatches;
  * document the concurrent gap here. See {@link InMemoryOutboxStore} for a store whose production
  * counterpart <em>does</em> persist claims and which therefore models them.
  *
- * <p><b>One entry per command under a key</b>, as {@link DeadLetterQueue#publish} requires of a
- * queue that looks entries up by key: a keyed request for a command — its type and its stream —
- * this queue already holds under the key stores nothing. Publishing is serialized, so two
- * concurrent such requests store one entry, as the production unique index does.
+ * <p><b>One entry per command name under a key</b>, as {@link DeadLetterQueue#publish} requires of
+ * a queue that looks entries up by key: a keyed request for a command — its stored name and its
+ * stream — this queue already holds under the key stores nothing. Two names of one command (a
+ * rename window) are two entries; both replay under the key and the inbox deduplicates them.
+ * Publishing is serialized, so two concurrent such requests store one entry, as the production
+ * unique index does.
  *
  * <p>Use {@link #all()} in assertions to inspect all stored entries directly.
  */
@@ -127,6 +131,13 @@ public final class InMemoryDeadLetterQueue implements DeadLetterQueue {
   @Override
   public long countPending() {
     return entries.size();
+  }
+
+  @Override
+  public Set<String> storedCommandTypes() {
+    return entries.stream()
+        .map(DeadLetterEntry::commandType)
+        .collect(Collectors.toUnmodifiableSet());
   }
 
   @Override

@@ -171,8 +171,10 @@ CREATE TABLE dead_letter_queue (
 );
 
 CREATE INDEX idx_dlq_published_at ON dead_letter_queue (published_at DESC);
--- One entry per command under a key. A command is its type and its stream, what the command inbox
--- matches a key's row against. PostgresDeadLetterQueue inserts with ON CONFLICT DO NOTHING on this
+-- One entry per command name under a key. A command is its stored name and its stream, what the
+-- command inbox matches a key's row against. During a rename two replicas can store one command
+-- under its two names; both entries replay under the key and the inbox deduplicates them.
+-- PostgresDeadLetterQueue inserts with ON CONFLICT DO NOTHING on this
 -- index, so two replicas that dead-letter the same keyed command at once store one row; it also
 -- serves the command bus's lookup of the entries stored under a key.
 CREATE UNIQUE INDEX idx_dlq_idempotency_key

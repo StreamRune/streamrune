@@ -139,7 +139,6 @@ class DeadLetterReplayProvenanceTest {
               new DeadLetterRetryPolicy(
                   3, Duration.ZERO, 2.0, false, DeadLetterRetryPolicy.UnkeyedReplay.AUTOMATIC))
           .pollInterval(pollInterval)
-          .registerCommand(Pay.class)
           .build();
     }
 
@@ -150,7 +149,7 @@ class DeadLetterReplayProvenanceTest {
       dlq.publish(
           new DeadLetterQueue.DeadLetterPublishRequest(
               mapper.writeValueAsString(new Pay(paymentId)),
-              Pay.class.getName(),
+              Pay.class.getSimpleName(),
               CommandId.of("cmd-" + paymentId),
               StreamId.of(PAYMENT, AggregateId.of(paymentId)),
               IllegalStateException.class.getName(),

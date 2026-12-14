@@ -90,6 +90,15 @@ final class AuthorizationSystemPrincipal {
     return Boolean.TRUE.equals(ScopedValueReads.valueOrNull(VirtualThreadCommandBus.DLQ_REPLAY));
   }
 
+  /**
+   * Whether this execution is a command dispatched while a dead-letter replay runs: the bus binds
+   * the replay marker to {@code false} for it.
+   */
+  static boolean dispatchedWhileAReplayRuns() {
+    return ScopedValueReads.isBound(VirtualThreadCommandBus.DLQ_REPLAY)
+        && Boolean.FALSE.equals(ScopedValueReads.valueOrNull(VirtualThreadCommandBus.DLQ_REPLAY));
+  }
+
   /** Records a saga-principal skip: WARN once per command type per process, DEBUG thereafter. */
   void recordSagaSkip(CommandContext ctx) {
     Class<?> type = ctx.command().getClass();

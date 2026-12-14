@@ -80,8 +80,9 @@ public interface CommandAuditQuery {
    * Returns one page of the audit entries for the given command type within the specified time
    * window.
    *
-   * @param commandType the simple class name recorded in {@link AuditEntry#commandType()}; must not
-   *     be {@code null}
+   * @param commandType the command name recorded in {@link AuditEntry#commandType()} (the name the
+   *     command bus's registry gave the command when it ran; aliases do not apply); must not be
+   *     {@code null}
    * @param from the inclusive start of the time window; must not be {@code null}
    * @param to the inclusive end of the time window; must not be {@code null}
    * @param pageRequest the page to return; sort component is ignored; must not be {@code null}

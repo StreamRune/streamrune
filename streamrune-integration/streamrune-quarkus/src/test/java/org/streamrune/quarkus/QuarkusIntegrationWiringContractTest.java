@@ -134,6 +134,7 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
           StreamRuneConfigValidator.class,
           ProjectionKeysValidator.class,
           StreamRuneAuthorizationValidator.class,
+          StreamRuneCommandNamesValidator.class,
           StreamRuneRequestIdentityValidator.class,
           ProjectionIndexDeclarer.class,
           SagaStateCryptoValidator.class,

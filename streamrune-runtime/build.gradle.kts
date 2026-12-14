@@ -105,12 +105,16 @@ tasks.named<Test>("docLintTest") {
         .withPropertyName("healthDocs")
         .withPathSensitivity(PathSensitivity.RELATIVE)
     // TypeNamesDocLintTest reads the type-names guide page and the saga guide's quarantine table
-    // against the classifiers.
+    // against the classifiers, and the integrations' start-up refusals of command names from their
+    // source as text.
     inputs
         .files(
             rootDir.resolve("docs/guide/advanced/type-names.md"),
             rootDir.resolve("docs/guide/advanced/saga.md"),
             rootDir.resolve("docs/guide/configuration.md"),
+            rootDir.resolve(
+                "streamrune-integration/streamrune-integration-api/src/main/java/org/streamrune/" +
+                    "integration/CommandNamesWiring.java"),
             rootDir.resolve(
                 "streamrune-postgres/src/main/resources/db/streamrune-migration/" +
                     "V001__streamrune_baseline.sql"),

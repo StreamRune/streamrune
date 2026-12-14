@@ -16,6 +16,18 @@ the event store reads the name back through the same bean. An application that d
 `DeciderRegistration` bean and no `EventTypeRegistry` bean does not start: the message names the
 missing bean.
 
+Commands need no registry: the command bus stores each command — in the command inbox, the
+dead-letter queue and the audit log — under its simple class name, derived from the
+`DeciderRegistration` beans. To choose names yourself, declare one `@Singleton` `CommandNames` bean
+(or one explicit `CommandTypeRegistry` bean instead); the module gives it to the command bus, and
+the dead-letter retry runner reads with the same names. `StreamRuneCommandNamesValidator` checks
+every `VirtualThreadCommandBus` bean, qualified or not, and refuses the start for two such beans,
+one of each, a bean that a bus the application defines itself was not built with, a bus built with
+another instance of the bean (the check compares by instance: a `@Bean` without a scope, or a copy
+a `@Factory` gets by calling its own `@Bean` method — take the bean as a parameter instead), and two buses that name one command differently or
+give one name to two classes. See
+[Event, command and saga names](../../docs/guide/advanced/type-names.md).
+
 ```java
 @Factory
 public class OrderBeans {
@@ -583,9 +595,10 @@ The application registers its own records (a `reflect-config.json` of its own, o
 application's `META-INF/native-image/<groupId>/<artifactId>/reachability-metadata.json`**:
 `@TypeHint` and `@ReflectiveAccess` register a type through `RuntimeReflection.register(Class)`,
 which leaves its permitted subclasses unregistered (measured on GraalVM CE 25.0.1), so the image reports the type as sealed with none, and the event type registry's
-`registerSealed(Root.class)`, the `@Encrypted` startup check when the command bus is built, the
-dead-letter runner's `registerCommand(Root.class)` and the authorization startup check refuse to
-start the application (see Quickstart §10). The demo's
+`registerSealed(Root.class)`, the command bus — which names every command of a registered sealed
+root each time it is built, with or without `AnnotationAuthorizationInterceptor` or a dead-letter
+runner — the `@Encrypted` startup check when the command bus is built, and the authorization
+startup check refuse to start the application (see Quickstart §10). The demo's
 `micronaut-app` does exactly this, and its native smoke test replays a dead-lettered command
 through its sealed root.
 

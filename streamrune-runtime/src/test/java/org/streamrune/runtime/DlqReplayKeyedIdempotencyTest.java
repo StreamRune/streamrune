@@ -202,10 +202,8 @@ class DlqReplayKeyedIdempotencyTest {
                     false,
                     DeadLetterRetryPolicy.UnkeyedReplay.OPERATOR_ONLY))
             .pollInterval(Duration.ofMinutes(1))
-            // registerCommand keys by the fully-qualified class name: this test drives the REAL
-            // bus, which persists command.getClass().getName() on the DLQ entry, so
-            // the retry runner's registry resolves that FQN exactly.
-            .registerCommand(WidgetCommand.class)
+            // No registry: the runner reads the stored name with the registry of the REAL bus it
+            // replays on, the one the bus stored the entry's name with.
             .build();
 
     var cmd = new WidgetCommand("w-dlq-1");

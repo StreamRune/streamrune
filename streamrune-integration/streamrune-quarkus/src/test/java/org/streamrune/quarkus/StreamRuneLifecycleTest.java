@@ -53,6 +53,7 @@ class StreamRuneLifecycleTest {
     when(inst.isUnsatisfied()).thenReturn(false);
     when(inst.isResolvable()).thenReturn(true);
     when(inst.get()).thenReturn(value);
+    when(inst.stream()).thenAnswer(invocation -> java.util.stream.Stream.of(value));
     return inst;
   }
 

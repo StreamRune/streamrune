@@ -29,10 +29,13 @@ public class StreamRuneAuthorizationValidator {
   private final Instance<VirtualThreadCommandBus> commandBuses;
 
   /**
-   * @param commandBuses every command bus of the application
+   * @param commandBuses every command bus of the application, whatever its qualifiers: an
+   *     unqualified {@code Instance} would see only the {@code @Default} beans, and miss a second
+   *     bus the application qualifies so that it is not injected in the first one's place
    */
   @jakarta.inject.Inject
-  public StreamRuneAuthorizationValidator(Instance<VirtualThreadCommandBus> commandBuses) {
+  public StreamRuneAuthorizationValidator(
+      @jakarta.enterprise.inject.Any Instance<VirtualThreadCommandBus> commandBuses) {
     this.commandBuses = commandBuses;
   }
 

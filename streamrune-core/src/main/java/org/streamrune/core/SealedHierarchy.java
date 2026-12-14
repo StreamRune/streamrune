@@ -4,9 +4,10 @@ import java.util.List;
 
 /**
  * Reads the permitted subclasses of a sealed type for the framework's startup walks over sealed
- * hierarchies (dead-letter command registration, the authorization check, the {@code @Encrypted}
- * check, event type registration), and refuses a sealed type whose permitted subclasses cannot be
- * read instead of treating it as a leaf.
+ * hierarchies (the naming of commands, which every command bus runs when it is built, command type
+ * registration on an explicit registry, the authorization check, the {@code @Encrypted} check,
+ * event type registration), and refuses a sealed type whose permitted subclasses cannot be read
+ * instead of treating it as a leaf.
  *
  * <p><b>Why a sealed type can be unreadable.</b> A GraalVM native image answers {@link
  * Class#getPermittedSubclasses()} only for a sealed type registered for reflection. For any other
@@ -16,7 +17,7 @@ import java.util.List;
  * subtypes" would see only the root, silently:
  *
  * <ul>
- *   <li>a dead-lettered command of a registered root would not resolve;
+ *   <li>the commands of a registered root would have no name to be dispatched and stored under;
  *   <li>an annotated subtype would escape the authorization check;
  *   <li>an {@code Encrypted} field of a subtype would escape the startup guard;
  *   <li>the events of a registered hierarchy would have no name to be stored under.

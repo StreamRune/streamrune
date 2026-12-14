@@ -93,7 +93,9 @@ class StreamRuneProducersTest {
         unsatisfied(),
         unsatisfied(),
         unsatisfied(),
-        org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+        org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+        unsatisfied(),
+        unsatisfied());
   }
 
   @Test
@@ -488,7 +490,9 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied(),
+            unsatisfied());
     assertNotNull(bus);
     bus.close();
   }
@@ -518,7 +522,9 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied(),
+            unsatisfied());
     assertNotNull(bus);
     bus.close();
   }
@@ -553,7 +559,9 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied(),
+            unsatisfied());
 
     assertInstanceOf(org.streamrune.core.AsyncCommandBus.class, bus);
     bus.close();
@@ -1297,12 +1305,61 @@ class StreamRuneProducersTest {
         "leadership producer must NOT be @Dependent — that mints one instance per injection point");
   }
 
+  @Test
+  void theRetryRunnerOverAnotherBusReadsTheRegistryBeanElseTheCommandBusBeans() {
+    var busTypes = org.streamrune.core.SimpleCommandTypeRegistry.builder().build();
+    var bus = mock(VirtualThreadCommandBus.class);
+    when(bus.commandTypes()).thenReturn(busTypes);
+    var declared = org.streamrune.core.SimpleCommandTypeRegistry.builder().build();
+    var decorator = mock(org.streamrune.core.CommandBus.class);
+
+    // The runner reads a VirtualThreadCommandBus itself.
+    assertNull(StreamRuneProducers.replayRegistry(bus, satisfied(bus), satisfied(declared)));
+    assertSame(
+        declared,
+        StreamRuneProducers.replayRegistry(decorator, satisfied(bus), satisfied(declared)));
+    assertSame(
+        busTypes, StreamRuneProducers.replayRegistry(decorator, satisfied(bus), unsatisfied()));
+    // Neither: the start is refused with what to declare.
+    var refused =
+        assertThrows(
+            IllegalStateException.class,
+            () -> StreamRuneProducers.replayRegistry(decorator, unsatisfied(), unsatisfied()));
+    assertEquals(
+        org.streamrune.integration.CommandNamesWiring.noReplayRegistry(decorator.getClass()),
+        refused.getMessage());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void severalDefaultCommandBusesRefuseTheRetryRunner() {
+    Instance<org.streamrune.core.CommandBus> ambiguous = mock(Instance.class);
+    when(ambiguous.isAmbiguous()).thenReturn(true);
+    var refused =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                new StreamRuneProducers()
+                    .deadLetterRetryRunner(
+                        satisfied(mock(org.streamrune.core.DeadLetterQueue.class)),
+                        ambiguous,
+                        unsatisfied(),
+                        unsatisfied(),
+                        unsatisfied(),
+                        unsatisfied(),
+                        unsatisfied(),
+                        unsatisfied(),
+                        TestProperties.defaults()));
+    assertTrue(refused.getMessage().contains("Several CommandBus beans are @Default"));
+  }
+
   @SuppressWarnings("unchecked")
   private static <T> Instance<T> satisfied(T value) {
     Instance<T> inst = mock(Instance.class);
     when(inst.isUnsatisfied()).thenReturn(false);
     when(inst.isResolvable()).thenReturn(true);
     when(inst.get()).thenReturn(value);
+    when(inst.stream()).thenAnswer(invocation -> java.util.stream.Stream.of(value));
     return inst;
   }
 
@@ -1567,7 +1624,8 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            List.of(),
+            unsatisfied(),
+            unsatisfied(),
             props);
     assertNull(runner);
   }
@@ -1584,7 +1642,8 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            List.of(),
+            unsatisfied(),
+            unsatisfied(),
             TestProperties.defaults());
     assertNull(runner);
   }
@@ -1600,7 +1659,8 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            List.of(),
+            unsatisfied(),
+            satisfied(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             TestProperties.defaults());
     assertEquals(
         org.streamrune.core.DeadLetterRetryPolicy.UnkeyedReplay.OPERATOR_ONLY,
@@ -1615,7 +1675,8 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            List.of(),
+            unsatisfied(),
+            satisfied(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             TestProperties.of(
                 Map.of(
                     "streamrune.dead-letter.unkeyed-replay", "automatic",
@@ -1637,7 +1698,8 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            List.of(),
+            unsatisfied(),
+            satisfied(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             TestProperties.defaults());
     assertNotNull(runner);
     // No leadership bean present -> the runner defaults to NOOP (always leader = single-instance).
@@ -1673,7 +1735,8 @@ class StreamRuneProducersTest {
                     ambiguous,
                     unsatisfied(),
                     unsatisfied(),
-                    List.of(),
+                    unsatisfied(),
+                    satisfied(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
                     TestProperties.defaults()));
     assertTrue(
         ex.getMessage().contains("SubscriptionLeadership beans and none is the default"),
@@ -1695,7 +1758,8 @@ class StreamRuneProducersTest {
             satisfied(leadership),
             unsatisfied(),
             unsatisfied(),
-            List.of(),
+            unsatisfied(),
+            satisfied(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             TestProperties.defaults());
     assertNotNull(runner);
     assertSame(
@@ -1716,7 +1780,8 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            List.of(),
+            unsatisfied(),
+            satisfied(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             TestProperties.defaults());
     assertNotNull(runner, "a CryptoEngine bean must yield a crypto-aware DLQ mapper");
     var mapper = (com.fasterxml.jackson.databind.ObjectMapper) getField(runner, "objectMapper");
@@ -1737,7 +1802,8 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            List.of(),
+            unsatisfied(),
+            satisfied(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             TestProperties.defaults());
     assertNotNull(runner);
     var mapper = (com.fasterxml.jackson.databind.ObjectMapper) getField(runner, "objectMapper");
@@ -1762,7 +1828,8 @@ class StreamRuneProducersTest {
                 unsatisfied(),
                 unsatisfied(),
                 unsatisfied(),
-                List.of(),
+                unsatisfied(),
+                satisfied(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
                 TestProperties.defaults()));
   }
 
@@ -1783,7 +1850,8 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            List.of(),
+            unsatisfied(),
+            satisfied(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             TestProperties.defaults());
     assertNotNull(runner);
     var mapper = (com.fasterxml.jackson.databind.ObjectMapper) getField(runner, "objectMapper");
@@ -1832,7 +1900,9 @@ class StreamRuneProducersTest {
                     unsatisfied(),
                     unsatisfied(),
                     unsatisfied(),
-                    org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                    org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                    unsatisfied(),
+                    unsatisfied()));
     assertTrue(ex.getMessage().contains("PiiCommand"), ex.getMessage());
     assertTrue(ex.getMessage().contains("email"), ex.getMessage());
   }
@@ -1873,7 +1943,9 @@ class StreamRuneProducersTest {
                     unsatisfied(),
                     unsatisfied(),
                     unsatisfied(),
-                    org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                    org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                    unsatisfied(),
+                    unsatisfied()));
     assertTrue(
         ex.getMessage().contains("is already registered (aggregate type 'pii')"), ex.getMessage());
   }
@@ -1910,7 +1982,9 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied(),
+            unsatisfied());
     assertNotNull(bus);
     bus.close();
   }
@@ -1941,7 +2015,9 @@ class StreamRuneProducersTest {
                 unsatisfied(),
                 unsatisfied(),
                 unsatisfied(),
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                unsatisfied(),
+                unsatisfied()));
   }
 
   /**
@@ -1985,16 +2061,17 @@ class StreamRuneProducersTest {
             unsatisfied(), // no CommandInbox
             satisfied((org.streamrune.core.DeadLetterQueue) dlq),
             satisfied((StreamRuneMetrics) metrics),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied(),
+            unsatisfied());
 
     var command = new FailingCommand("agg-1");
     assertThrows(RuntimeException.class, () -> bus.execute(command));
 
     assertEquals(
         1, dlq.all().size(), "exactly one DLQ entry must be published through the auto-wired bus");
-    // The DLQ persists the FULLY-QUALIFIED command class name (collision-safe across
-    // bounded contexts), so the entry's commandType is the FQN, not the simple name.
-    assertEquals(FailingCommand.class.getName(), dlq.all().getFirst().commandType());
+    // The DLQ stores the command's registered name: by default its simple class name.
+    assertEquals("FailingCommand", dlq.all().getFirst().commandType());
     assertEquals(
         1,
         metrics.dlqPublished.get(),
@@ -2043,7 +2120,9 @@ class StreamRuneProducersTest {
             satisfied((org.streamrune.core.CommandInbox) inbox),
             satisfied((org.streamrune.core.DeadLetterQueue) dlq),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied(),
+            unsatisfied());
 
     assertEquals(
         org.streamrune.runtime.CommandDeadLetteredException.PendingOutcome.AWAITING_OPERATOR,
@@ -2072,7 +2151,7 @@ class StreamRuneProducersTest {
       java.time.Instant at) {
     return new org.streamrune.core.DeadLetterQueue.DeadLetterPublishRequest(
         "{}",
-        FailingCommand.class.getName(),
+        FailingCommand.class.getSimpleName(),
         org.streamrune.core.types.CommandId.of(commandId),
         org.streamrune.core.types.StreamId.of(
             org.streamrune.core.types.AggregateType.of("failing"),
@@ -2191,7 +2270,9 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied(),
+            unsatisfied());
 
     var runner =
         producers.deadLetterRetryRunner(
@@ -2201,12 +2282,8 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            List.of(
-                new org.streamrune.runtime.DeciderRegistration<>(
-                    org.streamrune.core.types.AggregateType.of("registry_test"),
-                    RegistryTestCommand.class,
-                    cmd -> org.streamrune.core.types.AggregateId.of(cmd.id()),
-                    new RegistryTestDecider(executed))),
+            unsatisfied(),
+            unsatisfied(),
             TestProperties.defaults());
     assertNotNull(runner);
 
@@ -2215,9 +2292,9 @@ class StreamRuneProducersTest {
     dlq.publish(
         new org.streamrune.core.DeadLetterQueue.DeadLetterPublishRequest(
             objectMapper.writeValueAsString(command),
-            // Exactly what VirtualThreadCommandBus.publishToDeadLetterQueue stores:
-            // its fully-qualified class name, command.getClass().getName().
-            RegistryTestCommand.class.getName(),
+            // What the bus stores: the command's registered name, by default its simple class
+            // name.
+            RegistryTestCommand.class.getSimpleName(),
             commandId,
             org.streamrune.core.types.StreamId.of(
                 org.streamrune.core.types.AggregateType.of("registry_test"),
@@ -2340,7 +2417,9 @@ class StreamRuneProducersTest {
             unsatisfied(),
             unsatisfied(),
             unsatisfied(),
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP)) {
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            unsatisfied(),
+            unsatisfied())) {
       bus.execute(new SnapshotProbeCommand("agg-snap"));
     }
     return seen.get();
