@@ -18,6 +18,10 @@ updates:
       # Agroal follows the version Quarkus ships: streamrune-quarkus compiles against its API only
       # and runs on the application's Quarkus. Raise it by hand with the Quarkus version.
       - dependency-name: "io.agroal:*"
+      # The Quarkus Security API (SecurityIdentity) follows the version the Quarkus BOM manages:
+      # streamrune-quarkus names its types and runs on the application's Quarkus. Raise it by hand
+      # with the Quarkus version (verifyQuarkusManagedVersions checks it).
+      - dependency-name: "io.quarkus.security:*"
   - package-ecosystem: github-actions
     directory: /
     schedule:

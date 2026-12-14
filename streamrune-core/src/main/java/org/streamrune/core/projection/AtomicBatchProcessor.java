@@ -161,13 +161,13 @@ public interface AtomicBatchProcessor {
    * rather than a silent double-apply in production.
    *
    * <p>The fence orders batches against the takeover stamp; it does not wait for a batch already
-   * running. A transactional processor that holds its checkpoint row locked across the updater
-   * makes the stamp wait for that batch. A processor that cannot hold a lock across the updater (a
-   * search index, for example) checks the epoch and then writes: it rejects every batch that starts
-   * after the stamp, and it can never move the checkpoint for a superseded epoch, but a batch that
-   * passed the check before the stamp may still land its writes. Such a store keeps each document
-   * monotonic on its own, for example with a per-document version, so a write from the stale batch
-   * never replaces a newer one.
+   * running. A processor that holds a lock across the updater (the checkpoint row's, or SQLite's
+   * write lock), transactional or not, makes the stamp wait for that batch. A processor that cannot
+   * hold a lock across the updater (a search index, for example) checks the epoch and then writes:
+   * it rejects every batch that starts after the stamp, and it can never move the checkpoint for a
+   * superseded epoch, but a batch that passed the check before the stamp may still land its writes.
+   * Such a store keeps each document monotonic on its own, for example with a per-document version,
+   * so a write from the stale batch never replaces a newer one.
    *
    * <p>Defaults to {@code false}: a processor that has not deliberately implemented the fence does
    * not have one. The framework's {@code JdbcProjectionRepository} overrides it, under the same

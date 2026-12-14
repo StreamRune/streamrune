@@ -6,6 +6,8 @@ quarkus = "3.40.1"
 # (compileOnly) to open the crypto-forget LISTEN pool from the application's Agroal datasource.
 agroal = "3.2.1"
 # The Quarkus Security API (SecurityIdentity) Quarkus 3.40 pins; streamrune-quarkus names its types.
+# verifyQuarkusManagedVersions in streamrune-quarkus fails when it differs from the Quarkus BOM's,
+# and so it does for agroal above.
 quarkus-security-api = "2.3.2"
 micronaut = "5.2.27"
 micronaut-security = "5.4.0"
@@ -57,7 +59,7 @@ opentelemetry = "1.47.0"
 # applies the application's BOM and Gradle takes the highest version requested. Declaring more than
 # the Quarkus-managed version would raise Micrometer in a Gradle-built Quarkus application above
 # the one the Quarkus Micrometer extension is written for, and its native image then fails to build
-# (verifyMicrometerVersion in streamrune-quarkus checks this).
+# (verifyQuarkusManagedVersions in streamrune-quarkus checks this).
 micrometer = "1.16.3"
 
 # Security

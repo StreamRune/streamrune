@@ -205,8 +205,8 @@ method once it wants the delegate's answer instead of the default.
 
 Some interfaces are provided by StreamRune only: applications call them and do not implement them,
 and they may gain abstract methods in a minor release. They are `StreamRuneBackend`,
-`BackendStores`, `CryptoBackend`, `StreamSubscription`, `AsyncCommandBus`, `RetentionSweeper` and
-`ListenDataSource`; the javadoc of each says so.
+`BackendStores`, `CryptoBackend`, `StreamSubscription`, `RetentionSweeper` and `ListenDataSource`;
+the javadoc of each says so.
 
 Within 1.x, these changes are compatible as well:
 
@@ -214,10 +214,11 @@ Within 1.x, these changes are compatible as well:
   accessors only get added. Read a record through its accessors: a record pattern
   (`case EventEnvelope(var a, ...)`) and code that depends on the number or order of components are
   not covered. A component added to a record that an application's own store returns has a defined
-  value when that store does not set it, the one that keeps the behaviour from before the
-  component.
+  value when the store builds the record with a constructor that predates the component: the value
+  that keeps the behaviour from before the component.
 - A public enum may gain constants, so a `switch` over one needs a `default` branch. The exception
-  is an enum listed here as closed, which never gains one: `CommandBus.ShortCircuitReason`.
+  is an enum listed here as closed, which never gains one: `CommandBus.ShortCircuitReason`,
+  `SortDirection` and `SpanKind`.
 - A sealed hierarchy of the API (`SnapshotPolicy`, `SagaDeadLetterStore.HoldResult`) may gain
   permitted subtypes, so a `switch` over one needs a `default` branch too.
 

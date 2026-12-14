@@ -349,11 +349,10 @@ public class BackgroundRelayHealthContributor {
   /**
    * Registers a retention sweeper to be reported on. A {@code null} is ignored. The component name
    * is the sweeper's own {@link RetentionSweeper#name()} (e.g. {@code outbox-retention-sweeper}).
-   * Until this hook existed the four retention sweepers exposed no liveness at all and nothing
-   * registered them, so a sweeper thread killed by an {@link Error} (which {@link
-   * ResilientPollLoop} cannot retry) was invisible: its table grew unbounded and the gauge it fed —
-   * {@code streamrune.saga.faulted_backlog} is sampled only by the saga dead-letter sweeper — froze
-   * at its last value while {@code /health} stayed UP. A sweeper whose retention is disabled never
+   * Without it, a sweeper thread killed by an {@link Error} (which {@link ResilientPollLoop} cannot
+   * retry) is invisible: its table grows unbounded and the gauge it feeds — {@code
+   * streamrune.saga.faulted_backlog} is sampled only by the saga dead-letter sweeper — freezes at
+   * its last value while {@code /health} stays UP. A sweeper whose retention is disabled never
    * starts a thread and reports UP; a started sweeper whose thread died reports DOWN.
    */
   public void registerRetentionSweeper(RetentionSweeper sweeper) {

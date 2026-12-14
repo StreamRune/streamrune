@@ -1195,16 +1195,16 @@ calls, not API. The wiring helpers and startup checks that only the integrations
 `streamrune-postgres`, and the integrations' saga parallelism check
 (`SagaParallelismStartupCheck`), projection key check (`ProjectionKeysValidator`, Quarkus) and
 projection index declaration (`ProjectionIndexDeclarer`, Quarkus and Micronaut). The integrations
-always register these `@Internal` beans themselves: a bean of the application's own of such a type
-does not replace them. The Spring
+always register their startup checks and index declaration themselves: declaring a bean of such a
+type adds a bean and does not disable or replace them. The Spring
 auto-configuration classes listed in `META-INF/spring/…AutoConfiguration.imports`, whose names
 `spring.autoconfigure.exclude` takes, are public API. Interfaces that applications
 implement (`EventStore`, `CommandBus`, `CommandInterceptor`, `SagaStore` and the other ports) may
 gain `default` methods in a minor release. The interfaces StreamRune alone implements
-(`StreamRuneBackend`, `BackendStores`, `CryptoBackend`, `StreamSubscription`, `AsyncCommandBus`,
-`RetentionSweeper`, `ListenDataSource`) may gain abstract methods. Records may gain components (the
+(`StreamRuneBackend`, `BackendStores`, `CryptoBackend`, `StreamSubscription`, `RetentionSweeper`,
+`ListenDataSource`) may gain abstract methods. Records may gain components (the
 existing constructors stay; record patterns are not covered), public enums may gain constants
-except the closed `CommandBus.ShortCircuitReason`, and sealed hierarchies may gain permitted
+except the closed `CommandBus.ShortCircuitReason`, `SortDirection` and `SpanKind`, and sealed hierarchies may gain permitted
 subtypes. A `CommandBus` or `EventStore` decorator forwards every
 method, the defaults included, on the calling thread (the class javadoc of each says why);
 `ForwardingCommandBus` and `ForwardingEventStore` in `streamrune-test` do. So does every decorator
@@ -1270,10 +1270,11 @@ interface it decorates to the interface's default. See [API stability](README.md
   (`micronaut-management`) and Micronaut Security (`micronaut-security`) in `streamrune-micronaut`.
   Spring Security and OpenTelemetry in `streamrune-spring`, the Quarkus Security extension and
   Agroal in `streamrune-quarkus`, and OpenTelemetry in `streamrune-micronaut` are optional too, and
-  no public signature names their types. Two APIs of such features reach the compile scope through
-  other dependencies all the same: the Bean Validation API through `streamrune-runtime` (the
-  validation provider stays the application's), and the Quarkus Security API
-  (`io.quarkus.security:quarkus-security`, with `SecurityIdentity`) through `streamrune-quarkus`.
+  no public signature names their types. The Bean Validation API reaches the compile scope through
+  `streamrune-runtime` all the same (the validation provider stays the application's).
+  `streamrune-quarkus` brings the Quarkus Security API (`io.quarkus.security:quarkus-security`) at
+  compile scope, because its producers name `SecurityIdentity`; the Quarkus Security extension
+  that authenticates stays optional.
   `check` holds every module to this (`verifyApiSurface`), and fails on an optional dependency a
   signature names that the module's list leaves out, and on a listed one no signature names. So
   `streamrune-integration-api` brings Micrometer (`micrometer-core`) at `compile` scope;

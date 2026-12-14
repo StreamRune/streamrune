@@ -7,9 +7,6 @@ import java.util.concurrent.CompletableFuture;
  *
  * <p>This interface provides async command processing for high-throughput scenarios where blocking
  * the calling thread is not acceptable.
- *
- * <p><b>Provided by StreamRune.</b> StreamRune implements it; applications call it and do not
- * implement it, and it may gain abstract methods in a minor release.
  */
 public interface AsyncCommandBus {
 

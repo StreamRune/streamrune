@@ -119,9 +119,11 @@ import javax.tools.ToolProvider;
  * {@code default} method added to the interface later would otherwise compile in the decorator and
  * answer with the default, not with what the decorated instance answers. A decorator that keeps a
  * default on purpose names it with {@code --decorator-inherits <binary class name>#<method
- * name>(<parameter types>)}, the parameter types as binary names separated by commas (for example
- * {@code org.acme.Logging#log(java.lang.String,int[])}), so that an overload added later is not
- * excused with it.
+ * name>(<parameter types>)}, the parameter types erased, as in the method descriptor, and written
+ * as binary names separated by commas (for example {@code
+ * org.acme.Logging#log(java.lang.String,int[])}; {@code <C extends Command> execute(C)} is {@code
+ * execute(org.streamrune.core.Command)}), so that an overload added later is not excused with it. A
+ * violation names the method in the same form.
  *
  * <p>Arguments: {@code --mode check|dump}, {@code --module <gradle path>}, {@code --baseline
  * <file>}, {@code --report <file>}, and one or more {@code --classes <dir>}, {@code --classpath
@@ -1076,7 +1078,8 @@ public final class ApiSurfaceCheck {
 
   /**
    * A method, from its name and descriptor, as {@code --decorator-inherits} names it: the name and
-   * the parameter types as binary names, separated by commas, in parentheses.
+   * the parameter types, erased as in the descriptor, as binary names separated by commas, in
+   * parentheses.
    */
   private static String method(String nameAndDescriptor) {
     int paren = nameAndDescriptor.indexOf('(');
