@@ -599,6 +599,17 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
   }
 
   /**
+   * The registry this runner resolves a stored command type through: the registry of the command
+   * bus it replays on when that bus is a {@link VirtualThreadCommandBus} or a {@link StreamRune},
+   * or the one given to {@link Builder#commandTypeRegistry}.
+   *
+   * @return the registry; never {@code null}
+   */
+  public CommandTypeRegistry commandTypes() {
+    return commandTypes;
+  }
+
+  /**
    * The command-inbox retention window the stale-key refusal measures against, or {@code null} when
    * the runner refuses nothing (none was set, or zero or negative — an inbox that is never pruned).
    */

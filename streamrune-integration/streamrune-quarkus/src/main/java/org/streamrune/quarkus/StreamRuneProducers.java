@@ -1498,6 +1498,13 @@ public class StreamRuneProducers {
    * application that declares a {@link DeciderRegistration} bean declares that registry too; an
    * application without deciders that declares none gets an empty one.
    *
+   * <p><b>Command names:</b> the bus names every command through the registry it derives from the
+   * {@link DeciderRegistration} beans, applying the application's {@link
+   * org.streamrune.core.CommandNames} bean when it declares one; or through the application's
+   * {@link org.streamrune.core.CommandTypeRegistry} bean, which names every command itself. One of
+   * either, never both; {@link StreamRuneCommandNamesValidator} refuses a bean that a bus the
+   * application produces itself was not built with.
+   *
    * <p><b>Interceptor chain:</b> the union of the application's {@link CommandInterceptor} beans
    * and the framework's, collected through {@link CommandInterceptorBeans} rather than an {@code
    * Instance} — Arc's resolution of an {@code Instance} (or {@code @All List}) drops every
@@ -1551,7 +1558,9 @@ public class StreamRuneProducers {
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code
    *     EventTypeRegistryWiringMessages.noRegistry}, or exists and the EventTypeRegistry bean
-   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if multiple
+   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if two {@code
+   *     CommandNames} beans, two {@code CommandTypeRegistry} beans, or one of each exist (the
+   *     messages of {@code CommandNamesWiring}), or the bus refuses the names; if multiple
    *     CryptoEngine beans exist (none resolvable); or if a registered command type has an
    *     {@code @Encrypted} field with no CryptoEngine configured
    */
@@ -1573,7 +1582,19 @@ public class StreamRuneProducers {
       Instance<CommandInbox> commandInboxInstance,
       Instance<org.streamrune.core.DeadLetterQueue> deadLetterQueueInstance,
       Instance<org.streamrune.core.StreamRuneMetrics> metricsInstance,
-      StreamRuneTracing tracing) {
+      StreamRuneTracing tracing,
+      Instance<org.streamrune.core.CommandNames> commandNamesInstance,
+      Instance<org.streamrune.core.CommandTypeRegistry> commandTypeRegistryInstance) {
+
+    // The application's command names, or its explicit command registry: one of either, never
+    // both. Refused here as well as by the validator, because the bus is built before it runs.
+    List<org.streamrune.core.CommandNames> commandNames = commandNamesInstance.stream().toList();
+    List<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries =
+        commandTypeRegistryInstance.stream().toList();
+    org.streamrune.integration.CommandNamesWiring.requireOneOfEach(
+        commandNames, commandTypeRegistries);
+    org.streamrune.integration.CommandNamesWiring.requireNotBoth(
+        commandNames, commandTypeRegistries);
 
     // The application's registry names every event its deciders return; an application with a
     // decider and no registry could name none, so its start is refused.
@@ -1673,6 +1694,8 @@ public class StreamRuneProducers {
     for (DeciderRegistration<?, ?, ?> reg : registrations) {
       register(builder, reg);
     }
+    commandNames.forEach(builder::commandNames);
+    commandTypeRegistries.forEach(builder::commandTypeRegistry);
 
     return builder.build();
   }
@@ -1703,8 +1726,9 @@ public class StreamRuneProducers {
    *
    * <p><b>Command-type registry:</b> the runner resolves a stored DLQ entry's command type through
    * the registry the command bus names every command with. It reads it from a {@code
-   * VirtualThreadCommandBus}; for a bus it cannot read it from, it is given the registry derived
-   * from the same {@link DeciderRegistration} beans the integration's bus is built from.
+   * VirtualThreadCommandBus}; for a bus it cannot read it from, it is given the registry of the
+   * {@code VirtualThreadCommandBus} bean, else the application's {@code CommandTypeRegistry} bean
+   * ({@link #replayRegistry}).
    *
    * @throws IllegalStateException if multiple CryptoEngine beans exist — silently skipping
    *     encryption would persist {@code @Encrypted} DLQ payloads as PLAINTEXT
@@ -1719,7 +1743,8 @@ public class StreamRuneProducers {
       Instance<org.streamrune.core.subscription.SubscriptionLeadership> leadershipInstance,
       Instance<org.streamrune.core.StreamRuneMetrics> metricsInstance,
       Instance<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthInstance,
-      @All List<DeciderRegistration<?, ?, ?>> registrations,
+      Instance<VirtualThreadCommandBus> commandBuses,
+      Instance<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries,
       StreamRuneQuarkusProperties properties) {
     if (!properties.deadLetter().enabled() || !dlq.isResolvable() || !commandBus.isResolvable()) {
       return null;
@@ -1752,12 +1777,10 @@ public class StreamRuneProducers {
             .inboxRetentionMaxAge(properties.inbox().retentionMaxAge())
             .pollInterval(properties.deadLetter().retryInterval());
 
-    if (!(commandBus.get() instanceof org.streamrune.runtime.VirtualThreadCommandBus)) {
-      // The bus the runner cannot read the registry from is the integration's own, built from
-      // these registrations without CommandNames: the derived registry is the one it names with.
-      builder.commandTypeRegistry(
-          org.streamrune.runtime.DerivedCommandTypes.from(
-              registrations, org.streamrune.core.CommandNames.builder().build()));
+    org.streamrune.core.CommandTypeRegistry commandTypes =
+        replayRegistry(commandBus.get(), commandBuses, commandTypeRegistries);
+    if (commandTypes != null) {
+      builder.commandTypeRegistry(commandTypes);
     }
 
     // Thread the single-active-consumer leadership bean (LeaseBasedLeadership when a
@@ -1779,6 +1802,30 @@ public class StreamRuneProducers {
       relayHealthInstance.get().registerDlqRetryRunner(runner);
     }
     return runner;
+  }
+
+  /**
+   * The registry the dead-letter retry runner reads stored command names with when the command bus
+   * it replays on is not a {@link VirtualThreadCommandBus} (an application's decorator), which the
+   * runner cannot read the registry from: the registry of the {@code VirtualThreadCommandBus} bean
+   * (buses that are several name alike, {@link StreamRuneCommandNamesValidator}), else the
+   * application's {@code CommandTypeRegistry} bean. {@code null} when the runner reads the bus
+   * itself, or when neither exists — the runner's builder then refuses the bus, naming the registry
+   * it needs.
+   */
+  static org.streamrune.core.CommandTypeRegistry replayRegistry(
+      org.streamrune.core.CommandBus commandBus,
+      Instance<VirtualThreadCommandBus> commandBuses,
+      Instance<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries) {
+    if (commandBus instanceof VirtualThreadCommandBus) {
+      return null;
+    }
+    var buses = commandBuses.stream().toList();
+    if (!buses.isEmpty()) {
+      return buses.getFirst().commandTypes();
+    }
+    var registries = commandTypeRegistries.stream().toList();
+    return registries.size() == 1 ? registries.getFirst() : null;
   }
 
   /**

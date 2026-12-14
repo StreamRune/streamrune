@@ -372,7 +372,10 @@ class CommandNamingBusTest {
     var decorated = new ForwardingCommandBus(bus);
 
     assertThrows(IllegalArgumentException.class, () -> runner(decorated).build());
-    runner(decorated).commandTypeRegistry(bus.commandTypes()).build();
+    assertSame(
+        bus.commandTypes(),
+        runner(decorated).commandTypeRegistry(bus.commandTypes()).build().commandTypes());
+    assertSame(bus.commandTypes(), runner(bus).build().commandTypes());
 
     var disagreeing =
         SimpleCommandTypeRegistry.builder()
@@ -412,7 +415,7 @@ class CommandNamingBusTest {
                     (s, e) -> new OrderState(s.events() + 1)))
             .build()) {
       assertEquals("order.place", facade.commandTypes().commandTypeOf(OrderCommand.Place.class));
-      runner(facade).build();
+      assertSame(facade.commandTypes(), runner(facade).build().commandTypes());
     }
   }
 

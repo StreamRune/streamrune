@@ -191,6 +191,7 @@ public final class org.streamrune.runtime.DeadLetterRetryRunner implements java.
   public boolean isStarted()
   public int consecutiveFailures()
   public java.time.Duration inboxRetentionMaxAge()
+  public org.streamrune.core.CommandTypeRegistry commandTypes()
   public org.streamrune.core.DeadLetterRetryPolicy policy()
   public org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome retry(org.streamrune.core.types.CommandId)
   public org.streamrune.runtime.DeadLetterRetryRunner$RetryOutcome retry(org.streamrune.core.types.CommandId, boolean)

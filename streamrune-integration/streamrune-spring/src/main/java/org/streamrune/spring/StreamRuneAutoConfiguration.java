@@ -44,6 +44,7 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.integration.AuthenticatedUserResolver;
+import org.streamrune.integration.CommandNamesWiring;
 import org.streamrune.integration.EventTypeRegistryWiringMessages;
 import org.streamrune.integration.MicrometerStreamRuneMetrics;
 import org.streamrune.integration.RequestIdentityPolicy;
@@ -593,6 +594,13 @@ public class StreamRuneAutoConfiguration {
    * application that declares a {@link DeciderRegistration} bean declares that registry too; an
    * application without deciders that declares none gets an empty one.
    *
+   * <p><b>Command names:</b> the bus names every command through the registry it derives from the
+   * {@link DeciderRegistration} beans, applying the application's {@link
+   * org.streamrune.core.CommandNames} bean when it declares one; or through the application's
+   * {@link org.streamrune.core.CommandTypeRegistry} bean, which names every command itself. One of
+   * either, never both; {@link StreamRuneCommandNamesValidator} refuses a bean that a bus the
+   * application builds itself was not built with.
+   *
    * <p><b>Interceptor ordering:</b> auto-registered interceptors carry explicit {@link Order}
    * values (the {@code ORDER_*} constants of {@link CommandInterceptorOrdering}), so the chain is
    * deterministic: OpenTelemetry → Audit → Authorization → AnnotationAuthorization → BeanValidation
@@ -635,7 +643,9 @@ public class StreamRuneAutoConfiguration {
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code
    *     EventTypeRegistryWiringMessages.noRegistry}, or exists and the EventTypeRegistry bean
-   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if multiple
+   *     answers {@code eventTypeOf} with {@code UnsupportedOperationException}; if two {@code
+   *     CommandNames} beans, two {@code CommandTypeRegistry} beans, or one of each exist (the
+   *     messages of {@code CommandNamesWiring}), or the bus refuses the names; if multiple
    *     CryptoEngine beans exist with none marked {@code @Primary} — silently skipping encryption
    *     would persist @Encrypted DLQ payloads as plaintext; or if a registered command type has an
    *     {@code @Encrypted} field with no CryptoEngine configured
@@ -655,10 +665,20 @@ public class StreamRuneAutoConfiguration {
       ObjectProvider<CryptoEngine> cryptoEngineProvider,
       ObjectProvider<CommandInbox> commandInboxProvider,
       ObjectProvider<RequestAttributeContextSource> requestContextSourceProvider,
-      ObjectProvider<StreamRuneTracing> tracingProvider) {
+      ObjectProvider<StreamRuneTracing> tracingProvider,
+      ObjectProvider<org.streamrune.core.CommandNames> commandNamesProvider,
+      ObjectProvider<org.streamrune.core.CommandTypeRegistry> commandTypeRegistryProvider) {
 
     List<DeciderRegistration<?, ?, ?>> registrations =
         registrationProvider.orderedStream().toList();
+    // The application's command names, or its explicit command registry: one of either, never
+    // both. Refused here as well as by the validator, because the bus is built before it runs.
+    List<org.streamrune.core.CommandNames> commandNames =
+        commandNamesProvider.orderedStream().toList();
+    List<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries =
+        commandTypeRegistryProvider.orderedStream().toList();
+    CommandNamesWiring.requireOneOfEach(commandNames, commandTypeRegistries);
+    CommandNamesWiring.requireNotBoth(commandNames, commandTypeRegistries);
     // The application's registry names every event its deciders return; an application with a
     // decider and no registry could name none, so its start is refused.
     EventTypeRegistry eventTypeRegistry = eventTypeRegistryProvider.getIfAvailable();
@@ -746,6 +766,8 @@ public class StreamRuneAutoConfiguration {
     commandInboxProvider.ifAvailable(builder::commandInbox);
 
     registrations.forEach(reg -> registerDecider(builder, reg));
+    commandNames.forEach(builder::commandNames);
+    commandTypeRegistries.forEach(builder::commandTypeRegistry);
 
     return builder.build();
   }
@@ -1317,6 +1339,21 @@ public class StreamRuneAutoConfiguration {
   }
 
   /**
+   * Fails startup when the application's command names would not be the names its command buses
+   * store: two {@code CommandNames} or two {@code CommandTypeRegistry} beans, one of each, a bean
+   * that a {@link VirtualThreadCommandBus} bean was not built with, or two buses that name one
+   * command class differently. Checks every bus, the auto-configured one or the application's own.
+   */
+  @Bean
+  @ConditionalOnMissingBean(StreamRuneCommandNamesValidator.class)
+  public StreamRuneCommandNamesValidator streamRuneCommandNamesValidator(
+      ObjectProvider<VirtualThreadCommandBus> commandBuses,
+      ObjectProvider<org.streamrune.core.CommandNames> commandNames,
+      ObjectProvider<org.streamrune.core.CommandTypeRegistry> commandTypeRegistries) {
+    return new StreamRuneCommandNamesValidator(commandBuses, commandNames, commandTypeRegistries);
+  }
+
+  /**
    * Fails startup when a registered saga carries an {@code @Encrypted} saga-state field but no
    * {@link CryptoEngine} bean is configured — fail-closed instead of silently persisting that PII
    * as plaintext in {@code saga_state}.
@@ -1543,7 +1580,6 @@ public class StreamRuneAutoConfiguration {
       org.streamrune.core.DeadLetterQueue deadLetterQueue,
       VirtualThreadCommandBus commandBus,
       ObjectProvider<CryptoEngine> cryptoEngineProvider,
-      ObjectProvider<DeciderRegistration<?, ?, ?>> registrationProvider,
       ObjectProvider<org.streamrune.core.subscription.SubscriptionLeadership> leadershipProvider,
       ObjectProvider<org.streamrune.core.StreamRuneMetrics> metricsProvider,
       ObjectProvider<org.streamrune.runtime.BackgroundRelayHealthContributor> relayHealthProvider,

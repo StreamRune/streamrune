@@ -2106,6 +2106,13 @@ class MicronautBeanWiringTest {
     assertTrue(
         authValidator < sagaSweeperLifecycleStart,
         "StreamRuneAuthorizationValidator must run before SagaCompensationRetryLifecycle");
+    int commandNamesValidator = new StreamRuneCommandNamesValidator(null, null, null).getOrder();
+    assertTrue(
+        commandNamesValidator < lifecycleStart,
+        "StreamRuneCommandNamesValidator must run before StreamRuneLifecycle");
+    assertTrue(
+        commandNamesValidator < sagaSweeperLifecycleStart,
+        "StreamRuneCommandNamesValidator must run before SagaCompensationRetryLifecycle");
     assertTrue(
         cryptoValidator < sagaSweeperLifecycleStart,
         "SagaStateCryptoValidator must run before SagaCompensationRetryLifecycle");

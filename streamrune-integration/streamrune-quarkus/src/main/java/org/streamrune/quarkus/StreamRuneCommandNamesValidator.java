@@ -1,0 +1,85 @@
+package org.streamrune.quarkus;
+
+import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.Priority;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
+import jakarta.interceptor.Interceptor;
+import java.util.List;
+import org.streamrune.core.CommandNames;
+import org.streamrune.core.CommandTypeRegistry;
+import org.streamrune.integration.CommandNamesWiring;
+import org.streamrune.runtime.VirtualThreadCommandBus;
+
+/**
+ * Fails application startup when the application's command names would not be the names its command
+ * buses store. Delegates to {@code CommandNamesWiring}, whose checks the three integrations share:
+ * two {@link CommandNames} beans or two {@link CommandTypeRegistry} beans, a bean of each, a bean
+ * that a {@link VirtualThreadCommandBus} bean was not built with, and two buses that give one
+ * command class two names.
+ *
+ * <p>Checks every {@link VirtualThreadCommandBus} bean — the produced one or the application's own.
+ * A bus the application produces itself takes the place of the integration's, so a {@code
+ * CommandNames} bean the application declares reaches it only through its own builder; without this
+ * check such a bean would be silently unused, and the bus would store the default names. The bus is
+ * a lazily created singleton, so resolving it here builds it at startup; the refusal therefore
+ * fails startup rather than the first command. A {@code CommandNames} bean is compared by instance:
+ * declare it {@code @Singleton}, so that the bus and this check see the same one.
+ */
+@ApplicationScoped
+public class StreamRuneCommandNamesValidator {
+
+  private final Instance<VirtualThreadCommandBus> commandBuses;
+  private final Instance<CommandNames> commandNames;
+  private final Instance<CommandTypeRegistry> commandTypeRegistries;
+
+  /**
+   * Creates the validator.
+   *
+   * @param commandBuses every command bus of the application
+   * @param commandNames every {@code CommandNames} bean
+   * @param commandTypeRegistries every {@code CommandTypeRegistry} bean
+   */
+  @jakarta.inject.Inject
+  public StreamRuneCommandNamesValidator(
+      Instance<VirtualThreadCommandBus> commandBuses,
+      Instance<CommandNames> commandNames,
+      Instance<CommandTypeRegistry> commandTypeRegistries) {
+    this.commandBuses = commandBuses;
+    this.commandNames = commandNames;
+    this.commandTypeRegistries = commandTypeRegistries;
+  }
+
+  /**
+   * Client-proxy constructor — see {@link StreamRuneConfigValidator#StreamRuneConfigValidator()}
+   * for the rationale. Never used for a real instance.
+   */
+  protected StreamRuneCommandNamesValidator() {
+    this.commandBuses = null;
+    this.commandNames = null;
+    this.commandTypeRegistries = null;
+  }
+
+  /**
+   * Runs the checks. {@code @Priority} sits on the EVENT PARAMETER (Arc ignores a method-level one
+   * for observer ordering), at {@code LIBRARY_BEFORE}, so the check runs before {@link
+   * StreamRuneLifecycle} starts any runner; {@code public} for the cross-classloader reason given
+   * on {@link StreamRuneConfigValidator#validate}.
+   *
+   * @param event the Quarkus startup event
+   * @throws IllegalStateException with the message of the first check that refuses
+   */
+  public void validate(
+      @Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent event) {
+    List<CommandNamesWiring.Bus> buses =
+        commandBuses.stream()
+            .map(
+                bus ->
+                    new CommandNamesWiring.Bus(
+                        bus.commandNames(), bus.commandTypeRegistry(), bus.commandTypes()))
+            .toList();
+    CommandNamesWiring.check(
+        buses, commandNames.stream().toList(), commandTypeRegistries.stream().toList());
+  }
+}

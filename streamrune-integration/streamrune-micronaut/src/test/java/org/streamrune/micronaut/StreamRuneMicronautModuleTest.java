@@ -110,7 +110,9 @@ class StreamRuneMicronautModuleTest {
         null,
         null,
         false,
-        org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+        org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+        List.of(),
+        List.of());
   }
 
   @Test
@@ -148,7 +150,9 @@ class StreamRuneMicronautModuleTest {
             null,
             null,
             false,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            List.of(),
+            List.of());
     assertNotNull(bus);
     bus.close();
   }
@@ -193,7 +197,9 @@ class StreamRuneMicronautModuleTest {
                     null,
                     null,
                     false,
-                    org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                    org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                    List.of(),
+                    List.of()));
     assertTrue(ex.getMessage().contains("PiiCommand"), ex.getMessage());
     assertTrue(ex.getMessage().contains("email"), ex.getMessage());
   }
@@ -234,7 +240,9 @@ class StreamRuneMicronautModuleTest {
             null,
             null,
             false,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            List.of(),
+            List.of());
     assertNotNull(bus);
     bus.close();
   }
@@ -264,7 +272,9 @@ class StreamRuneMicronautModuleTest {
                 null,
                 null,
                 false,
-                org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                List.of(),
+                List.of()));
   }
 
   /**
@@ -308,7 +318,9 @@ class StreamRuneMicronautModuleTest {
                     null,
                     null,
                     false,
-                    org.streamrune.core.tracing.StreamRuneTracing.NOOP));
+                    org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+                    List.of(),
+                    List.of()));
     assertTrue(
         ex.getMessage().contains("is already registered (aggregate type 'pii')"), ex.getMessage());
     assertTrue(ex.getMessage().contains(PiiCommand.class.getName()), ex.getMessage());
@@ -358,16 +370,17 @@ class StreamRuneMicronautModuleTest {
             dlq,
             metrics,
             false,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            List.of(),
+            List.of());
 
     var command = new FailingCommand("agg-1");
     assertThrows(RuntimeException.class, () -> bus.execute(command));
 
     assertEquals(
         1, dlq.all().size(), "exactly one DLQ entry must be published through the auto-wired bus");
-    // The DLQ persists the FULLY-QUALIFIED command class name (collision-safe across
-    // bounded contexts), so the entry's commandType is the FQN, not the simple name.
-    assertEquals(FailingCommand.class.getName(), dlq.all().getFirst().commandType());
+    // The DLQ stores the command's registered name: by default its simple class name.
+    assertEquals("FailingCommand", dlq.all().getFirst().commandType());
     assertEquals(
         1,
         metrics.dlqPublished.get(),
@@ -424,7 +437,9 @@ class StreamRuneMicronautModuleTest {
             dlq,
             null,
             false,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            List.of(),
+            List.of());
 
     assertEquals(
         org.streamrune.runtime.CommandDeadLetteredException.PendingOutcome.AWAITING_OPERATOR,
@@ -455,7 +470,7 @@ class StreamRuneMicronautModuleTest {
       java.time.Instant at) {
     return new org.streamrune.core.DeadLetterQueue.DeadLetterPublishRequest(
         "{}",
-        FailingCommand.class.getName(),
+        FailingCommand.class.getSimpleName(),
         org.streamrune.core.types.CommandId.of(commandId),
         org.streamrune.core.types.StreamId.of(
             org.streamrune.core.types.AggregateType.of("failing"),
@@ -1105,6 +1120,7 @@ class StreamRuneMicronautModuleTest {
             mock(org.streamrune.core.CommandBus.class),
             List.of(),
             List.of(),
+            List.of(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             null,
             null,
             null,
@@ -1131,6 +1147,7 @@ class StreamRuneMicronautModuleTest {
             mock(org.streamrune.core.CommandBus.class),
             List.of(),
             List.of(),
+            List.of(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             leadership,
             null,
             null,
@@ -1158,6 +1175,7 @@ class StreamRuneMicronautModuleTest {
                 mock(org.streamrune.core.CommandBus.class),
                 engines,
                 List.of(),
+                List.of(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
                 null,
                 null,
                 null,
@@ -1175,6 +1193,7 @@ class StreamRuneMicronautModuleTest {
             mock(org.streamrune.core.CommandBus.class),
             List.of(crypto),
             List.of(),
+            List.of(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             null,
             null,
             null,
@@ -1198,6 +1217,7 @@ class StreamRuneMicronautModuleTest {
             mock(org.streamrune.core.CommandBus.class),
             List.of(),
             List.of(),
+            List.of(org.streamrune.core.SimpleCommandTypeRegistry.builder().build()),
             null,
             null,
             null,
@@ -1243,11 +1263,14 @@ class StreamRuneMicronautModuleTest {
             null,
             null,
             false,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            List.of(),
+            List.of());
     var dlq = new org.streamrune.test.InMemoryDeadLetterQueue();
 
     var byDefault =
-        module.deadLetterRetryRunner(dlq, bus, List.of(), List.of(), null, null, null, defaults);
+        module.deadLetterRetryRunner(
+            dlq, bus, List.of(), List.of(), List.of(), null, null, null, defaults);
     assertEquals(
         org.streamrune.core.DeadLetterRetryPolicy.UnkeyedReplay.OPERATOR_ONLY,
         byDefault.policy().unkeyedReplay());
@@ -1259,11 +1282,32 @@ class StreamRuneMicronautModuleTest {
             "inboxRetentionMaxAge",
             java.time.Duration.ofDays(14));
     var custom =
-        module.deadLetterRetryRunner(dlq, bus, List.of(), List.of(), null, null, null, configured);
+        module.deadLetterRetryRunner(
+            dlq, bus, List.of(), List.of(), List.of(), null, null, null, configured);
     assertEquals(
         org.streamrune.core.DeadLetterRetryPolicy.UnkeyedReplay.AUTOMATIC,
         custom.policy().unkeyedReplay());
     assertEquals(java.time.Duration.ofDays(14), custom.inboxRetentionMaxAge());
+  }
+
+  @Test
+  void theRetryRunnerOverAnotherBusReadsTheRegistryOfTheCommandBusBean() {
+    var busTypes = org.streamrune.core.SimpleCommandTypeRegistry.builder().build();
+    var bus = mock(VirtualThreadCommandBus.class);
+    when(bus.commandTypes()).thenReturn(busTypes);
+    var declared = org.streamrune.core.SimpleCommandTypeRegistry.builder().build();
+    var decorator = mock(org.streamrune.core.CommandBus.class);
+
+    // The runner reads a VirtualThreadCommandBus itself.
+    assertNull(StreamRuneMicronautModule.replayRegistry(bus, List.of(bus), List.of(declared)));
+    assertSame(
+        busTypes,
+        StreamRuneMicronautModule.replayRegistry(decorator, List.of(bus), List.of(declared)));
+    assertSame(
+        declared,
+        StreamRuneMicronautModule.replayRegistry(decorator, List.of(), List.of(declared)));
+    // Neither: the runner's builder refuses the bus, naming the registry it needs.
+    assertNull(StreamRuneMicronautModule.replayRegistry(decorator, List.of(), List.of()));
   }
 
   @Test
@@ -1301,14 +1345,17 @@ class StreamRuneMicronautModuleTest {
             null,
             null,
             false,
-            org.streamrune.core.tracing.StreamRuneTracing.NOOP);
+            org.streamrune.core.tracing.StreamRuneTracing.NOOP,
+            List.of(),
+            List.of());
 
     var runner =
         module.deadLetterRetryRunner(
             dlq,
             commandBus,
             List.of(),
-            registrations,
+            List.of(),
+            List.of(),
             null,
             null,
             null,
@@ -1320,9 +1367,9 @@ class StreamRuneMicronautModuleTest {
     dlq.publish(
         new org.streamrune.core.DeadLetterQueue.DeadLetterPublishRequest(
             objectMapper.writeValueAsString(command),
-            // Exactly what VirtualThreadCommandBus.publishToDeadLetterQueue stores:
-            // its fully-qualified class name, command.getClass().getName().
-            RegistryTestCommand.class.getName(),
+            // What the bus stores: the command's registered name, by default its simple class
+            // name.
+            RegistryTestCommand.class.getSimpleName(),
             commandId,
             org.streamrune.core.types.StreamId.of(
                 org.streamrune.core.types.AggregateType.of("registry_test"),
