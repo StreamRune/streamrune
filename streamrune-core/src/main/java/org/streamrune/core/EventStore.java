@@ -105,9 +105,9 @@ import org.streamrune.core.types.Version;
  * forward command: a command bus built over such a decorator is refused by a {@code SagaRunner}
  * whose forward fence is on. A decorator calls the wrapped store on the calling thread.
  *
- * <p>{@code ForwardingEventStore} in {@code streamrune-test} forwards all of them and is a base
- * class for such a decorator. A new method added to this interface comes with a {@code default}; a
- * decorator forwards it as well once it wants the wrapped store's answer.
+ * <p>{@code FaultInjectingEventStore} in {@code streamrune-test} forwards all of them and injects
+ * faults. A new method added to this interface comes with a {@code default}; a decorator forwards
+ * it as well once it wants the wrapped store's answer.
  *
  * <h2>Stores built over a registry</h2>
  *
