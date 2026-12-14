@@ -16,16 +16,19 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * Fails application startup when the application's command names would not be the names its command
  * buses store. Delegates to {@code CommandNamesWiring}, whose checks the three integrations share:
  * two {@link CommandNames} beans or two {@link CommandTypeRegistry} beans, a bean of each, a bean
- * that a {@link VirtualThreadCommandBus} bean was not built with, and two buses that give one
- * command class two names.
+ * that a {@link VirtualThreadCommandBus} bean was not built with, a bus built with another instance
+ * of the bean (a bean that is not a singleton, or a copy given to the bus's builder), a {@code
+ * CommandNames} bean without any bus, and two buses that give one command class two names or one
+ * name to two classes.
  *
  * <p>Checks every {@link VirtualThreadCommandBus} bean — the module-built one or the application's
  * own. A bus the application defines itself takes the place of the module's, so a {@code
  * CommandNames} bean the application declares reaches it only through its own builder; without this
  * check such a bean would be silently unused, and the bus would store the default names. The bus is
  * a lazily created singleton, so resolving it here builds it at startup; the refusal therefore
- * fails startup rather than the first command. A {@code CommandNames} bean is compared by instance:
- * declare it {@code @Singleton}, so that the bus and this check see the same one.
+ * fails startup rather than the first command. Every bus is read, qualified or not. A {@code
+ * CommandNames} bean is compared by instance: declare it {@code @Singleton}, and hand a bus the
+ * injected bean, not the result of calling the factory's method again.
  */
 @Singleton
 public class StreamRuneCommandNamesValidator

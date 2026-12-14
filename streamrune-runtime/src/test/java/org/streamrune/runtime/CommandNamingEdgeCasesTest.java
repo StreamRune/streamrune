@@ -60,9 +60,9 @@ import org.streamrune.test.InMemoryEventStore;
  * check, a replay of a name nobody answers to, the start-up lines, and the dead-letter entries of
  * one command under two names.
  */
-class CommandNamingReviewTest {
+class CommandNamingEdgeCasesTest {
 
-  static final AggregateType ORDER = AggregateType.of("review_order");
+  static final AggregateType ORDER = AggregateType.of("naming_order");
 
   /** The command before a rename; its stored name stays "ShipOrder". */
   public record ShipOrder(String orderId) implements Command {}

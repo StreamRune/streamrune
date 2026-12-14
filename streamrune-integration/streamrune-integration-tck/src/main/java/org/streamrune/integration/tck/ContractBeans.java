@@ -478,17 +478,102 @@ public final class ContractBeans {
       implements Supplier<VirtualThreadCommandBus> {
     @Override
     public VirtualThreadCommandBus get() {
+      return otherContextBus(builder -> builder);
+    }
+  }
+
+  /**
+   * {@link ApplicationCommandBusOfAnotherContext} with command names of its own, no bean's: it
+   * stores {@link OtherContext.ContractCommand} under {@value #NAME}, a name {@link
+   * ApplicationCommandBus} gives no class.
+   */
+  public static final class ApplicationCommandBusOfAnotherContextNamedApart
+      implements Supplier<VirtualThreadCommandBus> {
+
+    /** The name this bus stores {@link OtherContext.ContractCommand} under. */
+    public static final String NAME = "other.ContractCommand";
+
+    @Override
+    public VirtualThreadCommandBus get() {
+      return otherContextBus(
+          builder ->
+              builder.commandNames(
+                  CommandNames.builder().name(NAME, OtherContext.ContractCommand.class).build()));
+    }
+  }
+
+  /**
+   * One explicit command registry that names the commands of both contexts: {@link ContractCommand}
+   * by its simple name, {@link OtherContext.ContractCommand} as {@value
+   * ApplicationCommandBusOfAnotherContextNamedApart#NAME}. Every instance supplies the same
+   * registry, which {@link ApplicationCommandBusWithBothContextsTypes} and {@link
+   * ApplicationCommandBusOfAnotherContextWithBothContextsTypes} are built with.
+   */
+  public static final class BothContextsCommandTypes implements Supplier<CommandTypeRegistry> {
+
+    private static final CommandTypeRegistry TYPES =
+        SimpleCommandTypeRegistry.builder()
+            .registerCommand(ContractCommand.class)
+            .registerCommand(
+                ApplicationCommandBusOfAnotherContextNamedApart.NAME,
+                OtherContext.ContractCommand.class)
+            .build();
+
+    @Override
+    public CommandTypeRegistry get() {
+      return TYPES;
+    }
+  }
+
+  /**
+   * {@link ApplicationCommandBus} built with the registry {@link BothContextsCommandTypes} gives.
+   */
+  public static final class ApplicationCommandBusWithBothContextsTypes
+      implements Supplier<VirtualThreadCommandBus> {
+    @Override
+    public VirtualThreadCommandBus get() {
+      var registration = new ContractCommandRegistration().get();
       var types = new ContractEventTypes().get();
       return VirtualThreadCommandBus.builder()
           .eventStore(new InMemoryEventStore(types))
           .eventTypeRegistry(types)
+          .commandTypeRegistry(new BothContextsCommandTypes().get())
           .register(
-              AggregateType.of("other_context"),
-              OtherContext.ContractCommand.class,
-              command -> AggregateId.of(command.id()),
-              new OtherContextDecider())
+              registration.aggregateType(),
+              registration.commandType(),
+              registration.idExtractor(),
+              registration.decider())
           .build();
     }
+  }
+
+  /**
+   * {@link ApplicationCommandBusOfAnotherContext} built with the registry {@link
+   * BothContextsCommandTypes} gives.
+   */
+  public static final class ApplicationCommandBusOfAnotherContextWithBothContextsTypes
+      implements Supplier<VirtualThreadCommandBus> {
+    @Override
+    public VirtualThreadCommandBus get() {
+      return otherContextBus(
+          builder -> builder.commandTypeRegistry(new BothContextsCommandTypes().get()));
+    }
+  }
+
+  private static VirtualThreadCommandBus otherContextBus(
+      java.util.function.UnaryOperator<VirtualThreadCommandBus.Builder> names) {
+    var types = new ContractEventTypes().get();
+    return names
+        .apply(
+            VirtualThreadCommandBus.builder()
+                .eventStore(new InMemoryEventStore(types))
+                .eventTypeRegistry(types))
+        .register(
+            AggregateType.of("other_context"),
+            OtherContext.ContractCommand.class,
+            command -> AggregateId.of(command.id()),
+            new OtherContextDecider())
+        .build();
   }
 
   /** Stores one event per command of the other context and keeps no state. */

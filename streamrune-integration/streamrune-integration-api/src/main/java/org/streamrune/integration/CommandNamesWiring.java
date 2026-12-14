@@ -233,9 +233,11 @@ public final class CommandNamesWiring {
   }
 
   /**
-   * Refuses two command buses that give one name to two classes: a name one bus writes for a class
-   * must, when the other bus resolves it at all, as a canonical name or as an alias, resolve to the
-   * same class. Both directions are checked.
+   * Refuses two command buses that give one name to two classes: a name one bus gives a class — the
+   * canonical name it writes, or an alias its {@code CommandNames} keeps — must, when the other bus
+   * resolves it at all, as a canonical name or as an alias, resolve to the same class. Both
+   * directions are checked. The aliases of an explicit registry are not listed by {@code
+   * CommandTypeRegistry}, so they are compared only where the other bus gives the same name.
    *
    * @param buses every command bus of the application
    * @throws IllegalStateException with {@link #busesCollide}
@@ -251,13 +253,25 @@ public final class CommandNamesWiring {
         List<Class<?>> written = new ArrayList<>(writer.registeredTypes());
         written.sort(Comparator.comparing(Class::getName));
         for (Class<?> commandClass : written) {
-          String name = writer.commandTypeOf(commandClass);
-          Optional<Class<?>> read = reader.resolveCommandType(name);
-          if (read.isPresent() && read.get() != commandClass) {
-            throw new IllegalStateException(busesCollide(name, commandClass, read.get()));
+          requireReadAs(reader, writer.commandTypeOf(commandClass), commandClass);
+        }
+        Optional<CommandNames> names = buses.get(i).commandNames();
+        if (names.isPresent()) {
+          List<String> aliases = new ArrayList<>(names.get().aliases().keySet());
+          aliases.sort(Comparator.naturalOrder());
+          for (String alias : aliases) {
+            requireReadAs(reader, alias, names.get().aliases().get(alias));
           }
         }
       }
+    }
+  }
+
+  /** Refuses when {@code reader} resolves {@code name} to another class than {@code expected}. */
+  private static void requireReadAs(CommandTypeRegistry reader, String name, Class<?> expected) {
+    Optional<Class<?>> read = reader.resolveCommandType(name);
+    if (read.isPresent() && read.get() != expected) {
+      throw new IllegalStateException(busesCollide(name, expected, read.get()));
     }
   }
 
@@ -344,7 +358,11 @@ public final class CommandNamesWiring {
         + " not built with it, so the names stored through that bus are not the names the bean"
         + " gives. A command bus the application builds itself takes the place of the"
         + " integration's: give the bean to every such bus (VirtualThreadCommandBus.builder()"
-        + ".commandNames(commandNames)), or remove the bean.";
+        + ".commandNames(commandNames)), or remove the bean. A CommandNames bean serves buses"
+        + " with the same command roots only, since a name for a class a bus does not register is"
+        + " refused on that bus: for buses with other roots, give each its own CommandNames, with"
+        + " no bean, or declare one CommandTypeRegistry bean that names the commands of every bus"
+        + " and build every bus with it.";
   }
 
   /**
@@ -396,15 +414,16 @@ public final class CommandNamesWiring {
   public static String busesCollide(String name, Class<?> one, Class<?> other) {
     return "Two VirtualThreadCommandBus beans give the name '"
         + name
-        + "' to two classes: one writes "
+        + "' to two classes: one to "
         + one.getName()
-        + " under it, the other reads it as "
+        + ", the other to "
         + other.getName()
         + ". Buses that share a command inbox, a dead-letter queue or an audit log must read every"
         + " name as one class: a dead-letter entry one bus stored would be replayed as the other"
         + " class, and the audit log would hold two commands under one name. Give one of the"
-        + " classes another name, the same on every bus (CommandNames.name), and build every bus"
-        + " with the same CommandNames.";
+        + " classes another name: on the bus that registers it, with a CommandNames of that bus"
+        + " (CommandNames.name) and no CommandNames bean, or in one CommandTypeRegistry bean that"
+        + " names the commands of every bus, with every bus built with it.";
   }
 
   /**
@@ -417,12 +436,15 @@ public final class CommandNamesWiring {
   public static String notASingleton(String beanType) {
     return "A VirtualThreadCommandBus bean was built with another instance of the "
         + beanType
-        + " bean, so the bean is not a singleton: every injection point gets an instance of its"
-        + " own (a producer without a scope on Quarkus, which is @Dependent; a @Bean without a"
-        + " scope on Micronaut; a prototype bean on Spring). The start-up check compares the bean"
-        + " each bus was built with by instance, so that a bus built with other names is never"
-        + " taken for one built with the bean. Declare the bean a singleton: @Singleton, or"
-        + " @ApplicationScoped on Quarkus; on Spring, the default scope.";
+        + " bean, with the same names. The start-up check compares the bean each bus was built"
+        + " with by instance, so that a bus built with other names is never taken for one built"
+        + " with the bean. Either the bean is not a singleton, and every injection point gets an"
+        + " instance of its own (a producer without a scope on Quarkus, which is @Dependent; a"
+        + " @Bean without a scope on Micronaut; a prototype bean on Spring): declare it"
+        + " @Singleton, or @ApplicationScoped on Quarkus, or the default scope on Spring. Or the"
+        + " bus's builder was given a copy: a @Bean method called directly returns a new instance"
+        + " (Spring @Configuration(proxyBeanMethods = false), a Micronaut @Factory): inject the bean"
+        + " into the method that builds the bus and pass it, instead of calling its method.";
   }
 
   /**

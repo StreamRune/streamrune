@@ -12,8 +12,10 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * Fails application startup when the application's command names would not be the names its command
  * buses store. Delegates to {@code CommandNamesWiring}, whose checks the three integrations share:
  * two {@link CommandNames} beans or two {@link CommandTypeRegistry} beans, a bean of each, a bean
- * that a {@link VirtualThreadCommandBus} bean was not built with, and two buses that give one
- * command class two names.
+ * that a {@link VirtualThreadCommandBus} bean was not built with, a bus built with another instance
+ * of the bean (a bean that is not a singleton, or a copy given to the bus's builder), a {@code
+ * CommandNames} bean without any bus, and two buses that give one command class two names or one
+ * name to two classes.
  *
  * <p>Checks every {@link VirtualThreadCommandBus} bean — the auto-configured one or the
  * application's own. A bus the application builds itself takes the place of the auto-configured

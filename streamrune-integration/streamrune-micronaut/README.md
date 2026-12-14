@@ -22,9 +22,9 @@ dead-letter queue and the audit log — under its simple class name, derived fro
 (or one explicit `CommandTypeRegistry` bean instead); the module gives it to the command bus, and
 the dead-letter retry runner reads with the same names. `StreamRuneCommandNamesValidator` checks
 every `VirtualThreadCommandBus` bean, qualified or not, and refuses the start for two such beans,
-one of each, a bean that a bus the application defines itself was not built with, a `@Bean` without
-a scope (every injection point would get an instance of its own, and the check compares by
-instance, so it is refused as not a singleton), and two buses that name one command differently or
+one of each, a bean that a bus the application defines itself was not built with, a bus built with
+another instance of the bean (the check compares by instance: a `@Bean` without a scope, or a copy
+a `@Factory` gets by calling its own `@Bean` method — take the bean as a parameter instead), and two buses that name one command differently or
 give one name to two classes. See
 [Event, command and saga names](../../docs/guide/advanced/type-names.md).
 

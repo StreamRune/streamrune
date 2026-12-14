@@ -216,6 +216,41 @@ class CommandNamesWiringTest {
   }
 
   @Test
+  void anAliasTwoBusesKeepForTwoClassesIsRefused() {
+    CommandTypeRegistry placeReadingOld =
+        SimpleCommandTypeRegistry.builder()
+            .registerCommand(Place.class)
+            .registerCommandAlias("Old", Place.class)
+            .build();
+    CommandTypeRegistry cancelReadingOld =
+        SimpleCommandTypeRegistry.builder()
+            .registerCommand(Cancel.class)
+            .registerCommandAlias("Old", Cancel.class)
+            .build();
+    var one =
+        new CommandNamesWiring.Bus(
+            Optional.of(CommandNames.builder().alias("Old", Place.class).build()),
+            Optional.empty(),
+            placeReadingOld);
+    var other =
+        new CommandNamesWiring.Bus(
+            Optional.of(CommandNames.builder().alias("Old", Cancel.class).build()),
+            Optional.empty(),
+            cancelReadingOld);
+    assertEquals(
+        CommandNamesWiring.busesCollide("Old", Place.class, Cancel.class),
+        refusal(() -> CommandNamesWiring.requireOneClassPerName(List.of(one, other))));
+    // Explicit registries list no aliases: the same aliases on them are not compared.
+    assertDoesNotThrow(
+        () ->
+            CommandNamesWiring.requireOneClassPerName(
+                List.of(
+                    new CommandNamesWiring.Bus(Optional.empty(), Optional.empty(), placeReadingOld),
+                    new CommandNamesWiring.Bus(
+                        Optional.empty(), Optional.empty(), cancelReadingOld))));
+  }
+
+  @Test
   void theReplayRegistryIsTheRegistryBeanElseTheOneBussElseRefused() {
     Class<?> decorator = Object.class;
     assertEquals(

@@ -67,6 +67,9 @@ import org.streamrune.integration.tck.ContractBeans.ApplicationAppendSignal;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBus;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusNamedOtherwise;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusOfAnotherContext;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusOfAnotherContextNamedApart;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusOfAnotherContextWithBothContextsTypes;
+import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusWithBothContextsTypes;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandBusWithTheNames;
 import org.streamrune.integration.tck.ContractBeans.ApplicationCommandInterceptor;
 import org.streamrune.integration.tck.ContractBeans.ApplicationContinuousRunner;
@@ -75,6 +78,7 @@ import org.streamrune.integration.tck.ContractBeans.ApplicationLocker;
 import org.streamrune.integration.tck.ContractBeans.ApplicationScheduledRunner;
 import org.streamrune.integration.tck.ContractBeans.ApplicationTracing;
 import org.streamrune.integration.tck.ContractBeans.BackendOutboxStore;
+import org.streamrune.integration.tck.ContractBeans.BothContextsCommandTypes;
 import org.streamrune.integration.tck.ContractBeans.BusContinuousProjection;
 import org.streamrune.integration.tck.ContractBeans.BusInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.CommandInboxBean;
@@ -470,6 +474,34 @@ public abstract class IntegrationWiringContract {
               + "' to two classes",
           ContractCommand.class.getName(),
           OtherContext.ContractCommand.class.getName());
+    }
+  }
+
+  /**
+   * What the refusal of two buses that give one name to two classes suggests starts: one {@code
+   * CommandTypeRegistry} bean that names the commands of both buses, every bus built with it; or
+   * command names of its own, no bean's, on the bus that registers the class.
+   */
+  @Test
+  public void twoCommandBusesOfOtherRootsStartWithTheFixTheRefusalSuggests() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                BothContextsCommandTypes.class,
+                ApplicationCommandBusWithBothContextsTypes.class,
+                ApplicationCommandBusOfAnotherContextWithBothContextsTypes.class))) {
+      assertStarted(application);
+    }
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                ApplicationCommandBus.class,
+                ApplicationCommandBusOfAnotherContextNamedApart.class))) {
+      assertStarted(application);
     }
   }
 

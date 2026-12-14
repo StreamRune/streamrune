@@ -1005,16 +1005,24 @@ Unreleased changes to event type names (Changed):
   otherwise — not a name derived from the class on its own.
 - **The integrations take the application's command names.** Spring, Quarkus and Micronaut hand a
   `CommandNames` bean, or an explicit `CommandTypeRegistry` bean, to the command bus they build; the
-  dead-letter runner reads with the bus's registry. A start-up validator in each (`StreamRuneCommandNamesValidator`) refuses two `CommandNames` beans,
-  two `CommandTypeRegistry` beans, one of each, a bean that a `VirtualThreadCommandBus` bean was not
-  built with (a bus the application builds itself takes the integration's place, so the bean would
-  be unused), a bean that is not a singleton (beans are compared by instance), a `CommandNames`
-  bean without any command bus, and two buses that name one command class differently or give one
-  name to two classes; every bus is checked whatever its qualifiers. Over a decorator bus the
-  runner reads with the `CommandTypeRegistry` bean, else the one `VirtualThreadCommandBus` bean's
-  registry, and the start is refused when there is neither or several buses; on Quarkus, two
-  `@Default` command buses refuse the runner's start. `DeadLetterRetryRunner.commandTypes()`
-  returns the registry a runner reads with. The integration TCK states these rules.
+  dead-letter runner reads with the bus's registry. A start-up validator in each
+  (`StreamRuneCommandNamesValidator`) refuses two `CommandNames` beans, two `CommandTypeRegistry`
+  beans, one of each, a bean that a `VirtualThreadCommandBus` bean was not built with (a bus the
+  application builds itself takes the integration's place, so the bean would be unused), a bus built
+  with another instance of the bean (beans are compared by instance: a bean that is not a singleton,
+  or a copy given to the builder), a `CommandNames` bean without any command bus, and two buses that
+  name one command class differently or give one name to two classes; every bus is checked whatever
+  its qualifiers. Over a decorator bus the runner reads with the `CommandTypeRegistry` bean, else
+  the one `VirtualThreadCommandBus` bean's registry, and the start is refused when there is neither
+  or several buses; on Quarkus, two `@Default` command buses refuse the runner's start.
+  `DeadLetterRetryRunner.commandTypes()` returns the registry a runner reads with. The integration
+  TCK states these rules.
+- **A dead-letter replay is the replayed command's alone.** The command bus binds the replay marker
+  to the command the runner re-dispatches (that instance, an equal copy, or a command presented
+  under the replay's key) and to no command dispatched while it runs. Such a command is a dispatch
+  like any other: its failure is dead-lettered as an entry of its own, and it is authorized as the
+  user the replay binds, never under the `dlq-replay` system principal — with a request-scoped
+  role resolver, which cannot answer on the replay thread, it is denied.
 - **The Quarkus authorization and request-identity validators check qualified buses.** They read
   every `VirtualThreadCommandBus` bean whatever its qualifiers, so a second bus the application
   qualifies is checked like the default one.

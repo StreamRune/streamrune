@@ -118,18 +118,21 @@ with. A bus the application builds itself takes the place of the integration's, 
 builder can give it the names:
 
 ```text
-A CommandNames bean is declared, and the VirtualThreadCommandBus bean was not built with it, so the names stored through that bus are not the names the bean gives. A command bus the application builds itself takes the place of the integration's: give the bean to every such bus (VirtualThreadCommandBus.builder().commandNames(commandNames)), or remove the bean.
+A CommandNames bean is declared, and the VirtualThreadCommandBus bean was not built with it, so the names stored through that bus are not the names the bean gives. A command bus the application builds itself takes the place of the integration's: give the bean to every such bus (VirtualThreadCommandBus.builder().commandNames(commandNames)), or remove the bean. A CommandNames bean serves buses with the same command roots only, since a name for a class a bus does not register is refused on that bus: for buses with other roots, give each its own CommandNames, with no bean, or declare one CommandTypeRegistry bean that names the commands of every bus and build every bus with it.
 A CommandTypeRegistry bean is declared, and 1 of the 2 VirtualThreadCommandBus beans was not built with it, so the names stored through that bus are not the names the bean gives. A command bus the application builds itself takes the place of the integration's: give the bean to every such bus (VirtualThreadCommandBus.builder().commandTypeRegistry(registry)), or remove the bean.
 ```
 
 The check compares the bean a bus was built with by instance, so that a bus built with other names
-is never taken for one built with the bean. A bean that is not a singleton gives every injection
+is never taken for one built with the bean. A bus built with another instance with the same names is
+refused with a message of its own. Either the bean is not a singleton and gives every injection
 point an instance of its own — a producer without a scope on Quarkus (`@Dependent`, refused before
-anything else is checked), a `@Bean` without a scope on Micronaut, a prototype bean on Spring — and
-is refused as such:
+anything else is checked), a `@Bean` without a scope on Micronaut, a prototype bean on Spring — or
+the method that builds the bus called the bean's `@Bean` method directly, which returns a new
+instance where nothing intercepts the call (Spring `@Configuration(proxyBeanMethods = false)`, a
+Micronaut `@Factory`): take the bean as a parameter and pass that.
 
 ```text
-A VirtualThreadCommandBus bean was built with another instance of the <bean> bean, so the bean is not a singleton: every injection point gets an instance of its own (a producer without a scope on Quarkus, which is @Dependent; a @Bean without a scope on Micronaut; a prototype bean on Spring). The start-up check compares the bean each bus was built with by instance, so that a bus built with other names is never taken for one built with the bean. Declare the bean a singleton: @Singleton, or @ApplicationScoped on Quarkus; on Spring, the default scope.
+A VirtualThreadCommandBus bean was built with another instance of the <bean> bean, with the same names. The start-up check compares the bean each bus was built with by instance, so that a bus built with other names is never taken for one built with the bean. Either the bean is not a singleton, and every injection point gets an instance of its own (a producer without a scope on Quarkus, which is @Dependent; a @Bean without a scope on Micronaut; a prototype bean on Spring): declare it @Singleton, or @ApplicationScoped on Quarkus, or the default scope on Spring. Or the bus's builder was given a copy: a @Bean method called directly returns a new instance (Spring @Configuration(proxyBeanMethods = false), a Micronaut @Factory): inject the bean into the method that builds the bus and pass it, instead of calling its method.
 ```
 
 A `CommandNames` bean in an application without a `VirtualThreadCommandBus` bean applies to
@@ -145,12 +148,19 @@ bus is checked, whatever its qualifiers:
 
 ```text
 Two VirtualThreadCommandBus beans name <class> differently: '<name>' and '<name>'. Buses that share a command inbox, a dead-letter queue or an audit log must store one name per command: a key one bus stored is refused by the other, and a dead-letter entry one bus stored is unknown to a runner that reads with the other's names. Build every bus with the same CommandNames, or the same CommandTypeRegistry.
-Two VirtualThreadCommandBus beans give the name '<name>' to two classes: one writes <class> under it, the other reads it as <class>. Buses that share a command inbox, a dead-letter queue or an audit log must read every name as one class: a dead-letter entry one bus stored would be replayed as the other class, and the audit log would hold two commands under one name. Give one of the classes another name, the same on every bus (CommandNames.name), and build every bus with the same CommandNames.
+Two VirtualThreadCommandBus beans give the name '<name>' to two classes: one to <class>, the other to <class>. Buses that share a command inbox, a dead-letter queue or an audit log must read every name as one class: a dead-letter entry one bus stored would be replayed as the other class, and the audit log would hold two commands under one name. Give one of the classes another name: on the bus that registers it, with a CommandNames of that bus (CommandNames.name) and no CommandNames bean, or in one CommandTypeRegistry bean that names the commands of every bus, with every bus built with it.
 ```
 
 The second one meets two bounded contexts that each register a command of one simple name on a bus
-of their own: the name a bus writes, as a canonical name, must not be another class's name or alias
-on the other bus. With two buses, keep one of them the container's default and give the other a
+of their own: a name a bus gives a class — the canonical name it writes, or an alias its
+`CommandNames` keeps — must not be another class's name or alias on the other bus. An explicit
+`SimpleCommandTypeRegistry` lists no aliases, so the aliases of a bus built with one are compared
+only where the other bus gives the same name. Its fix is a name for one of the classes that only
+its own bus applies: a `CommandNames` bean serves buses with the same command roots only, because a
+name for a class a bus does not register is refused on that bus as an override that covers nothing.
+Give the bus that registers the class a `CommandNames` of its own, with no bean, or declare one
+`CommandTypeRegistry` bean that names the commands of every bus — an explicit registry may name
+classes a bus does not route — and build every bus with it. With two buses, keep one of them the container's default and give the other a
 qualifier of its own: on Quarkus, two `@Default` command buses refuse the start of the dead-letter
 retry runner, which could not choose the bus to replay on.
 
