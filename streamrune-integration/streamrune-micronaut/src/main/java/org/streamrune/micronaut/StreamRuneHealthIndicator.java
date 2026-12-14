@@ -161,6 +161,7 @@ public class StreamRuneHealthIndicator implements HealthIndicator {
         relayDetails.put("started", component.started());
         relayDetails.put("alive", component.alive());
         relayDetails.put("consecutiveFailures", component.consecutiveFailures());
+        relayDetails.putAll(component.details());
         details.put("relay." + component.name(), relayDetails);
       }
     }

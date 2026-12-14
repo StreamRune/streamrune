@@ -1095,6 +1095,24 @@ public abstract class IntegrationWiringContract {
   }
 
   /**
+   * After a start that passes the check for sagas of a saga type nothing drives, the health check
+   * carries the watch over the stored saga types, the component {@code saga-types}, {@code UP} on a
+   * database that holds no saga.
+   */
+  @Test
+  public void theHealthCarriesTheWatchOverTheStoredSagaTypes() {
+    try (Application application = start(database(), Map.of(), Set.of())) {
+      assertStarted(application);
+      Map<String, Object> health =
+          awaitHealth(application, details -> details.containsKey("relay.saga-types.status"));
+      assertEquals(
+          "UP",
+          String.valueOf(details(health).get("relay.saga-types.status")),
+          () -> "the health check must carry the component saga-types, UP: " + health);
+    }
+  }
+
+  /**
    * The check asks the application's leadership: a saga type whose lease another process holds live
    * (a replica of another release that drives it, during a rollout) lets the start go on, although
    * no runner of the application drives it and the property does not list it.

@@ -191,7 +191,8 @@ final class ReferenceApplication implements Application {
     TIMEOUT_RUNNERS_COMPARED,
     UNREADABLE_SAGA_STORE_REFUSED,
     SAGA_STORES_READ_AFTER_THE_MIGRATION,
-    LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK
+    LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK,
+    SAGA_TYPES_WATCHED
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -486,7 +487,7 @@ final class ReferenceApplication implements Application {
         (List<SagaTimeoutRunner<?>>) (List<?>) beansOf(SagaTimeoutRunner.class);
     if (keeps(Rule.TIMEOUT_RUNNERS_COMPARED) && !runners.isEmpty()) {
       List<String> unmatched =
-          SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(runners, timeoutRunners);
+          SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(runners, timeoutRunners);
       if (!unmatched.isEmpty()) {
         logLines.add(
             "WARN org.streamrune.runtime.SagaTypeOwnership: The SagaTimeoutRunner beans of the saga"
@@ -507,8 +508,8 @@ final class ReferenceApplication implements Application {
         SagaTypeOwnership.requireNoUnclaimedRows(
             runners,
             timeoutRunners,
-            stores.getFirst(),
-            null,
+            stores,
+            List.of(),
             keeps(Rule.LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK) ? leadership : null,
             listed == null || !keeps(Rule.OTHER_SERVICE_TYPES_READ)
                 ? List.of()
@@ -1222,6 +1223,11 @@ final class ReferenceApplication implements Application {
       details.put(
           "subscription." + ContractProjection.NAME,
           Map.of("status", "UP", "role", leased ? "LEADING" : "UNGATED"));
+    }
+    if (keeps(Rule.SAGA_TYPES_WATCHED)
+        && !"false".equals(properties.get("streamrune.saga.enabled"))) {
+      // The watch over the stored saga types, registered once the startup check has passed.
+      details.put("relay.saga-types", Map.of("status", "UP"));
     }
     if (keeps(Rule.HEALTH_DETAILS)) {
       for (ContractScheduledProjection scheduled : beansOf(ContractScheduledProjection.class)) {

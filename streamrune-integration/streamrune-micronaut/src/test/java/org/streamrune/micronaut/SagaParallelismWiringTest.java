@@ -145,13 +145,15 @@ class SagaParallelismWiringTest {
     }
 
     // The pools of these cases reach no database: the saga stores the startup check reads are the
-    // application's own, in memory.
+    // application's own, in memory, in place of the integration's.
     @Singleton
+    @io.micronaut.context.annotation.Replaces(org.streamrune.core.saga.SagaStore.class)
     org.streamrune.core.saga.SagaStore sagaStore() {
       return SAGA_ROWS;
     }
 
     @Singleton
+    @io.micronaut.context.annotation.Replaces(org.streamrune.core.saga.SagaDeadLetterStore.class)
     org.streamrune.core.saga.SagaDeadLetterStore sagaDeadLetterStore() {
       return new InMemorySagaDeadLetterStore(SAGA_ROWS);
     }

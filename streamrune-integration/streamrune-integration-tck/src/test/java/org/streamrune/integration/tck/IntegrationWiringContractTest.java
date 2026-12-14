@@ -178,6 +178,7 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
           this::aFirstStartOnAFreshDatabaseReadsTheSagaStoresWithoutAWarning;
       case LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK ->
           this::aSagaTypeWhoseLeaseAnotherProcessHoldsLiveStarts;
+      case SAGA_TYPES_WATCHED -> this::theHealthCarriesTheWatchOverTheStoredSagaTypes;
     };
   }
 

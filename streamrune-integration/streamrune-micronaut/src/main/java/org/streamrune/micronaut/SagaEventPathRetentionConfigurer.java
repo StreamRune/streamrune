@@ -154,26 +154,19 @@ public class SagaEventPathRetentionConfigurer
    * check cannot tell which one to read: it is skipped with a WARN.
    */
   private void checkSagaTypes(List<SagaRunner<?>> runners) {
-    if (!sagaStore.isUnique()) {
-      if (sagaStore.isPresent()) {
-        LOG.warn(
-            "Two SagaStore beans and none primary: the startup check for sagas of a saga type no"
-                + " SagaRunner drives cannot tell which one to read and is skipped. Mark one"
-                + " @Primary, or call SagaTypeOwnership.requireNoUnclaimedRows for each store.");
-      }
-      return;
-    }
-    SagaStore store = sagaStore.get();
-    SagaDeadLetterStore deadLetters =
-        deadLetterStore != null && deadLetterStore.isUnique() ? deadLetterStore.get() : null;
+    List<SagaStore> stores = sagaStore.stream().toList();
+    List<SagaDeadLetterStore> deadLetters =
+        deadLetterStore != null ? deadLetterStore.stream().toList() : List.of();
     SagaTypeOwnership.requireNoUnclaimedRows(
-        runners, timeoutRunners, store, deadLetters, leadership, otherServiceTypes);
-    if (relayHealth != null && relayHealth.isUnique()) {
+        runners, timeoutRunners, stores, deadLetters, leadership, otherServiceTypes);
+    if (relayHealth != null
+        && relayHealth.isUnique()
+        && !(stores.isEmpty() && runners.isEmpty() && timeoutRunners.isEmpty())) {
       relayHealth
           .get()
           .registerSagaTypeWatch(
               SagaTypeOwnership.watchUnclaimedRows(
-                  runners, timeoutRunners, store, deadLetters, leadership, otherServiceTypes));
+                  runners, timeoutRunners, stores, deadLetters, leadership, otherServiceTypes));
     }
   }
 
@@ -184,7 +177,7 @@ public class SagaEventPathRetentionConfigurer
    */
   void apply(List<SagaRunner<?>> runners) {
     SagaTypeOwnership.requireOneRunnerPerSagaType(runners);
-    SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(runners, timeoutRunners);
+    SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(runners, timeoutRunners);
     if (properties.sagaEnabled() && sagaStore != null) {
       // The event store's creation applies the schema migration: the stores are read after it.
       if (eventStore != null) {

@@ -123,8 +123,8 @@ public class SagaEventPathRetentionConfigurer {
       Instance<Config> config,
       Instance<AppendSignal> appendSignal,
       @Any Instance<SagaTimeoutRunner<?>> timeoutRunners,
-      Instance<SagaStore> sagaStore,
-      Instance<SagaDeadLetterStore> deadLetterStore,
+      @Any Instance<SagaStore> sagaStore,
+      @Any Instance<SagaDeadLetterStore> deadLetterStore,
       Instance<EventStore> eventStore,
       Instance<BackgroundRelayHealthContributor> relayHealth) {
     this.sagaRunners = sagaRunners;
@@ -163,32 +163,25 @@ public class SagaEventPathRetentionConfigurer {
 
   /**
    * The startup check for sagas of a saga type nothing drives, and its watch registered as the
-   * health component {@code saga-types}. With two {@code SagaStore} beans and neither the default
-   * bean the check cannot tell which one to read: it is skipped with a WARN.
+   * health component {@code saga-types}. It reads every {@code SagaStore} and {@code
+   * SagaDeadLetterStore} bean, whatever its qualifiers, and every store a runner uses, each once.
    */
   private void checkSagaTypes(List<SagaTimeoutRunner<?>> timeouts) {
-    if (!sagaStore.isResolvable()) {
-      if (sagaStore.isAmbiguous()) {
-        logger.warn(
-            "Two SagaStore beans and none @Default: the startup check for sagas of a saga type no"
-                + " SagaRunner drives cannot tell which one to read and is skipped. Make one the"
-                + " @Default bean, or call SagaTypeOwnership.requireNoUnclaimedRows for each"
-                + " store.");
-      }
-      return;
-    }
-    SagaStore store = sagaStore.get();
-    SagaDeadLetterStore deadLetters = deadLetterStore.isResolvable() ? deadLetterStore.get() : null;
+    // Every store, whatever its qualifiers, as the timeout runners are read.
+    List<SagaStore> stores = sagaStore.stream().toList();
+    List<SagaDeadLetterStore> deadLetters = deadLetterStore.stream().toList();
     SubscriptionLeadership lead = LeadershipInstances.resolve(leadership);
     List<String> otherServiceTypes = properties.saga().otherServiceTypes().orElse(List.of());
     SagaTypeOwnership.requireNoUnclaimedRows(
-        sagaRunners, timeouts, store, deadLetters, lead, otherServiceTypes);
-    if (relayHealth != null && relayHealth.isResolvable()) {
+        sagaRunners, timeouts, stores, deadLetters, lead, otherServiceTypes);
+    if (relayHealth != null
+        && relayHealth.isResolvable()
+        && !(stores.isEmpty() && sagaRunners.isEmpty() && timeouts.isEmpty())) {
       relayHealth
           .get()
           .registerSagaTypeWatch(
               SagaTypeOwnership.watchUnclaimedRows(
-                  sagaRunners, timeouts, store, deadLetters, lead, otherServiceTypes));
+                  sagaRunners, timeouts, stores, deadLetters, lead, otherServiceTypes));
     }
   }
 
@@ -204,7 +197,7 @@ public class SagaEventPathRetentionConfigurer {
     SagaTypeOwnership.requireOneRunnerPerSagaType(sagaRunners);
     // Every timeout runner, whatever its qualifiers, as the command-name validators read the buses.
     List<SagaTimeoutRunner<?>> timeouts = timeoutRunners.stream().toList();
-    SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(sagaRunners, timeouts);
+    SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(sagaRunners, timeouts);
     if (properties.saga().enabled()) {
       // The event store's creation applies the schema migration: the stores are read after it.
       if (eventStore.isResolvable()) {

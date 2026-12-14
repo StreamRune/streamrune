@@ -185,6 +185,11 @@ public class StreamRuneHealthCheck implements HealthCheck {
       builder.withData(
           RELAY_DATA_PREFIX + component.name() + ".consecutiveFailures",
           component.consecutiveFailures());
+      component
+          .details()
+          .forEach(
+              (key, value) ->
+                  builder.withData(RELAY_DATA_PREFIX + component.name() + "." + key, value));
     }
   }
 }

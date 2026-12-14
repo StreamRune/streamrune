@@ -1,8 +1,6 @@
 package org.streamrune.spring;
 
 import java.util.List;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.streamrune.core.EventStore;
@@ -19,7 +17,7 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * saga type no {@link SagaRunner} bean drives ({@link SagaTypeOwnership#requireNoUnclaimedRows}),
  * unless {@code streamrune.saga.other-service-types} lists the type or another holder holds its
  * lease live; and reports a {@link SagaTimeoutRunner} bean whose saga type no {@code SagaRunner}
- * bean drives ({@link SagaTypeOwnership#reportTimeoutRunnersWithoutASagaRunner}).
+ * bean drives ({@link SagaTypeOwnership#requireTimeoutRunnersMatchTheirSagas}).
  *
  * <p>Runs after all singletons are instantiated, so every runner bean is visible, and before {@code
  * SmartLifecycle} starts any subscription. It reads the stores after the schema migration: it
@@ -27,16 +25,14 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * backend ({@code streamrune.event-store.schema.auto-initialize}), so a first start on a fresh
  * database reads empty tables. A store whose saga types cannot be read refuses the start. With
  * {@code streamrune.saga.enabled=false}, or without a {@link SagaStore} bean, the process keeps no
- * sagas and runs no check. With two {@code SagaStore} beans and none primary the check cannot tell
- * which one to read: it is skipped with a WARN.
+ * sagas and runs no check. It reads every {@code SagaStore} and {@code SagaDeadLetterStore} bean
+ * and every store a runner uses, each once.
  *
  * <p>After the check passes it registers the watch over the same rows ({@link
  * SagaTypeOwnership#watchUnclaimedRows}) as the health component {@code saga-types}: a type another
  * release's process drove at the start is reported once that process stops.
  */
 public class SagaTypeOwnershipValidator implements SmartInitializingSingleton {
-
-  private static final Logger LOG = LoggerFactory.getLogger(SagaTypeOwnershipValidator.class);
 
   private final ObjectProvider<SagaRunner<?>> sagaRunners;
   private final ObjectProvider<SagaTimeoutRunner<?>> timeoutRunners;
@@ -70,32 +66,23 @@ public class SagaTypeOwnershipValidator implements SmartInitializingSingleton {
   public void afterSingletonsInstantiated() {
     List<SagaRunner<?>> runners = sagaRunners.orderedStream().toList();
     List<SagaTimeoutRunner<?>> timeouts = timeoutRunners.orderedStream().toList();
-    SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(runners, timeouts);
+    SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(runners, timeouts);
     if (!properties.saga().enabled()) {
       return;
     }
     // The event store's creation applies the schema migration: the stores are read after it.
     eventStore.getIfAvailable();
-    SagaStore store = sagaStore.getIfUnique();
-    if (store == null) {
-      if (sagaStore.stream().findAny().isPresent()) {
-        LOG.warn(
-            "Two SagaStore beans and none primary: the startup check for sagas of a saga type no"
-                + " SagaRunner drives cannot tell which one to read and is skipped. Mark one"
-                + " @Primary, or call SagaTypeOwnership.requireNoUnclaimedRows for each store.");
-      }
-      return;
-    }
-    SagaDeadLetterStore deadLetters = deadLetterStore.getIfUnique();
+    List<SagaStore> stores = sagaStore.orderedStream().toList();
+    List<SagaDeadLetterStore> deadLetters = deadLetterStore.orderedStream().toList();
     SubscriptionLeadership lead = LeadershipBeans.resolve(leadership);
     List<String> otherServiceTypes = properties.saga().otherServiceTypes();
     SagaTypeOwnership.requireNoUnclaimedRows(
-        runners, timeouts, store, deadLetters, lead, otherServiceTypes);
+        runners, timeouts, stores, deadLetters, lead, otherServiceTypes);
     BackgroundRelayHealthContributor health = relayHealth.getIfAvailable();
-    if (health != null) {
+    if (health != null && !(stores.isEmpty() && runners.isEmpty() && timeouts.isEmpty())) {
       health.registerSagaTypeWatch(
           SagaTypeOwnership.watchUnclaimedRows(
-              runners, timeouts, store, deadLetters, lead, otherServiceTypes));
+              runners, timeouts, stores, deadLetters, lead, otherServiceTypes));
     }
   }
 }
