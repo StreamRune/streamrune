@@ -13,6 +13,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -264,6 +266,17 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
   // scoping — with the age filter dropped: counting what the guard PROTECTS is what makes the
   // stranded-saga backlog observable. Costs one saga_state PK probe per dead-letter
   // row; the table is operator-scale and this runs once per retention sweep, not per event.
+  // Every saga type with entries: the startup check for saga types no runner drives, and its health
+  // watch. A loose index scan, one probe of idx_saga_dead_letters_type per type.
+  private static final String STORED_SAGA_TYPES =
+      "WITH RECURSIVE types(saga_type) AS ("
+          + "SELECT min(saga_type) FROM saga_dead_letters "
+          + "UNION ALL "
+          + "SELECT (SELECT min(s.saga_type) FROM saga_dead_letters s "
+          + "WHERE s.saga_type > t.saga_type) "
+          + "FROM types t WHERE t.saga_type IS NOT NULL) "
+          + "SELECT saga_type FROM types WHERE saga_type IS NOT NULL";
+
   private static final String COUNT_FAULTED_BACKLOG =
       "SELECT COUNT(*) FROM saga_dead_letters sdl WHERE "
           + SHIELDED_OWNER
@@ -975,6 +988,23 @@ public final class PostgresSagaDeadLetterStore implements SagaDeadLetterStore {
       return rs.next() ? rs.getLong(1) : 0L;
     } catch (SQLException e) {
       throw new EventStoreException("Failed to count the FAULTED saga dead-letter backlog", e);
+    }
+  }
+
+  @Override
+  public Set<String> storedSagaTypes() {
+    try (var conn = Connections.borrow(dataSource);
+        var ps = conn.prepareStatement(STORED_SAGA_TYPES);
+        var rs = ps.executeQuery()) {
+      Set<String> types = new TreeSet<>();
+      while (rs.next()) {
+        types.add(rs.getString(1));
+      }
+      return types;
+    } catch (SQLException | UnsupportedOperationException e) {
+      // An UnsupportedOperationException reads as "this store cannot report its saga types" and
+      // skips the startup check; one the driver raises is a failure of the storage.
+      throw new EventStoreException("Failed to read the saga types of the saga dead letters", e);
     }
   }
 

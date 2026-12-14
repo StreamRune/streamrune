@@ -1229,15 +1229,18 @@ class PostgresDeadLetterQueueTest {
   }
 
   /**
-   * The correlation id saga dispatch binds is the saga id behind the 16-character {@code
-   * streamrune:saga:} prefix, so up to 271 characters. {@code dead_letter_queue.correlation_id} is
-   * {@code TEXT} and stores the longest one verbatim.
+   * The correlation id saga dispatch binds is the saga type and the saga id behind the 16-character
+   * {@code streamrune:saga:} prefix, so up to 372 characters. {@code
+   * dead_letter_queue.correlation_id} is {@code TEXT} and stores the longest one verbatim.
    */
   @Test
   void theReservedCorrelationIdOfTheLongestSagaId_isStoredVerbatim() {
     var longest =
         CorrelationId.of(
-            "streamrune:saga:" + "s".repeat(org.streamrune.core.saga.SagaId.MAX_LENGTH));
+            "streamrune:saga:"
+                + "t".repeat(org.streamrune.core.types.SagaType.MAX_LENGTH)
+                + ":"
+                + "s".repeat(org.streamrune.core.saga.SagaId.MAX_LENGTH));
     dlq.publish(
         new DeadLetterQueue.DeadLetterPublishRequest(
             "{}",
@@ -1254,7 +1257,7 @@ class PostgresDeadLetterQueueTest {
             null));
 
     assertEquals(longest, dlq.read(10).getFirst().correlationId());
-    assertEquals(271, longest.value().length());
+    assertEquals(372, longest.value().length());
   }
 
   @Test

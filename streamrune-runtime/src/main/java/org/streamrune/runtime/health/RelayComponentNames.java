@@ -65,12 +65,19 @@ public final class RelayComponentNames {
   /** The feed of the Server-Sent Events endpoint, {@link org.streamrune.runtime.SseEventFeed}. */
   public static final String SSE_EVENT_FEED = "sse-event-feed";
 
+  /**
+   * The watch over the saga types the stores hold, {@link org.streamrune.runtime.SagaTypeWatch}:
+   * {@code DEGRADED} while sagas that are not over, or saga dead letters, wait under a saga type
+   * nothing drives.
+   */
+  public static final String SAGA_TYPES = "saga-types";
+
   private RelayComponentNames() {}
 
   /**
    * The compensation-retry sweeper of one saga type, {@link
    * org.streamrune.runtime.SagaCompensationRetrySweeper}: {@code saga-compensation-retry:<saga
-   * type>}, the saga type being the saga state's fully qualified class name.
+   * type>}, the saga type being the name the saga declares.
    */
   public static String sagaCompensationRetry(String sagaType) {
     return SAGA_COMPENSATION_RETRY_PREFIX + sagaType;
@@ -78,7 +85,7 @@ public final class RelayComponentNames {
 
   /**
    * The timeout runner of one saga type, {@link org.streamrune.runtime.SagaTimeoutRunner}: {@code
-   * saga-timeout:<saga type>}, the saga type being the saga state's fully qualified class name.
+   * saga-timeout:<saga type>}, the saga type being the name the saga declares.
    */
   public static String sagaTimeout(String sagaType) {
     return SAGA_TIMEOUT_PREFIX + sagaType;

@@ -88,7 +88,7 @@ class BaseProjectionTest {
 
   static class CartProjection extends BaseProjection {
     CartProjection(ProjectionRepository repo) {
-      super(repo);
+      super(repo, "cart");
     }
 
     @Override
@@ -101,19 +101,6 @@ class BaseProjectionTest {
     Optional<String> doFind(String id) {
       return findById(id, String.class);
     }
-
-    ProjectionName exposeProjectionName() {
-      return projectionName();
-    }
-  }
-
-  static class CartViewProjection extends BaseProjection {
-    CartViewProjection(ProjectionRepository repo) {
-      super(repo);
-    }
-
-    @Override
-    public void process(List<EventEnvelope> batch) {}
 
     ProjectionName exposeProjectionName() {
       return projectionName();
@@ -316,45 +303,21 @@ class BaseProjectionTest {
     }
   }
 
-  @Test
-  void projectionNameStripsProjectionSuffix() {
-    var repo = new RecordingRepository();
-    assertEquals(ProjectionName.of("cart"), new CartProjection(repo).exposeProjectionName());
-    assertEquals(
-        ProjectionName.of("cart_view"), new CartViewProjection(repo).exposeProjectionName());
-  }
-
   /**
-   * The derived name is snake_case, so it is a valid read-model name for every repository ({@code
-   * [a-z_][a-z0-9_]{0,57}}): {@code CartViewProjection} saves under {@code cart_view}, not {@code
-   * CartView}, which JdbcProjectionRepository rejects on the first write.
+   * The name is given, never derived from the class: renaming or moving a projection class leaves
+   * its read models where they are. The one constructor takes the name.
    */
   @Test
-  void derivedNameIsSnakeCase() {
-    assertEquals("order", BaseProjection.deriveProjectionName("Order"));
-    assertEquals("cart_view", BaseProjection.deriveProjectionName("CartView"));
-    assertEquals("order_summary", BaseProjection.deriveProjectionName("OrderSummary"));
-    assertEquals("http_request_log", BaseProjection.deriveProjectionName("HTTPRequestLog"));
-    assertEquals("cart2_view", BaseProjection.deriveProjectionName("Cart2View"));
-    assertEquals("cart_view", BaseProjection.deriveProjectionName("Cart_View"));
-    assertEquals("sku", BaseProjection.deriveProjectionName("SKU"));
-  }
-
-  /** A class name that has no valid snake_case form fails in the constructor, not on a write. */
-  @Test
-  void aDerivedNameOutsideTheRuleIsRejectedInTheConstructor() {
-    for (String simpleName : List.of("ÚčetView", "Cart$View", "A" + "b".repeat(58))) {
-      var ex =
-          assertThrows(
-              IllegalStateException.class,
-              () -> BaseProjection.deriveProjectionName(simpleName),
-              simpleName);
-      assertTrue(ex.getMessage().contains("explicit name"), ex.getMessage());
-    }
+  void theOnlyConstructorTakesTheName() {
+    var constructors = BaseProjection.class.getDeclaredConstructors();
+    assertEquals(1, constructors.length);
+    assertEquals(
+        List.of(ProjectionRepository.class, String.class),
+        List.of(constructors[0].getParameterTypes()));
   }
 
   @Test
-  void explicitNameOverridesDerivedName() {
+  void theGivenNameIsTheProjectionName() {
     var repo = new RecordingRepository();
     assertEquals(
         ProjectionName.of("orders-by-customer"),
@@ -366,61 +329,6 @@ class BaseProjectionTest {
     var repo = new RecordingRepository();
     assertThrows(IllegalArgumentException.class, () -> new ExplicitNameProjection(repo, " "));
     assertThrows(IllegalArgumentException.class, () -> new ExplicitNameProjection(repo, null));
-  }
-
-  @Test
-  void underivableNameIsRejected() {
-    var repo = new RecordingRepository();
-    // Anonymous class has an empty simple name — no projection name can be derived.
-    assertThrows(
-        IllegalStateException.class,
-        () ->
-            new BaseProjection(repo) {
-              @Override
-              public void process(List<EventEnvelope> batch) {}
-            });
-  }
-
-  @Test
-  void classNamedExactlyProjectionIsRejected() {
-    var repo = new RecordingRepository();
-    // Stripping the "Projection" suffix leaves an empty name — must fail, not register under "".
-    class Projection extends BaseProjection {
-      Projection() {
-        super(repo);
-      }
-
-      @Override
-      public void process(List<EventEnvelope> batch) {}
-    }
-    var ex = assertThrows(IllegalStateException.class, Projection::new);
-    assertTrue(ex.getMessage().contains("explicit name"), ex.getMessage());
-  }
-
-  @Test
-  void sameSimpleNameDerivesTheSameProjectionName() {
-    // Documented hazard: name derivation uses the simple class name only, so two projection
-    // classes sharing a simple name (e.g. across packages) silently share read models.
-    var repo = new RecordingRepository();
-    assertEquals(
-        new CartProjection(repo).exposeProjectionName(),
-        new Elsewhere.CartProjection(repo).exposeProjectionName());
-  }
-
-  /** Simulates a same-simple-name projection class from another package. */
-  static class Elsewhere {
-    static class CartProjection extends BaseProjection {
-      CartProjection(ProjectionRepository repo) {
-        super(repo);
-      }
-
-      @Override
-      public void process(List<EventEnvelope> batch) {}
-
-      ProjectionName exposeProjectionName() {
-        return projectionName();
-      }
-    }
   }
 
   @Test

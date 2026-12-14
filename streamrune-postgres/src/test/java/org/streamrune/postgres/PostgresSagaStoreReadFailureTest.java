@@ -21,7 +21,7 @@ import org.streamrune.core.types.SagaType;
 class PostgresSagaStoreReadFailureTest {
 
   private static final SagaId ID = SagaId.of("read-failure-1");
-  private static final SagaType TYPE = SagaType.of("ReadFailure");
+  private static final SagaType TYPE = SagaType.of("read-failure");
 
   /** A data source whose every connection request fails with an unchecked exception. */
   private static DataSource failing() {

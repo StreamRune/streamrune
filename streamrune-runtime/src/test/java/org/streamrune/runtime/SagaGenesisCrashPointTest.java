@@ -286,6 +286,11 @@ class SagaGenesisCrashPointTest {
 
   /** {@link StartOrchestrator} whose evolve of the start event is already {@code COMPLETED}. */
   static final class DoneAtGenesisOrchestrator implements SagaOrchestrator<StartState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("start-state");
+    }
+
     private final StartOrchestrator start = new StartOrchestrator();
 
     @Override

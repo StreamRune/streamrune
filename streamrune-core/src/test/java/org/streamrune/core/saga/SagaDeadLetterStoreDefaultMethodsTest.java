@@ -20,8 +20,8 @@ import org.streamrune.core.types.SagaType;
 class SagaDeadLetterStoreDefaultMethodsTest {
 
   private static final SagaId ID = SagaId.of("saga-1");
-  private static final SagaType TYPE = SagaType.of("TestType");
-  private static final SagaType OTHER = SagaType.of("OtherType");
+  private static final SagaType TYPE = SagaType.of("test-type");
+  private static final SagaType OTHER = SagaType.of("other-type");
   private static final GlobalOffset OFFSET = GlobalOffset.of(7L);
 
   private static SagaDeadLetterEntry nullSagaEntry(SagaType type, Instant faultedAt) {
@@ -89,7 +89,7 @@ class SagaDeadLetterStoreDefaultMethodsTest {
 
     assertThat(store.findNullSagaEntry(TYPE, OFFSET)).contains(own);
     assertThat(store.findNullSagaEntry(OTHER, OFFSET)).contains(foreign);
-    assertThat(store.findNullSagaEntry(SagaType.of("Absent"), OFFSET)).isEmpty();
+    assertThat(store.findNullSagaEntry(SagaType.of("absent"), OFFSET)).isEmpty();
     assertThat(store.findNullSagaEntry(TYPE, GlobalOffset.of(8L))).isEmpty();
   }
 

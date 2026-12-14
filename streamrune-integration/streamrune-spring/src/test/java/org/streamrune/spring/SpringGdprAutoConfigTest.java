@@ -371,7 +371,7 @@ class SpringGdprAutoConfigTest {
   static class StubDataSourceConfig {
     @Bean
     javax.sql.DataSource dataSource() {
-      return mock(javax.sql.DataSource.class);
+      return mock(javax.sql.DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
   }
 

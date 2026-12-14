@@ -2,6 +2,7 @@ package org.streamrune.test;
 
 import static org.streamrune.runtime.jdbc.StoreArguments.requirePositiveLimit;
 
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -11,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -22,6 +24,7 @@ import org.streamrune.core.saga.SagaForwardFencedException;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.saga.SagaState;
+import org.streamrune.core.saga.SagaStateSerializationException;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.saga.SagaTypeCollisionException;
@@ -414,7 +417,23 @@ public final class InMemorySagaStore implements SagaStore {
     if (entry == null || !entry.sagaType().equals(sagaType)) {
       return Optional.empty();
     }
-    return Optional.of((LoadedSaga<S>) (LoadedSaga<?>) entry.toLoaded());
+    LoadedSaga<?> loaded = entry.toLoaded();
+    if (!stateType.isInstance(loaded.state())) {
+      // The JDBC stores bind the stored JSON to stateType and fail the binding: a test sees what a
+      // database does when one saga type name is read through two state classes.
+      throw new SagaStateSerializationException(
+          "Saga "
+              + sagaId.value()
+              + " of the saga type "
+              + sagaType.value()
+              + " holds a state of "
+              + loaded.state().getClass().getName()
+              + ", which is not a "
+              + stateType.getName(),
+          sagaId,
+          new IOException("the stored state does not bind to " + stateType.getName()));
+    }
+    return Optional.of((LoadedSaga<S>) loaded);
   }
 
   @Override
@@ -557,6 +576,15 @@ public final class InMemorySagaStore implements SagaStore {
         .filter(e -> e.sagaType().equals(sagaType))
         .filter(e -> e.status() == status)
         .count();
+  }
+
+  @Override
+  public Set<String> storedSagaTypes() {
+    Set<String> types = new TreeSet<>();
+    for (var entry : store.values()) {
+      types.add(entry.sagaType().value());
+    }
+    return types;
   }
 
   @Override

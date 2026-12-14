@@ -152,7 +152,8 @@ class PostgresEventStoreTest {
     StreamId streamId = TestStreams.stream("saga-caused");
     SagaId sagaId = SagaId.of("order-saga-42");
     EventEnvelope appended =
-        SagaEnvelopes.causedBy(OrderSagaState.class, sagaId, streamId, new TestEvent("reserved"));
+        SagaEnvelopes.causedBy(
+            SagaType.of("order-saga-state"), sagaId, streamId, new TestEvent("reserved"));
     store.append(streamId, List.of(appended), Version.initial());
     StreamId plainStream = TestStreams.stream("request-caused");
     store.append(
@@ -160,8 +161,7 @@ class PostgresEventStoreTest {
 
     EventMetadata loaded = store.load(streamId).events().getFirst().metadata();
 
-    assertEquals(
-        new SagaOrigin(SagaType.fromClass(OrderSagaState.class), sagaId, 0), loaded.sagaOrigin());
+    assertEquals(new SagaOrigin(SagaType.of("order-saga-state"), sagaId, 0), loaded.sagaOrigin());
     assertEquals(appended.metadata().eventId(), loaded.eventId());
     assertEquals(appended.metadata().correlationId(), loaded.correlationId());
     assertEquals(
@@ -180,7 +180,7 @@ class PostgresEventStoreTest {
                     + " 'sagaId', metadata -> 'sagaOrigin' ->> 'hop', metadata ? 'sagaOrigin'"
                     + " FROM event_stream ORDER BY global_offset")) {
       assertTrue(rs.next());
-      assertEquals(OrderSagaState.class.getName(), rs.getString(1));
+      assertEquals("order-saga-state", rs.getString(1));
       assertEquals("order-saga-42", rs.getString(2));
       assertEquals("0", rs.getString(3));
       assertTrue(rs.getBoolean(4));
@@ -191,23 +191,26 @@ class PostgresEventStoreTest {
   }
 
   /**
-   * The correlation id saga dispatch binds is the saga id behind a 16-character prefix, so for a
-   * saga id at its 255-character bound it is 271 characters long — more than the request edge
-   * accepts and more than a {@code VARCHAR(255)} holds. {@code event_stream.metadata} is JSON and
-   * stores it whole.
+   * The correlation id saga dispatch binds is the saga type and the saga id behind a 16-character
+   * prefix, so for a saga type and a saga id at their bounds it is 372 characters long — more than
+   * the request edge accepts and more than a {@code VARCHAR(255)} holds. {@code
+   * event_stream.metadata} is JSON and stores it whole.
    */
   @Test
   void append_storesTheReservedCorrelationIdOfTheLongestSagaId() throws Exception {
     StreamId streamId = TestStreams.stream("longest-saga-caused");
     SagaId longest = SagaId.of("s".repeat(SagaId.MAX_LENGTH));
+    SagaType longestType = SagaType.of("t".repeat(SagaType.MAX_LENGTH));
     EventEnvelope appended =
-        SagaEnvelopes.causedBy(OrderSagaState.class, longest, streamId, new TestEvent("reserved"));
-    assertEquals(271, appended.metadata().correlationId().value().length());
+        SagaEnvelopes.causedBy(longestType, longest, streamId, new TestEvent("reserved"));
+    assertEquals(372, appended.metadata().correlationId().value().length());
 
     store.append(streamId, List.of(appended), Version.initial());
 
     EventMetadata loaded = store.load(streamId).events().getFirst().metadata();
-    assertEquals("streamrune:saga:" + longest.value(), loaded.correlationId().value());
+    assertEquals(
+        "streamrune:saga:" + longestType.value() + ":" + longest.value(),
+        loaded.correlationId().value());
     assertEquals(loaded.sagaOrigin().correlationId(), loaded.correlationId());
     try (var conn = dataSource.getConnection();
         var ps =
@@ -216,7 +219,8 @@ class PostgresEventStoreTest {
       ps.setString(1, "longest-saga-caused");
       try (var rs = ps.executeQuery()) {
         assertTrue(rs.next());
-        assertEquals("streamrune:saga:" + longest.value(), rs.getString(1));
+        assertEquals(
+            "streamrune:saga:" + longestType.value() + ":" + longest.value(), rs.getString(1));
       }
     }
   }

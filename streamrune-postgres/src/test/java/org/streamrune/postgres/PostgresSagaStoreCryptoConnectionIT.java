@@ -72,7 +72,7 @@ class PostgresSagaStoreCryptoConnectionIT {
   private static final int POOL_SIZE = 2;
   private static final int CONCURRENT_CREATES = POOL_SIZE * 3;
   private static final long CRYPTO_DELAY_MILLIS = 2_000;
-  private static final SagaType SAGA_TYPE = SagaType.of("CustomerSaga");
+  private static final SagaType SAGA_TYPE = SagaType.of("customer-saga");
 
   static PGSimpleDataSource schemaDataSource;
 

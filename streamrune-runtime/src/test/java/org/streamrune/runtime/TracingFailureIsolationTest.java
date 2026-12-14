@@ -44,6 +44,7 @@ import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
@@ -273,6 +274,11 @@ class TracingFailureIsolationTest {
   record CancelOrder(String orderId) implements Command {}
 
   static final class OrderSaga implements SagaDecider<OrderState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
     @Override
     public Class<OrderState> stateType() {
       return OrderState.class;

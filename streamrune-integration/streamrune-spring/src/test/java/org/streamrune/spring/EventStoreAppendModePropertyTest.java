@@ -23,7 +23,9 @@ class EventStoreAppendModePropertyTest {
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> mock(EventStore.class));
 
   @Test

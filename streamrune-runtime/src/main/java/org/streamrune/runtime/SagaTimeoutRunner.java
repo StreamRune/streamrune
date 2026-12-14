@@ -427,9 +427,12 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     this.executor =
         new SagaStepExecutor<>(
             SagaDeciderAdapter.compensationOnly(decider),
+            sagaType,
             sagaStore,
             commandBus,
             metrics,
+            null,
+            Clock.systemUTC(),
             this.tracing);
     Duration maxBackoff =
         pollInterval.compareTo(MAX_FAILURE_BACKOFF) > 0 ? pollInterval : MAX_FAILURE_BACKOFF;
@@ -591,14 +594,42 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
   }
 
   /**
-   * The saga type this runner polls, as {@link SagaType#value()} — the saga state's fully-qualified
-   * class name, the value the saga store persists in {@code saga_type}. It keys the runner's health
-   * component ({@code saga-timeout:<saga type>}) and is the {@code saga.type} tag of its metrics:
-   * Unlike the simple class name it is unique, so two saga-state classes sharing a simple name in
-   * different packages report two components and two series instead of hiding one behind the other.
+   * The saga type this runner polls: the name its decider declares, as every saga driver reports it
+   * ({@link SagaRunner#sagaType()}, {@link SagaCompensationRetrySweeper#sagaType()}). Its {@link
+   * SagaType#value() value} is the value the saga store persists in {@code saga_type}, keys the
+   * runner's health component ({@code saga-timeout:<saga type>}) and is the {@code saga.type} tag
+   * of its metrics.
    */
-  public String sagaTypeName() {
-    return sagaType.value();
+  public SagaType sagaType() {
+    return sagaType;
+  }
+
+  /**
+   * The state class of the saga this runner claims: its decider's {@code stateType()}.
+   * Package-private; read through {@link SagaTypeOwnership}, which refuses two drivers of one saga
+   * type name over two state classes.
+   */
+  Class<S> stateType() {
+    return decider.stateType();
+  }
+
+  /** The store this runner claims sagas in. Package-private; read by {@link SagaTypeOwnership}. */
+  SagaStore sagaStore() {
+    return sagaStore;
+  }
+
+  /** The class name of this runner's decider, for the refusals of {@link SagaTypeOwnership}. */
+  String deciderName() {
+    return decider.getClass().getName();
+  }
+
+  /**
+   * Whether this runner was built with {@code stepLock(...)} rather than {@code sagaRunner(...)}:
+   * in a process without a {@link SagaRunner}, such a runner is what drives its saga type ({@link
+   * SagaTypeOwnership#requireNoUnclaimedRows}).
+   */
+  boolean builtWithStepLock() {
+    return boundRunner == null;
   }
 
   /**
@@ -1549,7 +1580,6 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     private SagaDecider<S> decider;
     private SagaStore sagaStore;
     private CommandBus commandBus;
-    private SagaType sagaType;
     private Duration pollInterval = Duration.ofSeconds(30);
     private int batchSize = 50;
     private Clock clock = Clock.systemUTC();
@@ -1575,11 +1605,6 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
 
     public Builder<S> commandBus(CommandBus commandBus) {
       this.commandBus = commandBus;
-      return this;
-    }
-
-    public Builder<S> sagaType(SagaType sagaType) {
-      this.sagaType = sagaType;
       return this;
     }
 
@@ -1775,8 +1800,9 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
       Objects.requireNonNull(decider, "decider is required");
       Objects.requireNonNull(sagaStore, "sagaStore is required");
       Objects.requireNonNull(commandBus, "commandBus is required");
-      Objects.requireNonNull(sagaType, "sagaType is required");
       Objects.requireNonNull(clock, "clock is required");
+      // The saga's name is read once, here: the rows this runner claims are the decider's.
+      SagaType sagaType = SagaNames.declaredBy(decider);
       // Timeout compensation dispatches through the keyed execute(command, key) with no unkeyed
       // fallback, so a bus without a CommandInbox fails every compensation. Detectable here — fail
       // fast rather than silently at runtime.
@@ -1800,24 +1826,6 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
                 + " against. Do not build one for it: a saga without a timeout is recovered by the"
                 + " SagaCompensationRetrySweeper, or give the decider a timeout().");
       }
-      // Fail fast on a sagaType that cannot match any saga row this framework creates. SagaRunner
-      // (and the executor's CAS writes) persist rows with SagaType.fromClass(stateType), so a
-      // mismatched injected sagaType makes findTimedOut() match nothing: the timeout runner would
-      // be silently inert — forward timeouts never fire and nothing alerts. Surface the
-      // misconfiguration at build time instead.
-      SagaType derived = SagaType.fromClass(decider.stateType());
-      if (!sagaType.equals(derived)) {
-        throw new IllegalArgumentException(
-            "sagaType '"
-                + sagaType.value()
-                + "' does not match SagaType.fromClass("
-                + decider.stateType().getName()
-                + ".class) = '"
-                + derived.value()
-                + "' — saga rows are created with the derived type, so this timeout runner could"
-                + " never find a saga to time out (silently inert). Pass"
-                + " SagaType.fromClass(the decider's state type).");
-      }
       if (sagaRunner != null && stepLock != null) {
         throw new IllegalArgumentException(
             "sagaRunner and stepLock are both set — name one: sagaRunner(...) takes that runner's"
@@ -1834,11 +1842,30 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
                 + sagaRunner.sagaType().value()
                 + "' over its own SagaStore, and this timeout runner claims sagas of type '"
                 + sagaType.value()
-                + "' in the store given to this builder — they must be the same saga type and"
+                + "' (the sagaType() of "
+                + decider.getClass().getName()
+                + ") in the store given to this builder — they must be the same saga type and"
                 + " the same store, or the runner's steps are not the ones these claims wait"
-                + " for. Pass the SagaRunner of this saga type, built over this store; when"
-                + " the two stores are different objects that keep the same rows, share one"
+                + " for. Return the same sagaType() from the decider and the runner's saga, and"
+                + " pass the SagaRunner of this saga type, built over this store; when the two"
+                + " stores are different objects that keep the same rows, share one"
                 + " SagaStepLock through stepLock(...) on both builders instead.");
+      }
+      // One name is one saga: a decider of another saga that declares the runner's name would
+      // claim the runner's rows and apply its own timeout() and compensate() to them.
+      if (sagaRunner != null && !sagaRunner.stateType().equals(decider.stateType())) {
+        throw new IllegalArgumentException(
+            "sagaRunner drives the saga type '"
+                + sagaType.value()
+                + "' over the state class "
+                + sagaRunner.stateType().getName()
+                + ", and the decider of this timeout runner, "
+                + decider.getClass().getName()
+                + ", declares the same name over the state class "
+                + decider.stateType().getName()
+                + ". A saga type name belongs to one saga: its timeout runner claims that saga's"
+                + " rows. Build the timeout runner from the decider of the saga the runner drives,"
+                + " or give the other saga a name of its own in sagaType().");
       }
       if (sagaRunner == null && stepLock == null) {
         throw new IllegalStateException(

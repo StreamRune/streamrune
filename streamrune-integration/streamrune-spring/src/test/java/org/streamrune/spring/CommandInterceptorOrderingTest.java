@@ -40,7 +40,9 @@ class CommandInterceptorOrderingTest {
       new ApplicationContextRunner()
           .withConfiguration(
               AutoConfigurations.of(StreamRuneAutoConfiguration.class, ProjectionAutoConfig.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> mock(EventStore.class))
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
           .withBean(
@@ -188,7 +190,8 @@ class CommandInterceptorOrderingTest {
     new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
         .withUserConfiguration(OrderingProbeDeciderConfig.class)
-        .withBean(DataSource.class, () -> mock(DataSource.class))
+        .withBean(
+            DataSource.class, () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
         .withBean(EventStore.class, () -> mock(EventStore.class))
         .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
         .withBean(

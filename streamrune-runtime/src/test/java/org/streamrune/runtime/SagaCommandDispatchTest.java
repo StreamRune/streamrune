@@ -40,7 +40,7 @@ class SagaCommandDispatchTest {
   }
 
   private static SagaOrigin origin(String sagaId) {
-    return new SagaOrigin(SagaType.of("com.shop.OrderSaga$State"), SagaId.of(sagaId), 0);
+    return new SagaOrigin(SagaType.of("com.shop.order-saga.state"), SagaId.of(sagaId), 0);
   }
 
   /** What a bus sees bound while saga dispatch executes a command on it. */
@@ -76,11 +76,11 @@ class SagaCommandDispatchTest {
         origin("saga-corr-x"),
         EventId.of("evt-7"),
         new Cmd("c"),
-        IdempotencyKey.of("saga:x:1:0"),
+        new IdempotencyKey("saga:x:1:0"),
         false);
 
     assertThat(bound.get().correlationId())
-        .isEqualTo(CorrelationId.of("streamrune:saga:saga-corr-x"));
+        .isEqualTo(CorrelationId.of("streamrune:saga:com.shop.order-saga.state:saga-corr-x"));
     assertThat(bound.get().correlationId()).isEqualTo(origin("saga-corr-x").correlationId());
     assertThat(bound.get().cause())
         .isEqualTo(
@@ -98,7 +98,7 @@ class SagaCommandDispatchTest {
         origin("saga-corr-x"),
         null,
         new Cmd("c"),
-        IdempotencyKey.of("saga:x:1:0"),
+        new IdempotencyKey("saga:x:1:0"),
         false);
 
     assertThat(bound.get().cause())
@@ -116,7 +116,7 @@ class SagaCommandDispatchTest {
                     null,
                     EventId.of("evt-7"),
                     new Cmd("c"),
-                    IdempotencyKey.of("saga:x:1:0"),
+                    new IdempotencyKey("saga:x:1:0"),
                     false))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("origin is required");
@@ -332,7 +332,7 @@ class SagaCommandDispatchTest {
                     origin("saga-1"),
                     null,
                     new Cmd("c"),
-                    IdempotencyKey.of("saga:x:1:0"),
+                    new IdempotencyKey("saga:x:1:0"),
                     false))
         .isInstanceOf(SagaCommandVetoedException.class)
         // Classification contract: a veto is deliberately NOT a DomainException. It
@@ -362,7 +362,7 @@ class SagaCommandDispatchTest {
                     origin("saga-1"),
                     null,
                     new Cmd("c"),
-                    IdempotencyKey.of("saga:x:1:0"),
+                    new IdempotencyKey("saga:x:1:0"),
                     false))
         .doesNotThrowAnyException();
   }
@@ -380,7 +380,7 @@ class SagaCommandDispatchTest {
     CommandBus.CommandResult storedNothing =
         new CommandBus.CommandResult(
             List.of(), StreamId.of(TYPE, AggregateId.of("s1")), Version.initial(), List.of());
-    IdempotencyKey key = IdempotencyKey.of("saga:x:1:0");
+    IdempotencyKey key = new IdempotencyKey("saga:x:1:0");
 
     assertThat(
             SagaCommandDispatch.dispatch(
@@ -443,15 +443,48 @@ class SagaCommandDispatchTest {
   }
 
   @Test
-  void forwardKey_isSagaOffsetIndex() {
-    assertThat(SagaCommandDispatch.forwardKey(SagaId.of("s-1"), 7L, 0).value())
-        .isEqualTo("saga:s-1:7:0");
+  void forwardKey_isSagaTypeSagaOffsetIndex() {
+    assertThat(
+            SagaCommandDispatch.forwardKey(
+                    SagaType.of("order-fulfillment"), SagaId.of("s-1"), 7L, 0)
+                .value())
+        .isEqualTo("saga:order-fulfillment:s-1:7:0");
   }
 
   @Test
-  void episodeCompensationKey_isSagaEpisodeIndex() {
-    assertThat(SagaCommandDispatch.episodeCompensationKey(SagaId.of("s-1"), 3L, 1).value())
-        .isEqualTo("saga:s-1:episode:3:comp:1");
+  void episodeCompensationKey_isSagaTypeSagaEpisodeIndex() {
+    assertThat(
+            SagaCommandDispatch.episodeCompensationKey(
+                    SagaType.of("order-fulfillment"), SagaId.of("s-1"), 3L, 1)
+                .value())
+        .isEqualTo("saga:order-fulfillment:s-1:episode:3:comp:1");
+  }
+
+  @Test
+  void twoSagaTypesWithOneSagaIdPresentDifferentKeys() {
+    SagaId id = SagaId.of("order-42");
+    assertThat(SagaCommandDispatch.forwardKey(SagaType.of("fulfillment"), id, 7L, 0))
+        .isNotEqualTo(SagaCommandDispatch.forwardKey(SagaType.of("refund"), id, 7L, 0));
+    assertThat(SagaCommandDispatch.episodeCompensationKey(SagaType.of("fulfillment"), id, 3L, 0))
+        .isNotEqualTo(SagaCommandDispatch.episodeCompensationKey(SagaType.of("refund"), id, 3L, 0));
+  }
+
+  @Test
+  void theLongestKeysFitTheKeyColumn() {
+    SagaType longestType = SagaType.of("a".repeat(SagaType.MAX_LENGTH));
+    SagaId longestId = SagaId.of("i".repeat(SagaId.MAX_LENGTH));
+    assertThat(
+            SagaCommandDispatch.forwardKey(
+                    longestType, longestId, Long.MAX_VALUE, Integer.MAX_VALUE)
+                .value()
+                .length())
+        .isLessThanOrEqualTo(512);
+    assertThat(
+            SagaCommandDispatch.episodeCompensationKey(
+                    longestType, longestId, Long.MAX_VALUE, Integer.MAX_VALUE)
+                .value()
+                .length())
+        .isLessThanOrEqualTo(512);
   }
 
   /**
@@ -465,16 +498,19 @@ class SagaCommandDispatchTest {
   @Test
   void dispatchKeys_fromAStoredSagaIdWithAControlCharacter_areDerivedVerbatim() {
     SagaId stored = SagaId.of("saga-1\n\u0085x");
-    assertThat(SagaCommandDispatch.forwardKey(stored, 42L, 0).value())
-        .isEqualTo("saga:saga-1\n\u0085x:42:0");
-    assertThat(SagaCommandDispatch.episodeCompensationKey(stored, 7L, 1).value())
-        .isEqualTo("saga:saga-1\n\u0085x:episode:7:comp:1");
+    SagaType type = SagaType.of("order-fulfillment");
+    assertThat(SagaCommandDispatch.forwardKey(type, stored, 42L, 0).value())
+        .isEqualTo("saga:order-fulfillment:saga-1\n\u0085x:42:0");
+    assertThat(SagaCommandDispatch.episodeCompensationKey(type, stored, 7L, 1).value())
+        .isEqualTo("saga:order-fulfillment:saga-1\n\u0085x:episode:7:comp:1");
   }
 
   /**
    * Episode-scoped key function (version 1), mirroring the production compensation-dispatch key.
    */
   private static java.util.function.IntFunction<IdempotencyKey> episodeKey(String sagaId) {
-    return i -> SagaCommandDispatch.episodeCompensationKey(SagaId.of(sagaId), 1L, i);
+    return i ->
+        SagaCommandDispatch.episodeCompensationKey(
+            SagaType.of("order-fulfillment"), SagaId.of(sagaId), 1L, i);
   }
 }

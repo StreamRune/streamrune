@@ -126,6 +126,11 @@ public class ForwardingSagaDeadLetterStore implements SagaDeadLetterStore {
   }
 
   @Override
+  public java.util.Set<String> storedSagaTypes() {
+    return schedule.call("storedSagaTypes", delegate::storedSagaTypes);
+  }
+
+  @Override
   public long countFaultedBacklog() {
     return schedule.call("countFaultedBacklog", delegate::countFaultedBacklog);
   }

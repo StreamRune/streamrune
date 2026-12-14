@@ -68,6 +68,11 @@ class SagaEventPathRetentionWiringTest {
 
   static class FakeOrchestrator implements SagaOrchestrator<FakeState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
+    @Override
     public Class<FakeState> stateType() {
       return FakeState.class;
     }
@@ -167,7 +172,7 @@ class SagaEventPathRetentionWiringTest {
 
       var warnings = appender.list.stream().filter(e -> e.getLevel() == Level.WARN).toList();
       assertEquals(1, warnings.size());
-      assertTrue(warnings.getFirst().getFormattedMessage().contains(FakeState.class.getName()));
+      assertTrue(warnings.getFirst().getFormattedMessage().contains("fake-state"));
       assertTrue(
           warnings.getFirst().getFormattedMessage().contains("is delivered on every replica"));
     } finally {
@@ -465,13 +470,13 @@ class SagaEventPathRetentionWiringTest {
   }
 
   /**
-   * Two runners over one saga state class and one store are one saga type with two sets of logic:
-   * the configurer throws, and the failure names the state class and both sagas. The runners are
-   * built by hand here; {@link SagaTypeOwnershipContainerWiringTest} declares them as beans and
-   * starts the container.
+   * Two runners of one saga type over one store are one saga type with two sets of logic: the
+   * configurer throws, and the failure names the saga type and both sagas. The runners are built by
+   * hand here; {@link SagaTypeOwnershipContainerWiringTest} declares them as beans and starts the
+   * container.
    */
   @Test
-  void twoSagaRunnersOverOneStateClassAndOneStore_areRefusedByTheConfigurer() {
+  void twoSagaRunnersOfOneSagaTypeOverOneStore_areRefusedByTheConfigurer() {
     var store = new InMemorySagaStore();
     var runners =
         List.<SagaRunner<?>>of(
@@ -482,7 +487,7 @@ class SagaEventPathRetentionWiringTest {
 
       var refused = assertThrows(IllegalStateException.class, () -> configurer.apply(runners));
 
-      assertTrue(refused.getMessage().contains("the saga type " + FakeState.class.getName()));
+      assertTrue(refused.getMessage().contains("the saga type fake-state"));
       assertTrue(refused.getMessage().contains(FakeOrchestrator.class.getName()));
       assertTrue(refused.getMessage().contains(EventDataRoutingOrchestrator.class.getName()));
     }
@@ -520,7 +525,7 @@ class SagaEventPathRetentionWiringTest {
       var store = new InMemorySagaStore();
       store.create(
           SagaId.of("x"),
-          SagaType.fromClass(FakeState.class),
+          SagaType.of("fake-state"),
           new FakeState(SagaStatus.RUNNING, "x"),
           SagaStatus.RUNNING);
       return new RegisteredSaga(
@@ -539,7 +544,7 @@ class SagaEventPathRetentionWiringTest {
     long versionAfter(EventEnvelope event) {
       runner.asEventListener().onEvents(List.of(event));
       return store
-          .load(SagaId.of("x"), SagaType.fromClass(FakeState.class), FakeState.class)
+          .load(SagaId.of("x"), SagaType.of("fake-state"), FakeState.class)
           .orElseThrow()
           .version();
     }
@@ -579,7 +584,7 @@ class SagaEventPathRetentionWiringTest {
     assertEquals(2L, withAHook.versionAfter(ofAnotherCause), "the hook routes it by its data");
 
     EventEnvelope ownReply =
-        nudged(6L, SagaEnvelopes.metadataCausedBy(FakeState.class, SagaId.of("x")));
+        nudged(6L, SagaEnvelopes.metadataCausedBy(SagaType.of("fake-state"), SagaId.of("x")));
     assertEquals(2L, withoutAHook.versionAfter(ownReply), "the origin routes the saga's own reply");
     assertEquals(3L, withAHook.versionAfter(ownReply), "the origin routes the saga's own reply");
   }

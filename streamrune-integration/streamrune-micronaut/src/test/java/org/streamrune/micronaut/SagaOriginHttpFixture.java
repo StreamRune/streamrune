@@ -95,7 +95,7 @@ final class SagaOriginHttpFixture implements AutoCloseable {
 
   record FlowState(SagaStatus status, String flowId, String step) implements SagaState {}
 
-  static final SagaType SAGA_TYPE = SagaType.fromClass(FlowState.class);
+  static final SagaType SAGA_TYPE = SagaType.of("flow-state");
   private static final AggregateType FLOW = AggregateType.of("flow");
 
   static SagaId sagaIdOf(String flowId) {
@@ -128,6 +128,11 @@ final class SagaOriginHttpFixture implements AutoCloseable {
 
   /** The saga with no routing of its own for non-start events. */
   static class FlowSaga implements SagaOrchestrator<FlowState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("flow-state");
+    }
+
     private final boolean confirmsItself;
 
     /** The flow whose saga refuses its {@link Prepared}; {@code null} for none. */

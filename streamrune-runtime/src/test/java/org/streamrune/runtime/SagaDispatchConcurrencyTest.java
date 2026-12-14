@@ -191,15 +191,14 @@ class SagaDispatchConcurrencyTest {
     for (String orderId : List.copyOf(healthy)) {
       LoadedSaga<OrderState> saga =
           sagaStore
-              .load(sagaIdOf(orderId), SagaType.fromClass(OrderState.class), OrderState.class)
+              .load(sagaIdOf(orderId), SagaType.of("order-state"), OrderState.class)
               .orElseThrow();
       assertThat(saga.status()).as("order %s", orderId).isEqualTo(SagaStatus.RUNNING);
       assertThat(saga.episodeVersion()).as("order %s is not compensated", orderId).isNull();
       List<EventEnvelope> payment =
           store.readStream(StreamId.of(PAYMENT, AggregateId.of(orderId)), Version.initial(), 10);
       assertThat(payment).as("order %s", orderId).hasSize(1);
-      SagaOrigin own =
-          SagaOrigin.dispatchedBy(SagaType.fromClass(OrderState.class), sagaIdOf(orderId));
+      SagaOrigin own = SagaOrigin.dispatchedBy(SagaType.of("order-state"), sagaIdOf(orderId));
       EventMetadata metadata = payment.getFirst().metadata();
       assertThat(metadata.sagaOrigin()).as("origin of %s's charge", orderId).isEqualTo(own);
       assertThat(metadata.correlationId())
@@ -323,6 +322,11 @@ class SagaDispatchConcurrencyTest {
 
   /** {@code OrderPlaced} charges the order; the undo refunds it. */
   static final class OrderSaga implements SagaOrchestrator<OrderState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
     @Override
     public Class<OrderState> stateType() {
       return OrderState.class;

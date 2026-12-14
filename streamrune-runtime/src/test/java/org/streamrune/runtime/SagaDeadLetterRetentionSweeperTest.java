@@ -109,7 +109,7 @@ class SagaDeadLetterRetentionSweeperTest {
       String sagaId, long offset, Instant faultedAt) {
     return new SagaDeadLetterStore.SagaDeadLetterEntry(
         sagaId == null ? null : SagaId.of(sagaId),
-        SagaType.of("SomeSaga"),
+        SagaType.of("some-saga"),
         GlobalOffset.of(offset),
         EventType.of("SomeEvent"),
         "java.lang.RuntimeException",
@@ -126,7 +126,7 @@ class SagaDeadLetterRetentionSweeperTest {
     for (String sagaId : sagaIds) {
       sagaStore.create(
           SagaId.of(sagaId),
-          SagaType.of("SomeSaga"),
+          SagaType.of("some-saga"),
           new GuardState(org.streamrune.core.saga.SagaStatus.COMPLETED),
           org.streamrune.core.saga.SagaStatus.COMPLETED);
     }
@@ -397,12 +397,12 @@ class SagaDeadLetterRetentionSweeperTest {
 
     sagaStore.create(
         SagaId.of("saga-still-faulted"),
-        SagaType.of("SomeSaga"),
+        SagaType.of("some-saga"),
         new GuardState(org.streamrune.core.saga.SagaStatus.FAULTED),
         org.streamrune.core.saga.SagaStatus.FAULTED);
     sagaStore.create(
         SagaId.of("saga-recovered"),
-        SagaType.of("SomeSaga"),
+        SagaType.of("some-saga"),
         new GuardState(org.streamrune.core.saga.SagaStatus.COMPENSATED),
         org.streamrune.core.saga.SagaStatus.COMPENSATED);
     store.publish(entry("saga-still-faulted", 1L, old));
@@ -482,17 +482,17 @@ class SagaDeadLetterRetentionSweeperTest {
 
     sagaStore.create(
         SagaId.of("saga-faulted-a"),
-        SagaType.of("SomeSaga"),
+        SagaType.of("some-saga"),
         new GuardState(org.streamrune.core.saga.SagaStatus.FAULTED),
         org.streamrune.core.saga.SagaStatus.FAULTED);
     sagaStore.create(
         SagaId.of("saga-faulted-b"),
-        SagaType.of("SomeSaga"),
+        SagaType.of("some-saga"),
         new GuardState(org.streamrune.core.saga.SagaStatus.FAULTED),
         org.streamrune.core.saga.SagaStatus.FAULTED);
     sagaStore.create(
         SagaId.of("saga-recovered"),
-        SagaType.of("SomeSaga"),
+        SagaType.of("some-saga"),
         new GuardState(org.streamrune.core.saga.SagaStatus.COMPENSATED),
         org.streamrune.core.saga.SagaStatus.COMPENSATED);
     store.publish(entry("saga-faulted-a", 1L, now));

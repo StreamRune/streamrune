@@ -382,7 +382,7 @@ for a causing event, and the runner binds neither, so the events of a replayed c
   causation roots (`causationId` is `null`) with no saga origin.
 
 No entry the command bus writes holds a correlation id in the reserved `streamrune:` form — the form
-saga dispatch binds, `streamrune:saga:<sagaId>`. A command bound to one carries a saga origin, which
+saga dispatch binds, `streamrune:saga:<sagaType>:<sagaId>`. A command bound to one carries a saga origin, which
 is a bound dispatch cause, so the first rule keeps it out of the queue. An entry
 written by other means that holds one is replayed under that id with no saga origin bound, and the
 command bus refuses such a command (`ReservedCorrelationIdException`) before anything is stored: the
@@ -424,9 +424,12 @@ discarded), `FAILED` (it failed again or could not be replayed; the attempt is r
 `schema_version` its upcaster chain does not reach, the `EventSchemaAheadException` of a rolling
 deployment; no attempt is counted, the entry records the replay's time,
 `streamrune.dlq.reader_behind` counts the replay, and a replay on a replica that reads that version
-succeeds), `STALE_REPLAY_BLOCKED` (see [Stale keyed entries](#stale-keyed-entries)),
-`NOT_DEDUPLICATED` or `NOT_FOUND`. On the schedule neither a replay that ends `ADMISSION_REFUSED`
-nor one that ends `READER_BEHIND` counts an attempt. An admission refusal leaves the entry
+succeeds), `UNKNOWN_COMMAND_TYPE` (no command class of the release answers to the stored name; see
+[Unknown command names](#unknown-command-names)), `NOT_ROUTED` (the runner's bus names the command
+and does not route it; see [Commands another bus routes](#commands-another-bus-routes)),
+`STALE_REPLAY_BLOCKED` (see [Stale keyed entries](#stale-keyed-entries)), `NOT_DEDUPLICATED` or
+`NOT_FOUND`. On the schedule none of a replay that ends `ADMISSION_REFUSED`, `READER_BEHIND`,
+`UNKNOWN_COMMAND_TYPE` or `NOT_ROUTED` counts an attempt, and neither does an operator's. An admission refusal leaves the entry
 unchanged, and it is replayed again on the next poll; a `READER_BEHIND` replay records its time,
 which moves the entry behind the entries queued after it, and it is replayed again once the
 backoff of its next attempt has passed. A `READER_BEHIND` replay also takes no slot of the poll's
@@ -492,7 +495,36 @@ command's. Each poll that meets such entries logs one `WARN` naming the unknown 
 `streamrune.dlq.unknown_command_type` counts them by stored name. When it starts, the runner reads
 the distinct stored names once (`DeadLetterQueue#storedCommandTypes`) and logs at `ERROR` those no
 registered command answers to; a queue that cannot list them is skipped with an `INFO`. Pin the
-name or keep it as an alias, and the entry replays under its key.
+stored name in the release that renames the class, or, once a release has stored the new name,
+keep it and add the stored one as an alias; the entry then replays under its key.
+
+#### Commands another bus routes
+
+An application with two command buses over one dead-letter queue (two command roots) has entries of
+both buses in the queue. The integrations build one runner, on the application's default bus. An
+entry whose name that bus resolves and whose command it does not route — it names the commands of
+every bus when the buses share one `CommandTypeRegistry` — executes nothing and counts **no**
+attempt (`RetryOutcome.NOT_ROUTED`): it is never exhausted, nor discarded under
+`discardAfterMaxRetries`, on the schedule and on an operator's `retry`, and a poll that meets such
+entries logs one `WARN` naming them. On a `VirtualThreadCommandBus` or a `StreamRune` the runner
+reads the bus's deciders and answers before the dispatch, so the bus counts no failed command for
+it; over a decorator bus the dispatch's refusal answers, and the bus counts it as a failed command on
+each such replay. With a `CommandNames` per bus, the other bus's name is unknown to this runner and
+the entry answers `UNKNOWN_COMMAND_TYPE` instead. Either way it is replayed by a runner on the bus
+that routes it: an application whose second bus dead-letters builds a `DeadLetterRetryRunner` for
+that bus. Build it with the application's `SubscriptionLeadership` — the same instance the
+integration's runner uses (the bean) — because every runner leads the one lease name
+`dead-letter-retry`: two leadership instances would compete for that lease, and the runner that
+loses it would replay nothing, its bus's entries waiting, never counted, until the dead-letter
+retention deletes them. Two runners over one queue also read each other's due entries: each records
+its replay time on the other's, which moves them behind their backoff, so a runner's entries are
+replayed later than its policy alone says, never lost.
+
+`NOT_ROUTED` has two more causes, with no second bus: a command whose decider this release does not
+register while an explicit `CommandTypeRegistry` still names it (a removed command, or one a later
+release adds), and, over a decorator bus, a registry given to the runner that names a class the bus
+behind it does not. The entry waits, counted as nothing, until a release registers the decider or
+the retention deletes it.
 
 In a GraalVM native image the command bus walks every sealed command root when it is built, which
 works only for a sealed type registered for reflection: the image reports any other sealed type as

@@ -77,6 +77,10 @@ class SagaRunnerTerminalizationTest {
    * Undo.
    */
   static class FakeOrchestrator implements SagaOrchestrator<FakeSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-saga-state");
+    }
 
     final AtomicInteger handleCallCount = new AtomicInteger(0);
 
@@ -241,9 +245,7 @@ class SagaRunnerTerminalizationTest {
     runner.asEventListener().onEvents(List.of(startEnvelope("test")));
 
     var loaded =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(loaded.status()).isEqualTo(SagaStatus.COMPENSATED);
     // Undo must have been dispatched
     assertThat(bus.executed).hasSize(1).allMatch(Undo.class::isInstance);
@@ -261,7 +263,7 @@ class SagaRunnerTerminalizationTest {
 
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.FAILED);
@@ -279,7 +281,7 @@ class SagaRunnerTerminalizationTest {
     // Verify terminal
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -295,7 +297,7 @@ class SagaRunnerTerminalizationTest {
             Version.initial(),
             new EventType("SomeOtherEvent"),
             new SomeOtherEvent("test"),
-            SagaEnvelopes.metadataCausedBy(FakeSagaState.class, SagaId.of("saga-test")));
+            SagaEnvelopes.metadataCausedBy(SagaType.of("fake-saga-state"), SagaId.of("saga-test")));
 
     bus.executed.clear();
     runner.asEventListener().onEvents(List.of(correlatedEnvelope));
@@ -317,9 +319,7 @@ class SagaRunnerTerminalizationTest {
     runner.asEventListener().onEvents(List.of(startEnvelope("test")));
 
     var loaded =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     // The orchestrator's evolve sets RUNNING after Start; handle emits DoWork which succeeds.
     // Persisted status must match state.status() == RUNNING.
     assertThat(loaded.status()).isEqualTo(SagaStatus.RUNNING);

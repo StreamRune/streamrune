@@ -1,6 +1,7 @@
 package org.streamrune.core.saga;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,7 +11,7 @@ import org.streamrune.core.types.SagaType;
 
 class SagaOriginTest {
 
-  private static final SagaType TYPE = SagaType.of("x.S");
+  private static final SagaType TYPE = SagaType.of("x.s");
   private static final SagaId ID = SagaId.of("s-1");
 
   @Test
@@ -65,6 +66,22 @@ class SagaOriginTest {
         ex.getMessage());
   }
 
+  /**
+   * An origin read from event metadata is held to the saga name syntax: a stored origin whose saga
+   * type is a class name does not decode.
+   */
+  @Test
+  void anOriginWhoseSagaTypeIsOutsideTheSyntax_doesNotDecode() {
+    ObjectMapper mapper = new ObjectMapper();
+
+    assertThrows(
+        com.fasterxml.jackson.databind.JsonMappingException.class,
+        () ->
+            mapper.readValue(
+                "{\"sagaType\":\"com.shop.OrderSaga$State\",\"sagaId\":\"s-1\",\"hop\":0}",
+                SagaOrigin.class));
+  }
+
   @Test
   void writesThreeJsonKeysAndReadsThemBack() throws Exception {
     ObjectMapper mapper = new ObjectMapper();
@@ -72,39 +89,42 @@ class SagaOriginTest {
 
     String json = mapper.writeValueAsString(origin);
 
-    assertEquals("{\"sagaType\":\"x.S\",\"sagaId\":\"s-1\",\"hop\":0}", json);
+    assertEquals("{\"sagaType\":\"x.s\",\"sagaId\":\"s-1\",\"hop\":0}", json);
     assertEquals(origin, mapper.readValue(json, SagaOrigin.class));
     assertEquals(
         1,
         mapper
-            .readValue("{\"sagaType\":\"x.S\",\"sagaId\":\"s-1\",\"hop\":1}", SagaOrigin.class)
+            .readValue("{\"sagaType\":\"x.s\",\"sagaId\":\"s-1\",\"hop\":1}", SagaOrigin.class)
             .hop());
   }
 
   @Test
-  void correlationId_isTheReservedFormOfTheSagaId() {
+  void correlationId_isTheReservedFormOfTheSagaTypeAndTheSagaId() {
     SagaOrigin origin = SagaOrigin.dispatchedBy(TYPE, SagaId.of("order-saga-42"));
 
-    assertEquals(CorrelationId.of("streamrune:saga:order-saga-42"), origin.correlationId());
+    assertEquals(CorrelationId.of("streamrune:saga:x.s:order-saga-42"), origin.correlationId());
     assertEquals(
         origin.correlationId(),
         origin.nextHop().correlationId(),
         "the hop takes no part in it: every hop of one saga's work shares one correlation id");
-    assertEquals(
+    assertNotEquals(
         origin.correlationId(),
-        SagaOrigin.dispatchedBy(SagaType.of("y.Other"), SagaId.of("order-saga-42")).correlationId(),
-        "nor does the saga type");
+        SagaOrigin.dispatchedBy(SagaType.of("y.other"), SagaId.of("order-saga-42")).correlationId(),
+        "two sagas of different types over one business id have two correlation ids");
   }
 
   @Test
   void correlationId_carriesTheSagaIdVerbatim() {
     // A saga id is bounded in length, not in charset, and is at most 255 characters long.
     String longest = "s".repeat(255);
+    String longestType = "t".repeat(SagaType.MAX_LENGTH);
     assertEquals(
-        "streamrune:saga:" + longest,
-        SagaOrigin.dispatchedBy(TYPE, SagaId.of(longest)).correlationId().value());
+        "streamrune:saga:" + longestType + ":" + longest,
+        SagaOrigin.dispatchedBy(SagaType.of(longestType), SagaId.of(longest))
+            .correlationId()
+            .value());
     assertEquals(
-        "streamrune:saga:order\r\nsaga-1",
+        "streamrune:saga:x.s:order\r\nsaga-1",
         SagaOrigin.dispatchedBy(TYPE, SagaId.of("order\r\nsaga-1")).correlationId().value());
   }
 
@@ -115,7 +135,7 @@ class SagaOriginTest {
 
     String json = mapper.writeValueAsString(origin);
 
-    assertEquals("{\"sagaType\":\"x.S\",\"sagaId\":\"order-saga-42\",\"hop\":2}", json);
+    assertEquals("{\"sagaType\":\"x.s\",\"sagaId\":\"order-saga-42\",\"hop\":2}", json);
     assertEquals(origin, mapper.readValue(json, SagaOrigin.class));
   }
 }

@@ -155,7 +155,7 @@ class SagaDispatchOwnershipGuardTest {
                 SagaOrigins.of("saga-order-1"),
                 null,
                 new OrderCommand.ConfirmOrder("order-1"),
-                IdempotencyKey.of("saga:saga-order-1:0:0"),
+                new IdempotencyKey("saga:saga-order-1:0:0"),
                 false));
 
     assertEquals(
@@ -176,7 +176,7 @@ class SagaDispatchOwnershipGuardTest {
                     SagaOrigins.of("saga-order-2"),
                     null,
                     new OrderCommand.ChangeAddress("order-2"),
-                    IdempotencyKey.of("saga:saga-order-2:0:0"),
+                    new IdempotencyKey("saga:saga-order-2:0:0"),
                     false));
 
     assertTrue(

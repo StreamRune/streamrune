@@ -2997,6 +2997,24 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * insertion order, so overlapping registrations (e.g. a sealed command interface plus one of its
    * subtypes) never route nondeterministically between JVM runs.
    */
+  /**
+   * Whether a decider of this bus answers to {@code commandClass}, by the rule the dispatch routes
+   * with ({@link #findRegistration}): its exact class, or a registered type it is an instance of.
+   * Package-private: the dead-letter runner reads it to answer an entry this bus does not route
+   * before dispatching it.
+   */
+  boolean routes(Class<?> commandClass) {
+    if (registry.containsKey(commandClass)) {
+      return true;
+    }
+    for (Class<?> registered : registry.keySet()) {
+      if (registered.isAssignableFrom(commandClass)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private DeciderRegistration<?, ? extends AggregateState, ? extends DomainEvent> findRegistration(
       Command command) {
     var exact = registry.get(command.getClass());

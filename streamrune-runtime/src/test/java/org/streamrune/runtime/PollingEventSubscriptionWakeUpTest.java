@@ -42,6 +42,7 @@ import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.types.Version;
@@ -662,6 +663,11 @@ class PollingEventSubscriptionWakeUpTest {
     return SagaRunner.<Ignoring>builder()
         .decider(
             new SagaDecider<Ignoring>() {
+              @Override
+              public SagaType sagaType() {
+                return SagaType.of("ignoring");
+              }
+
               @Override
               public Class<Ignoring> stateType() {
                 return Ignoring.class;

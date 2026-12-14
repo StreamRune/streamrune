@@ -30,7 +30,8 @@ class SubscriptionLeadershipAutoConfigurationTest {
   @Test
   void leadershipBeanRegisteredWhenDataSourcePresent() {
     runner
-        .withBean(DataSource.class, () -> mock(DataSource.class))
+        .withBean(
+            DataSource.class, () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
         .run(
             ctx -> {
               assertThat(ctx).hasSingleBean(SubscriptionLeadership.class);
@@ -49,7 +50,8 @@ class SubscriptionLeadershipAutoConfigurationTest {
   @Test
   void leadershipBeanAbsentWhenDisabled() {
     runner
-        .withBean(DataSource.class, () -> mock(DataSource.class))
+        .withBean(
+            DataSource.class, () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
         .withPropertyValues("streamrune.subscription.single-active-consumer.enabled=false")
         .run(ctx -> assertThat(ctx).doesNotHaveBean(SubscriptionLeadership.class));
   }
@@ -58,7 +60,8 @@ class SubscriptionLeadershipAutoConfigurationTest {
   void leadershipBeanYieldsToUserDefinedBean() {
     var userLeadership = SubscriptionLeadership.NOOP;
     runner
-        .withBean(DataSource.class, () -> mock(DataSource.class))
+        .withBean(
+            DataSource.class, () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
         .withBean(SubscriptionLeadership.class, () -> userLeadership)
         .run(
             ctx -> {
@@ -134,7 +137,8 @@ class SubscriptionLeadershipAutoConfigurationTest {
   @Test
   void outboxFailedReplayerRegisteredWhenOutboxEnabledAndStorePresent() {
     runner
-        .withBean(DataSource.class, () -> mock(DataSource.class))
+        .withBean(
+            DataSource.class, () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
         .withPropertyValues("streamrune.outbox.enabled=true")
         .withBean(
             org.streamrune.core.outbox.OutboxStore.class,
@@ -151,7 +155,8 @@ class SubscriptionLeadershipAutoConfigurationTest {
   @Test
   void outboxFailedReplayerAbsentWhenOutboxDisabled() {
     runner
-        .withBean(DataSource.class, () -> mock(DataSource.class))
+        .withBean(
+            DataSource.class, () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
         .withBean(
             org.streamrune.core.outbox.OutboxStore.class,
             () -> mock(org.streamrune.core.outbox.OutboxStore.class))

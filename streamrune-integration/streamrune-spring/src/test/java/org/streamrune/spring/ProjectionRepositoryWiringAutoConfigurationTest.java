@@ -54,7 +54,8 @@ class ProjectionRepositoryWiringAutoConfigurationTest {
 
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
-          .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
+          // The event store is a mock, so the schema of the saga tables is never created.
+          .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS, "streamrune.saga.enabled=false")
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
           .withBean(DataSource.class, ProjectionRepositoryWiringAutoConfigurationTest::dataSource)
           .withBean(EventStore.class, () -> mock(EventStore.class));

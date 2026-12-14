@@ -37,7 +37,7 @@ import org.streamrune.core.types.SagaType;
 class SagaRowsTest {
 
   private static final SagaId ID = SagaId.of("order-1");
-  private static final SagaType TYPE = SagaType.of("Fulfillment");
+  private static final SagaType TYPE = SagaType.of("fulfillment");
   private static final TestState STATE = new TestState(SagaStatus.RUNNING, "n");
 
   /** A saga id that renders differently once sanitized for a log line. */
@@ -179,10 +179,10 @@ class SagaRowsTest {
     var e =
         assertThrows(
             SagaTypeCollisionException.class,
-            () -> SagaRows.refuseConflict(ID, TYPE, Optional.of("Refund")));
+            () -> SagaRows.refuseConflict(ID, TYPE, Optional.of("refund")));
 
     assertThat(e.sagaId()).isEqualTo(ID);
-    assertThat(e.existingType()).isEqualTo(SagaType.of("Refund"));
+    assertThat(e.existingType()).isEqualTo(SagaType.of("refund"));
     assertThat(e.attemptedType()).isEqualTo(TYPE);
   }
 
@@ -191,7 +191,7 @@ class SagaRowsTest {
     var e =
         assertThrows(
             OptimisticLockException.class,
-            () -> SagaRows.refuseConflict(ID, TYPE, Optional.of("Fulfillment")));
+            () -> SagaRows.refuseConflict(ID, TYPE, Optional.of("fulfillment")));
 
     assertThat(e).hasMessage("Saga order-1 already exists");
   }
@@ -211,7 +211,7 @@ class SagaRowsTest {
             "The stored type of saga " + SagaRows.forLog(UNSAFE_ID) + " could not be decoded");
     assertThat(e.getCause())
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("SagaType value must not be blank");
+        .hasMessageStartingWith("SagaType value must match ");
   }
 
   // ---- row decoding ----

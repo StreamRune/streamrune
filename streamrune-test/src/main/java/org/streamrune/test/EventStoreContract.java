@@ -1430,7 +1430,7 @@ public abstract class EventStoreContract {
     SagaOrigin oneHopFromASaga =
         SagaEnvelopes.metadataOfContinuation(
                 SagaEnvelopes.causedBy(
-                    SagaForwardFenceContract.FenceState.class,
+                    SagaForwardFenceContract.TYPE,
                     SagaId.of("saga-full"),
                     B,
                     new ContractEvent("cause")))
@@ -2473,8 +2473,7 @@ public abstract class EventStoreContract {
     assumeTrue(
         store.sagaFenceStorageIdentity() == null, "the store fences: see SagaForwardFenceContract");
     SagaOrigin forwardOf =
-        SagaEnvelopes.metadataCausedBy(
-                SagaForwardFenceContract.FenceState.class, SagaId.of("saga-1"))
+        SagaEnvelopes.metadataCausedBy(SagaForwardFenceContract.TYPE, SagaId.of("saga-1"))
             .sagaOrigin();
 
     assertThrows(

@@ -13,6 +13,7 @@ import org.streamrune.core.saga.SagaDecider;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 
 /**
@@ -69,6 +70,11 @@ final class SagaDeciderAdapter<S extends SagaState> implements SagaOrchestrator<
   /** The class of the adapted decider, for messages that name the saga's logic. */
   Class<?> deciderType() {
     return decider.getClass();
+  }
+
+  @Override
+  public SagaType sagaType() {
+    return decider.sagaType();
   }
 
   @Override

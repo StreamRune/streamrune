@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import org.streamrune.core.StopSignal;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
@@ -585,6 +586,28 @@ public interface SagaDeadLetterStore {
   }
 
   /**
+   * The saga types this store holds entries of, as stored (named and null-saga entries alike). A
+   * startup check reads it to find saga dead letters under a saga type no runner of the process
+   * drives ({@code SagaTypeOwnership.requireNoUnclaimedRows}), and so does its health watch, at
+   * most once a minute on every replica. The values are the raw {@code saga_type} values.
+   *
+   * <p>It should cost what the number of types costs, not what the number of entries costs: the
+   * PostgreSQL and SQLite stores walk the index on {@code saga_type} one type at a time.
+   *
+   * <p>Optional capability: the default throws {@link UnsupportedOperationException}, and the check
+   * is then skipped with a WARN. The framework's PostgreSQL, SQLite and in-memory stores override
+   * it; a store that wraps another forwards it.
+   *
+   * @return every saga type with at least one entry
+   * @throws UnsupportedOperationException if the store does not report its saga types
+   */
+  default Set<String> storedSagaTypes() {
+    throw new UnsupportedOperationException(
+        "storedSagaTypes is not implemented by this SagaDeadLetterStore; the startup check for"
+            + " saga types no runner drives is skipped");
+  }
+
+  /**
    * A quarantined poison saga event.
    *
    * <p><b>Metadata only — the event payload is deliberately NOT duplicated here.</b>
@@ -639,10 +662,10 @@ public interface SagaDeadLetterStore {
    *     event can have been keyed in the command inbox: the timestamp of the triggering event (or
    *     the instant of publication, if earlier) when the runner published the entry for a poison
    *     raised after forward commands of that event may already have been stored (a forward command
-   *     refused for an event type name, a store fence refusal it cannot route or a failed read
-   *     after it, a state-conversion failure after the forward loop, a poison of a step run again
-   *     after a lost compare-and-swap); otherwise the instant a replay attempt was FIRST attempted
-   *     on this entry, established by {@link #establishFirstReplayAnchor} — <b>the only
+   *     refused for a type name or a registration, a store fence refusal it cannot route or a
+   *     failed read after it, a state-conversion failure after the forward loop, a poison of a step
+   *     run again after a lost compare-and-swap); otherwise the instant a replay attempt was FIRST
+   *     attempted on this entry, established by {@link #establishFirstReplayAnchor} — <b>the only
    *     replay-related fact the entry keeps</b> (no in-flight marker is needed: the executor's
    *     atomic create-first/CAS writes keep the saga row {@code FAULTED} for an attempt's whole
    *     duration, so the ordinary owner shield — {@code FAULTED} or {@code dead_letter_pending} on

@@ -174,6 +174,11 @@ class SagaCommandVetoTest {
   /** Forward: ship the order. Compensation (pure function of state): refund the payment. */
   static final class FakeOrchestrator implements SagaOrchestrator<FakeSagaState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-saga-state");
+    }
+
+    @Override
     public Class<FakeSagaState> stateType() {
       return FakeSagaState.class;
     }
@@ -310,9 +315,7 @@ class SagaCommandVetoTest {
         .as("the vetoed refund handler must never have run")
         .isZero();
     var saga =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saga.status())
         .as(
             "a vetoed compensation must leave the episode COMPENSATING for the resume paths — NOT"
@@ -344,7 +347,7 @@ class SagaCommandVetoTest {
     runner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -357,7 +360,7 @@ class SagaCommandVetoTest {
         .isEqualTo(1);
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -392,9 +395,7 @@ class SagaCommandVetoTest {
     // untouched. No compensation claim, no quarantine — and the redelivery re-drives the row (see
     // the convergence test below).
     var escapeRow =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(escapeRow.status())
         .as("the genesis-pending row is RUNNING — never a compensation claim")
         .isEqualTo(SagaStatus.RUNNING);
@@ -421,9 +422,7 @@ class SagaCommandVetoTest {
 
     assertThat(shipDecider.decideCalls.get()).isEqualTo(1);
     var saga =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saga.status()).isEqualTo(SagaStatus.RUNNING);
     assertThat(refundDecider.decideCalls.get()).isZero();
   }
@@ -435,9 +434,7 @@ class SagaCommandVetoTest {
 
     assertThat(shipDecider.decideCalls.get()).isEqualTo(1);
     var saga =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saga.status()).isEqualTo(SagaStatus.RUNNING);
     assertThat(refundDecider.decideCalls.get()).isZero();
   }

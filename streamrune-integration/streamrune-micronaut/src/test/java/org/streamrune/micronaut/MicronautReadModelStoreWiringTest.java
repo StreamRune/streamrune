@@ -484,7 +484,7 @@ class MicronautReadModelStoreWiringTest {
                     "false"))
             .singletons(
                 memory,
-                mock(DataSource.class),
+                mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS),
                 new InMemoryEventStore(TYPES),
                 new InMemoryOffsetStore())
             .start()) {

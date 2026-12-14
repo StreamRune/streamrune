@@ -71,6 +71,11 @@ class SagaStateConversionPoisonTest {
 
   static final class FakeOrchestrator implements SagaOrchestrator<FakeState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
+    @Override
     public Class<FakeState> stateType() {
       return FakeState.class;
     }
@@ -323,7 +328,7 @@ class SagaStateConversionPoisonTest {
         plain.version(),
         plain.eventType(),
         plain.event(),
-        SagaEnvelopes.metadataCausedBy(FakeState.class, SagaId.of(sagaId)));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("fake-state"), SagaId.of(sagaId)));
   }
 
   private EventEnvelope envelope(DomainEvent event, String correlationId) {
@@ -346,7 +351,7 @@ class SagaStateConversionPoisonTest {
   private void seedRunningSaga(String sagaId) {
     backing.create(
         SagaId.of(sagaId),
-        SagaType.fromClass(FakeState.class),
+        SagaType.of("fake-state"),
         new FakeState(SagaStatus.RUNNING, sagaId),
         SagaStatus.RUNNING);
   }
@@ -371,7 +376,7 @@ class SagaStateConversionPoisonTest {
         .isEqualTo(SagaStateSerializationException.class.getName());
     assertThat(
             backing
-                .load(SagaId.of("saga-1"), SagaType.fromClass(FakeState.class), FakeState.class)
+                .load(SagaId.of("saga-1"), SagaType.of("fake-state"), FakeState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.FAULTED);
@@ -425,7 +430,7 @@ class SagaStateConversionPoisonTest {
     assertThat(deadLetters.all()).isEmpty();
     assertThat(
             backing
-                .load(SagaId.of("saga-3"), SagaType.fromClass(FakeState.class), FakeState.class)
+                .load(SagaId.of("saga-3"), SagaType.of("fake-state"), FakeState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.RUNNING);
@@ -495,7 +500,7 @@ class SagaStateConversionPoisonTest {
     assertThat(deadLetters.all()).hasSize(1);
     assertThat(
             backing
-                .load(SagaId.of("saga-7"), SagaType.fromClass(FakeState.class), FakeState.class)
+                .load(SagaId.of("saga-7"), SagaType.of("fake-state"), FakeState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.FAULTED);
@@ -537,9 +542,7 @@ class SagaStateConversionPoisonTest {
 
     assertThat(deadLetters.all()).hasSize(1);
     var row =
-        backing
-            .load(SagaId.of("saga-9"), SagaType.fromClass(FakeState.class), FakeState.class)
-            .orElseThrow();
+        backing.load(SagaId.of("saga-9"), SagaType.of("fake-state"), FakeState.class).orElseThrow();
     assertThat(row.status())
         .as("markFaulted writes no state, so the unconvertible state cannot block the fault")
         .isEqualTo(SagaStatus.FAULTED);

@@ -382,6 +382,13 @@ public interface StreamRuneQuarkusProperties {
     String parallelism();
 
     /**
+     * The saga types another service, or another release during a rollout, drives over the same
+     * database: the startup check that refuses sagas and saga dead letters of a saga type no {@code
+     * SagaRunner} bean drives leaves them alone. None by default.
+     */
+    Optional<List<String>> otherServiceTypes();
+
+    /**
      * Every key under {@code streamrune.saga.subscriptions.}, as written after that prefix, to its
      * text: {@code streamrune.saga.subscriptions.order-saga.parallelism=16} is the entry {@code
      * order-saga.parallelism} with {@code 16}. Declared so that the configuration accepts the

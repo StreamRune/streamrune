@@ -24,7 +24,7 @@ public class org.streamrune.micronaut.SagaCompensationRetryLifecycle implements 
   public void onApplicationEvent(io.micronaut.context.event.StartupEvent)
 
 public class org.streamrune.micronaut.SagaEventPathRetentionConfigurer implements io.micronaut.context.event.ApplicationEventListener<io.micronaut.context.event.StartupEvent>, io.micronaut.core.order.Ordered
-  public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.micronaut.StreamRuneMicronautProperties, org.streamrune.core.subscription.SubscriptionLeadership, io.micronaut.context.env.Environment, io.micronaut.context.BeanProvider<org.streamrune.core.subscription.AppendSignal>)
+  public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.micronaut.StreamRuneMicronautProperties, org.streamrune.core.subscription.SubscriptionLeadership, io.micronaut.context.env.Environment, io.micronaut.context.BeanProvider<org.streamrune.core.subscription.AppendSignal>, java.util.List<org.streamrune.runtime.SagaTimeoutRunner<?>>, io.micronaut.context.BeanProvider<org.streamrune.core.saga.SagaStore>, io.micronaut.context.BeanProvider<org.streamrune.core.saga.SagaDeadLetterStore>, java.util.List<java.lang.String>, io.micronaut.context.BeanProvider<org.streamrune.core.EventStore>, io.micronaut.context.BeanProvider<org.streamrune.runtime.BackgroundRelayHealthContributor>)
   public int getOrder()
   public void onApplicationEvent(io.micronaut.context.event.StartupEvent)
 

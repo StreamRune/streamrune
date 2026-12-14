@@ -79,7 +79,6 @@ class SagaTimeoutRunnerDrainTest {
         .decider(p.saga)
         .sagaStore(p.sagaStore)
         .commandBus(p.bus)
-        .sagaType(TYPE)
         .clock(p.clock)
         .sagaRunner(p.runner)
         .batchSize(batchSize);
@@ -158,7 +157,6 @@ class SagaTimeoutRunnerDrainTest {
               .decider(p.saga)
               .sagaStore(failingReads)
               .commandBus(p.bus)
-              .sagaType(TYPE)
               .clock(p.clock)
               .stepLock(p.lock)
               .batchSize(2)

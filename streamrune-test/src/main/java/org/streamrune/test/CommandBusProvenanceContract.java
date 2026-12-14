@@ -34,14 +34,13 @@ import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.UserAuthority;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrigin;
-import org.streamrune.core.saga.SagaState;
-import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdConstraints;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
@@ -90,9 +89,6 @@ public abstract class CommandBusProvenanceContract {
 
   /** The contract's aggregate state. */
   public record Marks(int count) implements AggregateState {}
-
-  /** The state type the contract's saga origin names. */
-  private record ContractSagaState(SagaStatus status) implements SagaState {}
 
   /** The aggregate type the contract's decider is registered under. */
   public static final AggregateType AGGREGATE_TYPE = AggregateType.of("provenance_contract");
@@ -147,7 +143,7 @@ public abstract class CommandBusProvenanceContract {
 
   /** The origin the contract binds; built as saga dispatch builds it. */
   protected static final SagaOrigin ORIGIN =
-      SagaEnvelopes.metadataCausedBy(ContractSagaState.class, SAGA_ID).sagaOrigin();
+      SagaEnvelopes.metadataCausedBy(SagaType.of("contract-saga"), SAGA_ID).sagaOrigin();
 
   @TestFactory
   public Stream<DynamicTest> withNoCauseBound_noEventCarriesAnOriginOrACausationId() {
@@ -296,7 +292,7 @@ public abstract class CommandBusProvenanceContract {
                   assertEquals(2, stored.size());
                   for (EventEnvelope envelope : stored) {
                     assertEquals(
-                        CorrelationId.of("streamrune:saga:order-saga-42"),
+                        CorrelationId.of("streamrune:saga:contract-saga:order-saga-42"),
                         envelope.metadata().correlationId());
                     assertEquals(
                         envelope.metadata().sagaOrigin().correlationId(),
@@ -616,7 +612,7 @@ public abstract class CommandBusProvenanceContract {
         CausationId.of(cause.metadata().eventId().value()), continued.metadata().causationId());
     assertEquals(cause.metadata().correlationId(), continued.metadata().correlationId());
     assertEquals(
-        CorrelationId.of("streamrune:saga:order-saga-42"),
+        CorrelationId.of("streamrune:saga:contract-saga:order-saga-42"),
         continued.metadata().correlationId(),
         "every hop of a saga's work keeps the saga's reserved correlation id");
     assertEquals(cause.metadata().traceId(), continued.metadata().traceId());

@@ -201,14 +201,19 @@ class SagaNamingQuarantineTest {
     assertThat(w.row(orderId).status()).isEqualTo(SagaStatus.FAULTED);
     assertThat(w.row(orderId).preFaultStatus()).as("faulted on its genesis-pending row").isNull();
     List<SagaDeadLetterEntry> entries = w.entries(orderId);
-    assertThat(entries.getFirst().errorType()).isEqualTo(refusal.getName());
-    assertThat(entries.getFirst().eventType()).isEqualTo(new EventType("OrderPlaced"));
-    assertThat(entries.getFirst().firstReplayStartedAt())
+    // Entries of one fault instant come in no particular order: the refusal's is the one that is
+    // not a hold.
+    List<SagaDeadLetterEntry> refusals =
+        entries.stream().filter(e -> !SagaRunner.HOLD_ERROR_TYPES.contains(e.errorType())).toList();
+    assertThat(refusals)
+        .as("one entry for the refusal; a later event of the saga delivered with it is held")
+        .hasSize(1);
+    SagaDeadLetterEntry entry = refusals.getFirst();
+    assertThat(entry.errorType()).isEqualTo(refusal.getName());
+    assertThat(entry.eventType()).isEqualTo(new EventType("OrderPlaced"));
+    assertThat(entry.firstReplayStartedAt())
         .as("anchored at the trigger: commands of its step may be keyed since then")
         .isEqualTo(w.placedAt(orderId));
-    assertThat(entries.subList(1, entries.size()))
-        .as("one entry for the refusal; a later event of the saga delivered with it is held")
-        .allMatch(e -> SagaRunner.HOLD_ERROR_TYPES.contains(e.errorType()));
     assertThat(w.deciders.refund.decisions).as("nothing compensated").hasValue(0);
     assertThat(w.stored(PAYMENTS, orderId)).isEmpty();
     assertThat(w.stored(STOCK, orderId))

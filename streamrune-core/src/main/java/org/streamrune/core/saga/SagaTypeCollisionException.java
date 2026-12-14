@@ -19,9 +19,11 @@ import org.streamrune.core.types.SagaType;
  * owns the id and the type that tried to claim it — instead of the benign {@link
  * org.streamrune.core.OptimisticLockException} used for a same-type concurrent-create dedup.
  * Because it is <em>not</em> an {@code OptimisticLockException}, {@code SagaRunner} cannot
- * mis-swallow a genuine type collision as a spurious dedup; it propagates as an
- * infrastructure-class failure so an operator sees exactly which two types collided and can fix the
- * id-derivation scheme.
+ * mis-swallow a genuine type collision as a spurious dedup. The saga runner quarantines the start
+ * event as a null-saga dead-letter entry of its own type, the colliding saga id as its target, logs
+ * both types at ERROR and goes on with the subscription, so an operator sees exactly which two
+ * types collided and can retype the other type's row or fix the id-derivation scheme, then replay
+ * the entry.
  *
  * <p>It extends {@link IllegalStateException} because a cross-type id collision is a programming /
  * configuration error, not a recoverable optimistic-lock conflict.

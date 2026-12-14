@@ -1237,7 +1237,6 @@ public static interface org.streamrune.core.projection.AtomicBatchProcessor$Proj
 public abstract class org.streamrune.core.projection.BaseProjection implements org.streamrune.core.projection.Projection
   protected <T> java.util.Optional<T> findById(java.lang.String, java.lang.Class<T>)
   protected <T> void save(java.lang.String, T)
-  protected <init>(org.streamrune.core.projection.ProjectionRepository)
   protected <init>(org.streamrune.core.projection.ProjectionRepository, java.lang.String)
   protected final org.streamrune.core.projection.ProjectionRepository repository
   protected org.streamrune.core.types.ProjectionName projectionName()
@@ -1458,6 +1457,7 @@ public interface org.streamrune.core.saga.SagaDeadLetterStore
   public abstract void setResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset, org.streamrune.core.saga.SagaId)
   public default java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntriesByResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId)
   public default java.util.Optional<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntry(org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset)
+  public default java.util.Set<java.lang.String> storedSagaTypes()
   public default long countFaultedBacklog()
 
 public static sealed interface org.streamrune.core.saga.SagaDeadLetterStore$HoldResult permits org.streamrune.core.saga.SagaDeadLetterStore$HoldResult$AlreadyApplied, org.streamrune.core.saga.SagaDeadLetterStore$HoldResult$Kept, org.streamrune.core.saga.SagaDeadLetterStore$HoldResult$Written
@@ -1505,6 +1505,7 @@ public interface org.streamrune.core.saga.SagaDecider<S extends org.streamrune.c
   public abstract S initialState(org.streamrune.core.saga.SagaId)
   public abstract java.lang.Class<S> stateType()
   public abstract java.util.List<org.streamrune.core.saga.SagaCommand> handle(S, org.streamrune.core.EventEnvelope)
+  public abstract org.streamrune.core.types.SagaType sagaType()
   public default java.util.List<org.streamrune.core.saga.SagaCommand> compensate(S, java.lang.Throwable, org.streamrune.core.saga.SagaCommand)
   public default java.util.Optional<java.time.Duration> timeout()
 
@@ -1530,6 +1531,7 @@ public interface org.streamrune.core.saga.SagaOrchestrator<S extends org.streamr
   public abstract java.util.List<org.streamrune.core.saga.SagaCommand> compensate(S, java.lang.Throwable, org.streamrune.core.saga.SagaCommand)
   public abstract java.util.List<org.streamrune.core.saga.SagaCommand> handle(S, org.streamrune.core.EventEnvelope)
   public abstract org.streamrune.core.saga.SagaId extractSagaId(org.streamrune.core.EventEnvelope)
+  public abstract org.streamrune.core.types.SagaType sagaType()
   public default java.util.Optional<org.streamrune.core.saga.SagaId> correlateByEventData(org.streamrune.core.types.StreamId, org.streamrune.core.DomainEvent)
 
 public final record org.streamrune.core.saga.SagaOrigin
@@ -1581,6 +1583,7 @@ public interface org.streamrune.core.saga.SagaStore
   public abstract void update(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaState, org.streamrune.core.saga.SagaStatus, long)
   public default java.lang.Object storageIdentity()
   public default java.util.List<org.streamrune.core.saga.SagaStore$CompensatingSaga> findCompensating(org.streamrune.core.types.SagaType, java.time.Instant, int)
+  public default java.util.Set<java.lang.String> storedSagaTypes()
   public default long countByStatus(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaStatus)
   public default org.streamrune.core.ConnectionFailureClassifier connectionFailureClassifier()
   public default void claimCompensating(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaState, long)
@@ -1701,6 +1704,7 @@ public interface org.streamrune.core.subscription.SubscriptionLeadership extends
   public abstract java.util.Optional<org.streamrune.core.subscription.SubscriptionLeadership$Lease> tryAcquire(org.streamrune.core.types.SubscriptionName)
   public abstract void close()
   public abstract void resign(org.streamrune.core.types.SubscriptionName)
+  public default boolean heldByAnother(org.streamrune.core.types.SubscriptionName)
   public static final org.streamrune.core.subscription.SubscriptionLeadership NOOP
 
 public static final record org.streamrune.core.subscription.SubscriptionLeadership$Lease
@@ -1933,6 +1937,7 @@ public final record org.streamrune.core.types.IdempotencyKey
   public final int hashCode()
   public java.lang.String toString()
   public java.lang.String value()
+  public static final java.util.List<java.lang.String> RESERVED_PREFIXES
   public static org.streamrune.core.types.IdempotencyKey of(java.lang.String)
   public static org.streamrune.core.types.IdempotencyKey scopedTo(java.lang.String, java.lang.String)
 
@@ -1957,8 +1962,8 @@ public final record org.streamrune.core.types.SagaType
   public final int hashCode()
   public java.lang.String toString()
   public java.lang.String value()
-  public static final int MAX_LENGTH = 255
-  public static org.streamrune.core.types.SagaType fromClass(java.lang.Class<?>)
+  public static final int MAX_LENGTH = 100
+  public static final java.util.regex.Pattern SYNTAX
   public static org.streamrune.core.types.SagaType of(java.lang.String)
 
 public final record org.streamrune.core.types.SpanId

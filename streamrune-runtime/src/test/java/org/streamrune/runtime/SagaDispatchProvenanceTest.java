@@ -104,12 +104,12 @@ class SagaDispatchProvenanceTest {
 
   private static final String ORDER = "42";
   private static final SagaId SAGA = SagaId.of("order-saga-" + ORDER);
-  private static final SagaType TYPE = SagaType.fromClass(State.class);
+  private static final SagaType TYPE = SagaType.of("state");
   private static final SagaOrigin ORIGIN = new SagaOrigin(TYPE, SAGA, 0);
 
   /** The correlation id every dispatch path binds for the saga: the reserved form of its id. */
   private static final CorrelationId RESERVED_CORRELATION_ID =
-      CorrelationId.of("streamrune:saga:order-saga-42");
+      CorrelationId.of("streamrune:saga:state:order-saga-42");
 
   private static final Duration TIMEOUT = Duration.ofMinutes(5);
   private static final Duration RETRY_INTERVAL = Duration.ofSeconds(30);
@@ -147,6 +147,11 @@ class SagaDispatchProvenanceTest {
 
   /** Reserve on the start event, ship on the correlated event, release to compensate. */
   static final class OrderSagaDecider implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     volatile boolean poisonAdvanced;
 
     @Override
@@ -385,7 +390,6 @@ class SagaDispatchProvenanceTest {
               .decider(h.saga)
               .sagaStore(h.sagaStore)
               .commandBus(h.bus)
-              .sagaType(TYPE)
               .clock(h.clock)
               .build();
       h.clock.advance(TIMEOUT.plusSeconds(1));

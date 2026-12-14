@@ -51,6 +51,7 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.UserId;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.SagaDeadLetterReplayer;
@@ -667,6 +668,11 @@ class MicronautRequestContextBindingTest {
    * dead-letter entry a route replays once the poison is lifted.
    */
   static final class FlowSaga implements SagaOrchestrator<FlowState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("flow-state");
+    }
+
     volatile String poisonPreparedFor;
 
     @Override

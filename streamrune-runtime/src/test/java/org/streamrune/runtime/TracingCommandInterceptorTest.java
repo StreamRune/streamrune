@@ -211,7 +211,7 @@ class TracingCommandInterceptorTest {
         ctx,
         new org.streamrune.core.saga.SagaForwardFencedException(
             org.streamrune.core.saga.SagaOrigin.dispatchedBy(
-                org.streamrune.core.types.SagaType.of("orders.Fulfillment"),
+                org.streamrune.core.types.SagaType.of("orders.fulfillment"),
                 org.streamrune.core.saga.SagaId.of("saga-1"))));
 
     SpanData span = otelTesting.getSpans().getFirst();

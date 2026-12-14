@@ -43,6 +43,7 @@ import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.TraceId;
 import org.streamrune.core.types.UserId;
@@ -159,7 +160,7 @@ class DeadLetterReplayProvenanceTest {
               correlationId == null ? null : CorrelationId.of(correlationId),
               userId == null ? null : UserId.of(userId),
               traceId == null ? null : TraceId.of(traceId),
-              key == null ? null : IdempotencyKey.of(key)));
+              key == null ? null : new IdempotencyKey(key)));
     }
 
     List<EventEnvelope> stored(String paymentId) {
@@ -176,7 +177,7 @@ class DeadLetterReplayProvenanceTest {
   /** The reply to a saga's own command, as a listener reads it: origin at hop 0. */
   private static EventEnvelope sagaCausedEvent() {
     return SagaEnvelopes.causedBy(
-        OrderSagaState.class,
+        SagaType.of("order-saga-state"),
         SAGA_ID,
         StreamId.of(PAYMENT, AggregateId.of("pay-initiated")),
         new Paid("pay-initiated"));

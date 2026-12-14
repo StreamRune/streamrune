@@ -54,7 +54,7 @@ class SqliteSagaParallelStepsTest {
   private static final int SAGAS = 24;
   private static final AggregateType CUSTOMER = AggregateType.of("customer");
   private static final AggregateType WELCOME = AggregateType.of("welcome");
-  private static final SagaType WELCOME_SAGA = SagaType.fromClass(WelcomeSagaState.class);
+  private static final SagaType WELCOME_SAGA = SagaType.of("welcome-saga-state");
 
   private static final EventTypeRegistry TYPES =
       SimpleEventTypeRegistry.builder()
@@ -120,6 +120,11 @@ class SqliteSagaParallelStepsTest {
 
   /** A registration starts the saga and its step sends the welcome, whose event completes it. */
   static final class WelcomeSaga implements SagaOrchestrator<WelcomeSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("welcome-saga-state");
+    }
+
     @Override
     public Class<WelcomeSagaState> stateType() {
       return WelcomeSagaState.class;

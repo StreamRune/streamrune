@@ -805,7 +805,7 @@ abstract class SagaRunnerHoldTest {
         .singleElement()
         .satisfies(
             e -> assertThat(e.errorType()).isEqualTo(SagaEventHeldException.class.getName()));
-    assertThat(entriesOf(SagaType.of("Other")))
+    assertThat(entriesOf(SagaType.of("other")))
         .singleElement()
         .satisfies(e -> assertThat(e.errorMessage()).isEqualTo("the other type's poison"));
     assertThat(faulted.get()).isZero();
@@ -850,7 +850,7 @@ abstract class SagaRunnerHoldTest {
               assertThat(e.errorType()).isEqualTo(RuntimeException.class.getName());
               assertThat(e.errorMessage()).isEqualTo("simulated poison");
             });
-    assertThat(entriesOf(SagaType.of("Other")))
+    assertThat(entriesOf(SagaType.of("other")))
         .singleElement()
         .satisfies(e -> assertThat(e.errorMessage()).isEqualTo("the other type's poison"));
     assertThat(row.version()).isEqualTo(2L);
@@ -858,11 +858,11 @@ abstract class SagaRunnerHoldTest {
     assertThat(faulted.get()).isEqualTo(1);
 
     var ownAfterRerun = entriesOf(TYPE);
-    var otherAfterRerun = entriesOf(SagaType.of("Other"));
+    var otherAfterRerun = entriesOf(SagaType.of("other"));
     deliver(runner, correlatedEvent(5L)); // and again: the FAULTED row keeps both entries
     assertThat(inner.load(sagaId, TYPE, StartState.class).orElseThrow().version()).isEqualTo(2L);
     assertThat(entriesOf(TYPE)).isEqualTo(ownAfterRerun);
-    assertThat(entriesOf(SagaType.of("Other"))).isEqualTo(otherAfterRerun);
+    assertThat(entriesOf(SagaType.of("other"))).isEqualTo(otherAfterRerun);
     assertThat(held).isEmpty();
     assertThat(faulted.get()).isEqualTo(1);
   }
@@ -908,7 +908,7 @@ abstract class SagaRunnerHoldTest {
   private SagaDeadLetterEntry otherTypesPoisonAt(long offset) {
     return new SagaDeadLetterEntry(
         sagaId,
-        SagaType.of("Other"),
+        SagaType.of("other"),
         GlobalOffset.of(offset),
         EventType.of("Advance"),
         IllegalStateException.class.getName(),
@@ -1028,6 +1028,39 @@ abstract class SagaRunnerHoldTest {
         .containsExactlyInAnyOrder(
             "org.streamrune.runtime.SagaEventHeldException",
             "org.streamrune.runtime.SagaSkippedWhileFaultedException");
+  }
+
+  /**
+   * The two stored hold error types are pinned as text, so moving or renaming either class changes
+   * nothing stored; today they equal the class names, so the rows stored so far read the same.
+   */
+  @Test
+  void theHoldErrorTypes_arePinnedConstants_equalToTheCurrentClassNames() {
+    assertThat(SagaRunner.HELD_ERROR_TYPE).isEqualTo(SagaEventHeldException.class.getName());
+    assertThat(SagaRunner.SKIPPED_WHILE_FAULTED_ERROR_TYPE)
+        .isEqualTo(SagaSkippedWhileFaultedException.class.getName());
+    assertThat(
+            SagaRunner.errorTypeOf(
+                new SagaEventHeldException(
+                    sagaId,
+                    GlobalOffset.of(5L),
+                    SagaEventHeldException.HoldReason.BACKLOG_PENDING)))
+        .isSameAs(SagaRunner.HELD_ERROR_TYPE);
+    assertThat(
+            SagaRunner.errorTypeOf(
+                new SagaSkippedWhileFaultedException(sagaId, GlobalOffset.of(5L))))
+        .isSameAs(SagaRunner.SKIPPED_WHILE_FAULTED_ERROR_TYPE);
+    assertThat(SagaRunner.COLLISION_ERROR_TYPE)
+        .isEqualTo(org.streamrune.core.saga.SagaTypeCollisionException.class.getName());
+    assertThat(
+            SagaRunner.errorTypeOf(
+                new org.streamrune.core.saga.SagaTypeCollisionException(
+                    sagaId,
+                    org.streamrune.core.types.SagaType.of("a"),
+                    org.streamrune.core.types.SagaType.of("b"))))
+        .isSameAs(SagaRunner.COLLISION_ERROR_TYPE);
+    assertThat(SagaRunner.errorTypeOf(new IllegalStateException("x")))
+        .isEqualTo(IllegalStateException.class.getName());
   }
 
   /** A hold cause outside the hold error types is refused: its entries would read as a poison's. */
@@ -1658,6 +1691,11 @@ abstract class SagaRunnerHoldTest {
 
   /** Forwards every SPI call to {@code inner}; subclasses override one method at a time. */
   private static class DelegatingOrchestrator implements SagaOrchestrator<StartState> {
+    @Override
+    public SagaType sagaType() {
+      return inner.sagaType();
+    }
+
     private final SagaOrchestrator<StartState> inner;
 
     DelegatingOrchestrator(SagaOrchestrator<StartState> inner) {

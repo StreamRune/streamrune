@@ -87,7 +87,7 @@ class SagaForwardFenceLockingIT {
   static PGSimpleDataSource dataSource;
   static EventTypeRegistry typeRegistry;
 
-  private static final SagaType TYPE = SagaType.of("fence.LockingSaga");
+  private static final SagaType TYPE = SagaType.of("fence.locking-saga");
   private static final SagaId ID = SagaId.of("locking-saga-1");
   private static final StreamId TARGET =
       StreamId.of(AggregateType.of("fence_target"), AggregateId.of("target-1"));

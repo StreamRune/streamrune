@@ -115,7 +115,7 @@ class SqliteEndToEndIT {
   private static final AggregateType CUSTOMER = AggregateType.of("customer");
   private static final AggregateType WELCOME = AggregateType.of("welcome");
   private static final ProjectionName SUMMARY = ProjectionName.of("customer_summary");
-  private static final SagaType WELCOME_SAGA = SagaType.fromClass(WelcomeSagaState.class);
+  private static final SagaType WELCOME_SAGA = SagaType.of("welcome-saga-state");
   private static final Duration PATIENCE = Duration.ofSeconds(30);
   private static final String WELCOME_SUBSCRIPTION = "welcome-saga";
 
@@ -191,6 +191,11 @@ class SqliteEndToEndIT {
   }
 
   static final class WelcomeSaga implements SagaOrchestrator<WelcomeSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("welcome-saga-state");
+    }
+
     @Override
     public Class<WelcomeSagaState> stateType() {
       return WelcomeSagaState.class;

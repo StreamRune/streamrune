@@ -106,7 +106,7 @@ class GroupCommitFlightIT {
   private static final AppendFlight.Shape EVENTS_ONLY =
       new AppendFlight.Shape(false, false, true, false, false);
 
-  private static final SagaType SAGA_TYPE = SagaType.of("batch.Saga");
+  private static final SagaType SAGA_TYPE = SagaType.of("batch.saga");
 
   private static final ObjectMapper JSON = new ObjectMapper();
 

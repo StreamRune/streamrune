@@ -86,7 +86,7 @@ class PostgresAppendWaitsIT {
   private static final int WAITING = 12;
   private static final Duration BOUND = Duration.ofSeconds(5);
 
-  private static final SagaType SAGA_TYPE = SagaType.of("waits.Saga");
+  private static final SagaType SAGA_TYPE = SagaType.of("waits.saga");
   private static final SagaId SAGA = SagaId.of("saga-1");
   private static final SagaOrigin FORWARD = SagaOrigin.dispatchedBy(SAGA_TYPE, SAGA);
 
@@ -170,7 +170,7 @@ class PostgresAppendWaitsIT {
     execute(
         "TRUNCATE event_stream, command_inbox, saga_state",
         "INSERT INTO saga_state (saga_id, saga_type, status, state_json) VALUES ('saga-1',"
-            + " 'waits.Saga', 'RUNNING', '{\"status\":\"RUNNING\"}')");
+            + " 'waits.saga', 'RUNNING', '{\"status\":\"RUNNING\"}')");
     HikariConfig config = new HikariConfig();
     config.setJdbcUrl(PG.getJdbcUrl());
     config.setUsername(PG.getUsername());

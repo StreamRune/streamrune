@@ -140,6 +140,11 @@ class SagaCrashResumeE2EIT extends E2ETestBase {
 
   static final class OrderSaga implements SagaOrchestrator<OrderSagaState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-saga-state");
+    }
+
+    @Override
     public Class<OrderSagaState> stateType() {
       return OrderSagaState.class;
     }
@@ -365,7 +370,7 @@ class SagaCrashResumeE2EIT extends E2ETestBase {
     // produced version 1 — the number this assertion was written against. The saga still reaches
     // COMPENSATED with exactly one compensation command; only the episode's version moved, and the
     // count assertion below (one key in total for this saga) is what pins "exactly once".
-    String episodeKey = "saga:" + sagaId + ":episode:2:comp:0";
+    String episodeKey = "saga:order-saga-state:" + sagaId + ":episode:2:comp:0";
     assertThat(count("SELECT COUNT(*) FROM command_inbox WHERE idempotency_key = ?", episodeKey))
         .as("the compensation episode key is recorded exactly once")
         .isEqualTo(1L);
@@ -376,7 +381,7 @@ class SagaCrashResumeE2EIT extends E2ETestBase {
     assertThat(
             count(
                 "SELECT COUNT(*) FROM command_inbox WHERE idempotency_key LIKE ?",
-                "saga:" + sagaId + ":%"))
+                "saga:order-saga-state:" + sagaId + ":%"))
         .as("only the compensation key is present — the failed ReserveStock recorded nothing")
         .isEqualTo(1L);
 
@@ -399,10 +404,10 @@ class SagaCrashResumeE2EIT extends E2ETestBase {
             .getFirst()
             .metadata();
     assertThat(compensation.sagaOrigin())
-        .isEqualTo(new SagaOrigin(SagaType.fromClass(OrderSagaState.class), SagaId.of(sagaId), 0));
+        .isEqualTo(new SagaOrigin(SagaType.of("order-saga-state"), SagaId.of(sagaId), 0));
     assertThat(compensation.correlationId())
         .as("the reserved form saga dispatch binds, as event_stream.metadata holds it")
-        .isEqualTo(CorrelationId.of("streamrune:saga:" + sagaId));
+        .isEqualTo(CorrelationId.of("streamrune:saga:order-saga-state:" + sagaId));
     assertThat(compensation.causationId()).isEqualTo(CausationId.of(orderPlaced.value()));
     assertThat(scalar("SELECT episode_cause_event_id FROM saga_state WHERE saga_id = ?", sagaId))
         .as("the cause is recorded on the saga row, where every resume path reads it")

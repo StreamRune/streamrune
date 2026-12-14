@@ -17,14 +17,16 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 
 /**
- * A saga type — a saga state class — has one runner over a saga store. Two runners over the same
- * state class and the same store load and write the same rows, and each resolves the replies to the
+ * A saga type — the name a saga declares — has one runner over a saga store. Two runners of one
+ * saga type over the same store load and write the same rows, and each resolves the replies to the
  * other's commands to that row; {@link SagaTypeOwnership#requireOneRunnerPerSagaType} refuses the
- * pair and names both.
+ * pair and names both. Two runners that declare one name over two state classes are refused
+ * whatever their stores.
  */
 class SagaTypeOwnershipTest {
 
@@ -34,6 +36,11 @@ class SagaTypeOwnershipTest {
 
   /** An orchestrator over {@link OrderState}. */
   static class OrderOrchestrator implements SagaOrchestrator<OrderState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
     @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
@@ -71,8 +78,13 @@ class SagaTypeOwnershipTest {
     }
   }
 
-  /** A second saga whose author reused {@link OrderState} as its state class. */
+  /** A second saga whose author reused {@link OrderState} and the name of the first saga. */
   static final class RefundDecider implements SagaDecider<OrderState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
     @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
@@ -96,6 +108,11 @@ class SagaTypeOwnershipTest {
 
   /** A saga with a state class of its own. */
   static final class ShipmentOrchestrator implements SagaOrchestrator<ShipmentState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("shipment-state");
+    }
+
     @Override
     public Class<ShipmentState> stateType() {
       return ShipmentState.class;
@@ -179,17 +196,17 @@ class SagaTypeOwnershipTest {
   }
 
   @Test
-  void twoRunnersOverOneStateClassAndOneStore_areRefused_andTheMessageNamesBoth() {
+  void twoRunnersOfOneSagaTypeOverOneStore_areRefused_andTheMessageNamesBoth() {
     var store = new InMemorySagaStore();
     var order = runner(new OrderOrchestrator(), store);
     var refund = refundRunner(store);
 
     assertThatThrownBy(() -> SagaTypeOwnership.requireOneRunnerPerSagaType(List.of(order, refund)))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("the saga type " + OrderState.class.getName())
+        .hasMessageContaining("the saga type order-state")
         .hasMessageContaining("the orchestrator " + OrderOrchestrator.class.getName())
         .hasMessageContaining("the decider " + RefundDecider.class.getName())
-        .hasMessageContaining("A saga state class belongs to one saga");
+        .hasMessageContaining("A saga type belongs to one saga");
   }
 
   @Test
@@ -203,11 +220,11 @@ class SagaTypeOwnershipTest {
                         runner(new OrderOrchestrator(), store),
                         runner(new OrderOrchestrator(), store))))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining(OrderState.class.getName());
+        .hasMessageContaining("order-state");
   }
 
   @Test
-  void runnersOfDifferentStateClassesOverOneStore_areAccepted() {
+  void runnersOfDifferentSagaTypesOverOneStore_areAccepted() {
     var store = new InMemorySagaStore();
 
     assertThatCode(
@@ -221,7 +238,7 @@ class SagaTypeOwnershipTest {
 
   /** Two stores share no row, so one saga type may run over each. */
   @Test
-  void runnersOfOneStateClassOverDifferentStores_areAccepted() {
+  void runnersOfOneSagaTypeOverDifferentStores_areAccepted() {
     assertThatCode(
             () ->
                 SagaTypeOwnership.requireOneRunnerPerSagaType(
@@ -229,6 +246,74 @@ class SagaTypeOwnershipTest {
                         runner(new OrderOrchestrator(), new InMemorySagaStore()),
                         runner(new OrderOrchestrator(), new InMemorySagaStore()))))
         .doesNotThrowAnyException();
+  }
+
+  /** A saga that declares the name of {@link OrderOrchestrator} over another state class. */
+  static final class ShipmentNamedLikeOrder extends ShipmentOrchestratorBase {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+  }
+
+  /** {@link ShipmentOrchestrator}'s logic, for a subclass that declares another name. */
+  abstract static class ShipmentOrchestratorBase implements SagaOrchestrator<ShipmentState> {
+    private final ShipmentOrchestrator logic = new ShipmentOrchestrator();
+
+    @Override
+    public Class<ShipmentState> stateType() {
+      return ShipmentState.class;
+    }
+
+    @Override
+    public ShipmentState initialState(SagaId sagaId) {
+      return logic.initialState(sagaId);
+    }
+
+    @Override
+    public boolean isStartEvent(EventEnvelope event) {
+      return false;
+    }
+
+    @Override
+    public SagaId extractSagaId(EventEnvelope event) {
+      return SagaId.of("unused");
+    }
+
+    @Override
+    public ShipmentState evolve(ShipmentState state, EventEnvelope event) {
+      return state;
+    }
+
+    @Override
+    public List<SagaCommand> handle(ShipmentState state, EventEnvelope event) {
+      return List.of();
+    }
+
+    @Override
+    public List<SagaCommand> compensate(
+        ShipmentState state, Throwable failure, SagaCommand failedCommand) {
+      return List.of();
+    }
+  }
+
+  /**
+   * One name over two state classes is two sagas claiming one identity — its rows, its lease, its
+   * metric series — and is refused even over two stores.
+   */
+  @Test
+  void twoRunnersThatDeclareOneNameOverTwoStateClasses_areRefused_whateverTheirStores() {
+    assertThatThrownBy(
+            () ->
+                SagaTypeOwnership.requireOneRunnerPerSagaType(
+                    List.of(
+                        runner(new OrderOrchestrator(), new InMemorySagaStore()),
+                        runner(new ShipmentNamedLikeOrder(), new InMemorySagaStore()))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("declare the saga type order-state over two state classes")
+        .hasMessageContaining(OrderState.class.getName())
+        .hasMessageContaining(ShipmentState.class.getName())
+        .hasMessageContaining("Give each saga a name of its own in sagaType()");
   }
 
   // ==== "The same store" is decided by what a store keeps its rows in ====
@@ -283,7 +368,7 @@ class SagaTypeOwnershipTest {
                 SagaTypeOwnership.requireOneRunnerPerSagaType(
                     List.of(runner(new OrderOrchestrator(), first), refundRunner(second))))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("the saga type " + OrderState.class.getName())
+        .hasMessageContaining("the saga type order-state")
         .hasMessageContaining("over the same SagaStore");
     assertThatCode(
             () ->

@@ -155,7 +155,7 @@ class PostgresStoreFailureOriginTest {
     var eventAudit = new PostgresEventAuditStore(failing);
     var id = OutboxEntryId.of("origin-1");
     var sagaId = SagaId.of("origin-saga-1");
-    var type = SagaType.of("Origin");
+    var type = SagaType.of("origin");
     var state = new OriginState("one");
 
     Map<String, Runnable> calls = new LinkedHashMap<>();
@@ -232,7 +232,7 @@ class PostgresStoreFailureOriginTest {
     Map<String, Runnable> calls = new LinkedHashMap<>();
     calls.put("outbox count", () -> outbox.countByStatus(OutboxStatus.PENDING));
     calls.put("outbox blockage", outbox::sampleBlockage);
-    calls.put("saga count", () -> sagas.countByStatus(SagaType.of("Origin"), SagaStatus.FAULTED));
+    calls.put("saga count", () -> sagas.countByStatus(SagaType.of("origin"), SagaStatus.FAULTED));
     for (var call : calls.entrySet()) {
       assertThatThrownBy(call.getValue()::run)
           .as(call.getKey())
@@ -254,7 +254,7 @@ class PostgresStoreFailureOriginTest {
             + " aggregate_id) VALUES ('', '{}', 'Event', 'PENDING', 'test', 'corrupt-2')");
     execute(
         "INSERT INTO saga_state (saga_id, saga_type, status, state_json)"
-            + " VALUES ('corrupt-saga-1', 'Corrupt', 'NOT_A_STATUS', '{}')");
+            + " VALUES ('corrupt-saga-1', 'corrupt', 'NOT_A_STATUS', '{}')");
     execute(
         "INSERT INTO dead_letter_queue (command_id, command_type, payload, error_type, attempts,"
             + " first_attempt_at) VALUES ('', 'Place', '{}', 'E', 1, NOW())");
@@ -268,7 +268,7 @@ class PostgresStoreFailureOriginTest {
     var outbox = new PostgresOutboxStore(dataSource);
     var sagas = new PostgresSagaStore(dataSource, new ObjectMapper());
     var corruptSaga = SagaId.of("corrupt-saga-1");
-    var corruptType = SagaType.of("Corrupt");
+    var corruptType = SagaType.of("corrupt");
     Map<String, Runnable> calls = new LinkedHashMap<>();
     calls.put("outbox find", () -> outbox.findById(OutboxEntryId.of("corrupt-1")));
     calls.put("outbox find by status", () -> outbox.findByStatus(OutboxStatus.PENDING, 100));
@@ -430,23 +430,32 @@ class PostgresStoreFailureOriginTest {
 
   /**
    * A saga type a conflicting create finds stored, but that does not decode, is a store failure.
+   * The baseline's CHECK refuses such a row; a schema made without it can hold one.
    */
   @Test
   void aConflictingRowWhoseTypeDoesNotDecodeIsAStoreFailure() throws Exception {
-    execute(
-        "INSERT INTO saga_state (saga_id, saga_type, status, state_json)"
-            + " VALUES ('blank-type-1', ' ', 'RUNNING', '{}')");
-    var sagas = new PostgresSagaStore(dataSource, new ObjectMapper());
+    execute("ALTER TABLE saga_state DROP CONSTRAINT saga_state_saga_type_syntax");
+    try {
+      execute(
+          "INSERT INTO saga_state (saga_id, saga_type, status, state_json)"
+              + " VALUES ('blank-type-1', ' ', 'RUNNING', '{}')");
+      var sagas = new PostgresSagaStore(dataSource, new ObjectMapper());
 
-    assertThatThrownBy(
-            () ->
-                sagas.create(
-                    SagaId.of("blank-type-1"),
-                    SagaType.of("Origin"),
-                    new OriginState("one"),
-                    SagaStatus.RUNNING))
-        .isExactlyInstanceOf(EventStoreException.class)
-        .hasCauseInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(
+              () ->
+                  sagas.create(
+                      SagaId.of("blank-type-1"),
+                      SagaType.of("origin"),
+                      new OriginState("one"),
+                      SagaStatus.RUNNING))
+          .isExactlyInstanceOf(EventStoreException.class)
+          .hasCauseInstanceOf(IllegalArgumentException.class);
+    } finally {
+      execute("DELETE FROM saga_state WHERE saga_id = 'blank-type-1'");
+      execute(
+          "ALTER TABLE saga_state ADD CONSTRAINT saga_state_saga_type_syntax"
+              + " CHECK (saga_type ~ '^[a-z][a-z0-9._-]{0,99}$')");
+    }
   }
 
   /**

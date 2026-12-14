@@ -68,6 +68,7 @@ public static final class org.streamrune.postgres.JdbcProjectionRepository$JdbcW
 
 public final class org.streamrune.postgres.LeaseBasedLeadership implements org.streamrune.core.subscription.SubscriptionLeadership
   public <init>(javax.sql.DataSource, java.time.Duration)
+  public boolean heldByAnother(org.streamrune.core.types.SubscriptionName)
   public java.util.Optional<org.streamrune.core.subscription.SubscriptionLeadership$Lease> current(org.streamrune.core.types.SubscriptionName)
   public java.util.Optional<org.streamrune.core.subscription.SubscriptionLeadership$Lease> tryAcquire(org.streamrune.core.types.SubscriptionName)
   public void close()
@@ -309,6 +310,7 @@ public final class org.streamrune.postgres.PostgresSagaDeadLetterStore implement
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findBySaga(org.streamrune.core.saga.SagaId)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntriesByResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId)
   public java.util.Optional<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntry(org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset)
+  public java.util.Set<java.lang.String> storedSagaTypes()
   public long countFaultedBacklog()
   public org.streamrune.core.saga.SagaDeadLetterStore$HoldResult publishShieldedIfAbsent(org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry)
   public void establishFirstReplayAnchor(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset, java.time.Instant)
@@ -325,6 +327,7 @@ public final class org.streamrune.postgres.PostgresSagaStore implements org.stre
   public java.util.List<org.streamrune.core.saga.SagaId> findTimedOut(org.streamrune.core.types.SagaType, java.time.Instant, int)
   public java.util.List<org.streamrune.core.saga.SagaStore$CompensatingSaga> findCompensating(org.streamrune.core.types.SagaType, java.time.Instant, int)
   public java.util.Optional<org.streamrune.core.saga.SagaStore$RowFacts> loadRowFacts(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType)
+  public java.util.Set<java.lang.String> storedSagaTypes()
   public long countByStatus(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaStatus)
   public org.streamrune.core.ConnectionFailureClassifier connectionFailureClassifier()
   public static com.fasterxml.jackson.databind.ObjectMapper createObjectMapper(org.streamrune.core.crypto.CryptoEngine)

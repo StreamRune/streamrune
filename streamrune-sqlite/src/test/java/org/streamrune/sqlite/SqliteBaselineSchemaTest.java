@@ -75,6 +75,57 @@ class SqliteBaselineSchemaTest {
         .containsExactly(List.of("sqlite_autoindex_event_stream_1"));
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"a", "order-fulfillment", "billing.refund", "refund_v2"})
+  void sagaTypeAcceptsTheSagaNameSyntax(String type) {
+    assertThatCode(() -> insertSaga(type)).doesNotThrowAnyException();
+    assertThatCode(() -> insertSagaDeadLetter(type)).doesNotThrowAnyException();
+  }
+
+  /** The saga type columns hold the syntax {@code SagaType} applies, as the Postgres CHECK does. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        "Order",
+        "1order",
+        "-order",
+        "order:fulfillment",
+        "com.shop.OrderSaga$State",
+        "order fulfillment",
+        "ordér",
+        "order\n",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      })
+  void sagaTypeRefusesANameOutsideTheSagaNameSyntax(String type) {
+    assertThatThrownBy(() -> insertSaga(type))
+        .isInstanceOf(SQLException.class)
+        .hasMessageContaining("CHECK constraint failed");
+    assertThatThrownBy(() -> insertSagaDeadLetter(type))
+        .isInstanceOf(SQLException.class)
+        .hasMessageContaining("CHECK constraint failed");
+  }
+
+  private void insertSaga(String type) throws SQLException {
+    execute(
+        ds,
+        "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at,"
+            + " deadline_from, updated_at) VALUES ('s-"
+            + Integer.toHexString(type.hashCode())
+            + "', '"
+            + type
+            + "', 'RUNNING', '{}', 0, 0, 0)");
+  }
+
+  private void insertSagaDeadLetter(String type) throws SQLException {
+    execute(
+        ds,
+        "INSERT INTO saga_dead_letters (saga_type, event_offset, event_type, error_type,"
+            + " faulted_at, first_faulted_at) VALUES ('"
+            + type
+            + "', 1, 'Evt', 'x', 0, 0)");
+  }
+
   @Test
   void theAggregateTypeCheckGuardsEveryTableWithTheColumn() {
     for (String sql :

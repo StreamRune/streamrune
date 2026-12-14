@@ -86,6 +86,11 @@ class SagaCommandClassRenameTest {
 
   /** The flow; {@code renamed} switches the class the first forward command is dispatched as. */
   static final class Flow implements SagaOrchestrator<FlowState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("flow-state");
+    }
+
     private final boolean renamed;
 
     Flow(boolean renamed) {
@@ -281,15 +286,12 @@ class SagaCommandClassRenameTest {
   }
 
   private org.streamrune.core.types.IdempotencyKey forwardKeyOfShip() {
-    return org.streamrune.core.types.IdempotencyKey.of(
-        "saga:saga-r:" + startEvent.globalOffset().value() + ":0");
+    return new org.streamrune.core.types.IdempotencyKey(
+        "saga:flow-state:saga-r:" + startEvent.globalOffset().value() + ":0");
   }
 
   private SagaStatus status() {
-    return sagas
-        .load(SAGA, SagaType.fromClass(FlowState.class), FlowState.class)
-        .orElseThrow()
-        .status();
+    return sagas.load(SAGA, SagaType.of("flow-state"), FlowState.class).orElseThrow().status();
   }
 
   private List<String> orderEvents() {

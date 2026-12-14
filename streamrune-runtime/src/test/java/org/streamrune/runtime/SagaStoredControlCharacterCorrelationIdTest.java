@@ -81,21 +81,20 @@ class SagaStoredControlCharacterCorrelationIdTest {
     var sagaId = SagaId.of(CONTROL_CHAR_SAGA_ID);
     store.create(
         sagaId,
-        SagaType.fromClass(FulfilState.class),
+        SagaType.of("fulfil-state"),
         new FulfilState(SagaStatus.RUNNING, "order-1"),
         SagaStatus.RUNNING);
 
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class),
+            store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class),
             new SagaTrigger.ForwardStep(correlated(9L), false, false));
 
     assertThat(outcome).isEqualTo(StepOutcome.FORWARD_PROGRESSED);
     assertThat(bus.count("step-1")).as("the forward command must reach the bus").isEqualTo(1);
     assertThat(bus.count("undo-1")).as("nothing failed, so nothing is undone").isZero();
-    var row =
-        store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class).orElseThrow();
+    var row = store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class).orElseThrow();
     assertThat(row.status()).isEqualTo(SagaStatus.RUNNING);
   }
 
@@ -110,7 +109,7 @@ class SagaStoredControlCharacterCorrelationIdTest {
     var sagaId = SagaId.of(CONTROL_CHAR_SAGA_ID);
     store.create(
         sagaId,
-        SagaType.fromClass(FulfilState.class),
+        SagaType.of("fulfil-state"),
         new FulfilState(SagaStatus.RUNNING, "order-1"),
         SagaStatus.RUNNING);
     // A genuine business rejection of the forward command: the saga SHOULD compensate here, and
@@ -120,7 +119,7 @@ class SagaStoredControlCharacterCorrelationIdTest {
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class),
+            store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class),
             new SagaTrigger.ForwardStep(correlated(11L), false, false));
 
     assertThat(outcome).isEqualTo(StepOutcome.COMPENSATED);
@@ -129,7 +128,7 @@ class SagaStoredControlCharacterCorrelationIdTest {
         .isEqualTo(1);
     assertThat(
             store
-                .load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class)
+                .load(sagaId, SagaType.of("fulfil-state"), FulfilState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -164,12 +163,12 @@ class SagaStoredControlCharacterCorrelationIdTest {
                     SagaOrigins.of(CONTROL_CHAR_SAGA_ID),
                     null,
                     new ReserveStock("step-1"),
-                    IdempotencyKey.of("saga:control-char:1:0"),
+                    new IdempotencyKey("saga:test-saga:control-char:1:0"),
                     false))
         .doesNotThrowAnyException();
     assertThat(captured.get())
         .as("the stored id is carried verbatim after the reserved prefix")
-        .isEqualTo(CorrelationId.of("streamrune:saga:" + CONTROL_CHAR_SAGA_ID));
+        .isEqualTo(CorrelationId.of("streamrune:saga:test-saga:" + CONTROL_CHAR_SAGA_ID));
   }
 
   @Test
@@ -200,10 +199,12 @@ class SagaStoredControlCharacterCorrelationIdTest {
                     SagaOrigins.of(longest),
                     null,
                     new ReserveStock("step-1"),
-                    IdempotencyKey.of("saga:longest:1:0"),
+                    new IdempotencyKey("saga:test-saga:longest:1:0"),
                     false))
         .doesNotThrowAnyException();
-    assertThat(captured.get().value()).isEqualTo("streamrune:saga:" + longest).hasSize(271);
+    assertThat(captured.get().value())
+        .isEqualTo("streamrune:saga:test-saga:" + longest)
+        .hasSize(281);
     assertThat(bus.count("step-1")).isEqualTo(1);
   }
 
@@ -248,7 +249,7 @@ class SagaStoredControlCharacterCorrelationIdTest {
                                 SagaOrigins.of(CONTROL_CHAR_SAGA_ID),
                                 null,
                                 new ReserveStock("step-1"),
-                                IdempotencyKey.of("saga:control-char:1:0"),
+                                new IdempotencyKey("saga:test-saga:control-char:1:0"),
                                 false)))
         .doesNotThrowAnyException();
     assertThat(bus.count("step-1")).isEqualTo(1);
@@ -268,6 +269,11 @@ class SagaStoredControlCharacterCorrelationIdTest {
 
   /** One forward command ("step-1") and one undo ("undo-1"). */
   static final class OneStepOrchestrator implements SagaOrchestrator<FulfilState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fulfil-state");
+    }
+
     @Override
     public Class<FulfilState> stateType() {
       return FulfilState.class;

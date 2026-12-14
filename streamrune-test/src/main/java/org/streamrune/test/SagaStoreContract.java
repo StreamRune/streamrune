@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -86,7 +87,7 @@ public abstract class SagaStoreContract {
     }
   }
 
-  protected static final SagaType TYPE = SagaType.fromClass(ContractState.class);
+  protected static final SagaType TYPE = SagaType.of("contract-saga");
   protected static final SagaId ID = SagaId.of("contract-saga-1");
   protected static final ContractState INITIAL = new ContractState(SagaStatus.STARTED, "initial");
   protected static final ContractState EVOLVED = new ContractState(SagaStatus.RUNNING, "evolved");
@@ -113,6 +114,32 @@ public abstract class SagaStoreContract {
 
     assertNotNull(identity);
     assertEquals(identity, store.storageIdentity());
+  }
+
+  /**
+   * The store reports every saga type it holds rows of, whatever their status, for the startup
+   * check that refuses rows under a saga type no runner drives; that check counts the statuses of a
+   * reported type with {@code countByStatus}. A type whose rows are gone is not reported.
+   */
+  @Test
+  public void storedSagaTypes_reportsEveryTypeItHoldsRowsOf() {
+    assertEquals(Set.of(), store.storedSagaTypes());
+    SagaType other = SagaType.of("contract.other-type");
+    store.create(ID, TYPE, INITIAL, SagaStatus.STARTED);
+    store.create(SagaId.of("contract-saga-2"), TYPE, EVOLVED, SagaStatus.RUNNING);
+    store.create(SagaId.of("contract-saga-3"), TYPE, EVOLVED, SagaStatus.RUNNING);
+    store.create(SagaId.of("contract-saga-4"), other, EVOLVED, SagaStatus.RUNNING);
+    store.update(SagaId.of("contract-saga-4"), other, EVOLVED, SagaStatus.COMPLETED, 1L);
+    store.create(SagaId.of("contract-saga-5"), other, EVOLVED, SagaStatus.RUNNING);
+    assertTrue(store.markFaulted(SagaId.of("contract-saga-5"), other, 1L));
+
+    assertEquals(Set.of(TYPE.value(), other.value()), store.storedSagaTypes());
+    assertEquals(2L, store.countByStatus(TYPE, SagaStatus.RUNNING));
+    assertEquals(1L, store.countByStatus(other, SagaStatus.FAULTED));
+
+    store.delete(SagaId.of("contract-saga-4"), other);
+    store.delete(SagaId.of("contract-saga-5"), other);
+    assertEquals(Set.of(TYPE.value()), store.storedSagaTypes());
   }
 
   /**
@@ -152,19 +179,19 @@ public abstract class SagaStoreContract {
   @Test
   public void aSagaTypeAndIdOfTheLongestLength_areStoredAndReadBack() {
     SagaId longestId = SagaId.of("i".repeat(SagaId.MAX_LENGTH));
-    SagaType ascii = SagaType.of("t".repeat(SagaType.MAX_LENGTH));
-    SagaType wide = SagaType.of("\uD83D\uDE00".repeat(SagaType.MAX_LENGTH));
-    SagaId wideId = SagaId.of("contract-saga-wide");
+    SagaType longest = SagaType.of("t".repeat(SagaType.MAX_LENGTH));
+    SagaType everyCharacter = SagaType.of("a-z0.9_x".repeat(12) + "abcd");
+    SagaId otherId = SagaId.of("contract-saga-every-character");
 
-    store.create(longestId, ascii, EVOLVED, SagaStatus.RUNNING);
-    store.create(wideId, wide, EVOLVED, SagaStatus.RUNNING);
+    store.create(longestId, longest, EVOLVED, SagaStatus.RUNNING);
+    store.create(otherId, everyCharacter, EVOLVED, SagaStatus.RUNNING);
 
     assertEquals(
         SagaStatus.RUNNING,
-        store.load(longestId, ascii, ContractState.class).orElseThrow().effectiveStatus());
+        store.load(longestId, longest, ContractState.class).orElseThrow().effectiveStatus());
     assertEquals(
         SagaStatus.RUNNING,
-        store.load(wideId, wide, ContractState.class).orElseThrow().effectiveStatus());
+        store.load(otherId, everyCharacter, ContractState.class).orElseThrow().effectiveStatus());
   }
 
   /**
@@ -176,7 +203,7 @@ public abstract class SagaStoreContract {
     assertTrue(store.loadRowFacts(ID, TYPE).isEmpty(), "absent row");
     store.create(ID, TYPE, INITIAL, SagaStatus.STARTED);
     assertTrue(
-        store.loadRowFacts(ID, SagaType.of("contract.OtherType")).isEmpty(),
+        store.loadRowFacts(ID, SagaType.of("contract.other-type")).isEmpty(),
         "a row of another saga type is not returned");
     assertEquals(
         Optional.of(new SagaStore.RowFacts(SagaStatus.STARTED, false, null)),
@@ -394,7 +421,7 @@ public abstract class SagaStoreContract {
     // arms as markFaulted: a store's applyEvent SQL, in particular, could omit
     // the "status NOT IN (terminal)" or "saga_type = ?" predicate and still pass unless the
     // contract pins each arm for each method directly.
-    var otherType = SagaType.of("OtherType");
+    var otherType = SagaType.of("other-type");
     var missing = SagaId.of("no-such-saga");
     store.create(ID, TYPE, EVOLVED, SagaStatus.RUNNING); // version 1
 
@@ -476,14 +503,14 @@ public abstract class SagaStoreContract {
     assertEquals(1L, shielded.version());
     store.setDeadLetterPending(ID, TYPE, false);
     assertFalse(row().deadLetterPending());
-    store.setDeadLetterPending(ID, SagaType.of("OtherType"), true);
+    store.setDeadLetterPending(ID, SagaType.of("other-type"), true);
     assertFalse(row().deadLetterPending(), "type-scoped: a foreign type never flips the flag");
   }
 
   @Test
   public void load_isTypeScoped_forTheRecordedFacts() {
     store.createFaulted(ID, TYPE, INITIAL);
-    assertTrue(store.load(ID, SagaType.of("OtherType"), ContractState.class).isEmpty());
+    assertTrue(store.load(ID, SagaType.of("other-type"), ContractState.class).isEmpty());
     assertTrue(store.load(ID, TYPE, ContractState.class).isPresent());
   }
 

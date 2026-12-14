@@ -86,7 +86,7 @@ class SagaAppendGivesUpIT {
               "SELECT pg_advisory_xact_lock("
                   + SagaFenceLock.INBOX_CLASS_ID
                   + ", "
-                  + SagaFenceLock.objectId(IdempotencyKey.of(keyOf(opened)))
+                  + SagaFenceLock.objectId(new IdempotencyKey(keyOf(opened)))
                   + ")");
         }
       }
@@ -204,6 +204,8 @@ class SagaAppendGivesUpIT {
   /** The key of the step's one command. */
   private static String keyOf(EventEnvelope opened) {
     return "saga:"
+        + SagaFenceNodes.TYPE.value()
+        + ":"
         + SagaFenceNodes.sagaOf(ORDER).value()
         + ":"
         + opened.globalOffset().value()

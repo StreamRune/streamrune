@@ -15,6 +15,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -279,6 +281,17 @@ public final class SqliteSagaStore implements SagaStore {
 
   private static final String COUNT_BY_STATUS =
       "SELECT count(*) FROM saga_state WHERE saga_type = ? AND status = ?";
+
+  // Every stored saga type: the startup check for saga types no runner drives, and its health
+  // watch. A loose index scan, one index probe per type (a plain DISTINCT or GROUP BY costs every
+  // row of the table): served by idx_saga_type_status.
+  private static final String STORED_SAGA_TYPES =
+      "WITH RECURSIVE types(saga_type) AS ("
+          + "SELECT min(saga_type) FROM saga_state "
+          + "UNION ALL "
+          + "SELECT (SELECT min(s.saga_type) FROM saga_state s WHERE s.saga_type > t.saga_type) "
+          + "FROM types t WHERE t.saga_type IS NOT NULL) "
+          + "SELECT saga_type FROM types WHERE saga_type IS NOT NULL";
 
   private static final String SELECT_COMPENSATING =
       "SELECT saga_id, updated_at, episode_claimed_at FROM saga_state "
@@ -863,6 +876,23 @@ public final class SqliteSagaStore implements SagaStore {
       // store cannot count" and switches its gauges off; one the driver raises is a failure of the
       // storage.
       throw new EventStoreException("Failed to count sagas by status", e);
+    }
+  }
+
+  @Override
+  public Set<String> storedSagaTypes() {
+    try (Connection conn = Connections.borrow(dataSource);
+        PreparedStatement ps = conn.prepareStatement(STORED_SAGA_TYPES);
+        ResultSet rs = ps.executeQuery()) {
+      Set<String> types = new TreeSet<>();
+      while (rs.next()) {
+        types.add(rs.getString(1));
+      }
+      return types;
+    } catch (SQLException | UnsupportedOperationException e) {
+      // An UnsupportedOperationException reads as "this store cannot report its saga types" and
+      // skips the startup check; one the driver raises is a failure of the storage.
+      throw new EventStoreException("Failed to read the stored saga types", e);
     }
   }
 

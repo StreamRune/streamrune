@@ -21,6 +21,7 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.SagaRunner;
 
 /**
@@ -48,6 +49,11 @@ class SagaStateCryptoValidatorTest {
   private static <S extends SagaState> SagaRunner<S> runnerFor(Class<S> stateType, S initial) {
     SagaDecider<S> decider =
         new SagaDecider<>() {
+          @Override
+          public SagaType sagaType() {
+            return SagaType.of(stateType.getSimpleName().toLowerCase(java.util.Locale.ROOT));
+          }
+
           @Override
           public Class<S> stateType() {
             return stateType;

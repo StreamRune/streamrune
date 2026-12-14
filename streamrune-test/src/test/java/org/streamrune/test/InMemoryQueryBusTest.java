@@ -16,6 +16,7 @@ import org.streamrune.core.saga.SagaOrigin;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.types.CorrelationId;
+import org.streamrune.core.types.SagaType;
 
 class InMemoryQueryBusTest {
 
@@ -125,7 +126,7 @@ class InMemoryQueryBusTest {
   @Test
   void aQueryInsideASagaDispatch_isDispatched() {
     SagaOrigin origin =
-        SagaEnvelopes.metadataCausedBy(FulfillmentState.class, SagaId.of("order-saga-42"))
+        SagaEnvelopes.metadataCausedBy(SagaType.of("fulfillment-state"), SagaId.of("order-saga-42"))
             .sagaOrigin();
     var bus =
         InMemoryQueryBus.builder()

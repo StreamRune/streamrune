@@ -42,6 +42,11 @@ class SagaCompensationRetryLifecycleAutoConfigurationTest {
 
   static final class FakeOrchestrator implements SagaOrchestrator<FakeState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
+    @Override
     public Class<FakeState> stateType() {
       return FakeState.class;
     }
@@ -110,6 +115,11 @@ class SagaCompensationRetryLifecycleAutoConfigurationTest {
 
   static final class FakeDecider implements SagaDecider<FakeState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
+    @Override
     public Class<FakeState> stateType() {
       return FakeState.class;
     }
@@ -146,7 +156,6 @@ class SagaCompensationRetryLifecycleAutoConfigurationTest {
         .decider(new FakeDecider())
         .sagaStore(sagaStore)
         .commandBus(NOOP_BUS)
-        .sagaType(SagaType.fromClass(FakeState.class))
         .sagaRunner(sagaRunner(sagaStore))
         .build();
   }
@@ -154,7 +163,9 @@ class SagaCompensationRetryLifecycleAutoConfigurationTest {
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> mock(EventStore.class))
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
           .withBean(SagaStore.class, InMemorySagaStore::new);
@@ -269,7 +280,8 @@ class SagaCompensationRetryLifecycleAutoConfigurationTest {
                           properties.saga().compensationRetryInterval(),
                           properties.saga().compensationRetryGiveUpAfter(),
                           properties.saga().forwardFence(),
-                          properties.saga().parallelism()),
+                          properties.saga().parallelism(),
+                          properties.saga().otherServiceTypes()),
                       properties.outbox(),
                       properties.inbox(),
                       properties.deadLetter(),
@@ -337,10 +349,7 @@ class SagaCompensationRetryLifecycleAutoConfigurationTest {
               var health = ctx.getBean(BackgroundRelayHealthContributor.class);
               assertThat(health.components())
                   .anyMatch(
-                      c ->
-                          c.name()
-                              .equals(
-                                  "saga-timeout:" + SagaType.fromClass(FakeState.class).value()));
+                      c -> c.name().equals("saga-timeout:" + SagaType.of("fake-state").value()));
             });
   }
 

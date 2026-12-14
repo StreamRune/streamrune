@@ -28,7 +28,7 @@ public class org.streamrune.quarkus.SagaCompensationRetryLifecycle
 
 public class org.streamrune.quarkus.SagaEventPathRetentionConfigurer
   protected <init>()
-  public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.SubscriptionLeadership>, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.AppendSignal>)
+  public <init>(java.util.List<org.streamrune.runtime.SagaRunner<?>>, org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.SubscriptionLeadership>, jakarta.enterprise.inject.Instance<org.eclipse.microprofile.config.Config>, jakarta.enterprise.inject.Instance<org.streamrune.core.subscription.AppendSignal>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.SagaTimeoutRunner<?>>, jakarta.enterprise.inject.Instance<org.streamrune.core.saga.SagaStore>, jakarta.enterprise.inject.Instance<org.streamrune.core.saga.SagaDeadLetterStore>, jakarta.enterprise.inject.Instance<org.streamrune.core.EventStore>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>)
   public void apply(io.quarkus.runtime.StartupEvent)
 
 public class org.streamrune.quarkus.SagaStateCryptoValidator
@@ -342,6 +342,7 @@ public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$SagaC
   public abstract java.time.Duration compensationRetryInterval()
   public abstract java.time.Duration deadLetterRetentionMaxAge()
   public abstract java.util.Map<java.lang.String, java.util.Optional<java.lang.String>> subscriptions()
+  public abstract java.util.Optional<java.util.List<java.lang.String>> otherServiceTypes()
 
 public static interface org.streamrune.quarkus.StreamRuneQuarkusProperties$SecurityConfig
   public abstract boolean trustUserIdHeader()

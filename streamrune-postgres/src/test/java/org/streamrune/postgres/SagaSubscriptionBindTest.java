@@ -20,6 +20,7 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.subscription.SubscriptionConfig;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.runtime.SagaParallelismDefault;
@@ -47,6 +48,11 @@ class SagaSubscriptionBindTest {
 
   /** A saga that starts on {@link Opened} and issues no command. */
   static final class QuietSaga implements SagaDecider<OrderState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
     @Override
     public Class<OrderState> stateType() {
       return OrderState.class;

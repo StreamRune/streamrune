@@ -37,6 +37,7 @@ import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdConstraints;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.InMemoryCommandInbox;
@@ -76,7 +77,10 @@ class ReservedCorrelationIdDeadLetterTest {
 
   private static final AggregateType PAYMENT = AggregateType.of("payment");
 
-  /** A saga id at its bound: its reserved correlation id is 271 characters long. */
+  /**
+   * A saga id at its bound: its reserved correlation id is 289 characters long with the
+   * 17-character saga type.
+   */
   private static final SagaId LONGEST_SAGA = SagaId.of("s".repeat(SagaId.MAX_LENGTH));
 
   private final InMemoryCommandInbox inbox = new InMemoryCommandInbox();
@@ -155,7 +159,8 @@ class ReservedCorrelationIdDeadLetterTest {
     eventStore.append(
         stream,
         List.of(
-            SagaEnvelopes.causedBy(FulfillmentState.class, sagaId, stream, new Charged("pay-0"))),
+            SagaEnvelopes.causedBy(
+                SagaType.of("fulfillment-state"), sagaId, stream, new Charged("pay-0"))),
         Version.initial());
     return eventStore.readGlobalStream(GlobalOffset.initial(), 1).getFirst();
   }
@@ -172,7 +177,7 @@ class ReservedCorrelationIdDeadLetterTest {
                   origin,
                   EventId.of("evt-trigger"),
                   new Charge("pay-1"),
-                  new IdempotencyKey("saga:" + sagaId.value() + ":7:0"),
+                  new IdempotencyKey("saga:test-saga:" + sagaId.value() + ":7:0"),
                   false));
     }
 
@@ -182,7 +187,7 @@ class ReservedCorrelationIdDeadLetterTest {
   @Test
   void aFailedContinuationOfASagaCausedEvent_isNotDeadLettered_whateverTheLengthOfTheSagaId() {
     EventEnvelope reply = storedSagaCausedEvent(LONGEST_SAGA);
-    assertThat(reply.metadata().correlationId().value()).hasSize(271).startsWith("streamrune:");
+    assertThat(reply.metadata().correlationId().value()).hasSize(289).startsWith("streamrune:");
 
     assertFailsAtTheProvider(
         () ->

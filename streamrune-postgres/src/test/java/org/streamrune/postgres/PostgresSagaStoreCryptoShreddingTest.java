@@ -128,7 +128,7 @@ class PostgresSagaStoreCryptoShreddingTest {
     var sagaStore = new PostgresSagaStore(dataSource, cryptoAwareMapper(cryptoEngine));
 
     var sagaId = SagaId.of("saga-crypto-1");
-    var sagaType = SagaType.of("CustomerSaga");
+    var sagaType = SagaType.of("customer-saga");
     var state = new CustomerSagaState(SagaStatus.RUNNING, "customer-1", "alice@example.com");
 
     sagaStore.create(sagaId, sagaType, state, SagaStatus.RUNNING);
@@ -167,7 +167,7 @@ class PostgresSagaStoreCryptoShreddingTest {
     var sagaStore = new PostgresSagaStore(dataSource, PostgresSagaStore.createObjectMapper(null));
 
     var sagaId = SagaId.of("saga-plaintext-1");
-    var sagaType = SagaType.of("CustomerSaga");
+    var sagaType = SagaType.of("customer-saga");
     var state = new CustomerSagaState(SagaStatus.RUNNING, "customer-2", "bob@example.com");
 
     sagaStore.create(sagaId, sagaType, state, SagaStatus.RUNNING);
@@ -223,7 +223,7 @@ class PostgresSagaStoreCryptoShreddingTest {
         () ->
             sagaStore.create(
                 SagaId.of("saga-err1-create"),
-                SagaType.of("CustomerSaga"),
+                SagaType.of("customer-saga"),
                 partiallyPopulated,
                 SagaStatus.RUNNING));
   }
@@ -235,7 +235,7 @@ class PostgresSagaStoreCryptoShreddingTest {
     var sagaStore =
         new PostgresSagaStore(dataSource, cryptoAwareMapper(new InMemoryCryptoEngine()));
     var sagaId = SagaId.of("saga-err1-update");
-    var sagaType = SagaType.of("CustomerSaga");
+    var sagaType = SagaType.of("customer-saga");
     sagaStore.create(
         sagaId,
         sagaType,
@@ -253,7 +253,7 @@ class PostgresSagaStoreCryptoShreddingTest {
     var sagaStore =
         new PostgresSagaStore(dataSource, cryptoAwareMapper(new InMemoryCryptoEngine()));
     var sagaId = SagaId.of("saga-err1-claim");
-    var sagaType = SagaType.of("CustomerSaga");
+    var sagaType = SagaType.of("customer-saga");
     sagaStore.create(
         sagaId,
         sagaType,
@@ -276,7 +276,7 @@ class PostgresSagaStoreCryptoShreddingTest {
     var sagaStore =
         new PostgresSagaStore(dataSource, cryptoAwareMapper(new InMemoryCryptoEngine()));
     var sagaId = SagaId.of("saga-err1-load");
-    var sagaType = SagaType.of("CustomerSaga");
+    var sagaType = SagaType.of("customer-saga");
     sagaStore.create(
         sagaId,
         sagaType,
@@ -324,7 +324,7 @@ class PostgresSagaStoreCryptoShreddingTest {
                 () ->
                     sagaStore.create(
                         SagaId.of("saga-err1-infra"),
-                        SagaType.of("CustomerSaga"),
+                        SagaType.of("customer-saga"),
                         good,
                         SagaStatus.RUNNING)))
         .isInstanceOf(EventStoreException.class);

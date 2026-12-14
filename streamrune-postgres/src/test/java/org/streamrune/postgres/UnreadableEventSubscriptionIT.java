@@ -88,7 +88,7 @@ class UnreadableEventSubscriptionIT {
   record Flow(SagaStatus status, String id) implements SagaState {}
 
   private static final AggregateType SOURCE = AggregateType.of("order");
-  private static final SagaType SAGA_TYPE = SagaType.fromClass(Flow.class);
+  private static final SagaType SAGA_TYPE = SagaType.of("flow");
   private static final SubscriptionName SAGA_SUB = SubscriptionName.of("order-fulfillment-saga");
   private static final SubscriptionName PM_SUB = SubscriptionName.of("payment-process-manager");
 
@@ -328,7 +328,6 @@ class UnreadableEventSubscriptionIT {
               .decider(decider(Duration.ofSeconds(2)))
               .sagaStore(sagaStore)
               .commandBus(bus)
-              .sagaType(SAGA_TYPE)
               .pollInterval(Duration.ofMillis(200))
               .sagaRunner(runner)
               .build();
@@ -370,6 +369,11 @@ class UnreadableEventSubscriptionIT {
   private static SagaOrchestrator<Flow> saga() {
     return new SagaOrchestrator<>() {
       @Override
+      public SagaType sagaType() {
+        return SagaType.of("flow");
+      }
+
+      @Override
       public Class<Flow> stateType() {
         return Flow.class;
       }
@@ -409,6 +413,11 @@ class UnreadableEventSubscriptionIT {
   private static SagaDecider<Flow> decider(Duration deadline) {
     SagaOrchestrator<Flow> saga = saga();
     return new SagaDecider<>() {
+      @Override
+      public SagaType sagaType() {
+        return SagaType.of("flow");
+      }
+
       @Override
       public Class<Flow> stateType() {
         return Flow.class;

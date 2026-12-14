@@ -91,7 +91,8 @@ class MicronautBackendWiringTest {
   @Factory
   @Requires(property = SPEC, pattern = "backend-wiring.*")
   static class Infrastructure {
-    static final DataSource DATA_SOURCE = mock(DataSource.class);
+    static final DataSource DATA_SOURCE =
+        mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
 
     @Singleton
     DataSource dataSource() {
@@ -365,8 +366,10 @@ class MicronautBackendWiringTest {
   @Requires(property = SPEC, value = "backend-wiring-postgres-stores")
   static class ApplicationPostgresStores {
     static final PostgresSagaDeadLetterStore SAGA_STORE =
-        new PostgresSagaDeadLetterStore(mock(DataSource.class));
-    static final PostgresCommandInbox INBOX = new PostgresCommandInbox(mock(DataSource.class));
+        new PostgresSagaDeadLetterStore(
+            mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
+    static final PostgresCommandInbox INBOX =
+        new PostgresCommandInbox(mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
 
     @Singleton
     PostgresSagaDeadLetterStore applicationSagaDeadLetterStore() {

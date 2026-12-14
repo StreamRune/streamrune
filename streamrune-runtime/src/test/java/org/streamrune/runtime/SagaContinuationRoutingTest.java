@@ -73,7 +73,7 @@ class SagaContinuationRoutingTest {
           .registerState("Untouched", SagaDispatchProvenanceTest.Untouched.class)
           .build();
 
-  private static final SagaType TYPE = SagaType.fromClass(FlowState.class);
+  private static final SagaType TYPE = SagaType.of("flow-state");
 
   record FlowState(SagaStatus status, String orderId, int audits) implements SagaState {}
 
@@ -83,6 +83,11 @@ class SagaContinuationRoutingTest {
 
   /** Reserves on the start event and completes on the listener's {@link Audited}. */
   static final class ReserveThenAuditSaga implements SagaOrchestrator<FlowState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("flow-state");
+    }
+
     volatile boolean poisonAudited;
 
     @Override

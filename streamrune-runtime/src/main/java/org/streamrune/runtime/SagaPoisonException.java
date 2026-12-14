@@ -25,7 +25,7 @@ import org.streamrune.core.saga.SagaId;
  *
  * <p><b>Raised after dispatch.</b> A poison created by {@link #afterDispatch} was raised once
  * forward commands of the triggering event may already have been stored with their command-inbox
- * keys: a forward command refused for an event type name ({@code
+ * keys: a forward command refused for a type name or a registration ({@code
  * SagaCommandDispatch.namingRefusal}), a forward command the event store refused as fenced over a
  * row the step cannot route, and a deterministic conversion failure of the event write after the
  * forward loop or of the compensation claim after a rejected command. For such a poison the runner

@@ -702,6 +702,11 @@ class SagaResumeFaultedTest {
       SagaDeadLetterReplayerTest.PerOffsetPoisonOrchestrator inner) {
     return new SagaOrchestrator<>() {
       @Override
+      public SagaType sagaType() {
+        return inner.sagaType();
+      }
+
+      @Override
       public Class<StartState> stateType() {
         return inner.stateType();
       }

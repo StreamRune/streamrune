@@ -280,7 +280,6 @@ class SagaParallelCrashPointTest {
               .decider(CrashingStores.withDeadline(orchestrator(), Duration.ofMinutes(1)))
               .sagaStore(node.sagaStore)
               .commandBus(node.bus)
-              .sagaType(SAGA_TYPE)
               .clock(MutableClock.startingAt(Instant.now().plus(Duration.ofHours(1))))
               .sagaRunner(node.runner)
               .claimWait(AWAIT.multipliedBy(2))

@@ -1257,7 +1257,8 @@ public final class SagaDeadLetterReplayer {
           LogSanitizer.sanitizeForLog(sagaId.value()),
           row.get().lastAppliedOffset());
     }
-    StepOutcome fed = sagaRunner.feedReplay(sagaId, event.get(), startPath, force);
+    StepOutcome fed =
+        sagaRunner.feedReplay(sagaId, event.get(), startPath, force, entrySagaId == null);
     if (fed == StepOutcome.FAULTED) {
       return new Drained(record(ReplayOutcome.STILL_POISON), startPath, sagaId);
     }
@@ -1452,8 +1453,12 @@ public final class SagaDeadLetterReplayer {
     return sagaRunner.stateType();
   }
 
-  private SagaType sagaType() {
-    return SagaType.fromClass(stateType());
+  /**
+   * The saga type this replayer replays the dead letters of: the name its runner's saga declares,
+   * as every saga driver reports it ({@link SagaRunner#sagaType()}).
+   */
+  public SagaType sagaType() {
+    return sagaRunner.sagaType();
   }
 
   private ReplayOutcome record(ReplayOutcome outcome) {

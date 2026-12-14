@@ -115,6 +115,9 @@ public record StreamRuneProperties(
    *     streamrune.saga.subscriptions.<name>.parallelism} sets it for one subscription and wins
    *     over the builder. Bound as text so that an unreadable value is refused with the property's
    *     name
+   * @param otherServiceTypes the saga types another service (or another release during a rollout)
+   *     drives over the same database: the startup check that refuses sagas and saga dead letters
+   *     of a saga type no {@code SagaRunner} bean drives leaves them alone. None by default
    */
   public record Saga(
       @DefaultValue("true") boolean enabled,
@@ -123,7 +126,13 @@ public record StreamRuneProperties(
       @DefaultValue("60s") Duration compensationRetryInterval,
       @DefaultValue("1h") Duration compensationRetryGiveUpAfter,
       @DefaultValue("auto") String forwardFence,
-      @DefaultValue("4") String parallelism) {}
+      @DefaultValue("4") String parallelism,
+      @DefaultValue List<String> otherServiceTypes) {
+
+    public Saga {
+      otherServiceTypes = otherServiceTypes == null ? List.of() : List.copyOf(otherServiceTypes);
+    }
+  }
 
   /**
    * @param enabled whether outbox polling is enabled (opt-in)

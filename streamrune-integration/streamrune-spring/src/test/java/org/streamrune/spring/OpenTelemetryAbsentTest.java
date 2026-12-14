@@ -279,7 +279,7 @@ class OpenTelemetryAbsentTest {
   static class Infrastructure {
     @Bean
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
 
     /** The application's event types: the bus names the events through them. */

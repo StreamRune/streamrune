@@ -647,7 +647,7 @@ class StreamRuneContextTest {
       assertDoesNotThrow(
           () ->
               ScopedValue.where(
-                      StreamRuneContext.CURRENT, contextWith("streamrune:saga:order-saga-42"))
+                      StreamRuneContext.CURRENT, contextWith(ORIGIN.correlationId().value()))
                   .where(StreamRuneContext.CAUSE, new StreamRuneContext.DispatchCause(null, origin))
                   .run(StreamRuneContext::requireNoForeignReservedCorrelationId));
     }
@@ -659,7 +659,11 @@ class StreamRuneContextTest {
     // order-saga-42: the bound correlation id and the origin would name two different things.
     for (String foreign :
         new String[] {
-          "streamrune:saga:another-saga", "streamrune:saga:order-saga-4", "streamrune:anything"
+          "streamrune:saga:another-saga",
+          "streamrune:saga:com.shop.order-saga.state:order-saga-4",
+          "streamrune:saga:another-type:order-saga-42",
+          "streamrune:saga:order-saga-42",
+          "streamrune:anything"
         }) {
       assertRefusedAsForeign(
           ScopedValue.where(StreamRuneContext.CURRENT, contextWith(foreign))
@@ -690,7 +694,7 @@ class StreamRuneContextTest {
           .run(
               () -> {
                 assertEquals(
-                    CorrelationId.of("streamrune:saga:order-saga-42"),
+                    CorrelationId.of("streamrune:saga:shipment-state:order-saga-42"),
                     StreamRuneContext.capture().correlationId());
                 StreamRuneContext.requireNoForeignReservedCorrelationId();
               });
@@ -700,7 +704,7 @@ class StreamRuneContextTest {
   // ==== The cause of the dispatch in progress ====
 
   private static final SagaOrigin ORIGIN =
-      SagaOrigin.dispatchedBy(SagaType.of("com.shop.OrderSaga$State"), SagaId.of("order-saga-42"));
+      SagaOrigin.dispatchedBy(SagaType.of("com.shop.order-saga.state"), SagaId.of("order-saga-42"));
 
   private static final StreamRuneContext.DispatchCause BOUND_CAUSE =
       new StreamRuneContext.DispatchCause(CausationId.of("evt-1"), ORIGIN);
@@ -864,7 +868,7 @@ class StreamRuneContextTest {
   /** The reply to a command the saga dispatched itself: origin at hop 0. */
   private static EventEnvelope sagaCausedEvent() {
     return SagaEnvelopes.causedBy(
-        ShipmentState.class, SAGA_ID, PAYMENT_STREAM, new PaymentInitiated("o-1"));
+        SagaType.of("shipment-state"), SAGA_ID, PAYMENT_STREAM, new PaymentInitiated("o-1"));
   }
 
   /**
@@ -913,7 +917,7 @@ class StreamRuneContextTest {
   void continuing_anEventAlreadyAFewHopsAway_addsOneHop() {
     EventEnvelope event =
         SagaEnvelopes.causedBy(
-            ShipmentState.class, SAGA_ID, 3, PAYMENT_STREAM, new PaymentInitiated("o-1"));
+            SagaType.of("shipment-state"), SAGA_ID, 3, PAYMENT_STREAM, new PaymentInitiated("o-1"));
     SagaOrigin atHopThree = event.metadata().sagaOrigin();
     assertEquals(3, atHopThree.hop());
     assertNotNull(event.metadata().causationId());
@@ -991,13 +995,14 @@ class StreamRuneContextTest {
 
     EventEnvelope sagaCaused = sagaCausedEvent();
     assertEquals(
-        CorrelationId.of("streamrune:saga:order-saga-42"), sagaCaused.metadata().correlationId());
+        CorrelationId.of("streamrune:saga:shipment-state:order-saga-42"),
+        sagaCaused.metadata().correlationId());
     StreamRuneContext.continuing(sagaCaused)
         .run(
             () -> {
               StreamRuneContext.RequestContext context = StreamRuneContext.capture();
               assertEquals(
-                  CorrelationId.of("streamrune:saga:order-saga-42"),
+                  CorrelationId.of("streamrune:saga:shipment-state:order-saga-42"),
                   context.correlationId(),
                   "a continuation of a saga-caused event binds the reserved form it inherits");
               assertEquals(
@@ -1127,7 +1132,7 @@ class StreamRuneContextTest {
     assertEquals(
         new StreamRuneContext.DispatchCause(
             CausationId.of(event.metadata().eventId().value()),
-            new SagaOrigin(SagaType.fromClass(ShipmentState.class), SAGA_ID, 1)),
+            new SagaOrigin(SagaType.of("shipment-state"), SAGA_ID, 1)),
         observedCause.get());
     assertEquals(event.metadata().correlationId(), observedContext.get().correlationId());
     assertNull(observedContext.get().userId());
@@ -1137,7 +1142,7 @@ class StreamRuneContextTest {
   // The forward command of a saga in dispatch
   // ---------------------------------------------------------------------------------------------
 
-  private static final IdempotencyKey FORWARD_KEY = IdempotencyKey.of("saga:fwd-1:cmd:0");
+  private static final IdempotencyKey FORWARD_KEY = new IdempotencyKey("saga:fwd-1:cmd:0");
 
   @Test
   void sagaForwardOf_isNullWhenNothingIsBound() {
@@ -1154,7 +1159,7 @@ class StreamRuneContextTest {
               assertSame(ORIGIN, StreamRuneContext.sagaForwardOf(FORWARD_KEY));
               assertSame(
                   ORIGIN,
-                  StreamRuneContext.sagaForwardOf(IdempotencyKey.of(FORWARD_KEY.value())),
+                  StreamRuneContext.sagaForwardOf(new IdempotencyKey(FORWARD_KEY.value())),
                   "keys compare by value");
               assertNull(
                   StreamRuneContext.sagaForwardOf(IdempotencyKey.of("nested-command-key")),

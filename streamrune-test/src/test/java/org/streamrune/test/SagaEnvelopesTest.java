@@ -52,11 +52,10 @@ class SagaEnvelopesTest {
 
   @Test
   void metadataCausedBy_namesTheSagaAtHopZero() {
-    EventMetadata metadata = SagaEnvelopes.metadataCausedBy(State.class, SAGA_ID);
+    EventMetadata metadata = SagaEnvelopes.metadataCausedBy(SagaType.of("state"), SAGA_ID);
 
-    assertEquals(
-        new SagaOrigin(SagaType.fromClass(State.class), SAGA_ID, 0), metadata.sagaOrigin());
-    assertEquals(CorrelationId.of("streamrune:saga:order-saga-42"), metadata.correlationId());
+    assertEquals(new SagaOrigin(SagaType.of("state"), SAGA_ID, 0), metadata.sagaOrigin());
+    assertEquals(CorrelationId.of("streamrune:saga:state:order-saga-42"), metadata.correlationId());
     assertEquals(metadata.sagaOrigin().correlationId(), metadata.correlationId());
     assertNotNull(metadata.eventId());
     assertNotNull(metadata.commandId());
@@ -66,7 +65,8 @@ class SagaEnvelopesTest {
     assertNull(metadata.causationId());
     assertTrue(metadata.baggage().isEmpty());
     assertNotEquals(
-        metadata.eventId(), SagaEnvelopes.metadataCausedBy(State.class, SAGA_ID).eventId());
+        metadata.eventId(),
+        SagaEnvelopes.metadataCausedBy(SagaType.of("state"), SAGA_ID).eventId());
   }
 
   @Test
@@ -74,7 +74,7 @@ class SagaEnvelopesTest {
     StreamId streamId = StreamId.of(AggregateType.of("stock"), AggregateId.of("sku-1"));
     StockReserved event = new StockReserved("order-42");
 
-    EventEnvelope envelope = SagaEnvelopes.causedBy(State.class, SAGA_ID, streamId, event);
+    EventEnvelope envelope = SagaEnvelopes.causedBy(SagaType.of("state"), SAGA_ID, streamId, event);
 
     assertEquals(GlobalOffset.initial(), envelope.globalOffset());
     assertEquals(Version.initial(), envelope.version());
@@ -82,10 +82,10 @@ class SagaEnvelopesTest {
     assertEquals(TestEventTypes.simpleName(StockReserved.class), envelope.eventType());
     assertSame(event, envelope.event());
     assertEquals(
-        SagaOrigin.dispatchedBy(SagaType.fromClass(State.class), SAGA_ID),
-        envelope.metadata().sagaOrigin());
+        SagaOrigin.dispatchedBy(SagaType.of("state"), SAGA_ID), envelope.metadata().sagaOrigin());
     assertEquals(
-        CorrelationId.of("streamrune:saga:order-saga-42"), envelope.metadata().correlationId());
+        CorrelationId.of("streamrune:saga:state:order-saga-42"),
+        envelope.metadata().correlationId());
   }
 
   // ==== The reply to a continuation: a later hop, with a causation id ====
@@ -100,7 +100,8 @@ class SagaEnvelopesTest {
     // The oracle is the real path: a command executed on the in-memory bus inside
     // StreamRuneContext.continuing(cause).
     EventEnvelope cause =
-        SagaEnvelopes.causedBy(State.class, SAGA_ID, PAYMENT, new StockReserved("order-42"));
+        SagaEnvelopes.causedBy(
+            SagaType.of("state"), SAGA_ID, PAYMENT, new StockReserved("order-42"));
     InMemoryEventStore eventStore = new InMemoryEventStore(TYPES);
     CommandBus bus =
         InMemoryCommandBus.builder()
@@ -130,16 +131,16 @@ class SagaEnvelopesTest {
   @Test
   void continuationOf_aSagaCausedEvent_isOneHopFurther_andCausedByThatEvent() {
     EventEnvelope cause =
-        SagaEnvelopes.causedBy(State.class, SAGA_ID, PAYMENT, new StockReserved("order-42"));
+        SagaEnvelopes.causedBy(
+            SagaType.of("state"), SAGA_ID, PAYMENT, new StockReserved("order-42"));
     Captured event = new Captured("order-42");
 
     EventEnvelope reply = SagaEnvelopes.continuationOf(cause, PAYMENT, event);
 
     EventMetadata metadata = reply.metadata();
-    assertEquals(
-        new SagaOrigin(SagaType.fromClass(State.class), SAGA_ID, 1), metadata.sagaOrigin());
+    assertEquals(new SagaOrigin(SagaType.of("state"), SAGA_ID, 1), metadata.sagaOrigin());
     assertEquals(CausationId.of(cause.metadata().eventId().value()), metadata.causationId());
-    assertEquals(CorrelationId.of("streamrune:saga:order-saga-42"), metadata.correlationId());
+    assertEquals(CorrelationId.of("streamrune:saga:state:order-saga-42"), metadata.correlationId());
     assertNotEquals(cause.metadata().eventId(), metadata.eventId());
     assertNotEquals(cause.metadata().commandId(), metadata.commandId());
     assertNull(metadata.userId());
@@ -186,19 +187,20 @@ class SagaEnvelopesTest {
   void causedBy_atAHop_chainsThatManyContinuations() {
     Captured event = new Captured("order-42");
 
-    EventEnvelope atHopZero = SagaEnvelopes.causedBy(State.class, SAGA_ID, 0, PAYMENT, event);
-    EventEnvelope atHopThree = SagaEnvelopes.causedBy(State.class, SAGA_ID, 3, PAYMENT, event);
+    EventEnvelope atHopZero =
+        SagaEnvelopes.causedBy(SagaType.of("state"), SAGA_ID, 0, PAYMENT, event);
+    EventEnvelope atHopThree =
+        SagaEnvelopes.causedBy(SagaType.of("state"), SAGA_ID, 3, PAYMENT, event);
 
     assertEquals(
-        new SagaOrigin(SagaType.fromClass(State.class), SAGA_ID, 0),
-        atHopZero.metadata().sagaOrigin());
+        new SagaOrigin(SagaType.of("state"), SAGA_ID, 0), atHopZero.metadata().sagaOrigin());
     assertNull(atHopZero.metadata().causationId());
     assertEquals(
-        new SagaOrigin(SagaType.fromClass(State.class), SAGA_ID, 3),
-        atHopThree.metadata().sagaOrigin());
+        new SagaOrigin(SagaType.of("state"), SAGA_ID, 3), atHopThree.metadata().sagaOrigin());
     assertNotNull(atHopThree.metadata().causationId());
     assertEquals(
-        CorrelationId.of("streamrune:saga:order-saga-42"), atHopThree.metadata().correlationId());
+        CorrelationId.of("streamrune:saga:state:order-saga-42"),
+        atHopThree.metadata().correlationId());
     assertSame(event, atHopThree.event());
   }
 
@@ -206,13 +208,16 @@ class SagaEnvelopesTest {
   void causedBy_atANegativeHop_isRefused() {
     assertThrows(
         IllegalArgumentException.class,
-        () -> SagaEnvelopes.causedBy(State.class, SAGA_ID, -1, PAYMENT, new Captured("order-42")));
+        () ->
+            SagaEnvelopes.causedBy(
+                SagaType.of("state"), SAGA_ID, -1, PAYMENT, new Captured("order-42")));
   }
 
   @Test
   void continuationOf_refusesNulls() {
     EventEnvelope cause =
-        SagaEnvelopes.causedBy(State.class, SAGA_ID, PAYMENT, new StockReserved("order-42"));
+        SagaEnvelopes.causedBy(
+            SagaType.of("state"), SAGA_ID, PAYMENT, new StockReserved("order-42"));
     assertThrows(NullPointerException.class, () -> SagaEnvelopes.metadataOfContinuation(null));
     assertThrows(
         NullPointerException.class,

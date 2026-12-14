@@ -74,6 +74,25 @@ public interface SubscriptionLeadership extends AutoCloseable {
   void resign(SubscriptionName consumerName);
 
   /**
+   * Whether a holder other than this instance holds a live lease for {@code consumerName} now: a
+   * lease that has not expired, on the coordination backend's clock. A startup check reads it to
+   * tell a saga type that a live process of another release drives from one nobody drives ({@code
+   * SagaTypeOwnership.requireNoUnclaimedRows}).
+   *
+   * <p>Optional capability: the default answers {@code false} (no other holder is known), which
+   * grants no exemption. {@link #NOOP} answers {@code false}. The PostgreSQL implementation reads
+   * the lease row.
+   *
+   * @param consumerName the lease name
+   * @return {@code true} if another holder holds a live lease for the name
+   * @throws RuntimeException if the backend cannot be read; a caller that decides on the answer
+   *     must not take a failure for {@code false}
+   */
+  default boolean heldByAnother(SubscriptionName consumerName) {
+    return false;
+  }
+
+  /**
    * Resigns all held names and releases any resources. Redeclared to narrow {@link AutoCloseable}'s
    * {@code throws Exception} to none so lifecycle adapters can call it without a checked-exception
    * wrapper.

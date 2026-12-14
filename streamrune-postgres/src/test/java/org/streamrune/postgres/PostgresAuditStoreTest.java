@@ -112,8 +112,8 @@ class PostgresAuditStoreTest {
   @Test
   void save_persists_theReservedCorrelationIdOfTheLongestSagaId() throws Exception {
     // audit_log.correlation_id is TEXT: the command audit of a saga's command shows the reserved
-    // form saga dispatch binds, whole, for a saga id at its 255-character bound too.
-    String reserved = "streamrune:saga:" + "s".repeat(255);
+    // form saga dispatch binds, whole, for a saga type and a saga id at their bounds too.
+    String reserved = "streamrune:saga:" + "t".repeat(100) + ":" + "s".repeat(255);
     var cmdId = CommandId.of("cmd-longest-saga");
     store.save(
         new AuditEntry(

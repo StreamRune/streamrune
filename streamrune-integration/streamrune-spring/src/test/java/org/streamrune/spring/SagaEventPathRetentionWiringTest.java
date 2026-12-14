@@ -74,6 +74,11 @@ class SagaEventPathRetentionWiringTest {
 
   static class FakeOrchestrator implements SagaOrchestrator<FakeState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
+    @Override
     public Class<FakeState> stateType() {
       return FakeState.class;
     }
@@ -158,7 +163,9 @@ class SagaEventPathRetentionWiringTest {
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> mock(EventStore.class))
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
           .withBean(SagaStore.class, InMemorySagaStore::new);
@@ -388,7 +395,7 @@ class SagaEventPathRetentionWiringTest {
                     .satisfies(
                         e ->
                             assertThat(e.getFormattedMessage())
-                                .contains(FakeState.class.getName())
+                                .contains("fake-state")
                                 .contains("is delivered on every replica"));
               });
     } finally {
@@ -489,11 +496,11 @@ class SagaEventPathRetentionWiringTest {
   }
 
   /**
-   * Two runner beans over one saga state class and one store are one saga type with two sets of
-   * logic: the context does not start, and the failure names the state class and both sagas.
+   * Two runner beans of one saga type over one store are one saga type with two sets of logic: the
+   * context does not start, and the failure names the saga type and both sagas.
    */
   @Test
-  void twoSagaRunnerBeansOverOneStateClassAndOneStore_stopTheContext() {
+  void twoSagaRunnerBeansOfOneSagaTypeOverOneStore_stopTheContext() {
     var store = new InMemorySagaStore();
     runner
         .withBean(
@@ -508,14 +515,14 @@ class SagaEventPathRetentionWiringTest {
                     .hasFailed()
                     .getFailure()
                     .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("the saga type " + FakeState.class.getName())
+                    .hasMessageContaining("the saga type fake-state")
                     .hasMessageContaining(FakeOrchestrator.class.getName())
                     .hasMessageContaining(EventDataRoutingOrchestrator.class.getName()));
   }
 
-  /** The same state class over two stores shares no row: both beans are wired. */
+  /** The same saga type over two stores shares no row: both beans are wired. */
   @Test
-  void twoSagaRunnerBeansOverOneStateClassAndTwoStores_start() {
+  void twoSagaRunnerBeansOfOneSagaTypeOverTwoStores_start() {
     runner
         .withBean(
             "firstSagaRunner",
@@ -560,7 +567,7 @@ class SagaEventPathRetentionWiringTest {
       var store = new InMemorySagaStore();
       store.create(
           SagaId.of("x"),
-          SagaType.fromClass(FakeState.class),
+          SagaType.of("fake-state"),
           new FakeState(SagaStatus.RUNNING, "x"),
           SagaStatus.RUNNING);
       return new RegisteredSaga(
@@ -579,7 +586,7 @@ class SagaEventPathRetentionWiringTest {
     long versionAfter(EventEnvelope event) {
       runner.asEventListener().onEvents(List.of(event));
       return store
-          .load(SagaId.of("x"), SagaType.fromClass(FakeState.class), FakeState.class)
+          .load(SagaId.of("x"), SagaType.of("fake-state"), FakeState.class)
           .orElseThrow()
           .version();
     }
@@ -619,7 +626,7 @@ class SagaEventPathRetentionWiringTest {
     assertEquals(2L, withAHook.versionAfter(ofAnotherCause), "the hook routes it by its data");
 
     EventEnvelope ownReply =
-        nudged(6L, SagaEnvelopes.metadataCausedBy(FakeState.class, SagaId.of("x")));
+        nudged(6L, SagaEnvelopes.metadataCausedBy(SagaType.of("fake-state"), SagaId.of("x")));
     assertEquals(2L, withoutAHook.versionAfter(ownReply), "the origin routes the saga's own reply");
     assertEquals(3L, withAHook.versionAfter(ownReply), "the origin routes the saga's own reply");
   }

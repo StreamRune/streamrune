@@ -73,6 +73,11 @@ class SagaTimeoutRunnerLogSanitizationTest {
 
   static class TimeoutDecider implements SagaDecider<OrderState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
+    @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
     }
@@ -169,7 +174,6 @@ class SagaTimeoutRunnerLogSanitizationTest {
         .decider(new TimeoutDecider())
         .sagaStore(store)
         .commandBus(new NoopCommandBus())
-        .sagaType(SagaType.fromClass(OrderState.class))
         .build();
   }
 

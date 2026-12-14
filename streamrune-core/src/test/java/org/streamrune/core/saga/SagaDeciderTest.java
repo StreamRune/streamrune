@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.streamrune.core.Command;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.SagaType;
 
 class SagaDeciderTest {
 
@@ -18,6 +19,11 @@ class SagaDeciderTest {
   record TestCmd() implements Command {}
 
   static class MinimalDecider implements SagaDecider<TestState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("test-state");
+    }
+
     @Override
     public Class<TestState> stateType() {
       return TestState.class;
@@ -60,6 +66,11 @@ class SagaDeciderTest {
   void timeoutCanBeOverridden() {
     var decider =
         new SagaDecider<TestState>() {
+          @Override
+          public SagaType sagaType() {
+            return SagaType.of("test-state");
+          }
+
           @Override
           public Class<TestState> stateType() {
             return TestState.class;

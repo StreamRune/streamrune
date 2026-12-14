@@ -24,6 +24,7 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.SagaRunner;
@@ -54,6 +55,11 @@ class SagaFixtureTest {
    * that was reserved.
    */
   static final class OrderSaga implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     @Override
     public Class<State> stateType() {
       return State.class;

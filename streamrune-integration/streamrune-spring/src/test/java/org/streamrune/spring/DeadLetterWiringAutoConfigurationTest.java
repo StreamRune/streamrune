@@ -65,7 +65,9 @@ class DeadLetterWiringAutoConfigurationTest {
       new ApplicationContextRunner()
           .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> new org.streamrune.test.InMemoryEventStore(TYPES))
           .withBean(EventTypeRegistry.class, () -> TYPES)
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)

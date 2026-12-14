@@ -71,7 +71,9 @@ public abstract class SagaForwardFenceContract {
   /** The event type name the contract's events are stored under. */
   public static final EventType EVENT_TYPE = new EventType("FenceEvent");
 
-  protected static final SagaType TYPE = SagaType.fromClass(FenceState.class);
+  /** The saga type of the contract's saga. */
+  public static final SagaType TYPE = SagaType.of("fence-saga");
+
   protected static final SagaId ID = SagaId.of("fence-saga-1");
   protected static final SagaOrigin FORWARD_OF = forwardOf(ID);
   protected static final StreamId TARGET =
@@ -80,7 +82,7 @@ public abstract class SagaForwardFenceContract {
 
   /** The origin of a forward command of the contract's saga {@code sagaId}. */
   protected static SagaOrigin forwardOf(SagaId sagaId) {
-    return SagaEnvelopes.metadataCausedBy(FenceState.class, sagaId).sagaOrigin();
+    return SagaEnvelopes.metadataCausedBy(TYPE, sagaId).sagaOrigin();
   }
 
   protected static EventEnvelope event(StreamId streamId, long version) {
@@ -185,7 +187,7 @@ public abstract class SagaForwardFenceContract {
 
   @Test
   public void aRowOfAnotherSagaTypeRefusesTheCommand() {
-    SagaType other = SagaType.of("fence.AnotherSaga");
+    SagaType other = SagaType.of("fence.another-saga");
     sagaStore().create(ID, other, new FenceState(SagaStatus.RUNNING), SagaStatus.RUNNING);
 
     assertRefused(

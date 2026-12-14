@@ -15,7 +15,7 @@ import org.streamrune.core.types.SagaType;
 
 class ForwardingSagaDeadLetterStoreTest {
 
-  private static final SagaType TYPE = SagaType.of("com.example.OrderSaga$State");
+  private static final SagaType TYPE = SagaType.of("com.example.order-saga.state");
   private static final SagaId SAGA = SagaId.of("order-saga-1");
 
   private static SagaDeadLetterEntry entry() {
@@ -32,7 +32,7 @@ class ForwardingSagaDeadLetterStoreTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden_theThrowingDefaultsIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        SagaDeadLetterStore.class, ForwardingSagaDeadLetterStore.class, 13);
+        SagaDeadLetterStore.class, ForwardingSagaDeadLetterStore.class, 14);
   }
 
   @Test

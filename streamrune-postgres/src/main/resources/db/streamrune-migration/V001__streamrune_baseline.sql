@@ -307,7 +307,8 @@ CREATE UNIQUE INDEX ux_outbox_one_inflight_per_stream ON outbox_events (aggregat
 -- ===========================================================================================
 CREATE TABLE saga_state (
     saga_id              VARCHAR(255) NOT NULL PRIMARY KEY,
-    saga_type            VARCHAR(255) NOT NULL,
+    -- The name the saga declares (sagaType()): the syntax SagaType applies.
+    saga_type            VARCHAR(100) NOT NULL,
     status               VARCHAR(50)  NOT NULL,   -- SagaStatus
     state_json           JSONB        NOT NULL,
     version              BIGINT       NOT NULL DEFAULT 1,   -- compare-and-set version
@@ -353,7 +354,8 @@ CREATE TABLE saga_state (
         AND (episode_version IS NOT NULL
              OR (status <> 'COMPENSATING' AND pre_fault_status IS DISTINCT FROM 'COMPENSATING'))
         AND (episode_cause_event_id IS NULL OR episode_version IS NOT NULL)
-    )
+    ),
+    CONSTRAINT saga_state_saga_type_syntax CHECK (saga_type ~ '^[a-z][a-z0-9._-]{0,99}$')
 );
 
 -- Lookups by status, and by type and status.
@@ -376,7 +378,7 @@ CREATE INDEX idx_saga_state_deadline_timeout
 -- ===========================================================================================
 CREATE TABLE saga_dead_letters (
     saga_id                 VARCHAR(255),   -- NULL when the event could not be routed to a saga
-    saga_type               VARCHAR(255) NOT NULL,   -- the quarantining runner's saga type
+    saga_type               VARCHAR(100) NOT NULL,   -- the quarantining runner's saga type
     event_offset            BIGINT       NOT NULL,
     event_type              VARCHAR(255) NOT NULL,
     error_type              TEXT         NOT NULL,
@@ -385,8 +387,8 @@ CREATE TABLE saga_dead_letters (
     -- First quarantine of this (saga_id, saga_type, event_offset): kept by the re-quarantine
     -- upsert; anchors retention.
     first_faulted_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    -- Resolved target saga of a null-saga entry, stamped by the replayer; lets retention protect
-    -- the entry while that saga is still FAULTED. Kept by the re-quarantine upsert.
+    -- Resolved target saga of a null-saga entry, stamped by the replayer or, for a start that met
+    -- another saga type's row, by the runner; lets retention protect the entry. Kept by the re-quarantine upsert.
     target_saga_id          VARCHAR(255),
     -- The earliest instant a forward command of the triggering event can have been keyed: the
     -- event's timestamp for a poison raised after the step dispatched, else the first replay
@@ -395,8 +397,11 @@ CREATE TABLE saga_dead_letters (
     first_replay_started_at TIMESTAMPTZ,
     -- Idempotent re-quarantine upsert key. The saga type is part of it: two saga types deriving the
     -- same saga id keep one entry each at an offset. SQL NULL semantics: null-saga rows at one
-    -- offset are distinct (an accepted edge case for rare routing failures).
-    CONSTRAINT saga_dead_letters_uniq UNIQUE (saga_id, saga_type, event_offset)
+    -- offset are distinct, so a re-quarantine of a router's poison adds a row of the same entry
+    -- (the reads treat them as one). A start that meets another saga type's row is recorded once:
+    -- the runner looks for its entry before it writes one.
+    CONSTRAINT saga_dead_letters_uniq UNIQUE (saga_id, saga_type, event_offset),
+    CONSTRAINT saga_dead_letters_saga_type_syntax CHECK (saga_type ~ '^[a-z][a-z0-9._-]{0,99}$')
 );
 
 CREATE INDEX idx_saga_dead_letters_saga
@@ -408,6 +413,9 @@ CREATE INDEX idx_saga_dead_letters_faulted_at
 -- Retention sweep: prunes and orders by the first-fault anchor.
 CREATE INDEX idx_saga_dead_letters_retention
     ON saga_dead_letters (first_faulted_at);
+-- The stored saga types, read one type at a time by the startup check and its health watch.
+CREATE INDEX idx_saga_dead_letters_type
+    ON saga_dead_letters (saga_type);
 
 
 -- ===========================================================================================

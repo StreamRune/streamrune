@@ -237,6 +237,11 @@ class SagaForwardSchemaAheadTest {
   /** {@code OrderPlaced} dispatches the charge and the reservation; the undo is the refund. */
   static class OrderSaga implements SagaOrchestrator<OrderSagaState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-saga-state");
+    }
+
+    @Override
     public Class<OrderSagaState> stateType() {
       return OrderSagaState.class;
     }
@@ -414,7 +419,7 @@ class SagaForwardSchemaAheadTest {
 
     LoadedSaga<OrderSagaState> saga(String orderId) {
       return sagaStore
-          .load(sagaIdOf(orderId), SagaType.fromClass(OrderSagaState.class), OrderSagaState.class)
+          .load(sagaIdOf(orderId), SagaType.of("order-saga-state"), OrderSagaState.class)
           .orElseThrow();
     }
   }

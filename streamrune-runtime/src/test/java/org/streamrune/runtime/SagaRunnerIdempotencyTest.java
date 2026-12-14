@@ -100,6 +100,10 @@ class SagaRunnerIdempotencyTest {
   // =========================================================================
 
   static class SingleCommandOrchestrator implements SagaOrchestrator<FulfillmentState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fulfillment-state");
+    }
 
     @Override
     public Class<FulfillmentState> stateType() {
@@ -155,6 +159,10 @@ class SagaRunnerIdempotencyTest {
   // =========================================================================
 
   static class TwoCommandOrchestrator implements SagaOrchestrator<FulfillmentState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fulfillment-state");
+    }
 
     @Override
     public Class<FulfillmentState> stateType() {
@@ -277,7 +285,7 @@ class SagaRunnerIdempotencyTest {
     var sagaId = SagaId.of("fulfill-order-99");
     sagaStore.create(
         sagaId,
-        SagaType.fromClass(FulfillmentState.class),
+        SagaType.of("fulfillment-state"),
         new FulfillmentState(SagaStatus.RUNNING, "order-99"),
         SagaStatus.RUNNING);
 
@@ -311,8 +319,7 @@ class SagaRunnerIdempotencyTest {
         "redelivered event must NOT produce a duplicate StockReserved event (idempotency key deduplicates)");
 
     // Saga must remain RUNNING — not spuriously compensated
-    var loaded =
-        sagaStore.load(sagaId, SagaType.fromClass(FulfillmentState.class), FulfillmentState.class);
+    var loaded = sagaStore.load(sagaId, SagaType.of("fulfillment-state"), FulfillmentState.class);
     assertTrue(loaded.isPresent());
     assertEquals(
         SagaStatus.RUNNING,
@@ -343,7 +350,7 @@ class SagaRunnerIdempotencyTest {
     var sagaId = SagaId.of("fulfill2-order-77");
     sagaStore.create(
         sagaId,
-        SagaType.fromClass(FulfillmentState.class),
+        SagaType.of("fulfillment-state"),
         new FulfillmentState(SagaStatus.RUNNING, "order-77"),
         SagaStatus.RUNNING);
 
@@ -382,8 +389,7 @@ class SagaRunnerIdempotencyTest {
         "stream B must still have exactly 1 event after redelivery (forward key index 1 deduplicates)");
 
     // Saga must not be spuriously compensated
-    var loaded =
-        sagaStore.load(sagaId, SagaType.fromClass(FulfillmentState.class), FulfillmentState.class);
+    var loaded = sagaStore.load(sagaId, SagaType.of("fulfillment-state"), FulfillmentState.class);
     assertTrue(loaded.isPresent());
     assertEquals(
         SagaStatus.RUNNING, loaded.get().status(), "saga must remain RUNNING after redelivery");

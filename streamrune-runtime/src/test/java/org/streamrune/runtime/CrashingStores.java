@@ -163,6 +163,11 @@ final class CrashingStores {
   static SagaDecider<ParState> withDeadline(SagaOrchestrator<ParState> saga, Duration timeout) {
     return new SagaDecider<>() {
       @Override
+      public SagaType sagaType() {
+        return saga.sagaType();
+      }
+
+      @Override
       public Class<ParState> stateType() {
         return saga.stateType();
       }
@@ -345,7 +350,6 @@ final class CrashingStores {
               .decider(withDeadline(saga, DEADLINE))
               .sagaStore(sagaStore)
               .commandBus(bus)
-              .sagaType(SagaParallelFixtures.SAGA_TYPE)
               .sagaRunner(runner)
               .build();
     }
@@ -577,6 +581,11 @@ final class CrashingStores {
     }
 
     @Override
+    public java.util.Set<String> storedSagaTypes() {
+      return call("storedSagaTypes", null, super::storedSagaTypes);
+    }
+
+    @Override
     public List<CompensatingSaga> findCompensating(
         SagaType sagaType, Instant updatedBefore, int limit) {
       return call(
@@ -679,6 +688,11 @@ final class CrashingStores {
     @Override
     public long countFaultedBacklog() {
       return call("countFaultedBacklog", null, super::countFaultedBacklog);
+    }
+
+    @Override
+    public java.util.Set<String> storedSagaTypes() {
+      return call("storedSagaTypes", null, super::storedSagaTypes);
     }
   }
 

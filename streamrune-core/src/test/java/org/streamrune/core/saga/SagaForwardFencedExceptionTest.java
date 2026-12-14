@@ -12,17 +12,17 @@ class SagaForwardFencedExceptionTest {
   @Test
   void namesTheSagaAndSanitisesItsId() {
     var origin =
-        SagaOrigin.dispatchedBy(SagaType.of("orders.Fulfillment"), SagaId.of("saga-1\rFORGED"));
+        SagaOrigin.dispatchedBy(SagaType.of("orders.fulfillment"), SagaId.of("saga-1\rFORGED"));
 
     var e = new SagaForwardFencedException(origin);
 
     assertThat(e.getMessage())
         .isEqualTo(
-            "Forward command of saga orders.Fulfillment saga-1FORGED refused: the saga has"
+            "Forward command of saga orders.fulfillment saga-1FORGED refused: the saga has"
                 + " left its forward phase (a compensation episode is open, the saga is terminal,"
                 + " or its row is gone)");
     assertThat(e.getMessage()).as("the control character is removed").doesNotContain("\r");
-    assertThat(e.sagaType()).isEqualTo(SagaType.of("orders.Fulfillment"));
+    assertThat(e.sagaType()).isEqualTo(SagaType.of("orders.fulfillment"));
     assertThat(e.sagaId().value()).as("the raw id is kept for callers").contains("\r");
     assertThat(e).isInstanceOf(RuntimeException.class).isNotInstanceOf(IllegalStateException.class);
   }

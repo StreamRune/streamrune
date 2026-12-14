@@ -45,7 +45,7 @@ final class SagaStartFixtures {
 
   private static final AggregateType STREAM_TYPE = AggregateType.of("test");
 
-  static final SagaType TYPE = SagaType.fromClass(StartState.class);
+  static final SagaType TYPE = SagaType.of("start-state");
 
   private SagaStartFixtures() {}
 
@@ -62,6 +62,11 @@ final class SagaStartFixtures {
 
   /** Start orchestrator: two forward commands ("step-1", "step-2") and one undo ("undo-1"). */
   static final class StartOrchestrator implements SagaOrchestrator<StartState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("start-state");
+    }
+
     @Override
     public Class<StartState> stateType() {
       return StartState.class;
@@ -108,6 +113,11 @@ final class SagaStartFixtures {
    * {@link #correlateByEventData}.
    */
   static final class CorrelatingStartOrchestrator implements SagaOrchestrator<StartState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("start-state");
+    }
+
     final List<Long> consumedCorrelatedOffsets =
         java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     private final StartOrchestrator start = new StartOrchestrator();
@@ -396,6 +406,6 @@ final class SagaStartFixtures {
         Version.initial(),
         new EventType("Advance"),
         event,
-        SagaEnvelopes.metadataCausedBy(StartState.class, SagaId.of("saga-1")));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("start-state"), SagaId.of("saga-1")));
   }
 }

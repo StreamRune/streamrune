@@ -87,6 +87,11 @@ class SagaCompensationRetrySweeperTest {
    * poison-during-sweep path.
    */
   static final class FakeOrchestrator implements SagaOrchestrator<FakeSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-saga-state");
+    }
+
     volatile boolean throwOnCompensate;
 
     @Override
@@ -413,7 +418,7 @@ class SagaCompensationRetrySweeperTest {
     assertThat(sweeper.isStarted()).isFalse();
     assertThat(sweeper.isAlive()).isFalse();
     assertThat(sweeper.consecutiveFailures()).isZero();
-    assertThat(sweeper.sagaTypeName()).isEqualTo(SagaType.fromClass(FakeSagaState.class).value());
+    assertThat(sweeper.sagaType().value()).isEqualTo(SagaType.of("fake-saga-state").value());
 
     sweeper.start();
     assertThat(sweeper.isStarted()).isTrue();
@@ -469,7 +474,7 @@ class SagaCompensationRetrySweeperTest {
     // The COMPENSATING backlog gauge is sampled every sweep cycle so a stalled-but-alive
     // sweeper (or a genuinely growing backlog of un-issued refunds) is visible on the metrics
     // endpoint — the exact operator-blindness the health/gauge coverage was added to remove.
-    var type = org.streamrune.core.types.SagaType.fromClass(FakeSagaState.class);
+    var type = org.streamrune.core.types.SagaType.of("fake-saga-state");
     for (int i = 0; i < 2; i++) {
       sagaStore.create(
           SagaId.of("comp-" + i),
@@ -482,7 +487,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce();
 
     assertThat(metrics.compensatingBacklog)
-        .containsEntry(SagaType.fromClass(FakeSagaState.class).value(), 2L);
+        .containsEntry(SagaType.of("fake-saga-state").value(), 2L);
   }
 
   /**
@@ -502,7 +507,7 @@ class SagaCompensationRetrySweeperTest {
     driveIntoStuckCompensating(Integer.MAX_VALUE);
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -516,9 +521,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce();
 
     var saga =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saga.status())
         .as("the give-up route quarantines the saga FAULTED")
         .isEqualTo(SagaStatus.FAULTED);
@@ -531,8 +534,8 @@ class SagaCompensationRetrySweeperTest {
 
     assertThat(metrics.faultedRows)
         .as("the stranded saga must be visible on a STANDING per-type series")
-        .containsEntry(SagaType.fromClass(FakeSagaState.class).value(), 1L);
-    assertThat(metrics.compensatingBacklog.get(SagaType.fromClass(FakeSagaState.class).value()))
+        .containsEntry(SagaType.of("fake-saga-state").value(), 1L);
+    assertThat(metrics.compensatingBacklog.get(SagaType.of("fake-saga-state").value()))
         .as("it is no longer COMPENSATING, so that gauge correctly reports 0")
         .isZero();
     // faulted_backlog is computed purely from dead-letter ENTRIES over a FAULTED saga. Sampled
@@ -551,9 +554,7 @@ class SagaCompensationRetrySweeperTest {
     // COMPENSATING and the undo (undo-2) has NOT completed. Nothing in the current runner re-drives
     // it. This is precisely the wedged state a crash leaves behind without the sweeper.
     var stuck =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(stuck.status())
         .as("transient compensation failure leaves a no-timeout saga COMPENSATING")
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -574,23 +575,21 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce(); // undo-2 fails (2 left) — still COMPENSATING
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
     sweeper.sweepOnce(); // undo-2 fails (1 left) — still COMPENSATING
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
     sweeper.sweepOnce(); // undo-2 succeeds → COMPENSATED
 
     var recovered =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(recovered.status())
         .as("the sweeper drives the undo to completion → terminal COMPENSATED")
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -616,7 +615,7 @@ class SagaCompensationRetrySweeperTest {
     runner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -628,7 +627,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce();
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -636,7 +635,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce();
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -645,9 +644,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce();
 
     var terminal =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(terminal.status())
         .as("a compensation stuck past the give-up horizon is FAULTED, not looped forever")
         .isEqualTo(SagaStatus.FAULTED);
@@ -674,7 +671,7 @@ class SagaCompensationRetrySweeperTest {
     runner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -687,7 +684,7 @@ class SagaCompensationRetrySweeperTest {
       sweeper.sweepOnce();
       assertThat(
               sagaStore
-                  .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                  .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                   .orElseThrow()
                   .status())
           .as("cycle %d: a refused admission is not an attempt — no give-up FAULT", cycle)
@@ -707,7 +704,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce();
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -732,7 +729,7 @@ class SagaCompensationRetrySweeperTest {
     runner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -745,7 +742,7 @@ class SagaCompensationRetrySweeperTest {
       sweeper.sweepOnce();
       assertThat(
               sagaStore
-                  .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                  .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                   .orElseThrow()
                   .status())
           .as("cycle %d: a re-drive the stored schema refused is not an attempt", cycle)
@@ -762,7 +759,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce();
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -790,7 +787,7 @@ class SagaCompensationRetrySweeperTest {
 
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as("the key-age bound still FAULTs without dispatching")
@@ -829,9 +826,7 @@ class SagaCompensationRetrySweeperTest {
     bus.refuseAdmissionForever("undo-2");
     racingRunner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
     var stuck =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(stuck.status()).isEqualTo(SagaStatus.COMPENSATING);
 
     var sweeper =
@@ -850,9 +845,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce(); // must complete: the conflict is swallowed inside the give-up
 
     var row =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(row.status())
         .as("the row is left to the concurrent winner")
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -882,7 +875,7 @@ class SagaCompensationRetrySweeperTest {
 
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as("the key-age bound still FAULTs without dispatching")
@@ -909,7 +902,7 @@ class SagaCompensationRetrySweeperTest {
     runner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING); // episode claimed at T0 (episode_claimed_at = T0)
@@ -919,7 +912,7 @@ class SagaCompensationRetrySweeperTest {
     clock.advance(Duration.ofHours(2));
     sagaStore.update(
         sagaId,
-        org.streamrune.core.types.SagaType.fromClass(FakeSagaState.class),
+        org.streamrune.core.types.SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.COMPENSATING, "x"),
         SagaStatus.COMPENSATING,
         2L); // create-first genesis v1 + the compensation claim v2
@@ -929,7 +922,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce(); // guaranteed first attempt: re-drive, undo-2 still fails
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -939,7 +932,7 @@ class SagaCompensationRetrySweeperTest {
 
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as(
@@ -965,7 +958,7 @@ class SagaCompensationRetrySweeperTest {
     driveIntoStuckCompensating(1);
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -978,9 +971,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce(); // must RE-DRIVE (not give up on the first sight) → undo-2 succeeds
 
     var recovered =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(recovered.status())
         .as("a saga stuck only because of downtime gets a real re-drive, not an immediate FAULT")
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -1098,7 +1089,7 @@ class SagaCompensationRetrySweeperTest {
 
   private SagaStatus statusOf(SagaId id) {
     return sagaStore
-        .load(id, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+        .load(id, SagaType.of("fake-saga-state"), FakeSagaState.class)
         .orElseThrow()
         .status();
   }
@@ -1132,7 +1123,7 @@ class SagaCompensationRetrySweeperTest {
     runner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -1144,7 +1135,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce(); // guaranteed first attempt (re-drive, fails) — NOT a give-up
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as("first post-downtime cycle re-drives rather than faulting")
@@ -1155,7 +1146,7 @@ class SagaCompensationRetrySweeperTest {
 
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as("a compensation that keeps failing is still bounded, one cycle later")
@@ -1169,7 +1160,7 @@ class SagaCompensationRetrySweeperTest {
     driveIntoStuckCompensating(Integer.MAX_VALUE); // undo-2 will never succeed anyway
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -1184,7 +1175,7 @@ class SagaCompensationRetrySweeperTest {
 
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as("a throwing compensate() during sweep faults the saga")
@@ -1209,7 +1200,7 @@ class SagaCompensationRetrySweeperTest {
 
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as("a standby (non-leader) must not re-drive anything")
@@ -1222,7 +1213,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce();
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as("once leader, the same saga is recovered")
@@ -1278,7 +1269,7 @@ class SagaCompensationRetrySweeperTest {
 
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as(
@@ -1306,7 +1297,7 @@ class SagaCompensationRetrySweeperTest {
     runner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -1319,7 +1310,7 @@ class SagaCompensationRetrySweeperTest {
 
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as("stale keys must FAULT even while the (misconfigured) give-up horizon is not reached")
@@ -1341,9 +1332,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce();
 
     var recovered =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(recovered.status()).isEqualTo(SagaStatus.COMPENSATED);
     assertThat(bus.execCount("undo-2")).as("the pending undo completed").isEqualTo(1);
     assertThat(bus.execCount("undo-1")).as("the succeeded undo deduped, not re-run").isEqualTo(1);
@@ -1363,9 +1352,7 @@ class SagaCompensationRetrySweeperTest {
     sweeper.sweepOnce();
 
     var recovered =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(recovered.status())
         .as("provably-fresh keys → the guaranteed first re-drive is preserved")
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -1496,7 +1483,7 @@ class SagaCompensationRetrySweeperTest {
     // sample
     // still runs every cycle, and the cycle ends BEFORE the leadership gate — no lease is taken and
     // nothing is re-driven.
-    var type = org.streamrune.core.types.SagaType.fromClass(FakeSagaState.class);
+    var type = org.streamrune.core.types.SagaType.of("fake-saga-state");
     for (int i = 0; i < 2; i++) {
       sagaStore.create(
           SagaId.of("comp-" + i),
@@ -1521,15 +1508,12 @@ class SagaCompensationRetrySweeperTest {
     samplingOnly.sweepOnce();
 
     assertThat(metrics.compensatingBacklog)
-        .containsEntry(SagaType.fromClass(FakeSagaState.class).value(), 2L);
-    assertThat(metrics.faultedRows.get(SagaType.fromClass(FakeSagaState.class).value())).isZero();
+        .containsEntry(SagaType.of("fake-saga-state").value(), 2L);
+    assertThat(metrics.faultedRows.get(SagaType.of("fake-saga-state").value())).isZero();
     verifyNoInteractions(leadership);
     assertThat(
             sagaStore
-                .load(
-                    SagaId.of("comp-0"),
-                    SagaType.fromClass(FakeSagaState.class),
-                    FakeSagaState.class)
+                .load(SagaId.of("comp-0"), SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -1619,7 +1603,7 @@ class SagaCompensationRetrySweeperTest {
     // DEGRADED — while re-drive mode swallowed the identical failure with a WARN. Store reads and
     // metric writes must be guarded independently. Drives the sweeper through its REAL background
     // poll loop, like the test above, so consecutiveFailures is genuinely exercised.
-    var type = org.streamrune.core.types.SagaType.fromClass(FakeSagaState.class);
+    var type = org.streamrune.core.types.SagaType.of("fake-saga-state");
     sagaStore.create(
         SagaId.of("comp-throw"),
         type,
@@ -1690,7 +1674,7 @@ class SagaCompensationRetrySweeperTest {
     // persistently throwing sink must not flood the log at retry-interval cadence. The metrics
     // guard logs the first failure and then at most once per interval. This drives the sweeper
     // through many real cycles (not just until the first WARN, like the test above).
-    var type = org.streamrune.core.types.SagaType.fromClass(FakeSagaState.class);
+    var type = org.streamrune.core.types.SagaType.of("fake-saga-state");
     sagaStore.create(
         SagaId.of("comp-throw-repeat"),
         type,
@@ -1745,7 +1729,7 @@ class SagaCompensationRetrySweeperTest {
     bus.failTransientlyNTimes("do-1", 1);
     bus.failTransientlyForever("undo-2");
     runner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
-    var type = SagaType.fromClass(FakeSagaState.class);
+    var type = SagaType.of("fake-saga-state");
     var entered = sagaStore.load(sagaId, type, FakeSagaState.class).orElseThrow();
     assertThat(entered.status()).isEqualTo(SagaStatus.COMPENSATING);
     assertThat(entered.episodeClaimedAt()).as("the real store stamped the claim").isNotNull();

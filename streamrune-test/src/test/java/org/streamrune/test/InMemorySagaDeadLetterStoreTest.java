@@ -59,7 +59,7 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void deleteOlderThan_neitherDeletesNorCountsAnEntryRewrittenWhileItIsJudged() {
     var sid = SagaId.of("s-rewritten");
-    var type = SagaType.of("OrderSaga");
+    var type = SagaType.of("order-saga");
     completedOwnerRow(sid, type);
     var armed = new AtomicBoolean();
     var stores = new ArrayList<InMemorySagaDeadLetterStore>();
@@ -89,7 +89,7 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void publish_then_findBySaga_and_findAll() {
     var sid = SagaId.of("s1");
-    var type = SagaType.of("OrderSaga");
+    var type = SagaType.of("order-saga");
     store.publish(entry(sid, type, 1, Instant.EPOCH));
     store.publish(entry(sid, type, 2, Instant.EPOCH));
 
@@ -107,7 +107,7 @@ class InMemorySagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             sid,
-            SagaType.of("T"),
+            SagaType.of("t"),
             off,
             EventType.of("E"),
             "java.lang.RuntimeException",
@@ -116,7 +116,7 @@ class InMemorySagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             sid,
-            SagaType.of("T"),
+            SagaType.of("t"),
             off,
             EventType.of("E"),
             "java.lang.RuntimeException",
@@ -129,8 +129,8 @@ class InMemorySagaDeadLetterStoreTest {
   void findBySaga_filters_by_saga_id() {
     var s1 = SagaId.of("saga-1");
     var s2 = SagaId.of("saga-2");
-    store.publish(entry(s1, SagaType.of("T"), 10, Instant.EPOCH));
-    store.publish(entry(s2, SagaType.of("T"), 20, Instant.EPOCH));
+    store.publish(entry(s1, SagaType.of("t"), 10, Instant.EPOCH));
+    store.publish(entry(s2, SagaType.of("t"), 20, Instant.EPOCH));
 
     assertEquals(1, store.findBySaga(s1).size());
     assertEquals(1, store.findBySaga(s2).size());
@@ -140,9 +140,9 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void findAll_respects_limit() {
     var sid = SagaId.of("s");
-    store.publish(entry(sid, SagaType.of("T"), 1, Instant.EPOCH));
-    store.publish(entry(sid, SagaType.of("T"), 2, Instant.EPOCH));
-    store.publish(entry(sid, SagaType.of("T"), 3, Instant.EPOCH));
+    store.publish(entry(sid, SagaType.of("t"), 1, Instant.EPOCH));
+    store.publish(entry(sid, SagaType.of("t"), 2, Instant.EPOCH));
+    store.publish(entry(sid, SagaType.of("t"), 3, Instant.EPOCH));
 
     assertEquals(2, store.findAll(2).size());
   }
@@ -150,7 +150,7 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void findAll_orders_by_faultedAt_descending() {
     var sid = SagaId.of("s");
-    var t1 = SagaType.of("T");
+    var t1 = SagaType.of("t");
     store.publish(entry(sid, t1, 1, Instant.ofEpochSecond(100)));
     store.publish(entry(sid, t1, 2, Instant.ofEpochSecond(200)));
 
@@ -166,7 +166,7 @@ class InMemorySagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             null,
-            SagaType.of("T"),
+            SagaType.of("t"),
             GlobalOffset.of(5),
             EventType.of("UnknownEvent"),
             "java.lang.IllegalArgumentException",
@@ -185,7 +185,7 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void discard_removesExactEntry_returnsTrue() {
     var sid = SagaId.of("s1");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     store.publish(entry(sid, type, 7, Instant.EPOCH));
     store.publish(entry(sid, type, 9, Instant.EPOCH));
 
@@ -199,9 +199,9 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void discard_missingEntry_returnsFalse() {
     var sid = SagaId.of("s1");
-    store.publish(entry(sid, SagaType.of("T"), 7, Instant.EPOCH));
+    store.publish(entry(sid, SagaType.of("t"), 7, Instant.EPOCH));
 
-    assertFalse(store.discard(sid, SagaType.of("T"), GlobalOffset.of(999)));
+    assertFalse(store.discard(sid, SagaType.of("t"), GlobalOffset.of(999)));
   }
 
   @Test
@@ -209,26 +209,26 @@ class InMemorySagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             null,
-            SagaType.of("T"),
+            SagaType.of("t"),
             GlobalOffset.of(7),
             EventType.of("UnknownEvent"),
             "java.lang.IllegalArgumentException",
             "no saga found",
             Instant.EPOCH));
 
-    assertTrue(store.discard(null, SagaType.of("T"), GlobalOffset.of(7)));
+    assertTrue(store.discard(null, SagaType.of("t"), GlobalOffset.of(7)));
     assertTrue(store.all().isEmpty());
 
     // null must NOT match a non-null saga row at the same offset
     var s1 = SagaId.of("s1");
-    store.publish(entry(s1, SagaType.of("T"), 7, Instant.EPOCH));
-    assertFalse(store.discard(null, SagaType.of("T"), GlobalOffset.of(7)));
+    store.publish(entry(s1, SagaType.of("t"), 7, Instant.EPOCH));
+    assertFalse(store.discard(null, SagaType.of("t"), GlobalOffset.of(7)));
   }
 
   @Test
   void deleteOlderThan_removesStrictlyOlder_returnsCount() {
     var sid = SagaId.of("s1");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.parse("2026-01-03T00:00:00Z");
     Instant tMinus1d = now.minusSeconds(86400);
     Instant tMinus2d = now.minusSeconds(2 * 86400);
@@ -251,7 +251,7 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void publish_upsert_refreshesFaultedAt_butNeverResetsFirstFaultedAt() {
     var sid = SagaId.of("s-first");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant day0 = Instant.parse("2026-01-01T00:00:00Z");
     Instant day5 = Instant.parse("2026-01-06T00:00:00Z");
 
@@ -267,7 +267,7 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void deleteOlderThan_prunesOnFirstFaultedAt_reQuarantineCannotExtendRetentionLife() {
     var sid = SagaId.of("s-retention-first");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.parse("2026-01-10T00:00:00Z");
     Instant tMinus8d = now.minusSeconds(8 * 86400);
     completedOwnerRow(sid, type);
@@ -290,7 +290,7 @@ class InMemorySagaDeadLetterStoreTest {
   void publish_sevenArgEntry_defaultsFirstFaultedAtToFaultedAt() {
     var sid = SagaId.of("s-first-default");
     Instant faultedAt = Instant.parse("2026-01-02T00:00:00Z");
-    store.publish(entry(sid, SagaType.of("T"), 1, faultedAt));
+    store.publish(entry(sid, SagaType.of("t"), 1, faultedAt));
 
     assertEquals(faultedAt, store.findBySaga(sid).getFirst().firstFaultedAt());
   }
@@ -304,7 +304,7 @@ class InMemorySagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             sid,
-            SagaType.of("T"),
+            SagaType.of("t"),
             GlobalOffset.of(1),
             EventType.of("E"),
             "java.lang.RuntimeException",
@@ -330,17 +330,17 @@ class InMemorySagaDeadLetterStoreTest {
 
     sagaStore.create(
         SagaId.of("s-faulted"),
-        SagaType.of("T"),
+        SagaType.of("t"),
         new GuardState(org.streamrune.core.saga.SagaStatus.FAULTED),
         org.streamrune.core.saga.SagaStatus.FAULTED);
-    guarded.publish(entry(SagaId.of("s-faulted"), SagaType.of("T"), 1, old));
-    guarded.publish(entry(SagaId.of("s-rowless"), SagaType.of("T"), 2, old));
+    guarded.publish(entry(SagaId.of("s-faulted"), SagaType.of("t"), 1, old));
+    guarded.publish(entry(SagaId.of("s-rowless"), SagaType.of("t"), 2, old));
     sagaStore.create(
         SagaId.of("s-recovered"),
-        SagaType.of("T"),
+        SagaType.of("t"),
         new GuardState(org.streamrune.core.saga.SagaStatus.COMPLETED),
         org.streamrune.core.saga.SagaStatus.COMPLETED);
-    guarded.publish(entry(SagaId.of("s-recovered"), SagaType.of("T"), 3, old));
+    guarded.publish(entry(SagaId.of("s-recovered"), SagaType.of("t"), 3, old));
 
     int removed = guarded.deleteOlderThan(now.minusSeconds(7 * 86400), StopSignal.NEVER);
 
@@ -363,7 +363,7 @@ class InMemorySagaDeadLetterStoreTest {
     var guarded = new InMemorySagaDeadLetterStore(sagaStore);
     Instant now = Instant.parse("2026-01-10T00:00:00Z");
     Instant old = now.minusSeconds(8 * 86400);
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
 
     guarded.publish(entry(SagaId.of("t-rowless"), type, 1, old)); // the target's own record
     guarded.publish(entry(null, type, 2, old));
@@ -389,11 +389,11 @@ class InMemorySagaDeadLetterStoreTest {
 
     sagaStore.create(
         SagaId.of("s-cross"),
-        SagaType.of("TypeB"),
+        SagaType.of("type-b"),
         new GuardState(org.streamrune.core.saga.SagaStatus.COMPLETED),
         org.streamrune.core.saga.SagaStatus.COMPLETED);
     guarded.publish(
-        entry(SagaId.of("s-cross"), SagaType.of("TypeA"), 1, now.minusSeconds(8 * 86400)));
+        entry(SagaId.of("s-cross"), SagaType.of("type-a"), 1, now.minusSeconds(8 * 86400)));
 
     assertEquals(0, guarded.deleteOlderThan(now.minusSeconds(7 * 86400), StopSignal.NEVER));
     assertEquals(1, guarded.findBySaga(SagaId.of("s-cross")).size());
@@ -413,25 +413,25 @@ class InMemorySagaDeadLetterStoreTest {
 
     sagaStore.create(
         SagaId.of("s-faulted"),
-        SagaType.of("T"),
+        SagaType.of("t"),
         new GuardState(org.streamrune.core.saga.SagaStatus.FAULTED),
         org.streamrune.core.saga.SagaStatus.FAULTED);
     sagaStore.create(
         SagaId.of("s-recovered"),
-        SagaType.of("T"),
+        SagaType.of("t"),
         new GuardState(org.streamrune.core.saga.SagaStatus.COMPENSATED),
         org.streamrune.core.saga.SagaStatus.COMPENSATED);
     sagaStore.create(
         SagaId.of("s-cross"),
-        SagaType.of("TypeB"),
+        SagaType.of("type-b"),
         new GuardState(org.streamrune.core.saga.SagaStatus.FAULTED),
         org.streamrune.core.saga.SagaStatus.FAULTED);
 
-    guarded.publish(entry(SagaId.of("s-faulted"), SagaType.of("T"), 1, now)); // counted
-    guarded.publish(entry(SagaId.of("s-faulted"), SagaType.of("T"), 2, now)); // counted (2nd entry)
-    guarded.publish(entry(SagaId.of("s-recovered"), SagaType.of("T"), 3, now)); // not FAULTED
-    guarded.publish(entry(SagaId.of("s-rowless"), SagaType.of("T"), 4, now)); // no saga row
-    guarded.publish(entry(SagaId.of("s-cross"), SagaType.of("TypeA"), 5, now)); // foreign type
+    guarded.publish(entry(SagaId.of("s-faulted"), SagaType.of("t"), 1, now)); // counted
+    guarded.publish(entry(SagaId.of("s-faulted"), SagaType.of("t"), 2, now)); // counted (2nd entry)
+    guarded.publish(entry(SagaId.of("s-recovered"), SagaType.of("t"), 3, now)); // not FAULTED
+    guarded.publish(entry(SagaId.of("s-rowless"), SagaType.of("t"), 4, now)); // no saga row
+    guarded.publish(entry(SagaId.of("s-cross"), SagaType.of("type-a"), 5, now)); // foreign type
 
     assertEquals(4, guarded.countFaultedBacklog());
   }
@@ -444,15 +444,15 @@ class InMemorySagaDeadLetterStoreTest {
 
     sagaStore.create(
         sid,
-        SagaType.of("T"),
+        SagaType.of("t"),
         new GuardState(org.streamrune.core.saga.SagaStatus.FAULTED),
         org.streamrune.core.saga.SagaStatus.FAULTED);
-    guarded.publish(entry(sid, SagaType.of("T"), 1, Instant.parse("2026-01-10T00:00:00Z")));
+    guarded.publish(entry(sid, SagaType.of("t"), 1, Instant.parse("2026-01-10T00:00:00Z")));
     assertEquals(1, guarded.countFaultedBacklog());
 
     sagaStore.update(
         sid,
-        SagaType.of("T"),
+        SagaType.of("t"),
         new GuardState(org.streamrune.core.saga.SagaStatus.RUNNING),
         org.streamrune.core.saga.SagaStatus.RUNNING,
         1L); // create() lands the row at version 1
@@ -464,14 +464,14 @@ class InMemorySagaDeadLetterStoreTest {
 
   @Test
   void setResolvedTarget_stampsNullSagaEntriesTypeScoped_neverNamedRows() {
-    store.publish(entry(null, SagaType.of("TypeA"), 91, Instant.EPOCH));
-    store.publish(entry(null, SagaType.of("TypeB"), 91, Instant.EPOCH));
-    store.publish(entry(SagaId.of("named-91"), SagaType.of("TypeA"), 91, Instant.EPOCH));
+    store.publish(entry(null, SagaType.of("type-a"), 91, Instant.EPOCH));
+    store.publish(entry(null, SagaType.of("type-b"), 91, Instant.EPOCH));
+    store.publish(entry(SagaId.of("named-91"), SagaType.of("type-a"), 91, Instant.EPOCH));
 
-    store.setResolvedTarget(SagaType.of("TypeA"), GlobalOffset.of(91), SagaId.of("target-s"));
+    store.setResolvedTarget(SagaType.of("type-a"), GlobalOffset.of(91), SagaId.of("target-s"));
 
     for (var e : store.findAll(10)) {
-      if (e.sagaId() == null && SagaType.of("TypeA").equals(e.sagaType())) {
+      if (e.sagaId() == null && SagaType.of("type-a").equals(e.sagaType())) {
         assertEquals(SagaId.of("target-s"), e.targetSagaId(), "own null-saga entry stamped");
       } else {
         assertNull(e.targetSagaId(), "foreign-type and named entries are never stamped");
@@ -486,11 +486,11 @@ class InMemorySagaDeadLetterStoreTest {
     Instant now = Instant.parse("2026-01-31T00:00:00Z");
     sagaStore.create(
         SagaId.of("target-s"),
-        SagaType.of("T"),
+        SagaType.of("t"),
         new GuardState(org.streamrune.core.saga.SagaStatus.FAULTED),
         org.streamrune.core.saga.SagaStatus.FAULTED);
-    guarded.publish(entry(null, SagaType.of("T"), 92, now.minusSeconds(8L * 86400)));
-    guarded.setResolvedTarget(SagaType.of("T"), GlobalOffset.of(92), SagaId.of("target-s"));
+    guarded.publish(entry(null, SagaType.of("t"), 92, now.minusSeconds(8L * 86400)));
+    guarded.setResolvedTarget(SagaType.of("t"), GlobalOffset.of(92), SagaId.of("target-s"));
 
     assertEquals(
         0,
@@ -502,7 +502,7 @@ class InMemorySagaDeadLetterStoreTest {
     // operator-attended by construction and stays until replayed or discarded.
     sagaStore.update(
         SagaId.of("target-s"),
-        SagaType.of("T"),
+        SagaType.of("t"),
         new GuardState(org.streamrune.core.saga.SagaStatus.RUNNING),
         org.streamrune.core.saga.SagaStatus.RUNNING,
         1L);
@@ -514,7 +514,7 @@ class InMemorySagaDeadLetterStoreTest {
     var sagaStore = new InMemorySagaStore();
     var guarded = new InMemorySagaDeadLetterStore(sagaStore);
     Instant now = Instant.parse("2026-01-31T00:00:00Z");
-    guarded.publish(entry(null, SagaType.of("T"), 93, now.minusSeconds(8L * 86400)));
+    guarded.publish(entry(null, SagaType.of("t"), 93, now.minusSeconds(8L * 86400)));
 
     assertEquals(1, guarded.deleteOlderThan(now.minusSeconds(7L * 86400), StopSignal.NEVER));
   }
@@ -523,10 +523,10 @@ class InMemorySagaDeadLetterStoreTest {
   void publish_reQuarantine_keepsResolvedTarget() {
     // Stored-wins conflict semantics, like firstFaultedAt/firstReplayStartedAt: a re-poison must
     // not strip the retention protection an earlier TARGET_PENDING resolution established.
-    store.publish(entry(null, SagaType.of("T"), 94, Instant.EPOCH));
-    store.setResolvedTarget(SagaType.of("T"), GlobalOffset.of(94), SagaId.of("kept-target"));
+    store.publish(entry(null, SagaType.of("t"), 94, Instant.EPOCH));
+    store.setResolvedTarget(SagaType.of("t"), GlobalOffset.of(94), SagaId.of("kept-target"));
 
-    store.publish(entry(null, SagaType.of("T"), 94, Instant.ofEpochSecond(60))); // re-quarantine
+    store.publish(entry(null, SagaType.of("t"), 94, Instant.ofEpochSecond(60))); // re-quarantine
 
     var e = store.findAll(10).getFirst();
     assertEquals(SagaId.of("kept-target"), e.targetSagaId(), "stored resolved target wins");
@@ -539,13 +539,13 @@ class InMemorySagaDeadLetterStoreTest {
     var guarded = new InMemorySagaDeadLetterStore(sagaStore);
     sagaStore.create(
         SagaId.of("target-bk"),
-        SagaType.of("T"),
+        SagaType.of("t"),
         new GuardState(org.streamrune.core.saga.SagaStatus.FAULTED),
         org.streamrune.core.saga.SagaStatus.FAULTED);
-    guarded.publish(entry(null, SagaType.of("T"), 95, Instant.parse("2026-01-10T00:00:00Z")));
+    guarded.publish(entry(null, SagaType.of("t"), 95, Instant.parse("2026-01-10T00:00:00Z")));
     assertEquals(0, guarded.countFaultedBacklog(), "unresolved null-saga entry not counted");
 
-    guarded.setResolvedTarget(SagaType.of("T"), GlobalOffset.of(95), SagaId.of("target-bk"));
+    guarded.setResolvedTarget(SagaType.of("t"), GlobalOffset.of(95), SagaId.of("target-bk"));
 
     assertEquals(1, guarded.countFaultedBacklog(), "target-FAULTED null-saga entries are visible");
   }
@@ -559,7 +559,7 @@ class InMemorySagaDeadLetterStoreTest {
     var sagaStore = new InMemorySagaStore();
     var guarded = new InMemorySagaDeadLetterStore(sagaStore);
     var a = SagaId.of("dl-saga-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     sagaStore.create(a, type, new GuardState(SagaStatus.RUNNING), SagaStatus.RUNNING);
     sagaStore.setDeadLetterPending(a, type, true);
     guarded.publish(entry(a, type, 10, T0));
@@ -574,7 +574,7 @@ class InMemorySagaDeadLetterStoreTest {
     var sagaStore = new InMemorySagaStore();
     var guarded = new InMemorySagaDeadLetterStore(sagaStore);
     var a = SagaId.of("dl-saga-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     sagaStore.create(a, type, new GuardState(SagaStatus.RUNNING), SagaStatus.RUNNING);
     guarded.publish(entry(a, type, 10, T0));
     guarded.publish(entry(null, type, 11, T0)); // no target: unroutable garbage
@@ -586,7 +586,7 @@ class InMemorySagaDeadLetterStoreTest {
   void deleteOlderThan_neverPrunesANamedEntryWhoseSagaHasNoRow() {
     var guarded = new InMemorySagaDeadLetterStore(new InMemorySagaStore());
     // the row-less residual: initialState threw
-    guarded.publish(entry(SagaId.of("dl-saga-a"), SagaType.of("T"), 10, T0));
+    guarded.publish(entry(SagaId.of("dl-saga-a"), SagaType.of("t"), 10, T0));
     assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
@@ -595,7 +595,7 @@ class InMemorySagaDeadLetterStoreTest {
     var sagaStore = new InMemorySagaStore();
     var guarded = new InMemorySagaDeadLetterStore(sagaStore);
     var a = SagaId.of("dl-saga-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     guarded.publish(entry(null, type, 40, T0));
     guarded.setResolvedTarget(type, GlobalOffset.of(40), a); // target row absent: still resolved
     assertEquals(0, guarded.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
@@ -612,7 +612,7 @@ class InMemorySagaDeadLetterStoreTest {
     var sagaStore = new InMemorySagaStore();
     var guarded = new InMemorySagaDeadLetterStore(sagaStore);
     var a = SagaId.of("dl-saga-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     sagaStore.create(a, type, new GuardState(SagaStatus.RUNNING), SagaStatus.RUNNING);
     guarded.publish(entry(a, type, 10, T0)); // healthy, unshielded: not counted
     assertEquals(0L, guarded.countFaultedBacklog());
@@ -630,14 +630,14 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void discard_typeScoped_neverDeletesForeignTypeRow() {
     var sid = SagaId.of("s-typed");
-    store.publish(entry(sid, SagaType.of("TypeB"), 1, Instant.EPOCH));
+    store.publish(entry(sid, SagaType.of("type-b"), 1, Instant.EPOCH));
 
     assertFalse(
-        store.discard(sid, SagaType.of("TypeA"), GlobalOffset.of(1)),
+        store.discard(sid, SagaType.of("type-a"), GlobalOffset.of(1)),
         "a foreign type must never delete another type's quarantine record");
     assertEquals(1, store.findBySaga(sid).size());
 
-    assertTrue(store.discard(sid, SagaType.of("TypeB"), GlobalOffset.of(1)));
+    assertTrue(store.discard(sid, SagaType.of("type-b"), GlobalOffset.of(1)));
     assertTrue(store.findBySaga(sid).isEmpty());
   }
 
@@ -649,8 +649,8 @@ class InMemorySagaDeadLetterStoreTest {
     // delivery obligations (Postgres NULL-distinct semantics keep both rows). The in-memory
     // store must not collapse them onto one offset-keyed slot — B's publish silently destroying
     // A's only record.
-    store.publish(entry(null, SagaType.of("TypeA"), 42, Instant.EPOCH));
-    store.publish(entry(null, SagaType.of("TypeB"), 42, Instant.EPOCH));
+    store.publish(entry(null, SagaType.of("type-a"), 42, Instant.EPOCH));
+    store.publish(entry(null, SagaType.of("type-b"), 42, Instant.EPOCH));
 
     assertEquals(2, store.findAll(10).size(), "each type keeps its own null-saga record");
   }
@@ -659,8 +659,8 @@ class InMemorySagaDeadLetterStoreTest {
   void publish_nullSagaSameTypeSameOffset_isStillAnUpsert() {
     // Same-type re-quarantine of a null-saga event stays an idempotent upsert (the in-memory
     // store's documented improvement over Postgres's accepted duplicate accumulation).
-    store.publish(entry(null, SagaType.of("TypeA"), 43, Instant.EPOCH));
-    store.publish(entry(null, SagaType.of("TypeA"), 43, Instant.ofEpochSecond(60)));
+    store.publish(entry(null, SagaType.of("type-a"), 43, Instant.EPOCH));
+    store.publish(entry(null, SagaType.of("type-a"), 43, Instant.ofEpochSecond(60)));
 
     assertEquals(1, store.findAll(10).size());
     assertEquals(Instant.ofEpochSecond(60), store.findAll(10).getFirst().faultedAt());
@@ -670,14 +670,14 @@ class InMemorySagaDeadLetterStoreTest {
   void discard_typeScoped_nullSagaEntry_removesOnlyOwnTypesRow() {
     // With types stamped at quarantine, one type's replay-then-discard of a null-saga
     // entry must never remove another type's record at the same offset.
-    store.publish(entry(null, SagaType.of("TypeA"), 44, Instant.EPOCH));
-    store.publish(entry(null, SagaType.of("TypeB"), 44, Instant.EPOCH));
+    store.publish(entry(null, SagaType.of("type-a"), 44, Instant.EPOCH));
+    store.publish(entry(null, SagaType.of("type-b"), 44, Instant.EPOCH));
 
-    assertTrue(store.discard(null, SagaType.of("TypeA"), GlobalOffset.of(44)));
+    assertTrue(store.discard(null, SagaType.of("type-a"), GlobalOffset.of(44)));
 
     var remaining = store.findAll(10);
     assertEquals(1, remaining.size(), "B's null-saga record must survive A's typed discard");
-    assertEquals(SagaType.of("TypeB"), remaining.getFirst().sagaType());
+    assertEquals(SagaType.of("type-b"), remaining.getFirst().sagaType());
   }
 
   @Test
@@ -685,7 +685,7 @@ class InMemorySagaDeadLetterStoreTest {
     // The STORED anchor survives a re-quarantine and a publish input can never forge one on an
     // existing entry (the same immutable-on-conflict rule as firstFaultedAt).
     var sid = SagaId.of("s-first-anchor-keep");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     store.publish(entry(sid, type, 1, Instant.EPOCH));
     Instant first = Instant.parse("2026-01-05T00:00:00Z");
     store.establishFirstReplayAnchor(sid, type, GlobalOffset.of(1), first);
@@ -703,7 +703,7 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void establishFirstReplayAnchor_setsAnchorWhenAbsent() {
     var sid = SagaId.of("s-est");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     store.publish(entry(sid, type, 1, Instant.EPOCH));
 
     var anchor = Instant.ofEpochSecond(500);
@@ -716,7 +716,7 @@ class InMemorySagaDeadLetterStoreTest {
   @Test
   void establishFirstReplayAnchor_keepsAnExistingAnchor_andIsTypeScoped() {
     var sid = SagaId.of("s-est2");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     store.publish(entry(sid, type, 1, Instant.EPOCH));
     store.establishFirstReplayAnchor(sid, type, GlobalOffset.of(1), Instant.ofEpochSecond(100));
 
@@ -727,9 +727,9 @@ class InMemorySagaDeadLetterStoreTest {
         "establish-only: the stored anchor always wins");
 
     var sid2 = SagaId.of("s-est3");
-    store.publish(entry(sid2, SagaType.of("TypeA"), 2, Instant.EPOCH));
+    store.publish(entry(sid2, SagaType.of("type-a"), 2, Instant.EPOCH));
     store.establishFirstReplayAnchor(
-        sid2, SagaType.of("TypeB"), GlobalOffset.of(2), Instant.ofEpochSecond(100));
+        sid2, SagaType.of("type-b"), GlobalOffset.of(2), Instant.ofEpochSecond(100));
     assertNull(
         store.findBySaga(sid2).getFirst().firstReplayStartedAt(),
         "a foreign type's write must never touch this type's entry");
@@ -739,16 +739,16 @@ class InMemorySagaDeadLetterStoreTest {
 
   @Test
   void findNullSagaEntriesByResolvedTarget_returnsResolvedNullSagaEntries_offsetAscending() {
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     var target = SagaId.of("fold-target");
     store.publish(entry(null, type, 30, Instant.EPOCH));
     store.publish(entry(null, type, 10, Instant.EPOCH));
     store.publish(entry(null, type, 20, Instant.EPOCH)); // never resolved
     store.publish(entry(target, type, 40, Instant.EPOCH)); // named: never returned
-    store.publish(entry(null, SagaType.of("Other"), 50, Instant.EPOCH)); // foreign type
+    store.publish(entry(null, SagaType.of("other"), 50, Instant.EPOCH)); // foreign type
     store.setResolvedTarget(type, GlobalOffset.of(30), target);
     store.setResolvedTarget(type, GlobalOffset.of(10), target);
-    store.setResolvedTarget(SagaType.of("Other"), GlobalOffset.of(50), target);
+    store.setResolvedTarget(SagaType.of("other"), GlobalOffset.of(50), target);
 
     var folded = store.findNullSagaEntriesByResolvedTarget(type, target);
 
@@ -756,7 +756,7 @@ class InMemorySagaDeadLetterStoreTest {
     assertTrue(folded.stream().allMatch(e -> e.sagaId() == null));
     assertEquals(
         List.of(50L),
-        store.findNullSagaEntriesByResolvedTarget(SagaType.of("Other"), target).stream()
+        store.findNullSagaEntriesByResolvedTarget(SagaType.of("other"), target).stream()
             .map(e -> e.eventOffset().value())
             .toList(),
         "the foreign type sees only its own resolved entry");

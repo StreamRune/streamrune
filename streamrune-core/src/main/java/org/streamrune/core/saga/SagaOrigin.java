@@ -20,8 +20,7 @@ import org.streamrune.core.types.SagaType;
  *
  * <p>An origin states who caused an event. It grants no authority.
  *
- * @param sagaType the type of the dispatching saga, as its runner derives it from the saga state
- *     class (required)
+ * @param sagaType the type of the dispatching saga, the name it declares (required)
  * @param sagaId the dispatching saga instance (required)
  * @param hop 0 for an event produced by a command the saga dispatched itself; n for an event
  *     produced by the n-th continuation in a row after such an event; never negative
@@ -73,18 +72,21 @@ public record SagaOrigin(SagaType sagaType, SagaId sagaId, int hop) {
   }
 
   /**
-   * The correlation id of the work this saga causes: {@code streamrune:saga:<sagaId>}, the saga id
-   * verbatim after the reserved prefix ({@link IdConstraints#RESERVED_PREFIX}). Saga dispatch binds
-   * it around every command the saga sends, and the command bus writes it into every event that
-   * carries this origin, at any hop. It is a function of the saga id alone: the saga type and the
-   * hop take no part in it.
+   * The correlation id of the work this saga causes: {@code streamrune:saga:<sagaType>:<sagaId>},
+   * the saga type name and the saga id verbatim after the reserved prefix ({@link
+   * IdConstraints#RESERVED_PREFIX}). Saga dispatch binds it around every command the saga sends,
+   * and the command bus writes it into every event that carries this origin, at any hop. It is a
+   * function of the saga type and the saga id alone: the hop takes no part in it. A sink that
+   * carries no origin (a log line, an audit row, an outbox message whose mapper copies the event's
+   * correlation id) therefore still says which saga caused the work, and two sagas of different
+   * types over one business id have two correlation ids.
    *
    * <p>The form is reserved: the request edge refuses a client value that starts with the prefix,
    * so this value never comes from a request. It is tracing data all the same — a saga runner
-   * routes by the origin, the saga idempotency keys are derived from the saga id, and nothing reads
-   * a saga id back out of this text. It can be up to 16 characters longer than a saga id, so longer
-   * than {@link IdConstraints#MAX_LENGTH}; that bound is a rule of the request edge, not of this
-   * value.
+   * routes by the origin, the saga idempotency keys are derived from the saga type and the saga id,
+   * and nothing reads a saga type or a saga id back out of this text. It can be up to {@value
+   * SagaType#MAX_LENGTH} + 17 characters longer than a saga id, so longer than {@link
+   * IdConstraints#MAX_LENGTH}; that bound is a rule of the request edge, not of this value.
    *
    * <p>A derived value, not a record component: the stored form of an origin has the three keys
    * {@code sagaType}, {@code sagaId} and {@code hop}.
@@ -92,6 +94,7 @@ public record SagaOrigin(SagaType sagaType, SagaId sagaId, int hop) {
    * @return the reserved correlation id of this origin's saga
    */
   public CorrelationId correlationId() {
-    return CorrelationId.of(IdConstraints.RESERVED_PREFIX + "saga:" + sagaId.value());
+    return CorrelationId.of(
+        IdConstraints.RESERVED_PREFIX + "saga:" + sagaType.value() + ":" + sagaId.value());
   }
 }

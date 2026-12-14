@@ -37,7 +37,9 @@ class SagaDeadLetterSweeperWiringAutoConfigurationTest {
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
           .withBean(EventStore.class, () -> mock(EventStore.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class));
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
 
   @Test
   void sweeperIsRegisteredAndStartedInTheDefaultDataSourceConfiguration() {

@@ -401,7 +401,7 @@ class SqliteEventStoreTracingTest {
             .tracing(tracing)
             .commandInbox(new SqliteCommandInbox(database))
             .create();
-    SagaOrigin noSuchSaga = new SagaOrigin(SagaType.of("app.NoSuchSaga"), SagaId.of("s-1"), 0);
+    SagaOrigin noSuchSaga = new SagaOrigin(SagaType.of("app.no-such-saga"), SagaId.of("s-1"), 0);
 
     assertThatThrownBy(
             () ->

@@ -113,7 +113,7 @@ final class SagaFenceNodes {
 
   record State(SagaStatus status, String orderId) implements SagaState {}
 
-  static final SagaType TYPE = SagaType.fromClass(State.class);
+  static final SagaType TYPE = SagaType.of("state");
 
   /** The saga's deadline; a test moves a node's clock past it. */
   static final Duration TIMEOUT = Duration.ofMinutes(5);
@@ -131,6 +131,7 @@ final class SagaFenceNodes {
         FROM command_inbox f
         JOIN command_inbox c
           ON split_part(c.idempotency_key, ':', 2) = split_part(f.idempotency_key, ':', 2)
+         AND split_part(c.idempotency_key, ':', 3) = split_part(f.idempotency_key, ':', 3)
        WHERE c.idempotency_key LIKE 'saga:%:episode:%:comp:%'
          AND f.idempotency_key LIKE 'saga:%'
          AND f.idempotency_key NOT LIKE 'saga:%:episode:%'
@@ -214,6 +215,11 @@ final class SagaFenceNodes {
   }
 
   static final class OrderSaga implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     volatile boolean startAlsoShips;
 
     @Override
@@ -437,7 +443,6 @@ final class SagaFenceNodes {
               .decider(saga)
               .sagaStore(sagaStore)
               .commandBus(bus)
-              .sagaType(TYPE)
               .clock(clock)
               .sagaRunner(runner)
               .batchSize(1_000)
@@ -624,7 +629,7 @@ final class SagaFenceNodes {
             conn.prepareStatement(
                 "SELECT idempotency_key FROM command_inbox WHERE idempotency_key LIKE ?"
                     + " ORDER BY idempotency_key")) {
-      ps.setString(1, "saga:" + sagaOf(orderId).value() + ":%");
+      ps.setString(1, "saga:" + TYPE.value() + ":" + sagaOf(orderId).value() + ":%");
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           keys.add(rs.getString(1));
@@ -665,7 +670,7 @@ final class SagaFenceNodes {
     }
     List<String> compensationKeys =
         inboxKeys(orderId).stream().filter(key -> key.contains(":episode:")).toList();
-    assertThat(compensationKeys.stream().map(key -> key.split(":")[3]).distinct())
+    assertThat(compensationKeys.stream().map(key -> key.split(":")[4]).distinct())
         .as("the compensation keys of one episode: " + compensationKeys)
         .hasSizeLessThanOrEqualTo(1);
   }

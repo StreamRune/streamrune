@@ -263,6 +263,25 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      */
     UNKNOWN_COMMAND_TYPE,
     /**
+     * The command bus the runner replays on does not route the entry's command: the entry's stored
+     * name resolves, and no decider of the bus answers to the class — read from the bus's deciders
+     * before the dispatch on a {@code VirtualThreadCommandBus} or a {@code StreamRune}, and from
+     * the dispatch's {@link org.streamrune.core.NoDeciderException} or {@link
+     * org.streamrune.core.UnregisteredCommandClassException} for that class over any other bus.
+     * Three causes give it: an entry another command bus of the application dead-lettered (a bus of
+     * another command root, named by a {@code CommandTypeRegistry} the buses share); a command
+     * whose decider this release does not register (an explicit registry that still names a removed
+     * command, or one whose decider a later release adds); and, over a decorator bus, a registry
+     * given to the runner that names classes the bus behind it does not. Nothing was looked up or
+     * executed, and the failure is not the command's, so it is not counted, as for {@link
+     * #UNKNOWN_COMMAND_TYPE}: the entry keeps its attempt count, only its last attempt time becomes
+     * the replay's, it is never exhausted, nor discarded under {@code discardAfterMaxRetries}, and
+     * on the schedule such a replay takes no slot of the poll's batch. A poll names such command
+     * types in one {@code WARN} line. An entry of another bus is replayed by a runner on the bus
+     * that routes it.
+     */
+    NOT_ROUTED,
+    /**
      * The entry's command ran under an idempotency key and was first received longer ago than the
      * command-inbox retention window, so the inbox might not hold the row that deduplicates the
      * replay against the caller's own retry. Nothing was executed and the entry is unchanged.
@@ -492,9 +511,12 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
               + " answers to: {}. Their replays execute nothing and count no attempt until a"
               + " release answers to the name. If this replica runs an older release than the one"
               + " that stored them (a rolling deployment, a rollback), they replay once a replica"
-              + " of that release holds the runner's lease. If a command class was renamed, keep"
-              + " its stored name with CommandNames.name(\"<stored name>\", <class>) or"
-              + " CommandNames.alias(\"<stored name>\", <class>). Only if the command was removed,"
+              + " of that release holds the runner's lease. If a command class was renamed in the"
+              + " release that stored nothing under its new name, pin the stored name with"
+              + " CommandNames.name(\"<stored name>\", <class>); once a release has stored the new"
+              + " name, keep it and add the stored one with CommandNames.alias(\"<stored name>\","
+              + " <class>). If another command bus of the application routes the command, a"
+              + " DeadLetterRetryRunner on that bus replays them. Only if the command was removed,"
               + " discard its entries (streamrune.dlq.unknown_command_type counts the replays)",
           unanswered.size(),
           unanswered.size() == 1 ? "" : "s",
@@ -866,6 +888,7 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     BatchTally tally = replayDueEntries(entries, includeUnkeyed, now, seen, readerBehind);
     reportReaderBehind(readerBehind, tally, queuedAfterThePage, fetchLimit);
     reportUnknownCommandTypes(readerBehind);
+    reportNotRoutedCommandTypes(readerBehind);
     reportStaleSkipped(tally.staleSkipped);
     boolean full = (tally.stoppedEarly && tally.processed >= batchSize) || queuedAfterThePage;
     return full && tally.replayed > 0;
@@ -912,7 +935,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
       if (outcome == RetryOutcome.REPLAYED) {
         tally.replayed++;
       }
-      if (outcome == RetryOutcome.READER_BEHIND || outcome == RetryOutcome.UNKNOWN_COMMAND_TYPE) {
+      if (outcome == RetryOutcome.READER_BEHIND
+          || outcome == RetryOutcome.UNKNOWN_COMMAND_TYPE
+          || outcome == RetryOutcome.NOT_ROUTED) {
         // A replay that answers READER_BEHIND takes no slot of the batch: nothing was attempted
         // against the command, and counted, a batch's worth of such entries at the head of the
         // page would hold back the entries behind them in it. The page is over-fetched, so the
@@ -1034,14 +1059,35 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
         "{} DLQ entr{} of this cycle's page {} not replayed: no registered command answers to"
             + " the stored command type{} {}. No attempt is counted; each is replayed again after"
             + " its backoff. A replica of an older release than the one that stored them replays"
-            + " them once a replica of that release holds the lease; a renamed command keeps its"
-            + " stored name with CommandNames.name or CommandNames.alias"
+            + " them once a replica of that release holds the lease; a renamed command answers to"
+            + " its stored name through a pin (CommandNames.name) in the release that renames it,"
+            + " or an alias (CommandNames.alias) once a release has stored the new name"
             + " (streamrune.dlq.unknown_command_type counts them).",
         unknown,
         unknown == 1 ? "y" : "ies",
         unknown == 1 ? "was" : "were",
         tally.unknownCommandTypeCount() == 1 ? "" : "s",
         tally.unknownCommandTypes());
+  }
+
+  /** Names, once per batch, the command types the bus of this runner does not route. */
+  private void reportNotRoutedCommandTypes(ReaderBehindTally tally) {
+    int notRouted = tally.notRoutedReplays();
+    if (notRouted <= 0) {
+      return;
+    }
+    LOG.warn(
+        "{} DLQ entr{} of this cycle's page {} not replayed: the command bus of this runner does"
+            + " not route the command type{} {}. No attempt is counted; each is replayed again after"
+            + " its backoff. An entry another command bus of the application dead-lettered is"
+            + " replayed by a DeadLetterRetryRunner on that bus; a command whose decider this release"
+            + " does not register replays once a release registers it; over a decorator bus, the"
+            + " registry given to the runner names a class the bus behind it does not.",
+        notRouted,
+        notRouted == 1 ? "y" : "ies",
+        notRouted == 1 ? "was" : "were",
+        tally.notRoutedCommandTypeCount() == 1 ? "" : "s",
+        tally.notRoutedCommandTypes());
   }
 
   /** Summarizes, once per batch, the keyed entries skipped as past the inbox window. */
@@ -1230,6 +1276,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     if (commandClass.isEmpty()) {
       return unknownCommandTypeOutcome(entry, onDemand, readerBehind);
     }
+    // A command the bus names and does not route executes nothing either: answered before the
+    // dispatch, so the bus counts no failed command and no duration for it on every backoff cycle.
+    if (!routedByTheBus(commandClass.get())) {
+      return notRoutedOutcome(entry, onDemand, readerBehind);
+    }
     // Then: a stale keyed entry must not reach the bus, and the refusal leaves the entry exactly as
     // it was (no attempt bump — the entry has not failed, it cannot be replayed safely), so a crash
     // at any point here converges trivially: the rerun refuses again.
@@ -1245,6 +1296,9 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     try {
       result = replay(entry, command);
     } catch (Exception e) {
+      if (notRoutedHere(e, command.getClass())) {
+        return notRoutedOutcome(entry, onDemand, readerBehind);
+      }
       return outcomeOfAFailedReplay(entry, e, onDemand, readerBehind);
     }
     // executeCounted RETURNS (never throws) a VETOED CommandResult when a
@@ -1529,6 +1583,64 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
     recordFailedAttempt(entry, e);
     return RetryOutcome.FAILED;
+  }
+
+  /**
+   * Whether the runner's bus routes {@code commandClass}, when the runner can read the bus's
+   * deciders (a {@code VirtualThreadCommandBus}, or a {@code StreamRune} over one); {@code true}
+   * over any other bus, whose dispatch then answers ({@link #notRoutedHere}).
+   */
+  private boolean routedByTheBus(Class<?> commandClass) {
+    CommandBus bus = commandBus instanceof StreamRune facade ? facade.commandBus() : commandBus;
+    return !(bus instanceof VirtualThreadCommandBus routing) || routing.routes(commandClass);
+  }
+
+  /** How deep the cause chain of a failed replay is read for the bus's routing refusal. */
+  private static final int MAX_ROUTING_CAUSE_DEPTH = 16;
+
+  /**
+   * Whether a replay failed because the bus does not route the replayed command: a {@link
+   * org.streamrune.core.NoDeciderException} or an {@link
+   * org.streamrune.core.UnregisteredCommandClassException} for its class. One for another class is
+   * a command the replayed one dispatched, whose failure is the replayed command's.
+   */
+  private static boolean notRoutedHere(Throwable failure, Class<?> commandClass) {
+    Throwable cause = failure;
+    for (int depth = 0; cause != null && depth < MAX_ROUTING_CAUSE_DEPTH; depth++) {
+      if (cause instanceof org.streamrune.core.NoDeciderException noDecider) {
+        return noDecider.commandType() == commandClass;
+      }
+      if (cause instanceof org.streamrune.core.UnregisteredCommandClassException unregistered) {
+        return unregistered.type() == commandClass;
+      }
+      cause = cause.getCause();
+    }
+    return false;
+  }
+
+  /**
+   * Records a replay the runner's bus does not route, without counting it as a failed attempt:
+   * {@link RetryOutcome#NOT_ROUTED}.
+   */
+  private RetryOutcome notRoutedOutcome(
+      DeadLetterQueue.DeadLetterEntry entry, boolean onDemand, ReaderBehindTally tally) {
+    // The entry belongs to another bus of the application: counting it here would exhaust it, and
+    // under discardAfterMaxRetries drop it, while its own bus would replay it. Nothing was looked
+    // up or written (the bus refuses before the inbox lookup), so the crash points are those of an
+    // unknown name: a crash before the write below leaves the entry as it was, met again on the
+    // next poll; a crash after it leaves it behind its backoff.
+    if (tally != null) {
+      tally.addNotRouted(entry.commandType());
+    }
+    LOG.atLevel(onDemand ? Level.INFO : Level.DEBUG)
+        .log(
+            "Not counting the DLQ replay of {} as a failed attempt: the command bus of this runner"
+                + " does not route its command type {}. Nothing was executed; the entry keeps its"
+                + " attempt count and is replayed again after its backoff.",
+            LogSanitizer.sanitizeForLog(entry.commandId().value()),
+            LogSanitizer.sanitizeForLog(entry.commandType()));
+    deadLetterQueue.updateAttempts(entry.commandId(), entry.dlqAttempts(), clock.instant());
+    return RetryOutcome.NOT_ROUTED;
   }
 
   /**
@@ -2160,6 +2272,26 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     private final Set<String> commandTypes = new LinkedHashSet<>();
     private int unknownReplays;
     private final Set<String> unknownCommandTypes = new LinkedHashSet<>();
+
+    private int notRoutedReplays;
+    private final Set<String> notRoutedCommandTypes = new LinkedHashSet<>();
+
+    void addNotRouted(String commandType) {
+      notRoutedReplays++;
+      notRoutedCommandTypes.add(LogSanitizer.sanitizeForLog(commandType));
+    }
+
+    int notRoutedReplays() {
+      return notRoutedReplays;
+    }
+
+    String notRoutedCommandTypes() {
+      return named(notRoutedCommandTypes, ", ");
+    }
+
+    int notRoutedCommandTypeCount() {
+      return notRoutedCommandTypes.size();
+    }
 
     void addUnknown(String commandType) {
       unknownReplays++;

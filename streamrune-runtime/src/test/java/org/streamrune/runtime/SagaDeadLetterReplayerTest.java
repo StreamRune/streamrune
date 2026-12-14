@@ -55,6 +55,11 @@ class SagaDeadLetterReplayerTest {
 
   /** Start = StartEvent, correlated = Advance; poison per offset for evolve and for the router. */
   static final class PerOffsetPoisonOrchestrator implements SagaOrchestrator<StartState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("start-state");
+    }
+
     final Set<Long> evolvePoison = ConcurrentHashMap.newKeySet();
     final Set<Long> routerPoison = ConcurrentHashMap.newKeySet();
     final List<Long> consumed = new ArrayList<>();
@@ -1095,7 +1100,7 @@ class SagaDeadLetterReplayerTest {
     h.dlq.publish(
         new SagaDeadLetterEntry(
             SAGA,
-            SagaType.of("OtherSaga"),
+            SagaType.of("other-saga"),
             foreign.globalOffset(),
             foreign.eventType(),
             "x",
@@ -1330,7 +1335,7 @@ class SagaDeadLetterReplayerTest {
         .satisfies(w -> assertThat(w).contains(SAGA.value()).contains("at-least-once"));
     assertThat(meter.forcedStaleResumes)
         .as("and metered: one forced stale resume of this saga type")
-        .containsExactly(SagaType.fromClass(StartState.class).value());
+        .containsExactly(SagaType.of("start-state").value());
   }
 
   /**

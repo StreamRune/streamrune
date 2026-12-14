@@ -23,6 +23,7 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.subscription.SubscriptionLeadership;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.test.InMemoryCommandInbox;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
@@ -132,6 +133,11 @@ class SagaLeaseWiringTest {
     return SagaRunner.<S>builder()
         .decider(
             new SagaDecider<S>() {
+              @Override
+              public SagaType sagaType() {
+                return SagaType.of(type.getSimpleName().toLowerCase(java.util.Locale.ROOT));
+              }
+
               @Override
               public Class<S> stateType() {
                 return type;

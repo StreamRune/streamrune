@@ -38,6 +38,11 @@ class SagaStepLockWiringTest {
   /** A decider of another saga type, with a timeout. */
   static final class OtherSaga implements SagaDecider<OtherState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("other-state");
+    }
+
+    @Override
     public Class<OtherState> stateType() {
       return OtherState.class;
     }
@@ -74,7 +79,6 @@ class SagaStepLockWiringTest {
         .decider(p.saga)
         .sagaStore(p.sagaStore)
         .commandBus(p.bus)
-        .sagaType(TYPE)
         .clock(p.clock);
   }
 
@@ -204,8 +208,7 @@ class SagaStepLockWiringTest {
           SagaTimeoutRunner.<OtherState>builder()
               .decider(new OtherSaga())
               .sagaStore(p.sagaStore)
-              .commandBus(p.bus)
-              .sagaType(SagaType.fromClass(OtherState.class));
+              .commandBus(p.bus);
       // An application often holds its runner as a SagaRunner<?> bean: the saga type is checked
       // when the timeout runner is built.
       SagaRunner<?> runnerOfAnotherSagaType = p.runner;
@@ -213,7 +216,7 @@ class SagaStepLockWiringTest {
       assertThatThrownBy(() -> builder.sagaRunner(runnerOfAnotherSagaType).build())
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessageContaining(TYPE.value())
-          .hasMessageContaining(OtherState.class.getName())
+          .hasMessageContaining("'other-state' (the sagaType() of " + OtherSaga.class.getName())
           .hasMessageContaining("same saga type");
     }
   }

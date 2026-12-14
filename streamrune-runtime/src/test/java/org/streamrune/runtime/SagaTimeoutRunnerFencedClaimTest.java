@@ -108,7 +108,6 @@ class SagaTimeoutRunnerFencedClaimTest {
               .decider(p.saga)
               .sagaStore(p.sagaStore)
               .commandBus(p.bus)
-              .sagaType(SagaStepLockFixture.TYPE)
               .clock(p.clock)
               .stepLock(p.lock)
               .claimWait(CLAIM_WAIT)

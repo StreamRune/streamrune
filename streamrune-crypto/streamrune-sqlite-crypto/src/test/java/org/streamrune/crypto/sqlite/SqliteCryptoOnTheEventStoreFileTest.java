@@ -54,7 +54,7 @@ import org.streamrune.sqlite.SqliteSchemaSeries;
 class SqliteCryptoOnTheEventStoreFileTest {
 
   private static final EventType REGISTERED = EventType.of("CustomerRegistered");
-  private static final SagaType SAGA = SagaType.of("CustomerSaga");
+  private static final SagaType SAGA = SagaType.of("customer-saga");
 
   /** An event carrying one {@code @Encrypted} PII field keyed off {@code customerId}. */
   record CustomerRegistered(String customerId, @Encrypted(subjectId = "customerId") String email)

@@ -1161,7 +1161,7 @@ class SagaProvenanceWriterRatchetTest {
           caused the event.
 
         For an event a saga caused, `EventMetadata.correlationId` holds the reserved form\
-         `streamrune:saga:<sagaId>`.
+         `streamrune:saga:<sagaType>:<sagaId>`.
 
         The audit row of a compensation shows `correlationId` next to the saga's\
          commands.

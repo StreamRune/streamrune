@@ -79,6 +79,11 @@ class SagaCompensationStateCompletenessTest {
 
   /** Records the arguments the framework passed to the most recent {@code compensate} call. */
   abstract static class RecordingSaga implements SagaOrchestrator<PaymentSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("payment-saga-state");
+    }
+
     PaymentSagaState lastCompensateState;
     SagaCommand lastFailedCommand;
     int compensateCalls;
@@ -196,7 +201,7 @@ class SagaCompensationStateCompletenessTest {
         plain.version(),
         plain.eventType(),
         plain.event(),
-        SagaEnvelopes.metadataCausedBy(PaymentSagaState.class, SagaId.of(sagaId)));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("payment-saga-state"), SagaId.of(sagaId)));
   }
 
   private EventEnvelope envelope(DomainEvent event, String correlationId) {
@@ -220,7 +225,7 @@ class SagaCompensationStateCompletenessTest {
       RecordingSaga saga, InMemorySagaStore store, SelectiveFailBus bus) {
     store.create(
         SagaId.of("saga-order-1"),
-        SagaType.fromClass(PaymentSagaState.class),
+        SagaType.of("payment-saga-state"),
         new PaymentSagaState(SagaStatus.RUNNING, "order-1", false),
         SagaStatus.RUNNING);
     return SagaRunner.<PaymentSagaState>builder()
@@ -269,7 +274,7 @@ class SagaCompensationStateCompletenessTest {
             store
                 .load(
                     SagaId.of("saga-order-1"),
-                    SagaType.fromClass(PaymentSagaState.class),
+                    SagaType.of("payment-saga-state"),
                     PaymentSagaState.class)
                 .orElseThrow()
                 .status())

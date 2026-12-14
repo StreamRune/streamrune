@@ -121,7 +121,7 @@ class SagaCompensationCausationTest {
 
   private static final String ORDER = "42";
   private static final SagaId SAGA = SagaId.of("order-saga-" + ORDER);
-  private static final SagaType TYPE = SagaType.fromClass(State.class);
+  private static final SagaType TYPE = SagaType.of("state");
   private static final SagaOrigin ORIGIN = new SagaOrigin(TYPE, SAGA, 0);
   private static final Duration TIMEOUT = Duration.ofMinutes(5);
   private static final Duration RETRY_INTERVAL = Duration.ofSeconds(30);
@@ -163,6 +163,11 @@ class SagaCompensationCausationTest {
    * evolve to {@code COMPENSATING} and dispatch nothing.
    */
   static final class OrderSagaDecider implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     volatile boolean startsCompensating;
     volatile boolean poisonAdvanced;
     volatile boolean poisonCompensation;
@@ -338,7 +343,6 @@ class SagaCompensationCausationTest {
             .decider(saga)
             .sagaStore(sagaStore)
             .commandBus(bus)
-            .sagaType(TYPE)
             .clock(clock)
             .build();
     final SagaCompensationRetrySweeper<State> sweeper =
@@ -437,7 +441,7 @@ class SagaCompensationCausationTest {
   private static List<Provenance> compensationCausedBy(EventEnvelope opening) {
     CausationId cause =
         opening == null ? null : CausationId.of(opening.metadata().eventId().value());
-    CorrelationId correlation = CorrelationId.of("streamrune:saga:" + SAGA.value());
+    CorrelationId correlation = CorrelationId.of("streamrune:saga:state:" + SAGA.value());
     return List.of(
         new Provenance("Refunded", ORIGIN, cause, correlation),
         new Provenance("Released", ORIGIN, cause, correlation));

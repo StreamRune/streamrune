@@ -158,7 +158,9 @@ public final class IdempotencyKeyConflictException extends IllegalArgumentExcept
       case UNKNOWN ->
           conflict
               + "; no command class answers to the recorded command type: if the command class"
-              + " was renamed, keep the stored name as its name or as an alias";
+              + " was renamed, pin the recorded name in the release that renames it, or, once a"
+              + " release has stored its new name, keep that name and add the recorded one as an"
+              + " alias";
     };
   }
 

@@ -279,7 +279,7 @@ class QuickstartSamplesTest {
         section7Builder(
                 new InMemoryEventStore(TYPES, new InMemoryCryptoEngine()),
                 TYPES,
-                mock(DataSource.class),
+                mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS),
                 (orderId, productId, qty) -> {})
             .build();
 
@@ -350,7 +350,8 @@ class QuickstartSamplesTest {
   private static ApplicationContextRunner springApplication() {
     return new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-        .withBean(DataSource.class, () -> mock(DataSource.class))
+        .withBean(
+            DataSource.class, () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
         .withBean(
             EventStoreFactory.class,
             () -> () -> new InMemoryEventStore(TYPES, new InMemoryCryptoEngine()));
@@ -439,7 +440,7 @@ class QuickstartSamplesTest {
 
   @Test
   void section9_theCryptoSamplesConfigureTheBuilder(@TempDir Path keyDir) {
-    DataSource dataSource = mock(DataSource.class);
+    DataSource dataSource = mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
 
     // "Usage"
     CryptoEngine crypto = FileSystemCryptoEngine.builder().keyDirectory(keyDir).build();

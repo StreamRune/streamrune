@@ -166,6 +166,62 @@ class SqliteSchemaValidatorTest {
         .hasSize(2);
   }
 
+  /** A saga table created without the CHECK on its saga type column is an error naming it. */
+  @Test
+  void aSagaTableWithoutTheSagaTypeCheckIsAnError() throws Exception {
+    db.migrate(SqliteSchemaSeries.EVENT_STORE);
+    execute(ds, "ALTER TABLE saga_dead_letters RENAME TO saga_dead_letters_checked");
+    execute(ds, "CREATE TABLE saga_dead_letters AS SELECT * FROM saga_dead_letters_checked");
+
+    assertThat(validate())
+        .singleElement()
+        .satisfies(
+            issue -> {
+              assertThat(issue.severity()).isEqualTo(Severity.ERROR);
+              assertThat(issue.table()).isEqualTo("saga_dead_letters");
+              assertThat(issue.message())
+                  .startsWith("Missing CHECK constraint saga_dead_letters_saga_type_syntax");
+            });
+  }
+
+  /** A table formatted otherwise passes: the definition is compared without its whitespace. */
+  @Test
+  void aSagaTypeCheckFormattedOtherwise_passes_andOneOfAnotherDefinitionIsAnError()
+      throws Exception {
+    db.migrate(SqliteSchemaSeries.EVENT_STORE);
+    execute(
+        ds,
+        "DROP TABLE saga_dead_letters",
+        "CREATE TABLE saga_dead_letters (id INTEGER PRIMARY KEY, saga_id TEXT, saga_type TEXT NOT"
+            + " NULL, event_offset INTEGER NOT NULL, event_type TEXT NOT NULL, error_type TEXT NOT"
+            + " NULL, error_message TEXT, faulted_at INTEGER NOT NULL, first_faulted_at INTEGER NOT"
+            + " NULL, target_saga_id TEXT, first_replay_started_at INTEGER,"
+            + " CONSTRAINT saga_dead_letters_saga_type_syntax\n CHECK (saga_type GLOB '[a-z]*'"
+            + "\n AND saga_type NOT GLOB '*[^a-z0-9._-]*' AND length(saga_type) <= 100 AND"
+            + " length(CAST(saga_type AS BLOB)) = length(saga_type)))");
+
+    assertThat(validate())
+        .noneMatch(
+            issue ->
+                issue.table().equals("saga_dead_letters")
+                    && issue.message().contains("saga_type_syntax"));
+
+    execute(
+        ds,
+        "DROP TABLE saga_dead_letters",
+        "CREATE TABLE saga_dead_letters (id INTEGER PRIMARY KEY, saga_id TEXT, saga_type TEXT NOT"
+            + " NULL, event_offset INTEGER NOT NULL, event_type TEXT NOT NULL, error_type TEXT NOT"
+            + " NULL, error_message TEXT, faulted_at INTEGER NOT NULL, first_faulted_at INTEGER NOT"
+            + " NULL, target_saga_id TEXT, first_replay_started_at INTEGER,"
+            + " CONSTRAINT saga_dead_letters_saga_type_syntax CHECK (length(saga_type) > 0))");
+
+    assertThat(validate())
+        .anySatisfy(
+            issue ->
+                assertThat(issue.message())
+                    .startsWith("Missing CHECK constraint saga_dead_letters_saga_type_syntax"));
+  }
+
   @Test
   void aCounterBehindTheEventsIsAnError() throws Exception {
     db.migrate(SqliteSchemaSeries.EVENT_STORE);

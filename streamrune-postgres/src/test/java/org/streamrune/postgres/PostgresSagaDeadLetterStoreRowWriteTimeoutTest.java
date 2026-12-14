@@ -62,7 +62,7 @@ class PostgresSagaDeadLetterStoreRowWriteTimeoutTest {
     }
   }
 
-  private static final SagaType TYPE = SagaType.fromClass(ShieldState.class);
+  private static final SagaType TYPE = SagaType.of("shield-state");
   private static final SagaId ID = SagaId.of("shielded-saga-1");
   private static final long BOUND_MILLIS = 500;
   private static final long SLACK_MILLIS = 1_000;

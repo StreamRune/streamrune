@@ -14,7 +14,9 @@ class StreamRuneConfigValidatorTest {
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(javax.sql.DataSource.class, () -> mock(javax.sql.DataSource.class))
+          .withBean(
+              javax.sql.DataSource.class,
+              () -> mock(javax.sql.DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> mock(EventStore.class))
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore);
 

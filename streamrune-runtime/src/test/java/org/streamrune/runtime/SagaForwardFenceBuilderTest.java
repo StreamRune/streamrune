@@ -33,6 +33,7 @@ import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.runtime.SagaForwardFenceDispatchTest.MarkerCapturingBus;
@@ -67,10 +68,15 @@ class SagaForwardFenceBuilderTest {
 
   record State(SagaStatus status, String orderId) implements SagaState {}
 
-  private static final String TYPE = State.class.getName();
+  private static final String TYPE = "state";
 
   /** Reserve on the start event; nothing else. */
   static final class OrderSaga implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     @Override
     public Class<State> stateType() {
       return State.class;
@@ -237,7 +243,6 @@ class SagaForwardFenceBuilderTest {
     var builder =
         SagaTimeoutRunner.<State>builder()
             .decider(new OrderSaga())
-            .sagaType(org.streamrune.core.types.SagaType.fromClass(State.class))
             .sagaStore(rows)
             .commandBus(decorator)
             .stepLock(new SagaStepLock());

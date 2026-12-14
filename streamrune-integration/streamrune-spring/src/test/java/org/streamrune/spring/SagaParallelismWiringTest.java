@@ -56,14 +56,17 @@ import org.streamrune.test.InMemorySagaStore;
  */
 class SagaParallelismWiringTest {
 
-  private static final String SAGA_TYPE = SagaType.fromClass(FakeState.class).value();
+  private static final String SAGA_TYPE = SagaType.of("fake-state").value();
 
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
           .withBean(EventStore.class, () -> mock(EventStore.class))
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore)
-          .withBean(SagaStore.class, InMemorySagaStore::new);
+          .withBean(SagaStore.class, InMemorySagaStore::new)
+          .withBean(
+              org.streamrune.core.saga.SagaDeadLetterStore.class,
+              () -> new InMemorySagaDeadLetterStore(new InMemorySagaStore()));
 
   private static SagaRunner<FakeState> sagaRunner(Integer builderParallelism) {
     var store = new InMemorySagaStore();

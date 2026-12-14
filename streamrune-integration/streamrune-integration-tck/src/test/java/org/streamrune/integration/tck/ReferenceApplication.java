@@ -47,6 +47,7 @@ import org.streamrune.core.projection.AtomicBatchProcessor;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
@@ -98,6 +99,8 @@ import org.streamrune.runtime.SagaLeaseWiring;
 import org.streamrune.runtime.SagaParallelismDefault;
 import org.streamrune.runtime.SagaParallelismSettings;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SagaTimeoutRunner;
+import org.streamrune.runtime.SagaTypeOwnership;
 import org.streamrune.runtime.ScheduledProjectionRunner;
 import org.streamrune.runtime.SseEventFeed;
 import org.streamrune.runtime.SseEventPublisher;
@@ -182,7 +185,14 @@ final class ReferenceApplication implements Application {
     BUSES_NAME_ALIKE,
     BUSES_SHARE_NO_NAME,
     ONE_COMMAND_TYPE_REGISTRY,
-    RUNNER_READS_THE_BUS_NAMES
+    RUNNER_READS_THE_BUS_NAMES,
+    UNCLAIMED_SAGA_TYPES_REFUSED,
+    OTHER_SERVICE_TYPES_READ,
+    TIMEOUT_RUNNERS_COMPARED,
+    UNREADABLE_SAGA_STORE_REFUSED,
+    SAGA_STORES_READ_AFTER_THE_MIGRATION,
+    LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK,
+    SAGA_TYPES_WATCHED
   }
 
   /** The durations among the keys the contract sets, read as an integration binds them. */
@@ -452,13 +462,65 @@ final class ReferenceApplication implements Application {
         leaderships.isEmpty() ? SubscriptionLeadership.NOOP : leaderships.getFirst();
     if (keeps(Rule.UNGATED_SAGA_WARNING)
         && SagaLeaseWiring.warnUngatedUnderLeadership(runners, leadership) > 0) {
-      // The contract's only saga runner is of ContractSagaState: its saga type is that class.
+      // The contract's only saga runner declares the contract's saga type.
       logLines.add(
           "WARN org.streamrune.runtime.SagaLeaseWiring: Saga type "
-              + ContractBeans.ContractSagaState.class.getName()
+              + ContractBeans.CONTRACT_SAGA.value()
               + " is delivered on every replica: its SagaRunner carries no lease.");
     }
     checkSagaParallelism(runners);
+    checkSagaTypes(runners, leadership);
+  }
+
+  /**
+   * The integrations' saga type checks: a {@code SagaTimeoutRunner} of a type no runner drives is
+   * reported, and sagas of a type no runner drives refuse the start unless {@code
+   * streamrune.saga.other-service-types} lists it. An application that breaks {@link
+   * Rule#TIMEOUT_RUNNERS_COMPARED} reports nothing, one that breaks {@link
+   * Rule#UNCLAIMED_SAGA_TYPES_REFUSED} reads no stored saga type, one that breaks {@link
+   * Rule#OTHER_SERVICE_TYPES_READ} ignores the property, one that breaks {@link
+   * Rule#LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK} asks no lease.
+   */
+  private void checkSagaTypes(List<SagaRunner<?>> runners, SubscriptionLeadership leadership) {
+    @SuppressWarnings("unchecked")
+    List<SagaTimeoutRunner<?>> timeoutRunners =
+        (List<SagaTimeoutRunner<?>>) (List<?>) beansOf(SagaTimeoutRunner.class);
+    if (keeps(Rule.TIMEOUT_RUNNERS_COMPARED) && !runners.isEmpty()) {
+      List<org.streamrune.core.types.SagaType> unmatched =
+          SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas(runners, timeoutRunners);
+      if (!unmatched.isEmpty()) {
+        logLines.add(
+            "WARN org.streamrune.runtime.SagaTypeOwnership: The SagaTimeoutRunner beans of the saga"
+                + " types "
+                + unmatched
+                + " match no SagaRunner of this application");
+      }
+    }
+    if (dataSource != null && !keeps(Rule.SAGA_STORES_READ_AFTER_THE_MIGRATION)) {
+      logLines.add(
+          "WARN org.streamrune.runtime.SagaTypeOwnership: The saga types stored by the saga store"
+              + " could not be read before the schema migration");
+    }
+    List<SagaStore> stores = beansOf(SagaStore.class);
+    if (keeps(Rule.UNCLAIMED_SAGA_TYPES_REFUSED) && !stores.isEmpty()) {
+      String listed = properties.get("streamrune.saga.other-service-types");
+      try {
+        SagaTypeOwnership.requireNoUnclaimedRows(
+            runners,
+            timeoutRunners,
+            stores,
+            List.of(),
+            keeps(Rule.LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK) ? leadership : null,
+            listed == null || !keeps(Rule.OTHER_SERVICE_TYPES_READ)
+                ? List.of()
+                : List.of(listed.split(",")));
+      } catch (IllegalStateException unreadable) {
+        if (keeps(Rule.UNREADABLE_SAGA_STORE_REFUSED)
+            || !unreadable.getMessage().contains("cannot be read")) {
+          throw unreadable;
+        }
+      }
+    }
   }
 
   /**
@@ -1161,6 +1223,11 @@ final class ReferenceApplication implements Application {
       details.put(
           "subscription." + ContractProjection.NAME,
           Map.of("status", "UP", "role", leased ? "LEADING" : "UNGATED"));
+    }
+    if (keeps(Rule.SAGA_TYPES_WATCHED)
+        && !"false".equals(properties.get("streamrune.saga.enabled"))) {
+      // The watch over the stored saga types, registered once the startup check has passed.
+      details.put("relay.saga-types", Map.of("status", "UP"));
     }
     if (keeps(Rule.HEALTH_DETAILS)) {
       for (ContractScheduledProjection scheduled : beansOf(ContractScheduledProjection.class)) {

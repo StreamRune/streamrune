@@ -49,6 +49,7 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.SagaRunner;
@@ -540,6 +541,11 @@ class StreamRuneLifecycleOrderingTest {
 
   static final class SagaOrderingFixtureOrchestrator
       implements SagaOrchestrator<SagaOrderingFixtureState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("saga-ordering-fixture-state");
+    }
+
     @Override
     public Class<SagaOrderingFixtureState> stateType() {
       return SagaOrderingFixtureState.class;

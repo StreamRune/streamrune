@@ -169,6 +169,16 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case BUSES_SHARE_NO_NAME -> this::twoCommandBusesThatGiveOneNameToTwoClassesRefuseStart;
       case ONE_COMMAND_TYPE_REGISTRY -> this::twoCommandTypeRegistryBeansRefuseStart;
       case RUNNER_READS_THE_BUS_NAMES -> this::theRetryRunnerReadsTheNamesOfTheCommandBus;
+      case UNCLAIMED_SAGA_TYPES_REFUSED ->
+          this::aSagaOfATypeNoRunnerDrivesRefusesStartWithTheLineToAdd;
+      case OTHER_SERVICE_TYPES_READ -> this::aSagaTypeListedAsAnotherServicesStarts;
+      case TIMEOUT_RUNNERS_COMPARED -> this::aTimeoutRunnerOfASagaNoRunnerDrivesIsReported;
+      case UNREADABLE_SAGA_STORE_REFUSED -> this::aSagaStoreThatCannotBeReadRefusesStart;
+      case SAGA_STORES_READ_AFTER_THE_MIGRATION ->
+          this::aFirstStartOnAFreshDatabaseReadsTheSagaStoresWithoutAWarning;
+      case LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK ->
+          this::aSagaTypeWhoseLeaseAnotherProcessHoldsLiveStarts;
+      case SAGA_TYPES_WATCHED -> this::theHealthCarriesTheWatchOverTheStoredSagaTypes;
     };
   }
 

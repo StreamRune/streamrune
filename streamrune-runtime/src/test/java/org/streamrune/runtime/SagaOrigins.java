@@ -11,7 +11,6 @@ final class SagaOrigins {
 
   /** The hop-0 origin of the saga {@code sagaId} of a fixed test saga type. */
   static SagaOrigin of(String sagaId) {
-    return new SagaOrigin(
-        SagaType.of("org.streamrune.runtime.TestSaga$State"), SagaId.of(sagaId), 0);
+    return new SagaOrigin(SagaType.of("test-saga"), SagaId.of(sagaId), 0);
   }
 }

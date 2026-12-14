@@ -20,7 +20,7 @@ import org.streamrune.core.types.SagaType;
  */
 class SagaStoreDefaultMethodsTest {
 
-  private static final SagaType TYPE = SagaType.of("TestType");
+  private static final SagaType TYPE = SagaType.of("test-type");
 
   /** The {@code episodeCause} each long-form call received, in call order. */
   private static final List<Optional<EventId>> RECEIVED_CAUSES = new ArrayList<>();

@@ -19,6 +19,7 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.types.SagaType;
 
 /**
  * A saga whose state carries an {@code @Encrypted} field must fail startup when no {@link
@@ -48,6 +49,11 @@ class SagaStateCryptoValidationTest {
   private static <S extends SagaState> SagaRunner<S> runnerFor(Class<S> stateType, S initial) {
     SagaDecider<S> decider =
         new SagaDecider<>() {
+          @Override
+          public SagaType sagaType() {
+            return SagaType.of(stateType.getSimpleName().toLowerCase(java.util.Locale.ROOT));
+          }
+
           @Override
           public Class<S> stateType() {
             return stateType;

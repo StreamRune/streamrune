@@ -553,7 +553,7 @@ public final class StreamRuneContext {
      * <p><b>The reserved correlation prefix.</b> A correlation id that starts with {@value
      * IdConstraints#RESERVED_PREFIX} is refused here as well ({@link IdConstraints#isReserved}; an
      * exact, case-sensitive prefix match). That form is the framework's own: saga dispatch binds
-     * {@code streamrune:saga:<sagaId>} around a saga's commands ({@link
+     * {@code streamrune:saga:<sagaType>:<sagaId>} around a saga's commands ({@link
      * SagaOrigin#correlationId()}), and {@link StreamRuneContext#continuing(EventEnvelope)}
      * inherits it from a saga-caused event. A request that sends it — a client, or an upstream
      * service forwarding the correlation id it read from a saga-caused event — is refused; an

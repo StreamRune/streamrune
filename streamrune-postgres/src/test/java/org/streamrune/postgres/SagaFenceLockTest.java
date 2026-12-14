@@ -47,11 +47,10 @@ class SagaFenceLockTest {
   @Test
   void theKeyIsAFixedFunctionOfTheSagaTypeAndId() {
     assertEquals(0x53524746, SagaFenceLock.CLASS_ID);
-    assertEquals(
-        1173324710, SagaFenceLock.objectId(SagaType.of("fence.Saga"), SagaId.of("saga-1")));
+    assertEquals(-19990156, SagaFenceLock.objectId(SagaType.of("fence.saga"), SagaId.of("saga-1")));
     assertNotEquals(
-        SagaFenceLock.objectId(SagaType.of("fence.Saga"), SagaId.of("saga-1")),
-        SagaFenceLock.objectId(SagaType.of("fence.Other"), SagaId.of("saga-1")),
+        SagaFenceLock.objectId(SagaType.of("fence.saga"), SagaId.of("saga-1")),
+        SagaFenceLock.objectId(SagaType.of("fence.other"), SagaId.of("saga-1")),
         "the type is part of the key");
   }
 
@@ -82,9 +81,9 @@ class SagaFenceLockTest {
    */
   @Test
   void theExclusiveLockStatementPinsTheIsolationBoundsTheIdleTimeAndLocks() throws Exception {
-    SagaType type = SagaType.of("fence.Saga");
+    SagaType type = SagaType.of("fence.saga");
     SagaId id = SagaId.of("saga-1");
-    String lock = "SELECT pg_advisory_xact_lock(1397901126, 1173324710)";
+    String lock = "SELECT pg_advisory_xact_lock(1397901126, -19990156)";
 
     Connection bounded = mock(Connection.class);
     Statement boundedStatement = mock(Statement.class);

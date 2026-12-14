@@ -53,7 +53,9 @@ class EventStoreWiringAutoConfigurationTest {
       new ApplicationContextRunner()
           .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> mock(EventStore.class));
 
   @Test
@@ -194,7 +196,7 @@ class EventStoreWiringAutoConfigurationTest {
    */
   @Test
   void anApplicationPostgresOffsetStore_getsTheProcessorOnItsOwnDataSource() {
-    DataSource own = mock(DataSource.class);
+    DataSource own = mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     var offsetStore = new PostgresOffsetStore(own);
     new ApplicationContextRunner()
         .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
@@ -318,7 +320,9 @@ class EventStoreWiringAutoConfigurationTest {
    */
   @Test
   void aUserStoreOfAnotherName_leavesTheDefaultStoreDefined() {
-    var repository = new JdbcProjectionRepository(mock(DataSource.class));
+    var repository =
+        new JdbcProjectionRepository(
+            mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
     runner
         .withBean(
             "searchStore",
@@ -343,7 +347,9 @@ class EventStoreWiringAutoConfigurationTest {
    */
   @Test
   void anUnqualifiedReadModelStoreInjection_resolvesToTheApplicationsStore() {
-    var repository = new JdbcProjectionRepository(mock(DataSource.class));
+    var repository =
+        new JdbcProjectionRepository(
+            mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
     var search = ReadModelStore.of("search", repository, mock(OffsetStore.class), repository);
     runner
         .withBean("searchStore", ReadModelStore.class, () -> search)
@@ -372,7 +378,9 @@ class EventStoreWiringAutoConfigurationTest {
    */
   @Test
   void withoutADataSource_andNoStoreNamedPostgres_theProjectionRepositoryBeanRefuses() {
-    var repository = new JdbcProjectionRepository(mock(DataSource.class));
+    var repository =
+        new JdbcProjectionRepository(
+            mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
     new ApplicationContextRunner()
         .withPropertyValues(SpringTestMocks.NO_SNAPSHOTS)
         .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
@@ -398,7 +406,9 @@ class EventStoreWiringAutoConfigurationTest {
    */
   @Test
   void theProjectionRepositoryBeanIsTheDefaultStoresRepository() {
-    var repository = new JdbcProjectionRepository(mock(DataSource.class));
+    var repository =
+        new JdbcProjectionRepository(
+            mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
     runner
         .withBean(
             "postgres",
@@ -412,7 +422,9 @@ class EventStoreWiringAutoConfigurationTest {
    */
   @Test
   void aTransactionalRegistrationIsRoutedToTheTransactionalStore() {
-    var repository = new JdbcProjectionRepository(mock(DataSource.class));
+    var repository =
+        new JdbcProjectionRepository(
+            mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
     projectionRunnerOver(repository)
         .withBean(
             "wiringTransactionalProjection", Projection.class, TransactionalWiringProjection::new)
@@ -430,7 +442,9 @@ class EventStoreWiringAutoConfigurationTest {
    */
   @Test
   void anAtLeastOnceRegistrationWithNoWriteTargetIsNotRoutedToTheStore() {
-    var repository = new JdbcProjectionRepository(mock(DataSource.class));
+    var repository =
+        new JdbcProjectionRepository(
+            mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS));
     projectionRunnerOver(repository)
         .withBean(
             "wiringContinuousProjection",

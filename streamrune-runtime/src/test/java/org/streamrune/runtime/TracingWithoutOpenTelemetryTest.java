@@ -359,6 +359,7 @@ class TracingWithoutOpenTelemetryTest {
         import org.streamrune.core.types.EventId;
         import org.streamrune.core.types.EventType;
         import org.streamrune.core.types.GlobalOffset;
+        import org.streamrune.core.types.SagaType;
         import org.streamrune.core.types.StreamId;
         import org.streamrune.core.types.Version;
         import org.streamrune.test.InMemoryEventStore;
@@ -375,6 +376,7 @@ class TracingWithoutOpenTelemetryTest {
           public record CancelOrder() implements org.streamrune.core.Command {}
 
           public static final class OrderSaga implements SagaDecider<OrderState> {
+            public SagaType sagaType() { return SagaType.of("order"); }
             public Class<OrderState> stateType() { return OrderState.class; }
             public OrderState initialState(SagaId id) { return new OrderState(SagaStatus.STARTED); }
             public OrderState evolve(OrderState s, EventEnvelope e) {
@@ -456,7 +458,7 @@ class TracingWithoutOpenTelemetryTest {
           load(loader, "org.streamrune.runtime.NewEmitters").getMethod("run", boolean.class);
 
       assertThat((List<?>) run.invoke(null, false)).isEmpty();
-      String sagaType = "org.streamrune.runtime.NewEmitters$OrderState";
+      String sagaType = "order";
       List<String> traced =
           ((List<?>) run.invoke(null, true)).stream().map(String::valueOf).toList();
       assertThat(traced)

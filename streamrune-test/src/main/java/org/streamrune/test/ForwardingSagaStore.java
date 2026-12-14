@@ -21,10 +21,11 @@ import org.streamrune.core.types.SagaType;
  * redelivery converges.
  *
  * <p>Every method of the interface is overridden and forwarded to the same method of the delegate,
- * the default methods included, so {@code countByStatus} and {@code findCompensating} reach the
- * delegate's implementation and {@link #storageIdentity()} reports the delegate's rows: a forward
- * fence built over the delegate fences this store's sagas. A subclass may override a method to
- * observe, block or fail it; {@code super} applies the schedule, {@link #delegate} does not.
+ * the default methods included, so {@code countByStatus}, {@code findCompensating} and {@code
+ * storedSagaTypes} reach the delegate's implementation and {@link #storageIdentity()} reports the
+ * delegate's rows: a forward fence built over the delegate fences this store's sagas. A subclass
+ * may override a method to observe, block or fail it; {@code super} applies the schedule, {@link
+ * #delegate} does not.
  */
 public class ForwardingSagaStore implements SagaStore {
 
@@ -192,6 +193,11 @@ public class ForwardingSagaStore implements SagaStore {
   @Override
   public List<SagaId> findByStatus(SagaType sagaType, SagaStatus status, int limit) {
     return schedule.call("findByStatus", () -> delegate.findByStatus(sagaType, status, limit));
+  }
+
+  @Override
+  public Set<String> storedSagaTypes() {
+    return schedule.call("storedSagaTypes", delegate::storedSagaTypes);
   }
 
   @Override

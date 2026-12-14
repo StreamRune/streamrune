@@ -21,7 +21,8 @@ import org.streamrune.core.types.UserId;
  * GDPR_<action>} for filtering: {@code WHERE command_type LIKE 'GDPR\_%' ESCAPE '\'}, with the
  * underscore escaped, because an unescaped {@code _} in a {@code LIKE} pattern matches any
  * character. No command name can start with {@code GDPR_}: the command name rules reserve the
- * prefix.
+ * prefix. An audited query's row carries the query's simple class name, which no rule keeps from
+ * starting with {@code GDPR_}: add {@code command_id IS NOT NULL} to exclude query rows.
  *
  * <p><b>The stored subject id is HASHED, never raw.</b> A subject id may itself be personal data
  * (an email or username), so a GDPR erasure that wrote it verbatim into {@code

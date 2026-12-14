@@ -34,12 +34,12 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * value — including a deliberate zero/negative "leave the guard off".
  *
  * <p><b>One runner per saga type.</b> The same hook first refuses two {@link SagaRunner} beans that
- * drive one saga type — one saga state class — over the same {@code SagaStore} ({@link
+ * drive one saga type — one name their sagas declare — over the same {@code SagaStore} ({@link
  * SagaTypeOwnership#requireOneRunnerPerSagaType}): the context does not start, and the message
- * names the state class and what each runner is built from. Two such runners load and write the
- * same rows, and each takes the replies to the other's commands for its own. One store is one
- * instance, or two instances that keep the same rows ({@code SagaStore.storageIdentity()}: two
- * {@code PostgresSagaStore}s over one {@code DataSource}).
+ * names the saga type and what each runner is built from. Two such runners load and write the same
+ * rows, and each takes the replies to the other's commands for its own. One store is one instance,
+ * or two instances that keep the same rows ({@code SagaStore.storageIdentity()}: two {@code
+ * PostgresSagaStore}s over one {@code DataSource}).
  *
  * <p><b>Forward fence.</b> The same hook applies {@code streamrune.saga.forward-fence} to every
  * runner whose builder named no forward fence ({@link SagaForwardFenceDefault}): {@code on} and

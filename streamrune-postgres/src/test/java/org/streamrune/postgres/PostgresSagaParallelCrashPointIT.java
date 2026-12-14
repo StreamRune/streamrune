@@ -230,8 +230,8 @@ class PostgresSagaParallelCrashPointIT {
             new Started(SAGA_B), new Replied(SAGA_B), new Stepped(SAGA_B, 1), new Undone(SAGA_B));
     assertThat(nodes.endState().inboxKeys())
         .as("the saga has a stored forward key and a compensation key")
-        .contains("saga:b:1:0")
-        .anyMatch(key -> key.startsWith("saga:b:episode:"));
+        .contains("saga:par-state:b:1:0")
+        .anyMatch(key -> key.startsWith("saga:par-state:b:episode:"));
     assertThat(nodes.row(SAGA_B).orElseThrow().status()).isEqualTo(SagaStatus.COMPENSATED);
     assertThat(nodes.checkpoint()).isEqualTo((long) nodes.stored().size());
     assertThat(nodes.lateForwardCommands()).isEmpty();

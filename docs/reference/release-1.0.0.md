@@ -184,7 +184,9 @@ license.
   `InlineProjectionInterceptor` and `StreamRune.Builder`, and the runners' `status()` maps, keyed by
   `ProjectionName`. Ingress factories (`AggregateId.of`, `AggregateType.of`,
   `IdempotencyKey.of`/`scopedTo`, `RequestContext.fromRequest`) refuse malformed values before any
-  interceptor runs; the canonical constructors are the decode path for values read back from
+  interceptor runs — `IdempotencyKey.of` and `scopedTo` also refuse the prefixes of the keys the
+  framework derives (`IdempotencyKey.RESERVED_PREFIXES`: `saga:`, `dlq-replay:`); the canonical
+  constructors are the decode path for values read back from
   storage. Exception messages quote ids, names and configuration text sanitized.
 
 ## SQLite backend — one file, one instance
@@ -271,6 +273,26 @@ license.
   `streamrune-test` (`assertRoundTrips`, `assertUpcastBinds`) catches, at test time, an event class
   that does not read what it writes and an upcaster step that writes a key the event class does not
   declare.
+- Command names: the command bus names every command it stores — in the command inbox, the
+  dead-letter queue, the audit log, the metric tag `command.type` and the span `command/<name>` —
+  through a `CommandTypeRegistry`. By default (`CommandNames`) a command's name is its simple class
+  name, derived from the deciders' sealed command roots; `CommandNames.Builder#name` pins a name and
+  `#alias` adds a read-only former one; `SimpleCommandTypeRegistry` is the explicit registry. The bus
+  build refuses two classes with one name, a name outside the identifier rules and the reserved
+  prefix `GDPR_`; the integrations refuse two `CommandNames` or `CommandTypeRegistry` beans, a bean
+  a bus was not built with, and two buses that name one class differently. The inbox binds a key to
+  the name through `CommandTypeRegistry#answersTo`, and a conflict is stamped `KNOWN` or `UNKNOWN`
+  (`IdempotencyKeyConflictException`). An event class without a name fails with
+  `UnregisteredEventClassException`, a command class with `UnregisteredCommandClassException`.
+  `StoredNamesAssertion` in `streamrune-test` compares the names an application stores with a names
+  file it commits. A class renamed in a release pins its stored name; once a release has stored the
+  new name, the stored one becomes an alias. See [Event, command and saga
+  names](../guide/advanced/type-names.md).
+- Saga names: a saga declares its name in `sagaType()`; the name, not a class, is in its rows, its
+  dead-letter entries, its idempotency keys, its reserved correlation id and its lease, and changes
+  only by a drain-and-switch that renames the saga's subscription with it. The integrations refuse a
+  start while sagas that are not over, or saga dead letters, wait under a saga type no runner of the
+  application drives.
 - `EventTypeRegistry` decides the stored name of every event and snapshot state, on write as on
   read: `eventTypeOf` / `stateTypeOf` name a class, `resolveEventType` / `resolveStateType` resolve
   a stored name. `SimpleEventTypeRegistry` keeps one canonical name per class, read-only aliases for
@@ -383,13 +405,18 @@ license.
   `202`. Under `DeadLetterRetryPolicy.discardAfterMaxRetries` a client that waits is not told when
   its command is dropped.
   `DeadLetterRetryRunner` re-dispatches entries under the command's original idempotency key (or a
-  deterministic `dlq-replay:<commandId>` key), learns command types from the registered deciders
-  (sealed roots expand to every permitted class), refuses to replay an entry whose `@Encrypted`
+  deterministic `dlq-replay:<commandId>` key), resolves an entry's stored command name with the
+  registry of the bus it replays on (`DeadLetterRetryRunner.commandTypes()`; over a decorator bus,
+  the registry given to `commandTypeRegistry(...)`), refuses to replay an entry whose `@Encrypted`
   fields read `[REDACTED]`, is leadership-gated, and offers an on-demand `retry(CommandId)` that runs
   on its own virtual thread with the context recorded on the entry, never the operator's identity,
   correlation, baggage, saga marker or dispatch cause, and returns a `RetryOutcome` (`REPLAYED`,
-  `FAILED`, `ADMISSION_REFUSED`, `READER_BEHIND`, `STALE_REPLAY_BLOCKED`, `NOT_DEDUPLICATED`,
-  `NOT_FOUND`). A replay restores user,
+  `FAILED`, `ADMISSION_REFUSED`, `READER_BEHIND`, `UNKNOWN_COMMAND_TYPE`, `NOT_ROUTED`,
+  `STALE_REPLAY_BLOCKED`, `NOT_DEDUPLICATED`, `NOT_FOUND`). An entry whose stored name no command
+  class of the release answers to (`UNKNOWN_COMMAND_TYPE`, counted in
+  `streamrune.dlq.unknown_command_type`), and one whose command the runner's bus names and does not
+  route, an entry of another bus of the application (`NOT_ROUTED`), execute nothing and count no
+  attempt, on the schedule and on demand. A replay restores user,
   correlation id and trace id and never a saga origin or a causation id; a command dispatched with a
   dispatch cause bound (a saga's own dispatch, or a `StreamRuneContext.continuing` reaction to a
   stored event) is not dead-lettered, its caller retries it. `DeadLetterRetentionSweeper` prunes
@@ -720,6 +747,14 @@ license.
 - `SagaOrchestrator<S extends SagaState>` (routing + logic) or `SagaDecider<S>` (logic only, routing
   configured on the builder with `startWhen`, `extractSagaId` and the optional
   `correlateByEventData`), driven by `SagaRunner` as an `EventListener` on any subscription.
+  Each declares its name in `sagaType()` (`^[a-z][a-z0-9._-]{0,99}$`): its rows, its saga
+  dead-letter entries, the origin and the correlation id of the events its commands produce, its
+  idempotency keys and its lease carry it, and renaming its classes changes nothing stored. A
+  changed name is a drain-and-switch; the integrations refuse a start while sagas that are not over,
+  or saga dead letters, are stored under a type no `SagaRunner` drives, unless
+  `streamrune.saga.other-service-types` lists it or another process holds its lease live
+  (`SagaTypeOwnership.requireNoUnclaimedRows`). A start event over a row of another saga type is
+  quarantined as a null-saga entry.
   `SagaCommand.of(command, aggregateId)` names each dispatch's target. Domain code recognises a saga
   dispatch through `StreamRuneContext.isSagaDispatch()` (`StreamRuneContext.SAGA_OWNED`).
 - Saga routing: a start event names its saga through `extractSagaId`. The reply to a command a saga
@@ -733,7 +768,7 @@ license.
   reacts to a saga's event with a command of its own keeps the origin with
   `StreamRuneContext.continuing`. A correlation id is tracing data a client chooses with
   `X-Correlation-Id`; it routes nothing. Saga dispatch binds the reserved correlation id
-  `streamrune:saga:<sagaId>` around a saga's commands and a continuation of a saga-caused event
+  `streamrune:saga:<sagaType>:<sagaId>` around a saga's commands and a continuation of a saga-caused event
   keeps it, so an event a shipped command bus stores carries a correlation id with the
   `streamrune:` prefix if and only if it carries a saga origin: the request edge refuses the
   prefix from a client, and the command buses and the query buses (`VirtualThreadCommandBus`,
@@ -746,9 +781,10 @@ license.
   the correlation id the events of the dispatch carry, so an audit row has the reserved form only
   for a dispatch that ran with that saga's origin bound. A command dispatched with neither a
   request context nor a saga origin bound is audited under the id the command bus generates for
-  its events, chosen before the interceptors run. A saga state class belongs to one saga:
-  the three integrations refuse, at startup, two `SagaRunner` beans that drive the same state class
-  over the same `SagaStore` (`SagaTypeOwnership.requireOneRunnerPerSagaType`), in their default
+  its events, chosen before the interceptors run. A saga type belongs to one saga:
+  the three integrations refuse, at startup, two `SagaRunner` beans that declare the same saga name
+  over the same `SagaStore`, and two that declare one name over two state classes
+  (`SagaTypeOwnership.requireOneRunnerPerSagaType`), in their default
   wiring and with a store of the application's own. One store is one instance, or two instances
   with equal `SagaStore.storageIdentity()` — the store itself by default, the `DataSource` for
   `PostgresSagaStore`; a custom store that shares rows between instances overrides it, and
@@ -874,8 +910,8 @@ license.
   repeat. The report changes no outcome and reads the row once, on a path that has already lost
   its write.
 - Effectively-once dispatch: every saga command goes through `CommandBus.execute(command, key)` —
-  forward commands keyed `saga:<sagaId>:<triggerOffset>:<index>`, every compensation command
-  keyed `saga:<sagaId>:episode:<episodeVersion>:comp:<index>` — so a redelivery, a crash-resume
+  forward commands keyed `saga:<sagaType>:<sagaId>:<triggerOffset>:<index>`, every compensation
+  command keyed `saga:<sagaType>:<sagaId>:episode:<episodeVersion>:comp:<index>` — so a redelivery, a crash-resume
   or a concurrent re-driver dedups in the command inbox instead of re-executing a refund.
 - Forward-command failure classification: a proven retry-later failure (`CircuitBreakerOpenException`,
   an interceptor veto, `CommandBusClosedException`, `CommandBusOverloadedException`,
@@ -931,8 +967,11 @@ license.
   write and the fault write follows it, so a process that stops between them leaves a state the
   redelivery completes: the saga ends `FAULTED` with the poison's own entry. Store and
   dead-letter-store infrastructure failures propagate and the batch is retried. A forward command
-  refused for an event type name (`UnregisteredEventClassException`, `UnknownEventTypeException`)
-  takes the same path, nothing compensated; its entry is anchored at the event's timestamp, and the
+  refused for a type name or a registration (`UnregisteredEventClassException`,
+  `UnknownEventTypeException`, `UnregisteredCommandClassException`, `NoDeciderException`, an
+  `IdempotencyKeyConflictException` stamped `UNKNOWN`) takes the same path, nothing compensated;
+  its entry is anchored at the earlier of the event's timestamp and the instant of publication, and
+  the
   replay that takes the saga out of `FAULTED` restarts its forward deadline (`deadline_from`).
 - Held events: a correlated event its saga cannot consume yet is recorded under the saga, never
   dropped, and drained oldest-first by `replayAll`. A hold never replaces an entry already recorded

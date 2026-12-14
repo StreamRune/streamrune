@@ -76,6 +76,10 @@ class SagaRunnerNullContractTest {
    * return (or a null-bearing return) instead of a throw.
    */
   static class NullContractSaga implements SagaOrchestrator<OrderState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
 
     volatile boolean initialStateReturnsNull;
     volatile boolean evolveReturnsNull;
@@ -222,7 +226,7 @@ class SagaRunnerNullContractTest {
         plain.version(),
         plain.eventType(),
         plain.event(),
-        SagaEnvelopes.metadataCausedBy(OrderState.class, SagaId.of(sagaId)));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("order-state"), SagaId.of(sagaId)));
   }
 
   private EventEnvelope envelope(DomainEvent event, String correlationId, long offset) {
@@ -247,7 +251,7 @@ class SagaRunnerNullContractTest {
     SagaId sagaId = SagaId.of("saga-" + orderId);
     sagaStore.create(
         sagaId,
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaStatus.RUNNING, orderId),
         SagaStatus.RUNNING);
     return sagaId;
@@ -265,7 +269,7 @@ class SagaRunnerNullContractTest {
         .contains("NullPointerException");
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(OrderState.class), OrderState.class)
+                .load(sagaId, SagaType.of("order-state"), OrderState.class)
                 .orElseThrow()
                 .status())
         .as("the saga is quarantined FAULTED")

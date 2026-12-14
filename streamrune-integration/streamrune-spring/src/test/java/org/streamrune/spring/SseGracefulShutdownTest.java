@@ -191,7 +191,7 @@ class SseGracefulShutdownTest {
 
     @Bean
     DataSource dataSource() {
-      return mock(DataSource.class);
+      return mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
     }
 
     @Bean

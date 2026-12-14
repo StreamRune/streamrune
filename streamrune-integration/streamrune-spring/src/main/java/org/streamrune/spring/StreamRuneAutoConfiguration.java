@@ -54,6 +54,7 @@ import org.streamrune.runtime.AnnotationAuthorizationInterceptor;
 import org.streamrune.runtime.AuditCommandInterceptor;
 import org.streamrune.runtime.AuditingQueryBus;
 import org.streamrune.runtime.AuthorizationCommandInterceptor;
+import org.streamrune.runtime.BackgroundRelayHealthContributor;
 import org.streamrune.runtime.BeanValidationInterceptor;
 import org.streamrune.runtime.CacheInvalidator;
 import org.streamrune.runtime.CachingQueryBus;
@@ -1382,6 +1383,34 @@ public class StreamRuneAutoConfiguration {
       ObjectProvider<org.streamrune.core.subscription.AppendSignal> appendSignalProvider) {
     return new SagaEventPathRetentionConfigurer(
         sagaRunnerProvider, properties, leadershipProvider, environment, appendSignalProvider);
+  }
+
+  /**
+   * Refuses a start while the saga stores hold sagas that are not over, or saga dead letters, of a
+   * saga type no {@code SagaRunner} bean drives, unless {@code streamrune.saga.other-service-types}
+   * lists it or another process holds its lease live; reports a {@code SagaTimeoutRunner} bean of a
+   * saga type no {@code SagaRunner} bean drives.
+   */
+  @Bean
+  @ConditionalOnMissingBean(SagaTypeOwnershipValidator.class)
+  public SagaTypeOwnershipValidator sagaTypeOwnershipValidator(
+      ObjectProvider<org.streamrune.runtime.SagaRunner<?>> sagaRunners,
+      ObjectProvider<org.streamrune.runtime.SagaTimeoutRunner<?>> timeoutRunners,
+      ObjectProvider<SagaStore> sagaStore,
+      ObjectProvider<SagaDeadLetterStore> deadLetterStore,
+      ObjectProvider<org.streamrune.core.subscription.SubscriptionLeadership> leadership,
+      ObjectProvider<EventStore> eventStore,
+      ObjectProvider<BackgroundRelayHealthContributor> relayHealth,
+      StreamRuneProperties properties) {
+    return new SagaTypeOwnershipValidator(
+        sagaRunners,
+        timeoutRunners,
+        sagaStore,
+        deadLetterStore,
+        leadership,
+        eventStore,
+        relayHealth,
+        properties);
   }
 
   /**

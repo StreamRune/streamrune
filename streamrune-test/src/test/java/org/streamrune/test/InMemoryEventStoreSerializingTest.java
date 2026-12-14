@@ -108,7 +108,8 @@ class InMemoryEventStoreSerializingTest {
     SagaId sagaId = SagaId.of("order-saga-42");
     var original = new Added("A", Instant.parse("2026-02-03T04:05:06Z"));
     // The store resolves the payload class by its registered name, as PostgreSQL does.
-    EventMetadata sagaCaused = SagaEnvelopes.metadataCausedBy(OrderSagaState.class, sagaId);
+    EventMetadata sagaCaused =
+        SagaEnvelopes.metadataCausedBy(SagaType.of("order-saga-state"), sagaId);
     store.append(
         s,
         List.of(
@@ -124,8 +125,7 @@ class InMemoryEventStoreSerializingTest {
     var loaded = store.load(s).events().getFirst();
 
     assertEquals(
-        new SagaOrigin(SagaType.fromClass(OrderSagaState.class), sagaId, 0),
-        loaded.metadata().sagaOrigin());
+        new SagaOrigin(SagaType.of("order-saga-state"), sagaId, 0), loaded.metadata().sagaOrigin());
     assertNotSame(sagaCaused.sagaOrigin(), loaded.metadata().sagaOrigin(), "read back from JSON");
     assertEquals(sagaCaused, loaded.metadata());
   }

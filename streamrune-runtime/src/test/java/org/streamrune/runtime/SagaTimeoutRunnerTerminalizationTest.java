@@ -58,6 +58,10 @@ class SagaTimeoutRunnerTerminalizationTest {
   // ======================================================================
 
   static class TimeoutDecider implements SagaDecider<FakeSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-saga-state");
+    }
 
     @Override
     public Class<FakeSagaState> stateType() {
@@ -137,13 +141,11 @@ class SagaTimeoutRunnerTerminalizationTest {
   // Test setup
   // ======================================================================
 
-  // The stored saga_type must equal SagaType.fromClass(stateType): the SagaStepExecutor (which the
-  // timeout runner now routes through) derives its CAS-write saga_type from the state class, and
-  // InMemorySagaStore.update type-scopes the CAS. A human label like "TimeoutDecider"
-  // would make the executor's claim/terminal writes miss the seeded row. Mirrors
-  // SagaStepExecutorTest
-  // and SagaConcurrencyRaceTest.FULFILL_TYPE.
-  static final SagaType SAGA_TYPE = SagaType.fromClass(FakeSagaState.class);
+  // The stored saga_type must equal the saga's declared sagaType(): the SagaStepExecutor (which the
+  // timeout runner routes through) writes under that name, and InMemorySagaStore.update
+  // type-scopes the CAS. Another name would make the executor's claim/terminal writes miss the
+  // seeded row. Mirrors SagaStepExecutorTest and SagaConcurrencyRaceTest.FULFILL_TYPE.
+  static final SagaType SAGA_TYPE = SagaType.of("fake-saga-state");
 
   /** Far-future cutoff — every saga saved "now" is treated as timed out. */
   static final Instant FAR_FUTURE_CUTOFF = Instant.parse("2099-01-01T00:00:00Z");
@@ -174,7 +176,6 @@ class SagaTimeoutRunnerTerminalizationTest {
             .decider(new TimeoutDecider())
             .sagaStore(sagaStore)
             .commandBus(bus)
-            .sagaType(SAGA_TYPE)
             .build();
   }
 
@@ -191,9 +192,7 @@ class SagaTimeoutRunnerTerminalizationTest {
     runner.pollCycle(FAR_FUTURE_CUTOFF);
 
     var loaded =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(loaded.status().isTerminal())
         .as("saga status must be terminal after timeout compensation (was RUNNING — the old bug)")
         .isTrue();
@@ -211,9 +210,7 @@ class SagaTimeoutRunnerTerminalizationTest {
     runner.pollCycle(FAR_FUTURE_CUTOFF);
 
     var loaded =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(loaded.status())
         .as("successful compensation must yield COMPENSATED status")
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -234,9 +231,7 @@ class SagaTimeoutRunnerTerminalizationTest {
     runner.pollCycle(FAR_FUTURE_CUTOFF);
 
     var loaded =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(loaded.status())
         .as("failed compensation must yield FAILED status")
         .isEqualTo(SagaStatus.FAILED);
@@ -302,9 +297,7 @@ class SagaTimeoutRunnerTerminalizationTest {
         .as("isHalted guard must short-circuit for FAULTED saga: no command dispatched")
         .isEmpty();
     var loaded =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(loaded.status())
         .as("FAULTED status must not be overwritten by timeout compensation")
         .isEqualTo(SagaStatus.FAULTED);
@@ -323,6 +316,11 @@ class SagaTimeoutRunnerTerminalizationTest {
     // Decider whose compensate() always throws
     var throwingDecider =
         new SagaDecider<FakeSagaState>() {
+          @Override
+          public SagaType sagaType() {
+            return SagaType.of("fake-saga-state");
+          }
+
           @Override
           public Class<FakeSagaState> stateType() {
             return FakeSagaState.class;
@@ -361,7 +359,6 @@ class SagaTimeoutRunnerTerminalizationTest {
             .decider(throwingDecider)
             .sagaStore(sagaStore)
             .commandBus(bus)
-            .sagaType(SAGA_TYPE)
             .build();
 
     // Must not throw
@@ -370,7 +367,7 @@ class SagaTimeoutRunnerTerminalizationTest {
     // Saga must be FAULTED in the store
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as("saga must be FAULTED after throwing compensate() on timeout path")
@@ -506,7 +503,6 @@ class SagaTimeoutRunnerTerminalizationTest {
             .decider(new TimeoutDecider())
             .sagaStore(staleStore)
             .commandBus(bus)
-            .sagaType(SAGA_TYPE)
             .build();
 
     // Must not throw — stale-version conflict is silently skipped
@@ -516,9 +512,7 @@ class SagaTimeoutRunnerTerminalizationTest {
 
     // Store still holds the pre-timeout status (our update did not land)
     var loaded =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(loaded.status())
         .as("saga status must be unchanged when update is stale (our write did not land)")
         .isEqualTo(SagaStatus.RUNNING);
@@ -541,9 +535,7 @@ class SagaTimeoutRunnerTerminalizationTest {
     runner.processTimedOutSaga(sagaId);
 
     var loaded =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(loaded.status())
         .as("successful compensation must yield a terminal COMPENSATED status")
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -555,7 +547,8 @@ class SagaTimeoutRunnerTerminalizationTest {
     assertThat(bus.executed).as("Undo command must have been dispatched").hasSize(1);
     assertThat(bus.keys)
         .as("compensation key must be scoped by episodeVersion=2 (the claim's resulting version)")
-        .containsExactly(IdempotencyKey.of("saga:" + sagaId.value() + ":episode:2:comp:0"));
+        .containsExactly(
+            new IdempotencyKey("saga:fake-saga-state:" + sagaId.value() + ":episode:2:comp:0"));
   }
 
   /**
@@ -575,9 +568,7 @@ class SagaTimeoutRunnerTerminalizationTest {
         SagaStatus.COMPENSATING,
         1L);
     var claimed =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(claimed.version()).isEqualTo(2L);
     assertThat(claimed.status()).isEqualTo(SagaStatus.COMPENSATING);
 
@@ -587,12 +578,11 @@ class SagaTimeoutRunnerTerminalizationTest {
 
     assertThat(bus.keys)
         .as("resumed episode must reuse episodeVersion=2 (the version at which it was claimed)")
-        .containsExactly(IdempotencyKey.of("saga:" + sagaId.value() + ":episode:2:comp:0"));
+        .containsExactly(
+            new IdempotencyKey("saga:fake-saga-state:" + sagaId.value() + ":episode:2:comp:0"));
 
     var after =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(after.status())
         .as("resumed episode must reach a terminal status")
         .isEqualTo(SagaStatus.COMPENSATED);

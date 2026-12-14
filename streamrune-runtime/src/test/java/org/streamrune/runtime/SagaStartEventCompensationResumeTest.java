@@ -78,6 +78,11 @@ class SagaStartEventCompensationResumeTest {
    */
   static final class FakeOrchestrator implements SagaOrchestrator<FakeSagaState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-saga-state");
+    }
+
+    @Override
     public Class<FakeSagaState> stateType() {
       return FakeSagaState.class;
     }
@@ -202,7 +207,7 @@ class SagaStartEventCompensationResumeTest {
         Version.initial(),
         new EventType("Poke"),
         event,
-        SagaEnvelopes.metadataCausedBy(FakeSagaState.class, SagaId.of(sagaId)));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("fake-saga-state"), SagaId.of(sagaId)));
   }
 
   InMemorySagaStore sagaStore;
@@ -241,9 +246,7 @@ class SagaStartEventCompensationResumeTest {
     runner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
 
     var afterStart =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(afterStart.status())
         .as("transient start-event compensation failure leaves the saga COMPENSATING")
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -265,9 +268,7 @@ class SagaStartEventCompensationResumeTest {
         .isEqualTo(1);
 
     var afterResume =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(afterResume.status())
         .as("resume drives the episode to a terminal COMPENSATED")
         .isEqualTo(SagaStatus.COMPENSATED);

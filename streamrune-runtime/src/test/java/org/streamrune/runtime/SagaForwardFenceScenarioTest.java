@@ -461,7 +461,6 @@ class SagaForwardFenceScenarioTest {
         .decider(p.saga)
         .sagaStore(p.sagaStore)
         .commandBus(p.bus)
-        .sagaType(TYPE)
         .clock(p.clock)
         .stepLock(new SagaStepLock())
         .build();

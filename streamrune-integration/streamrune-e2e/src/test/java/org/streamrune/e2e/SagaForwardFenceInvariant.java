@@ -21,10 +21,10 @@ import org.streamrune.core.types.GlobalOffset;
  *
  * <ul>
  *   <li>{@link #lateForwardCommands}: from {@code command_inbox} and {@code event_stream}. A
- *       forward command of a saga (key {@code saga:<id>:<offset>:<index>}) whose last stored event
- *       lies after the first stored event of one of the saga's compensation commands (key {@code
- *       saga:<id>:episode:<version>:comp:<index>}). The saga ids of these tests contain no {@code
- *       :}, and every command of them stores an event.
+ *       forward command of a saga (key {@code saga:<type>:<id>:<offset>:<index>}) whose last stored
+ *       event lies after the first stored event of one of the saga's compensation commands (key
+ *       {@code saga:<type>:<id>:episode:<version>:comp:<index>}). The saga ids of these tests
+ *       contain no {@code :}, and every command of them stores an event.
  *   <li>{@link #sagasWithAForwardEventAfterACompensationEvent}: from {@code event_stream}, read
  *       through {@link EventStore#readGlobalStream}. The events a saga's commands stored carry the
  *       saga in {@code metadata.sagaOrigin}; no {@code Reserved} or {@code Shipped} may follow the
@@ -40,6 +40,7 @@ final class SagaForwardFenceInvariant {
         FROM command_inbox f
         JOIN command_inbox c
           ON split_part(c.idempotency_key, ':', 2) = split_part(f.idempotency_key, ':', 2)
+         AND split_part(c.idempotency_key, ':', 3) = split_part(f.idempotency_key, ':', 3)
        WHERE c.idempotency_key LIKE 'saga:%:episode:%:comp:%'
          AND f.idempotency_key LIKE 'saga:%'
          AND f.idempotency_key NOT LIKE 'saga:%:episode:%'
@@ -146,10 +147,10 @@ final class SagaForwardFenceInvariant {
     try (Connection conn = dataSource.getConnection();
         PreparedStatement ps =
             conn.prepareStatement(
-                "SELECT split_part(idempotency_key, ':', 2),"
-                    + " count(DISTINCT split_part(idempotency_key, ':', 4))"
+                "SELECT split_part(idempotency_key, ':', 3),"
+                    + " count(DISTINCT split_part(idempotency_key, ':', 5))"
                     + " FROM command_inbox WHERE idempotency_key LIKE 'saga:%:episode:%:comp:%'"
-                    + " GROUP BY 1 HAVING count(DISTINCT split_part(idempotency_key, ':', 4)) > 1");
+                    + " GROUP BY 1 HAVING count(DISTINCT split_part(idempotency_key, ':', 5)) > 1");
         ResultSet rs = ps.executeQuery()) {
       while (rs.next()) {
         twice.put(rs.getString(1), "compensation keys of " + rs.getLong(2) + " episodes");
@@ -166,7 +167,7 @@ final class SagaForwardFenceInvariant {
             conn.prepareStatement(
                 "SELECT idempotency_key FROM command_inbox WHERE idempotency_key LIKE ?"
                     + " ORDER BY idempotency_key")) {
-      ps.setString(1, "saga:" + sagaId + ":episode:%:comp:%");
+      ps.setString(1, "saga:%:" + sagaId + ":episode:%:comp:%");
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           keys.add(rs.getString(1));

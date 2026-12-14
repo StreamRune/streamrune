@@ -198,7 +198,7 @@ class EventMetadataTest {
   }
 
   private static final SagaOrigin ORIGIN =
-      SagaOrigin.dispatchedBy(SagaType.of("com.shop.OrderSaga$State"), SagaId.of("order-saga-42"));
+      SagaOrigin.dispatchedBy(SagaType.of("com.shop.order-saga.state"), SagaId.of("order-saga-42"));
 
   @Test
   void theShorterConstructorsCarryNoSagaOrigin() {
@@ -246,7 +246,7 @@ class EventMetadataTest {
 
     assertTrue(
         json.endsWith(
-            ",\"baggage\":{},\"sagaOrigin\":{\"sagaType\":\"com.shop.OrderSaga$State\","
+            ",\"baggage\":{},\"sagaOrigin\":{\"sagaType\":\"com.shop.order-saga.state\","
                 + "\"sagaId\":\"order-saga-42\",\"hop\":0}}"),
         json);
     assertEquals(md, mapper.readValue(json, EventMetadata.class));

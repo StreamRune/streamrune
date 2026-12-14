@@ -10,9 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.lang.classfile.ClassFile;
-import java.lang.constant.ClassDesc;
-import java.lang.invoke.MethodHandles;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -74,6 +71,11 @@ class SagaRunnerTest {
   // ========== Test saga orchestrator ==========
 
   static class OrderFulfillmentSaga implements SagaOrchestrator<OrderState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
     @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
@@ -213,7 +215,7 @@ class SagaRunnerTest {
         plain.version(),
         plain.eventType(),
         plain.event(),
-        SagaEnvelopes.metadataCausedBy(OrderState.class, SagaId.of(sagaId)));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("order-state"), SagaId.of(sagaId)));
   }
 
   private EventEnvelope envelope(DomainEvent event, String correlationId) {
@@ -268,8 +270,7 @@ class SagaRunnerTest {
     assertEquals("order-1", ((FulfillOrder) commandBus.dispatched.getFirst()).orderId());
 
     var loaded =
-        sagaStore.load(
-            SagaId.of("saga-order-1"), SagaType.fromClass(OrderState.class), OrderState.class);
+        sagaStore.load(SagaId.of("saga-order-1"), SagaType.of("order-state"), OrderState.class);
     assertTrue(loaded.isPresent());
     assertEquals(SagaStatus.RUNNING, loaded.get().status());
     assertEquals("order-1", loaded.get().state().orderId());
@@ -279,7 +280,7 @@ class SagaRunnerTest {
   void correlated_event_advances_existing_saga() {
     sagaStore.create(
         SagaId.of("saga-order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaStatus.RUNNING, "order-1"),
         SagaStatus.RUNNING);
 
@@ -289,8 +290,7 @@ class SagaRunnerTest {
     assertEquals(0, commandBus.dispatched.size());
 
     var loaded =
-        sagaStore.load(
-            SagaId.of("saga-order-1"), SagaType.fromClass(OrderState.class), OrderState.class);
+        sagaStore.load(SagaId.of("saga-order-1"), SagaType.of("order-state"), OrderState.class);
     assertTrue(loaded.isPresent());
     assertEquals(SagaStatus.COMPLETED, loaded.get().status());
   }
@@ -307,12 +307,12 @@ class SagaRunnerTest {
       SagaId sagaId = SagaId.of("saga-order-hop-" + hop);
       sagaStore.create(
           sagaId,
-          SagaType.fromClass(OrderState.class),
+          SagaType.of("order-state"),
           new OrderState(SagaStatus.RUNNING, "order-1"),
           SagaStatus.RUNNING);
       EventEnvelope reply =
           SagaEnvelopes.causedBy(
-              OrderState.class,
+              SagaType.of("order-state"),
               sagaId,
               hop,
               StreamId.of(TYPE, AggregateId.of("test-stream")),
@@ -325,7 +325,7 @@ class SagaRunnerTest {
       assertEquals(
           SagaStatus.COMPLETED,
           sagaStore
-              .load(sagaId, SagaType.fromClass(OrderState.class), OrderState.class)
+              .load(sagaId, SagaType.of("order-state"), OrderState.class)
               .orElseThrow()
               .status(),
           "hop " + hop);
@@ -347,7 +347,7 @@ class SagaRunnerTest {
   void correlatedEvent_routesThroughExecutor_advancesSaga() {
     sagaStore.create(
         SagaId.of("saga-order-wired"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaStatus.RUNNING, "order-wired"),
         SagaStatus.RUNNING);
 
@@ -355,8 +355,7 @@ class SagaRunnerTest {
     runner.asEventListener().onEvents(List.of(event));
 
     var loaded =
-        sagaStore.load(
-            SagaId.of("saga-order-wired"), SagaType.fromClass(OrderState.class), OrderState.class);
+        sagaStore.load(SagaId.of("saga-order-wired"), SagaType.of("order-state"), OrderState.class);
     assertTrue(loaded.isPresent());
     // The executor's forward step evolved the saga to a terminal COMPLETED and CAS-persisted it.
     assertEquals(SagaStatus.COMPLETED, loaded.get().status());
@@ -382,7 +381,7 @@ class SagaRunnerTest {
   void terminal_saga_ignores_follow_up_events() {
     sagaStore.create(
         SagaId.of("saga-order-3"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaStatus.COMPLETED, "order-3"),
         SagaStatus.COMPLETED);
 
@@ -393,7 +392,7 @@ class SagaRunnerTest {
     assertEquals(
         SagaStatus.COMPLETED,
         sagaStore
-            .load(SagaId.of("saga-order-3"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("saga-order-3"), SagaType.of("order-state"), OrderState.class)
             .get()
             .status());
     // A TERMINAL saga is legitimately done and can never consume the event: the drop is correct and
@@ -416,7 +415,7 @@ class SagaRunnerTest {
     var sagaId = SagaId.of("saga-order-faulted");
     sagaStore.create(
         sagaId,
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaStatus.RUNNING, "order-faulted"),
         SagaStatus.FAULTED);
 
@@ -428,10 +427,7 @@ class SagaRunnerTest {
     assertEquals(0, commandBus.dispatched.size());
     assertEquals(
         SagaStatus.FAULTED,
-        sagaStore
-            .load(sagaId, SagaType.fromClass(OrderState.class), OrderState.class)
-            .get()
-            .status());
+        sagaStore.load(sagaId, SagaType.of("order-state"), OrderState.class).get().status());
 
     // ...but the skipped event is now recorded, so replayAll can re-deliver it after the fix ships.
     var entries = dlq.findBySaga(sagaId);
@@ -450,23 +446,21 @@ class SagaRunnerTest {
   void compensatingSaga_resumesCompensationOnRedelivery_withoutForwardEvolveOrHandle() {
     sagaStore.create(
         SagaId.of("saga-order-compensating"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaStatus.RUNNING, "order-compensating"),
         SagaStatus.RUNNING);
     // A prior owner claimed the episode: CAS RUNNING (v1) -> COMPENSATING (v2), then crashed before
     // the terminal write.
     sagaStore.update(
         SagaId.of("saga-order-compensating"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaStatus.COMPENSATING, "order-compensating"),
         SagaStatus.COMPENSATING,
         1L);
     var claimed =
         sagaStore
             .load(
-                SagaId.of("saga-order-compensating"),
-                SagaType.fromClass(OrderState.class),
-                OrderState.class)
+                SagaId.of("saga-order-compensating"), SagaType.of("order-state"), OrderState.class)
             .get();
     assertEquals(SagaStatus.COMPENSATING, claimed.status());
     assertEquals(2L, claimed.version());
@@ -484,9 +478,7 @@ class SagaRunnerTest {
     var after =
         sagaStore
             .load(
-                SagaId.of("saga-order-compensating"),
-                SagaType.fromClass(OrderState.class),
-                OrderState.class)
+                SagaId.of("saga-order-compensating"), SagaType.of("order-state"), OrderState.class)
             .get();
     assertEquals(SagaStatus.COMPENSATED, after.status());
     assertEquals(3L, after.version());
@@ -535,7 +527,7 @@ class SagaRunnerTest {
     // Saga state must still be persisted
     assertTrue(
         sagaStore
-            .load(SagaId.of("saga-order-5"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("saga-order-5"), SagaType.of("order-state"), OrderState.class)
             .isPresent(),
         "Saga state must be saved even when compensation fails");
   }
@@ -556,7 +548,7 @@ class SagaRunnerTest {
     assertEquals(
         SagaStatus.RUNNING,
         sagaStore
-            .load(SagaId.of("saga-order-4"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("saga-order-4"), SagaType.of("order-state"), OrderState.class)
             .get()
             .status(),
         "Saga state must not be overwritten by replay");
@@ -731,7 +723,7 @@ class SagaRunnerTest {
           {
             delegate.create(
                 SagaId.of("saga-order-concurrent"),
-                SagaType.fromClass(OrderState.class),
+                SagaType.of("order-state"),
                 new OrderState(SagaStatus.RUNNING, "order-concurrent"),
                 SagaStatus.RUNNING); // the winner: genesis applied
           }
@@ -869,7 +861,7 @@ class SagaRunnerTest {
           {
             delegate.create(
                 SagaId.of("saga-order-stale"),
-                SagaType.fromClass(OrderState.class),
+                SagaType.of("order-state"),
                 new OrderState(SagaStatus.RUNNING, "order-stale"),
                 SagaStatus.RUNNING);
           }
@@ -1072,41 +1064,6 @@ class SagaRunnerTest {
         .hasMessageContaining("idempotent");
   }
 
-  /**
-   * A saga state class whose fully-qualified name the {@code saga_type} column cannot hold is
-   * refused when the runner is built, not on the first delivered event.
-   */
-  @Test
-  void builder_rejects_a_state_class_name_the_saga_type_column_cannot_hold() throws Exception {
-    byte[] bytes =
-        ClassFile.of().build(ClassDesc.of("org.streamrune.runtime." + "L".repeat(240)), cb -> {});
-    Class<?> longNamed = MethodHandles.lookup().defineHiddenClass(bytes, false).lookupClass();
-    assertTrue(longNamed.getName().length() > 255);
-    @SuppressWarnings("unchecked")
-    Class<OrderState> longStateType = (Class<OrderState>) (Class<?>) longNamed;
-    var longNamedSaga =
-        new OrderFulfillmentSaga() {
-          @Override
-          public Class<OrderState> stateType() {
-            return longStateType;
-          }
-        };
-
-    assertThatThrownBy(
-            () ->
-                SagaRunner.<OrderState>builder()
-                    .orchestrator(longNamedSaga)
-                    .sagaStore(sagaStore)
-                    .commandBus(commandBus)
-                    .sagaDeadLetterStore(new InMemorySagaDeadLetterStore(sagaStore))
-                    // The bus is a test double that stores nothing; the fence is tested in
-                    // SagaForwardFence*Test.
-                    .forwardFence(false)
-                    .build())
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("at most 255");
-  }
-
   // ========== Correlation propagation ==========
 
   @Test
@@ -1130,7 +1087,7 @@ class SagaRunnerTest {
     RequestContext ctx = capturingBus.contexts.getFirst();
     assertNotNull(ctx, "the saga runner must bind a request context around the command bus");
     // The reserved form of the saga id; the saga id is "saga-" + orderId (see extractSagaId).
-    assertEquals("streamrune:saga:saga-order-1", ctx.correlationId().value());
+    assertEquals("streamrune:saga:order-state:saga-order-1", ctx.correlationId().value());
   }
 
   @Test
@@ -1163,7 +1120,7 @@ class SagaRunnerTest {
     RequestContext ctx = capturingBus.contexts.getFirst();
     assertNotNull(ctx);
     // correlation id is overridden to the reserved form of the saga id...
-    assertEquals("streamrune:saga:saga-order-7", ctx.correlationId().value());
+    assertEquals("streamrune:saga:order-state:saga-order-7", ctx.correlationId().value());
     // ...while ambient trace / user / baggage are preserved.
     assertNotNull(ctx.traceId());
     assertEquals("trace-ambient", ctx.traceId().value());
@@ -1199,7 +1156,7 @@ class SagaRunnerTest {
     // Both the primary and the compensation ran under the saga-correlated context.
     for (RequestContext ctx : capturingBus.contexts) {
       assertNotNull(ctx, "every dispatch (primary + compensation) must bind a context");
-      assertEquals("streamrune:saga:saga-order-8", ctx.correlationId().value());
+      assertEquals("streamrune:saga:order-state:saga-order-8", ctx.correlationId().value());
     }
   }
 }

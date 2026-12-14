@@ -200,7 +200,6 @@ class SagaTimeoutRunnerFollowerTest {
               .decider(p.saga)
               .sagaStore(p.sagaStore)
               .commandBus(p.bus)
-              .sagaType(SagaStepLockFixture.TYPE)
               .clock(p.clock)
               .stepLock(new SagaStepLock())
               .build();
@@ -225,7 +224,6 @@ class SagaTimeoutRunnerFollowerTest {
               .decider(p.saga)
               .sagaStore(p.sagaStore)
               .commandBus(p.bus)
-              .sagaType(SagaStepLockFixture.TYPE)
               .sagaRunner(p.runner);
       org.assertj.core.api.Assertions.assertThatThrownBy(() -> builder.anchorGrace(null))
           .isInstanceOf(NullPointerException.class)

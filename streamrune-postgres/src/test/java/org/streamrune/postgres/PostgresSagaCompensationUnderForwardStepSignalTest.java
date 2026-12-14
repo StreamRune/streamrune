@@ -108,7 +108,7 @@ class PostgresSagaCompensationUnderForwardStepSignalTest {
   record State(SagaStatus status, String orderId) implements SagaState {}
 
   private static final String ORDER = "42";
-  private static final SagaType TYPE = SagaType.fromClass(State.class);
+  private static final SagaType TYPE = SagaType.of("state");
   private static final Duration TIMEOUT = Duration.ofMinutes(5);
 
   /** Stores one event per command. */
@@ -133,6 +133,11 @@ class PostgresSagaCompensationUnderForwardStepSignalTest {
 
   /** The start event issues one forward command; the compensation is a release and a refund. */
   static final class OrderSaga implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     @Override
     public Class<State> stateType() {
       return State.class;
@@ -289,7 +294,6 @@ class PostgresSagaCompensationUnderForwardStepSignalTest {
               .decider(saga)
               .sagaStore(sagaStore)
               .commandBus(bus)
-              .sagaType(TYPE)
               .clock(Clock.fixed(Instant.now().plus(TIMEOUT).plus(TIMEOUT), ZoneOffset.UTC))
               // A lock of its own: this timeout runner stands for one on another node, whose
               // claim the step lock of this node's runner does not hold back.

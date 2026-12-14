@@ -10,7 +10,6 @@ import org.streamrune.core.IdGenerator;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrigin;
-import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
@@ -22,8 +21,8 @@ import org.streamrune.core.types.Version;
  *
  * <p>In production the command bus alone writes {@link EventMetadata#sagaOrigin()}. Use this helper
  * to feed a saga, a projection or a listener under test an event that looks like the reply to a
- * saga's own command ({@link #causedBy(Class, SagaId, StreamId, DomainEvent)}), or like the event
- * of a command a listener dispatched for such an event inside {@link
+ * saga's own command ({@link #causedBy(SagaType, SagaId, StreamId, DomainEvent)}), or like the
+ * event of a command a listener dispatched for such an event inside {@link
  * StreamRuneContext#continuing(EventEnvelope)} ({@link #continuationOf}): one hop further, with the
  * causing event's id as its causation id.
  *
@@ -37,17 +36,16 @@ public final class SagaEnvelopes {
 
   /**
    * Metadata of an event produced by a command the saga dispatched itself: the saga's origin at hop
-   * 0, the correlation id saga dispatch binds (the origin's, {@code streamrune:saga:<sagaId>}),
-   * generated event and command ids, the current instant, and no trace, user, causation id or
-   * baggage.
+   * 0, the correlation id saga dispatch binds (the origin's, {@code
+   * streamrune:saga:<sagaType>:<sagaId>}), generated event and command ids, the current instant,
+   * and no trace, user, causation id or baggage.
    *
-   * @param stateType the saga's state class; its saga type is derived as the runners derive it
+   * @param sagaType the saga's name, the {@code sagaType()} of its orchestrator or decider
    * @param sagaId the dispatching saga instance
    * @return metadata naming the saga as the origin
    */
-  public static EventMetadata metadataCausedBy(
-      Class<? extends SagaState> stateType, SagaId sagaId) {
-    SagaOrigin origin = SagaOrigin.dispatchedBy(SagaType.fromClass(stateType), sagaId);
+  public static EventMetadata metadataCausedBy(SagaType sagaType, SagaId sagaId) {
+    SagaOrigin origin = SagaOrigin.dispatchedBy(sagaType, sagaId);
     return new EventMetadata(
         IdGenerator.generateEventId(),
         IdGenerator.generateCommandId(),
@@ -62,32 +60,32 @@ public final class SagaEnvelopes {
 
   /**
    * An envelope for {@code event} as the first event of {@code streamId}, not yet stored (initial
-   * global offset and version), carrying {@link #metadataCausedBy(Class, SagaId)}. The event is
+   * global offset and version), carrying {@link #metadataCausedBy(SagaType, SagaId)}. The event is
    * named by its simple name ({@link TestEventTypes#simpleName(Class)}).
    *
    * <p>The envelope sits at global offset 0. A {@code SagaRunner} skips an event at or below the
    * offset its saga applied last, as a redelivery, so hand this envelope to a runner only after
    * appending it to an event store (the store assigns the offset; read it back), or build an
-   * envelope of your own at a later offset around {@link #metadataCausedBy(Class, SagaId)}. A store
-   * accepts the envelope only if its registry reads the simple name back as the event's class:
-   * register the event under its simple name there, or build the envelope with {@code new
+   * envelope of your own at a later offset around {@link #metadataCausedBy(SagaType, SagaId)}. A
+   * store accepts the envelope only if its registry reads the simple name back as the event's
+   * class: register the event under its simple name there, or build the envelope with {@code new
    * EventEnvelope(...)} and the store registry's {@code eventTypeOf(event.getClass())}.
    *
-   * @param stateType the saga's state class
+   * @param sagaType the saga's name, the {@code sagaType()} of its orchestrator or decider
    * @param sagaId the dispatching saga instance
    * @param streamId the stream the event belongs to
    * @param event the event payload
    * @return the saga-caused envelope
    */
   public static EventEnvelope causedBy(
-      Class<? extends SagaState> stateType, SagaId sagaId, StreamId streamId, DomainEvent event) {
+      SagaType sagaType, SagaId sagaId, StreamId streamId, DomainEvent event) {
     return new EventEnvelope(
         GlobalOffset.initial(),
         streamId,
         Version.initial(),
         TestEventTypes.simpleName(event.getClass()),
         event,
-        metadataCausedBy(stateType, sagaId));
+        metadataCausedBy(sagaType, sagaId));
   }
 
   /**
@@ -102,7 +100,7 @@ public final class SagaEnvelopes {
    * correlation id of {@code cause} when it carries no origin), the trace of {@code cause}, no user
    * and no baggage, and generated event and command ids.
    *
-   * @param cause the event the command reacts to, typically {@link #causedBy(Class, SagaId,
+   * @param cause the event the command reacts to, typically {@link #causedBy(SagaType, SagaId,
    *     StreamId, DomainEvent)} or another continuation
    * @return the metadata of the continuation's event
    * @throws NullPointerException if {@code cause} is {@code null}
@@ -121,7 +119,7 @@ public final class SagaEnvelopes {
    * of a command a listener dispatched inside {@code StreamRuneContext.continuing(cause)}. The
    * event is named by its simple name ({@link TestEventTypes#simpleName(Class)}).
    *
-   * <p>The notes on the offset and on the store's registry of {@link #causedBy(Class, SagaId,
+   * <p>The notes on the offset and on the store's registry of {@link #causedBy(SagaType, SagaId,
    * StreamId, DomainEvent)} apply.
    *
    * @param cause the event the command reacts to
@@ -146,10 +144,10 @@ public final class SagaEnvelopes {
 
   /**
    * A saga-caused envelope {@code hop} continuations away from the saga's own dispatch: {@link
-   * #causedBy(Class, SagaId, StreamId, DomainEvent)} for hop 0, and for a later hop the last of a
-   * chain of {@link #continuationOf} envelopes that starts there, each caused by the one before.
+   * #causedBy(SagaType, SagaId, StreamId, DomainEvent)} for hop 0, and for a later hop the last of
+   * a chain of {@link #continuationOf} envelopes that starts there, each caused by the one before.
    *
-   * @param stateType the saga's state class
+   * @param sagaType the saga's name, the {@code sagaType()} of its orchestrator or decider
    * @param sagaId the dispatching saga instance
    * @param hop how many continuations lie between the saga's dispatch and the event; 0 or more
    * @param streamId the stream the event belongs to
@@ -159,15 +157,11 @@ public final class SagaEnvelopes {
    * @throws IllegalArgumentException if {@code hop} is negative
    */
   public static EventEnvelope causedBy(
-      Class<? extends SagaState> stateType,
-      SagaId sagaId,
-      int hop,
-      StreamId streamId,
-      DomainEvent event) {
+      SagaType sagaType, SagaId sagaId, int hop, StreamId streamId, DomainEvent event) {
     if (hop < 0) {
       throw new IllegalArgumentException("hop must be 0 or more, got " + hop);
     }
-    EventEnvelope envelope = causedBy(stateType, sagaId, streamId, event);
+    EventEnvelope envelope = causedBy(sagaType, sagaId, streamId, event);
     for (int i = 0; i < hop; i++) {
       envelope = continuationOf(envelope, streamId, event);
     }

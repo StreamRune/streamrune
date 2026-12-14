@@ -315,7 +315,7 @@ class EventStoreDefaultMethodsTest {
   }
 
   private static final SagaOrigin FORWARD_OF =
-      SagaOrigin.dispatchedBy(SagaType.of("orders.Fulfillment"), SagaId.of("saga-1"));
+      SagaOrigin.dispatchedBy(SagaType.of("orders.fulfillment"), SagaId.of("saga-1"));
 
   @Test
   void appendWithKeyWithoutAForwardOrigin_delegatesToTheFiveArgumentMethod() {

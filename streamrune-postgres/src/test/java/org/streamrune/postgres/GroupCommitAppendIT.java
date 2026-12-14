@@ -82,7 +82,7 @@ class GroupCommitAppendIT {
 
   private static final Duration BOUND = Duration.ofSeconds(5);
   private static final String BATCHER_THREAD = "streamrune-append-batcher-";
-  private static final SagaType SAGA_TYPE = SagaType.of("batch.Saga");
+  private static final SagaType SAGA_TYPE = SagaType.of("batch.saga");
   private static final Pattern ACTUAL_HEAD = Pattern.compile("but actual head is (\\d+)$");
 
   private static final EventTypeRegistry TYPES =
@@ -376,7 +376,7 @@ class GroupCommitAppendIT {
     SagaOrigin saga = SagaOrigin.dispatchedBy(SAGA_TYPE, SagaId.of("done"));
     execute(
         "INSERT INTO saga_state (saga_id, saga_type, status, state_json)"
-            + " VALUES ('done', 'batch.Saga', 'COMPLETED', '{}')");
+            + " VALUES ('done', 'batch.saga', 'COMPLETED', '{}')");
 
     assertThatThrownBy(
             () -> keyed(store, TestStreams.stream("fenced"), IdempotencyKey.of("fenced"), saga))

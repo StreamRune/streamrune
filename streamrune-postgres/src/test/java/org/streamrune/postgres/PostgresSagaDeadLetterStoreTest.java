@@ -121,7 +121,7 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void publish_then_findBySaga_roundtrip() {
     var sid = SagaId.of("saga-order-1");
-    var type = SagaType.of("OrderFulfillmentSaga");
+    var type = SagaType.of("order-fulfillment-saga");
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
 
     store.publish(entry(sid, type, 1L, "boom", now));
@@ -142,7 +142,7 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void publish_then_findAll_includes_entry() {
     var sid = SagaId.of("saga-order-2");
-    store.publish(entry(sid, SagaType.of("T"), 10L, "err", Instant.now()));
+    store.publish(entry(sid, SagaType.of("t"), 10L, "err", Instant.now()));
 
     var all = store.findAll(10);
     assertEquals(1, all.size());
@@ -153,7 +153,7 @@ class PostgresSagaDeadLetterStoreTest {
   void publish_isIdempotent_onSameSagaAndOffset() {
     var sid = SagaId.of("saga-idempotent");
     var off = GlobalOffset.of(42L);
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
 
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
@@ -181,8 +181,8 @@ class PostgresSagaDeadLetterStoreTest {
   void findBySaga_filters_by_saga_id() {
     var s1 = SagaId.of("saga-filter-1");
     var s2 = SagaId.of("saga-filter-2");
-    store.publish(entry(s1, SagaType.of("T"), 100L, "err", Instant.now()));
-    store.publish(entry(s2, SagaType.of("T"), 200L, "err", Instant.now()));
+    store.publish(entry(s1, SagaType.of("t"), 100L, "err", Instant.now()));
+    store.publish(entry(s2, SagaType.of("t"), 200L, "err", Instant.now()));
 
     assertEquals(1, store.findBySaga(s1).size());
     assertEquals(1, store.findBySaga(s2).size());
@@ -192,9 +192,9 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void findAll_respects_limit() {
     var sid = SagaId.of("saga-limit");
-    store.publish(entry(sid, SagaType.of("T"), 1L, "a", Instant.now()));
-    store.publish(entry(sid, SagaType.of("T"), 2L, "b", Instant.now()));
-    store.publish(entry(sid, SagaType.of("T"), 3L, "c", Instant.now()));
+    store.publish(entry(sid, SagaType.of("t"), 1L, "a", Instant.now()));
+    store.publish(entry(sid, SagaType.of("t"), 2L, "b", Instant.now()));
+    store.publish(entry(sid, SagaType.of("t"), 3L, "c", Instant.now()));
 
     assertEquals(2, store.findAll(2).size());
   }
@@ -205,7 +205,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             null,
-            SagaType.of("T"),
+            SagaType.of("t"),
             GlobalOffset.of(999L),
             EventType.of("UnknownEvent"),
             "java.lang.IllegalArgumentException",
@@ -215,7 +215,7 @@ class PostgresSagaDeadLetterStoreTest {
     var all = store.findAll(10);
     assertEquals(1, all.size());
     assertNull(all.getFirst().sagaId());
-    assertEquals(SagaType.of("T"), all.getFirst().sagaType());
+    assertEquals(SagaType.of("t"), all.getFirst().sagaType());
   }
 
   @Test
@@ -276,7 +276,7 @@ class PostgresSagaDeadLetterStoreTest {
     // survive; there is no payload field to assert absent on the entry (compile-time reality:
     // SagaDeadLetterEntry has 7 components, none of them a payload).
     var sid = SagaId.of("saga-gdpr-1");
-    var type = SagaType.of("OrderFulfillmentSaga");
+    var type = SagaType.of("order-fulfillment-saga");
     var offset = GlobalOffset.of(4242L);
 
     store.publish(entry(sid, type, 4242L, "boom", Instant.now()));
@@ -291,7 +291,7 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void discard_removesExactEntry_returnsTrue() {
     var sid = SagaId.of("saga-discard-1");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     store.publish(entry(sid, type, 7L, "boom", Instant.now()));
     store.publish(entry(sid, type, 9L, "boom", Instant.now()));
 
@@ -305,9 +305,9 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void discard_missingEntry_returnsFalse() {
     var sid = SagaId.of("saga-discard-2");
-    store.publish(entry(sid, SagaType.of("T"), 7L, "boom", Instant.now()));
+    store.publish(entry(sid, SagaType.of("t"), 7L, "boom", Instant.now()));
 
-    assertFalse(store.discard(sid, SagaType.of("T"), GlobalOffset.of(999L)));
+    assertFalse(store.discard(sid, SagaType.of("t"), GlobalOffset.of(999L)));
   }
 
   @Test
@@ -315,20 +315,20 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             null,
-            SagaType.of("T"),
+            SagaType.of("t"),
             GlobalOffset.of(1234L),
             EventType.of("UnknownEvent"),
             "java.lang.IllegalArgumentException",
             "no saga found",
             Instant.now()));
 
-    assertTrue(store.discard(null, SagaType.of("T"), GlobalOffset.of(1234L)));
+    assertTrue(store.discard(null, SagaType.of("t"), GlobalOffset.of(1234L)));
     assertTrue(store.findAll(10).isEmpty());
 
     // null must NOT match a non-null saga row at the same offset
     var s1 = SagaId.of("saga-discard-3");
-    store.publish(entry(s1, SagaType.of("T"), 1234L, "boom", Instant.now()));
-    assertFalse(store.discard(null, SagaType.of("T"), GlobalOffset.of(1234L)));
+    store.publish(entry(s1, SagaType.of("t"), 1234L, "boom", Instant.now()));
+    assertFalse(store.discard(null, SagaType.of("t"), GlobalOffset.of(1234L)));
   }
 
   /**
@@ -349,7 +349,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             null,
-            SagaType.of("T"),
+            SagaType.of("t"),
             offset,
             EventType.of("UnknownEvent"),
             "java.lang.IllegalArgumentException",
@@ -358,7 +358,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             null,
-            SagaType.of("T"),
+            SagaType.of("t"),
             offset,
             EventType.of("UnknownEvent"),
             "java.lang.IllegalArgumentException",
@@ -373,21 +373,21 @@ class PostgresSagaDeadLetterStoreTest {
     assertTrue(all.stream().allMatch(e -> e.eventOffset().equals(offset)));
 
     // discard(null, type, offset) matches saga_id IS NULL — clears both stray rows at once.
-    assertTrue(store.discard(null, SagaType.of("T"), offset));
+    assertTrue(store.discard(null, SagaType.of("t"), offset));
     assertTrue(store.findAll(10).isEmpty());
   }
 
   @Test
   void deleteOlderThan_removesStrictlyOlder_returnsCount() throws Exception {
     var sid = SagaId.of("saga-retention");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     Instant tMinus1d = now.minus(1, java.time.temporal.ChronoUnit.DAYS);
     Instant tMinus2d = now.minus(2, java.time.temporal.ChronoUnit.DAYS);
 
     // A named entry with NO saga row is a row-less FAULTED saga's record and is
     // shielded; ordinary prunable data belongs to a saga that recovered or terminalized.
-    insertSagaRow("saga-retention", "T", "COMPLETED");
+    insertSagaRow("saga-retention", "t", "COMPLETED");
     store.publish(entry(sid, type, 1L, "a", tMinus2d));
     store.publish(entry(sid, type, 2L, "b", tMinus1d));
     store.publish(entry(sid, type, 3L, "c", now));
@@ -405,7 +405,7 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void publish_upsert_refreshesFaultedAt_butNeverResetsFirstFaultedAt() {
     var sid = SagaId.of("saga-first-fault");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant day0 = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(5, ChronoUnit.DAYS);
     Instant day5 = day0.plus(5, ChronoUnit.DAYS);
 
@@ -426,11 +426,11 @@ class PostgresSagaDeadLetterStoreTest {
   void deleteOlderThan_prunesOnFirstFaultedAt_reQuarantineCannotExtendRetentionLife()
       throws Exception {
     var sid = SagaId.of("saga-retention-first");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     Instant tMinus8d = now.minus(8, ChronoUnit.DAYS);
 
-    insertSagaRow("saga-retention-first", "T", "COMPLETED"); // Prunable only with a row
+    insertSagaRow("saga-retention-first", "t", "COMPLETED"); // Prunable only with a row
     // First faulted 8 days ago; a failed replay re-quarantined it TODAY (fresh faulted_at).
     store.publish(entry(sid, type, 1L, "first fault", tMinus8d));
     store.publish(entry(sid, type, 1L, "still poison", now));
@@ -449,7 +449,7 @@ class PostgresSagaDeadLetterStoreTest {
   void publish_sevenArgEntry_defaultsFirstFaultedAtToFaultedAt() {
     var sid = SagaId.of("saga-first-default");
     Instant faultedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
-    store.publish(entry(sid, SagaType.of("T"), 1L, "boom", faultedAt));
+    store.publish(entry(sid, SagaType.of("t"), 1L, "boom", faultedAt));
 
     assertThat(store.findBySaga(sid).getFirst().firstFaultedAt())
         .isCloseTo(faultedAt, org.assertj.core.api.Assertions.within(1, ChronoUnit.SECONDS));
@@ -467,11 +467,11 @@ class PostgresSagaDeadLetterStoreTest {
     // replay() reporting ENTRY_NOT_FOUND. Entries whose saga recovered or terminalized — and
     // unresolved null-saga entries — stay prunable. A NAMED entry whose saga has NO row
     // is the sole record of a saga FAULTED without a row and is shielded too.
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     Instant old = now.minus(8, ChronoUnit.DAYS);
 
-    insertSagaRow("saga-faulted-x", "T", "FAULTED");
+    insertSagaRow("saga-faulted-x", "t", "FAULTED");
     store.publish(entry(SagaId.of("saga-faulted-x"), type, 1L, "poison", old));
     store.publish(entry(SagaId.of("saga-rowless-y"), type, 2L, "stale", old));
     store.publish(
@@ -504,7 +504,7 @@ class PostgresSagaDeadLetterStoreTest {
   void deleteOlderThan_retainsNamedEntryOfARowlessSaga_andCountsIt() throws Exception {
     // A saga FAULTED without a row (markFaulted skipped the create — initialState threw) owns
     // exactly this entry; pre-fix it aged out at retention and the backlog gauge read 0.
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     store.publish(
         entry(
@@ -525,7 +525,7 @@ class PostgresSagaDeadLetterStoreTest {
     // The keep signal, applied by retention: the null-saga entry's resolved target has
     // no row but owns its own genesis record, so it is FAULTED without a row and still owes the
     // event a delivery. Both entries are shielded and both are counted.
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     Instant old = now.minus(8, ChronoUnit.DAYS);
     store.publish(entry(SagaId.of("target-rowless"), type, 1L, "genesis poison", old));
@@ -543,7 +543,7 @@ class PostgresSagaDeadLetterStoreTest {
     // A RESOLVED null-saga entry is operator-attended by construction — shielded
     // and counted even when its target never started (no row, no record); only the replayer's
     // discard or a successful replay removes it.
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     store.publish(entry(null, type, 3L, "routing failure", now.minus(8, ChronoUnit.DAYS)));
     store.setResolvedTarget(type, GlobalOffset.of(3L), SagaId.of("never-started"));
@@ -557,9 +557,9 @@ class PostgresSagaDeadLetterStoreTest {
   void deleteOlderThan_prunesOnceSagaLeavesFaulted() throws Exception {
     // The guard protects exactly the FAULTED state: once the saga recovered/terminalized the
     // entry is stale metadata again and retention applies.
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-    insertSagaRow("saga-recovered-z", "T", "COMPENSATED");
+    insertSagaRow("saga-recovered-z", "t", "COMPENSATED");
     store.publish(
         entry(SagaId.of("saga-recovered-z"), type, 1L, "old", now.minus(8, ChronoUnit.DAYS)));
 
@@ -580,8 +580,8 @@ class PostgresSagaDeadLetterStoreTest {
     // of its own here). The foreign row's status is deliberately the most "releasing" one.
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     Instant old = now.minus(8, ChronoUnit.DAYS);
-    insertSagaRow("saga-cross-type", "TypeB", "COMPLETED");
-    store.publish(entry(SagaId.of("saga-cross-type"), SagaType.of("TypeA"), 1L, "old", old));
+    insertSagaRow("saga-cross-type", "type-b", "COMPLETED");
+    store.publish(entry(SagaId.of("saga-cross-type"), SagaType.of("type-a"), 1L, "old", old));
 
     int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER);
 
@@ -607,22 +607,22 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void setResolvedTarget_stampsNullSagaEntriesTypeScoped_neverNamedRows() throws Exception {
     var offset = GlobalOffset.of(9100L);
-    store.publish(nullSagaEntry(SagaType.of("TypeA"), 9100L, Instant.now()));
-    store.publish(nullSagaEntry(SagaType.of("TypeB"), 9100L, Instant.now()));
+    store.publish(nullSagaEntry(SagaType.of("type-a"), 9100L, Instant.now()));
+    store.publish(nullSagaEntry(SagaType.of("type-b"), 9100L, Instant.now()));
     store.publish(
-        entry(SagaId.of("saga-named-9100"), SagaType.of("TypeA"), 9100L, "x", Instant.now()));
+        entry(SagaId.of("saga-named-9100"), SagaType.of("type-a"), 9100L, "x", Instant.now()));
 
-    store.setResolvedTarget(SagaType.of("TypeA"), offset, SagaId.of("target-s"));
+    store.setResolvedTarget(SagaType.of("type-a"), offset, SagaId.of("target-s"));
 
     var all = store.findAll(10);
     var typeA =
-        all.stream().filter(e -> SagaType.of("TypeA").equals(e.sagaType()) && e.sagaId() == null);
+        all.stream().filter(e -> SagaType.of("type-a").equals(e.sagaType()) && e.sagaId() == null);
     assertTrue(
         typeA.allMatch(e -> SagaId.of("target-s").equals(e.targetSagaId())),
         "own type's null-saga entry is stamped and round-trips");
     assertTrue(
         all.stream()
-            .filter(e -> SagaType.of("TypeB").equals(e.sagaType()))
+            .filter(e -> SagaType.of("type-b").equals(e.sagaType()))
             .allMatch(e -> e.targetSagaId() == null),
         "a foreign type's null-saga entry is never stamped");
     assertTrue(
@@ -638,10 +638,10 @@ class PostgresSagaDeadLetterStoreTest {
     // record of a never-consumed event the FAULTED target still owes a delivery.
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     Instant old = now.minus(8, ChronoUnit.DAYS);
-    insertSagaRow("target-faulted-s", "T", "FAULTED");
-    store.publish(nullSagaEntry(SagaType.of("T"), 9200L, old));
+    insertSagaRow("target-faulted-s", "t", "FAULTED");
+    store.publish(nullSagaEntry(SagaType.of("t"), 9200L, old));
     store.setResolvedTarget(
-        SagaType.of("T"), GlobalOffset.of(9200L), SagaId.of("target-faulted-s"));
+        SagaType.of("t"), GlobalOffset.of(9200L), SagaId.of("target-faulted-s"));
 
     int removed = store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER);
 
@@ -657,10 +657,10 @@ class PostgresSagaDeadLetterStoreTest {
   void deleteOlderThan_keepsAResolvedNullSagaEntryAfterItsTargetRecovers() throws Exception {
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
     Instant old = now.minus(8, ChronoUnit.DAYS);
-    insertSagaRow("target-recovered-s", "T", "RUNNING");
-    store.publish(nullSagaEntry(SagaType.of("T"), 9300L, old));
+    insertSagaRow("target-recovered-s", "t", "RUNNING");
+    store.publish(nullSagaEntry(SagaType.of("t"), 9300L, old));
     store.setResolvedTarget(
-        SagaType.of("T"), GlobalOffset.of(9300L), SagaId.of("target-recovered-s"));
+        SagaType.of("t"), GlobalOffset.of(9300L), SagaId.of("target-recovered-s"));
 
     assertEquals(
         0,
@@ -675,7 +675,7 @@ class PostgresSagaDeadLetterStoreTest {
     // unattended records (the FAULTED target has been on the faulted_backlog gauge the whole
     // time via its own named entry).
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-    store.publish(nullSagaEntry(SagaType.of("T"), 9400L, now.minus(8, ChronoUnit.DAYS)));
+    store.publish(nullSagaEntry(SagaType.of("t"), 9400L, now.minus(8, ChronoUnit.DAYS)));
 
     assertEquals(1, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER));
   }
@@ -692,7 +692,7 @@ class PostgresSagaDeadLetterStoreTest {
    */
   @Test
   void deleteOlderThan_keepsDrainingWhenAConcurrentAnchorWriteShortensAChunk() throws Exception {
-    var type = SagaType.of("H3DrainT");
+    var type = SagaType.of("h3-drain-t");
     Instant old = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(30, ChronoUnit.DAYS);
     int prunable = 1500;
     try (var conn = dataSource.getConnection();
@@ -736,10 +736,10 @@ class PostgresSagaDeadLetterStoreTest {
     // The resolution itself is the shield — the target row's type and status are
     // not consulted (the replayer only ever resolves through the entry's own type's routers).
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-    insertSagaRow("target-cross-s", "TypeB", "FAULTED");
-    store.publish(nullSagaEntry(SagaType.of("TypeA"), 9500L, now.minus(8, ChronoUnit.DAYS)));
+    insertSagaRow("target-cross-s", "type-b", "FAULTED");
+    store.publish(nullSagaEntry(SagaType.of("type-a"), 9500L, now.minus(8, ChronoUnit.DAYS)));
     store.setResolvedTarget(
-        SagaType.of("TypeA"), GlobalOffset.of(9500L), SagaId.of("target-cross-s"));
+        SagaType.of("type-a"), GlobalOffset.of(9500L), SagaId.of("target-cross-s"));
 
     assertEquals(0, store.deleteOlderThan(now.minus(7, ChronoUnit.DAYS), StopSignal.NEVER));
   }
@@ -752,7 +752,7 @@ class PostgresSagaDeadLetterStoreTest {
     // conflicting — so this pins the NAMED-row conflict path plus the null-saga stamp surviving
     // alongside the new row.
     var sid = SagaId.of("saga-target-keep");
-    store.publish(entry(sid, SagaType.of("T"), 9600L, "boom", Instant.now()));
+    store.publish(entry(sid, SagaType.of("t"), 9600L, "boom", Instant.now()));
     try (var conn = dataSource.getConnection();
         var stmt = conn.createStatement()) {
       stmt.execute(
@@ -760,7 +760,7 @@ class PostgresSagaDeadLetterStoreTest {
               + " WHERE saga_id = 'saga-target-keep'");
     }
 
-    store.publish(entry(sid, SagaType.of("T"), 9600L, "boom again", Instant.now()));
+    store.publish(entry(sid, SagaType.of("t"), 9600L, "boom again", Instant.now()));
 
     assertEquals(
         SagaId.of("kept-target"),
@@ -771,11 +771,11 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void countFaultedBacklog_countsTargetFaultedNullSagaEntries() throws Exception {
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-    insertSagaRow("target-bk-s", "T", "FAULTED");
-    store.publish(nullSagaEntry(SagaType.of("T"), 9700L, now));
+    insertSagaRow("target-bk-s", "t", "FAULTED");
+    store.publish(nullSagaEntry(SagaType.of("t"), 9700L, now));
     assertEquals(0, store.countFaultedBacklog(), "unresolved null-saga entry is not counted");
 
-    store.setResolvedTarget(SagaType.of("T"), GlobalOffset.of(9700L), SagaId.of("target-bk-s"));
+    store.setResolvedTarget(SagaType.of("t"), GlobalOffset.of(9700L), SagaId.of("target-bk-s"));
 
     assertEquals(
         1,
@@ -792,12 +792,12 @@ class PostgresSagaDeadLetterStoreTest {
     // guard's complement, with identical scoping (own-type only; a named entry with no
     // own-type row is a row-less FAULTED saga's record and IS counted) but WITHOUT any age
     // filter: the question is "how many sagas are stranded right now?".
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
 
-    insertSagaRow("saga-bk-faulted", "T", "FAULTED");
-    insertSagaRow("saga-bk-recovered", "T", "COMPENSATED");
-    insertSagaRow("saga-bk-cross", "TypeB", "FAULTED");
+    insertSagaRow("saga-bk-faulted", "t", "FAULTED");
+    insertSagaRow("saga-bk-recovered", "t", "COMPENSATED");
+    insertSagaRow("saga-bk-cross", "type-b", "FAULTED");
 
     store.publish(entry(SagaId.of("saga-bk-faulted"), type, 1L, "poison", now)); // counted
     store.publish(entry(SagaId.of("saga-bk-faulted"), type, 2L, "poison2", now)); // counted
@@ -805,7 +805,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(
         entry(SagaId.of("saga-bk-rowless"), type, 4L, "stale", now)); // counted: row-less FAULTED
     store.publish(
-        entry(SagaId.of("saga-bk-cross"), SagaType.of("TypeA"), 5L, "x", now)); // counted: no
+        entry(SagaId.of("saga-bk-cross"), SagaType.of("type-a"), 5L, "x", now)); // counted: no
     // TypeA row (the TypeB row is a different saga type's)
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
@@ -822,9 +822,9 @@ class PostgresSagaDeadLetterStoreTest {
 
   @Test
   void countFaultedBacklog_dropsToZeroOnceTheSagaLeavesFaulted() throws Exception {
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-    insertSagaRow("saga-bk-replayed", "T", "FAULTED");
+    insertSagaRow("saga-bk-replayed", "t", "FAULTED");
     store.publish(entry(SagaId.of("saga-bk-replayed"), type, 1L, "poison", now));
     assertEquals(1, store.countFaultedBacklog());
 
@@ -853,7 +853,7 @@ class PostgresSagaDeadLetterStoreTest {
   void deleteOlderThan_neverPrunesEntriesOfAFaultedOrShieldedOwner() {
     var rows = sagaRows();
     var a = SagaId.of("dl-saga-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     rows.setDeadLetterPending(a, type, true);
     store.publish(entry(a, type, 10L, "boom", T0));
@@ -867,7 +867,7 @@ class PostgresSagaDeadLetterStoreTest {
   void deleteOlderThan_prunesEntriesOfAHealthyUnshieldedOwner_andUnroutableNullEntries() {
     var rows = sagaRows();
     var a = SagaId.of("dl-saga-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     store.publish(entry(a, type, 10L, "boom", T0));
     store.publish(nullSagaEntry(type, 11L, T0)); // no target: unroutable garbage
@@ -878,7 +878,7 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void deleteOlderThan_neverPrunesANamedEntryWhoseSagaHasNoRow() {
     // the row-less residual: initialState threw
-    store.publish(entry(SagaId.of("dl-saga-a"), SagaType.of("T"), 10L, "boom", T0));
+    store.publish(entry(SagaId.of("dl-saga-a"), SagaType.of("t"), 10L, "boom", T0));
     assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
   }
 
@@ -886,7 +886,7 @@ class PostgresSagaDeadLetterStoreTest {
   void deleteOlderThan_neverPrunesAResolvedNullEntry_whateverItsTargetLooksLike() {
     var rows = sagaRows();
     var a = SagaId.of("dl-saga-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     store.publish(nullSagaEntry(type, 40L, T0));
     store.setResolvedTarget(type, GlobalOffset.of(40L), a); // target row absent: still resolved
     assertEquals(0, store.deleteOlderThan(T0.plus(Duration.ofDays(30)), StopSignal.NEVER));
@@ -902,7 +902,7 @@ class PostgresSagaDeadLetterStoreTest {
   void countFaultedBacklog_countsShieldedOrFaultedOwners_rowlessNamed_andResolvedNull() {
     var rows = sagaRows();
     var a = SagaId.of("dl-saga-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     store.publish(entry(a, type, 10L, "boom", T0)); // healthy, unshielded: not counted
     assertEquals(0L, store.countFaultedBacklog());
@@ -920,14 +920,14 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void discard_typeScoped_neverDeletesForeignTypeRow() {
     var sid = SagaId.of("saga-typed-discard");
-    store.publish(entry(sid, SagaType.of("TypeB"), 1L, "boom", Instant.now()));
+    store.publish(entry(sid, SagaType.of("type-b"), 1L, "boom", Instant.now()));
 
     assertFalse(
-        store.discard(sid, SagaType.of("TypeA"), GlobalOffset.of(1L)),
+        store.discard(sid, SagaType.of("type-a"), GlobalOffset.of(1L)),
         "a foreign type must never delete another type's quarantine record");
     assertEquals(1, store.findBySaga(sid).size());
 
-    assertTrue(store.discard(sid, SagaType.of("TypeB"), GlobalOffset.of(1L)));
+    assertTrue(store.discard(sid, SagaType.of("type-b"), GlobalOffset.of(1L)));
     assertTrue(store.findBySaga(sid).isEmpty());
   }
 
@@ -936,15 +936,15 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             null,
-            SagaType.of("T"),
+            SagaType.of("t"),
             GlobalOffset.of(3L),
             EventType.of("E"),
             "java.lang.RuntimeException",
             "routing failure",
             Instant.now()));
-    store.publish(entry(SagaId.of("saga-named-3"), SagaType.of("T"), 3L, "boom", Instant.now()));
+    store.publish(entry(SagaId.of("saga-named-3"), SagaType.of("t"), 3L, "boom", Instant.now()));
 
-    assertTrue(store.discard(null, SagaType.of("T"), GlobalOffset.of(3L)));
+    assertTrue(store.discard(null, SagaType.of("t"), GlobalOffset.of(3L)));
     assertEquals(
         1, store.findBySaga(SagaId.of("saga-named-3")).size(), "the named row must survive");
   }
@@ -959,7 +959,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             null,
-            SagaType.of("TypeA"),
+            SagaType.of("type-a"),
             offset,
             EventType.of("E"),
             "java.lang.RuntimeException",
@@ -968,7 +968,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             null,
-            SagaType.of("TypeB"),
+            SagaType.of("type-b"),
             offset,
             EventType.of("E"),
             "java.lang.RuntimeException",
@@ -976,18 +976,18 @@ class PostgresSagaDeadLetterStoreTest {
             Instant.now()));
     assertEquals(2, store.findAll(10).size(), "NULL-distinct semantics keep both typed rows");
 
-    assertTrue(store.discard(null, SagaType.of("TypeA"), offset));
+    assertTrue(store.discard(null, SagaType.of("type-a"), offset));
 
     var remaining = store.findAll(10);
     assertEquals(1, remaining.size(), "B's null-saga record must survive A's typed discard");
-    assertEquals(SagaType.of("TypeB"), remaining.getFirst().sagaType());
+    assertEquals(SagaType.of("type-b"), remaining.getFirst().sagaType());
   }
 
   // --- The replayAll fold lookup ---
 
   @Test
   void findNullSagaEntriesByResolvedTarget_returnsResolvedNullSagaEntries_offsetAscending() {
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     var target = SagaId.of("saga-fold-target");
     store.publish(entry(null, type, 30L, "boom", Instant.now()));
     store.publish(entry(null, type, 10L, "boom", Instant.now()));
@@ -1005,7 +1005,7 @@ class PostgresSagaDeadLetterStoreTest {
 
   @Test
   void findNullSagaEntriesByResolvedTarget_newestRowPerOffset_andTypeScoped() {
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     var target = SagaId.of("saga-fold-target2");
     // Two duplicate null-saga rows at one offset (NULL-distinct accumulation); the newest wins.
     Instant older = Instant.now().minus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.MICROS);
@@ -1014,15 +1014,15 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(entry(null, type, 10L, "second", newer));
     store.setResolvedTarget(type, GlobalOffset.of(10L), target);
     // A foreign type's resolved entry at another offset must never be folded into this type.
-    store.publish(entry(null, SagaType.of("Other"), 20L, "boom", Instant.now()));
-    store.setResolvedTarget(SagaType.of("Other"), GlobalOffset.of(20L), target);
+    store.publish(entry(null, SagaType.of("other"), 20L, "boom", Instant.now()));
+    store.setResolvedTarget(SagaType.of("other"), GlobalOffset.of(20L), target);
 
     var folded = store.findNullSagaEntriesByResolvedTarget(type, target);
 
     assertThat(folded).hasSize(1);
     assertThat(folded.getFirst().eventOffset().value()).isEqualTo(10L);
     assertThat(folded.getFirst().errorMessage()).as("newest row of the set").isEqualTo("second");
-    assertThat(store.findNullSagaEntriesByResolvedTarget(SagaType.of("Other"), target))
+    assertThat(store.findNullSagaEntriesByResolvedTarget(SagaType.of("other"), target))
         .as("the foreign type sees only its own resolved entry")
         .extracting(e -> e.eventOffset().value())
         .containsExactly(20L);
@@ -1033,7 +1033,7 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void establishFirstReplayAnchor_setsAnchorWhenAbsent() {
     var sid = SagaId.of("saga-est-anchor");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     store.publish(entry(sid, type, 1L, "boom", Instant.now()));
 
     Instant anchor = Instant.now().truncatedTo(ChronoUnit.MICROS);
@@ -1048,7 +1048,7 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void establishFirstReplayAnchor_keepsAnExistingAnchor() {
     var sid = SagaId.of("saga-est-anchor2");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     store.publish(entry(sid, type, 1L, "boom", Instant.now()));
     Instant first = Instant.now().truncatedTo(ChronoUnit.MICROS);
     store.establishFirstReplayAnchor(sid, type, GlobalOffset.of(1L), first);
@@ -1064,9 +1064,10 @@ class PostgresSagaDeadLetterStoreTest {
   @Test
   void establishFirstReplayAnchor_isTypeScoped() {
     var sid = SagaId.of("saga-est-anchor3");
-    store.publish(entry(sid, SagaType.of("TypeA"), 1L, "boom", Instant.now()));
+    store.publish(entry(sid, SagaType.of("type-a"), 1L, "boom", Instant.now()));
 
-    store.establishFirstReplayAnchor(sid, SagaType.of("TypeB"), GlobalOffset.of(1L), Instant.now());
+    store.establishFirstReplayAnchor(
+        sid, SagaType.of("type-b"), GlobalOffset.of(1L), Instant.now());
 
     assertNull(
         store.findBySaga(sid).getFirst().firstReplayStartedAt(),
@@ -1078,7 +1079,7 @@ class PostgresSagaDeadLetterStoreTest {
     // A STORED anchor survives a re-quarantine; a stored NULL takes the anchor an incoming
     // publish carries (a poison raised after its step dispatched), and keeps it from then on.
     var sid = SagaId.of("saga-first-anchor-keep");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     store.publish(entry(sid, type, 1L, "boom", Instant.now()));
     Instant first = Instant.now().truncatedTo(ChronoUnit.MICROS);
     store.establishFirstReplayAnchor(sid, type, GlobalOffset.of(1L), first);
@@ -1149,7 +1150,7 @@ class PostgresSagaDeadLetterStoreTest {
     store.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             sid,
-            SagaType.of("T"),
+            SagaType.of("t"),
             GlobalOffset.of(1L),
             EventType.of("E"),
             "java.lang.RuntimeException",
@@ -1186,7 +1187,7 @@ class PostgresSagaDeadLetterStoreTest {
    */
   @Test
   void publish_nullSagaRequarantine_newRowCarriesAnchorAndFirstFault() {
-    var type = SagaType.of("CarryT");
+    var type = SagaType.of("carry-t");
     var offset = GlobalOffset.of(9500L);
     Instant t0 = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(10, ChronoUnit.DAYS);
     Instant t1 = t0.plus(2, ChronoUnit.DAYS);
@@ -1230,7 +1231,7 @@ class PostgresSagaDeadLetterStoreTest {
     // COALESCE then establishes t2 on R2 ONLY, because it establishes a MISSING anchor and keeps an
     // existing one. The set then carries anchors {t1, t2}, and the next re-quarantine must inherit
     // t1.
-    var type = SagaType.of("MinMaxT");
+    var type = SagaType.of("min-max-t");
     var offset = GlobalOffset.of(9520L);
     Instant t0 = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(20, ChronoUnit.DAYS);
     Instant t1 = t0.plus(1, ChronoUnit.DAYS);
@@ -1298,7 +1299,7 @@ class PostgresSagaDeadLetterStoreTest {
     // A duplicate set NO replay attempt ever touched must stay anchor-NULL — a first-EVER replay
     // is never refused, and the carry-forward must not manufacture evidence from nothing — while
     // still inheriting the oldest first fault (retention life never extends on re-quarantine).
-    var type = SagaType.of("FreshT");
+    var type = SagaType.of("fresh-t");
     Instant t0 = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(3, ChronoUnit.DAYS);
     Instant t2 = t0.plus(1, ChronoUnit.DAYS);
 
@@ -1326,9 +1327,9 @@ class PostgresSagaDeadLetterStoreTest {
     Instant t2 = t0.plus(2, ChronoUnit.DAYS);
 
     // Foreign type: TypeA's anchored row must NOT feed TypeB's new row.
-    store.publish(nullSagaEntry(SagaType.of("TypeA"), 9520L, "A poison", t0));
-    store.establishFirstReplayAnchor(null, SagaType.of("TypeA"), GlobalOffset.of(9520L), anchor);
-    store.publish(nullSagaEntry(SagaType.of("TypeB"), 9520L, "B poison", t2));
+    store.publish(nullSagaEntry(SagaType.of("type-a"), 9520L, "A poison", t0));
+    store.establishFirstReplayAnchor(null, SagaType.of("type-a"), GlobalOffset.of(9520L), anchor);
+    store.publish(nullSagaEntry(SagaType.of("type-b"), 9520L, "B poison", t2));
     var typeB =
         store.findAll(10).stream()
             .filter(e -> "B poison".equals(e.errorMessage()))
@@ -1427,7 +1428,7 @@ class PostgresSagaDeadLetterStoreTest {
       throws Exception {
     var rows = sagaRows();
     var a = SagaId.of("dl-race-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     rows.setDeadLetterPending(a, type, true); // the drain discarded the last entry: shield still on
     var hold = new AtomicReference<CompletableFuture<Void>>();
@@ -1468,7 +1469,7 @@ class PostgresSagaDeadLetterStoreTest {
       clearShieldIfDrained_publishBetweenTheLockAndTheConditionalUpdate_isSeen_noClear_interleaving() {
     var rows = sagaRows();
     var a = SagaId.of("dl-race-b");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     rows.setDeadLetterPending(a, type, true); // T already committed
     var published = new AtomicBoolean();
@@ -1499,7 +1500,7 @@ class PostgresSagaDeadLetterStoreTest {
   void publishShielded_isOneTransaction_aFailureAfterTheEntryInsertRollsTheEntryBack() {
     var rows = sagaRows();
     var a = SagaId.of("dl-atomic-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     var failing =
         new PostgresSagaDeadLetterStore(
@@ -1530,7 +1531,7 @@ class PostgresSagaDeadLetterStoreTest {
   void publishShieldedIfAbsent_isOneTransaction_aFailureAtTheShieldRollsTheEntryBack() {
     var rows = sagaRows();
     var a = SagaId.of("dl-atomic-hold");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     var failing =
         new PostgresSagaDeadLetterStore(
@@ -1571,7 +1572,7 @@ class PostgresSagaDeadLetterStoreTest {
       throws Exception {
     var rows = sagaRows();
     var a = SagaId.of("dl-race-hold-poison");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     var hold = new AtomicReference<CompletableFuture<SagaDeadLetterStore.HoldResult>>();
     var poisonWriter =
@@ -1608,7 +1609,7 @@ class PostgresSagaDeadLetterStoreTest {
       throws Exception {
     var rows = sagaRows();
     var a = SagaId.of("dl-race-hold-apply");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     try (Connection drain = dataSource.getConnection()) {
       drain.setAutoCommit(false);
@@ -1647,7 +1648,7 @@ class PostgresSagaDeadLetterStoreTest {
       throws Exception {
     var rows = sagaRows();
     var a = SagaId.of("dl-race-hold-lock");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     store.publishShielded(entry(a, type, 60L, "the poison", T0));
     var discard = new AtomicReference<CompletableFuture<Boolean>>();
@@ -1679,7 +1680,7 @@ class PostgresSagaDeadLetterStoreTest {
     var reached = new AtomicBoolean();
     var drain =
         new PostgresSagaDeadLetterStore(hookedBeforeConditionalUpdate(() -> reached.set(true)));
-    assertFalse(drain.clearShieldIfDrained(SagaId.of("dl-absent"), SagaType.of("T")));
+    assertFalse(drain.clearShieldIfDrained(SagaId.of("dl-absent"), SagaType.of("t")));
     assertFalse(reached.get(), "an absent row ends the call before the conditional UPDATE");
   }
 
@@ -1810,7 +1811,7 @@ class PostgresSagaDeadLetterStoreTest {
   void publishShielded_anErrorAfterTheEntryUpsert_commitsNothing_andARerunConverges_cpH2E() {
     var rows = sagaRows();
     var a = SagaId.of("dl-cph2e-a");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     rows.setDeadLetterPending(a, type, true); // T
     assertTrue(store.clearShieldIfDrained(a, type), "C: no entry yet, so the clear commits"); // C
@@ -1840,7 +1841,7 @@ class PostgresSagaDeadLetterStoreTest {
   void publishShielded_anErrorWhoseRollbackAlsoFails_commitsNothing_andARerunConverges() {
     var rows = sagaRows();
     var a = SagaId.of("dl-cph2e-b");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     var failing =
         new PostgresSagaDeadLetterStore(
@@ -1872,7 +1873,7 @@ class PostgresSagaDeadLetterStoreTest {
   void publishShielded_aFailedRollback_onAPoolThatResetsAutoCommitOnReturn_commitsNothing() {
     var rows = sagaRows();
     var a = SagaId.of("dl-cph2e-c");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     var failing =
         new PostgresSagaDeadLetterStore(
@@ -1902,7 +1903,7 @@ class PostgresSagaDeadLetterStoreTest {
   void publishShielded_aFailedAbortAfterAFailedRollback_keepsTheErrorInFlight() {
     var rows = sagaRows();
     var a = SagaId.of("dl-cph2e-e");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     var failing =
         new PostgresSagaDeadLetterStore(
@@ -1968,7 +1969,7 @@ class PostgresSagaDeadLetterStoreTest {
       publishShielded_aRollbackThatThrowsAnError_onAPoolThatResetsAutoCommitOnReturn_commitsNothing() {
     var rows = sagaRows();
     var a = SagaId.of("dl-cph2e-d");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     var failing =
         new PostgresSagaDeadLetterStore(
@@ -2002,7 +2003,7 @@ class PostgresSagaDeadLetterStoreTest {
   void clearShieldIfDrained_anErrorBeforeTheCommit_commitsNothing_andARerunClears() {
     var rows = sagaRows();
     var a = SagaId.of("dl-clear-e");
-    var type = SagaType.of("T");
+    var type = SagaType.of("t");
     rows.create(a, type, new ShieldState(SagaStatus.RUNNING, "m"), SagaStatus.RUNNING);
     rows.setDeadLetterPending(a, type, true);
     var failing = new PostgresSagaDeadLetterStore(errorInjecting(null, true, null, false));
@@ -2030,22 +2031,22 @@ class PostgresSagaDeadLetterStoreTest {
       stmt.execute(
           "INSERT INTO saga_dead_letters (saga_id, saga_type, event_offset, event_type, error_type)"
               + " SELECT CASE WHEN g % 20 = 0 THEN NULL ELSE 'saga-' || g END,"
-              + " CASE WHEN g % 2 = 0 THEN 'T' ELSE 'Other' END, g, 'E', 'x'"
+              + " CASE WHEN g % 2 = 0 THEN 't' ELSE 'other' END, g, 'E', 'x'"
               + " FROM generate_series(1, 20000) g");
       stmt.execute("VACUUM ANALYZE saga_dead_letters");
       stmt.execute("SET enable_seqscan = off");
       stmt.execute("SET enable_bitmapscan = off");
-      assertThat(sagaIdIndexCondition(conn, "DISCARD_NAMED", "'saga-7'", "'Other'", "7"))
+      assertThat(sagaIdIndexCondition(conn, "DISCARD_NAMED", "'saga-7'", "'other'", "7"))
           .contains("saga_id");
       assertThat(
               sagaIdIndexCondition(
-                  conn, "ESTABLISH_FIRST_REPLAY_ANCHOR_NAMED", "NOW()", "'saga-7'", "'Other'", "7"))
+                  conn, "ESTABLISH_FIRST_REPLAY_ANCHOR_NAMED", "NOW()", "'saga-7'", "'other'", "7"))
           .contains("saga_id");
-      assertThat(sagaIdIndexCondition(conn, "DISCARD_NULL_SAGA", "'T'", "20"))
+      assertThat(sagaIdIndexCondition(conn, "DISCARD_NULL_SAGA", "'t'", "20"))
           .contains("saga_id IS NULL");
       assertThat(
               sagaIdIndexCondition(
-                  conn, "ESTABLISH_FIRST_REPLAY_ANCHOR_NULL_SAGA", "NOW()", "'T'", "20"))
+                  conn, "ESTABLISH_FIRST_REPLAY_ANCHOR_NULL_SAGA", "NOW()", "'t'", "20"))
           .contains("saga_id IS NULL");
     }
   }

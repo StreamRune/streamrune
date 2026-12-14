@@ -75,11 +75,7 @@ class SagaStartEventRetryLaterDurabilityTest {
     assertThat(bus.count("step-2")).isZero();
     assertThat(bus.count("undo-1")).as("retry-later never compensates").isZero();
 
-    var row =
-        store.load(
-            sagaId,
-            SagaType.fromClass(SagaStartFixtures.StartState.class),
-            SagaStartFixtures.StartState.class);
+    var row = store.load(sagaId, SagaType.of("start-state"), SagaStartFixtures.StartState.class);
     assertThat(row)
         .as(
             "The escape must be DURABLE — without a row, SagaTimeoutRunner's"
@@ -139,10 +135,7 @@ class SagaStartEventRetryLaterDurabilityTest {
     assertThat(bus.count("step-2")).as("only the failed index re-runs").isEqualTo(1);
     var row =
         store
-            .load(
-                sagaId,
-                SagaType.fromClass(SagaStartFixtures.StartState.class),
-                SagaStartFixtures.StartState.class)
+            .load(sagaId, SagaType.of("start-state"), SagaStartFixtures.StartState.class)
             .orElseThrow();
     assertThat(row.status()).isEqualTo(SagaStatus.RUNNING);
     assertThat(row.version())
@@ -182,10 +175,7 @@ class SagaStartEventRetryLaterDurabilityTest {
     assertThat(bus.count("step-2")).isEqualTo(1);
     assertThat(
             store
-                .load(
-                    sagaId,
-                    SagaType.fromClass(SagaStartFixtures.StartState.class),
-                    SagaStartFixtures.StartState.class)
+                .load(sagaId, SagaType.of("start-state"), SagaStartFixtures.StartState.class)
                 .orElseThrow()
                 .version())
         .as("a dedup skip writes nothing")
@@ -224,10 +214,7 @@ class SagaStartEventRetryLaterDurabilityTest {
     // genesis at v2; the dedup skip writes nothing.
     assertThat(
             store
-                .load(
-                    sagaId,
-                    SagaType.fromClass(SagaStartFixtures.StartState.class),
-                    SagaStartFixtures.StartState.class)
+                .load(sagaId, SagaType.of("start-state"), SagaStartFixtures.StartState.class)
                 .orElseThrow()
                 .version())
         .isEqualTo(2L);
@@ -272,10 +259,7 @@ class SagaStartEventRetryLaterDurabilityTest {
     assertThat(claimed).isEqualTo(StepOutcome.COMPENSATING_REFUSED);
     assertThat(
             store
-                .load(
-                    sagaId,
-                    SagaType.fromClass(SagaStartFixtures.StartState.class),
-                    SagaStartFixtures.StartState.class)
+                .load(sagaId, SagaType.of("start-state"), SagaStartFixtures.StartState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -293,10 +277,7 @@ class SagaStartEventRetryLaterDurabilityTest {
     assertThat(bus.count("step-2")).as("the forward phase is never re-opened").isZero();
     assertThat(
             store
-                .load(
-                    sagaId,
-                    SagaType.fromClass(SagaStartFixtures.StartState.class),
-                    SagaStartFixtures.StartState.class)
+                .load(sagaId, SagaType.of("start-state"), SagaStartFixtures.StartState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -329,11 +310,7 @@ class SagaStartEventRetryLaterDurabilityTest {
         () ->
             exec.execute(
                 sagaId, Optional.empty(), new SagaTrigger.ForwardStep(event, true, false)));
-    assertThat(
-            store.load(
-                sagaId,
-                SagaType.fromClass(SagaStartFixtures.StartState.class),
-                SagaStartFixtures.StartState.class))
+    assertThat(store.load(sagaId, SagaType.of("start-state"), SagaStartFixtures.StartState.class))
         .isPresent();
 
     // Replica B raced: loaded BEFORE A's write (stale empty view), dispatches (index 0 dedups),
@@ -350,10 +327,7 @@ class SagaStartEventRetryLaterDurabilityTest {
     assertThat(bus.count("step-1")).as("index 0 dedups across the replicas").isEqualTo(1);
     assertThat(
             store
-                .load(
-                    sagaId,
-                    SagaType.fromClass(SagaStartFixtures.StartState.class),
-                    SagaStartFixtures.StartState.class)
+                .load(sagaId, SagaType.of("start-state"), SagaStartFixtures.StartState.class)
                 .orElseThrow()
                 .version())
         .isEqualTo(1L);

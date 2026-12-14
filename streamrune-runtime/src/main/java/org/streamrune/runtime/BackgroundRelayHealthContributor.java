@@ -2,6 +2,8 @@ package org.streamrune.runtime;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.streamrune.core.crypto.CryptoEngine;
 import org.streamrune.crypto.CachedCryptoEngine;
@@ -35,7 +37,9 @@ import org.streamrune.runtime.health.RelayComponentNames;
  *       saga's deadline is not enforced because a step of that saga has not returned; or, for a
  *       saga timeout runner or compensation-retry sweeper that follows its runner's lease, running
  *       past the anchor grace in a process where no subscription ever anchored that lease; or, for
- *       the crypto forget channel, subscribed while this replica does not hear peers' forgets.
+ *       the crypto forget channel, subscribed while this replica does not hear peers' forgets; or,
+ *       for the watch over the stored saga types ({@code saga-types}), while sagas that are not
+ *       over wait under a saga type nothing drives.
  *   <li><b>UP</b> — running with no consecutive failures, or not started (nothing to be unhealthy
  *       about).
  * </ul>
@@ -46,6 +50,9 @@ import org.streamrune.runtime.health.RelayComponentNames;
  * {@link #components()} as details.
  */
 public class BackgroundRelayHealthContributor {
+
+  /** The detail of the {@code saga-types} component that names the stranded saga types. */
+  public static final String STRANDED_SAGA_TYPES = "strandedSagaTypes";
 
   /** Aggregate health of a background relay. */
   public enum Status {
@@ -62,9 +69,28 @@ public class BackgroundRelayHealthContributor {
    * @param started whether the component was started and not yet closed
    * @param alive whether the component's poll thread is currently alive/running
    * @param consecutiveFailures consecutive poll-cycle failures ({@code 0} when healthy)
+   * @param details what the component reports besides its liveness, by key (the stranded saga types
+   *     of {@code saga-types}); empty for most components
    */
   public record ComponentHealth(
-      String name, Status status, boolean started, boolean alive, int consecutiveFailures) {}
+      String name,
+      Status status,
+      boolean started,
+      boolean alive,
+      int consecutiveFailures,
+      Map<String, String> details) {
+
+    /** The details are copied; {@code null} is none. */
+    public ComponentHealth {
+      details = details == null ? Map.of() : Map.copyOf(details);
+    }
+
+    /** A component that reports nothing besides its liveness. */
+    public ComponentHealth(
+        String name, Status status, boolean started, boolean alive, int consecutiveFailures) {
+      this(name, status, started, alive, consecutiveFailures, Map.of());
+    }
+  }
 
   /** Minimal liveness view of a background relay, so component status is unit-testable. */
   interface RelayStatusSource {
@@ -75,6 +101,14 @@ public class BackgroundRelayHealthContributor {
     boolean alive();
 
     int consecutiveFailures();
+
+    /** Brings the readings up to date before they are read; most sources read fields only. */
+    default void refresh() {}
+
+    /** What the component reports besides its liveness, by key; none by default. */
+    default Map<String, String> details() {
+      return Map.of();
+    }
 
     /**
      * Whether the relay, alive and with no failed cycle, is leaving work undone that it reports
@@ -165,15 +199,14 @@ public class BackgroundRelayHealthContributor {
    * saga-compensation-retry:<saga type>:sampling-only} when the sweeper was built with {@code
    * compensationRetryEnabled(false)}, so the component name itself does not imply an active
    * re-drive driver for one that only samples the saga backlog gauges. The saga type is {@link
-   * SagaCompensationRetrySweeper#sagaTypeName()}, the saga state's fully-qualified class name:
-   * keyed by the simple name, two saga-state classes sharing it across packages produced one name
-   * twice, and the framework health indicators — which key each component's details by {@code
-   * "relay." + name} — showed only one of them, so one saga's dead driver could hide. A dead
-   * sweeper thread ({@code isStarted() && !isAlive()}) is reported DOWN — the exact
-   * operator-blindness this contributor was built to prevent, now applied to the business-critical
-   * saga drivers that strand refunds/stock when they die. A started, alive sweeper is reported
-   * DEGRADED while {@link SagaCompensationRetrySweeper#leaseUnanchored()}: it follows its runner's
-   * lease and no subscription of this process has anchored it, so it re-drives nothing here.
+   * SagaCompensationRetrySweeper#sagaType()}, the name the saga declares: one name per saga, so the
+   * framework health indicators — which key each component's details by {@code "relay." + name} —
+   * show each saga's driver. A dead sweeper thread ({@code isStarted() && !isAlive()}) is reported
+   * DOWN — the exact operator-blindness this contributor was built to prevent, now applied to the
+   * business-critical saga drivers that strand refunds/stock when they die. A started, alive
+   * sweeper is reported DEGRADED while {@link SagaCompensationRetrySweeper#leaseUnanchored()}: it
+   * follows its runner's lease and no subscription of this process has anchored it, so it re-drives
+   * nothing here.
    */
   public void registerSagaCompensationRetrySweeper(SagaCompensationRetrySweeper<?> sweeper) {
     if (sweeper == null) {
@@ -183,7 +216,7 @@ public class BackgroundRelayHealthContributor {
         new RelayStatusSource() {
           @Override
           public String name() {
-            return RelayComponentNames.sagaCompensationRetry(sweeper.sagaTypeName())
+            return RelayComponentNames.sagaCompensationRetry(sweeper.sagaType().value())
                 + (sweeper.isCompensationRetryEnabled()
                     ? ""
                     : RelayComponentNames.SAMPLING_ONLY_SUFFIX);
@@ -214,17 +247,16 @@ public class BackgroundRelayHealthContributor {
   /**
    * Registers a {@link SagaTimeoutRunner} to be reported on. A {@code null} is ignored. The
    * component name is {@code saga-timeout:<saga type>}, the saga type being {@link
-   * SagaTimeoutRunner#sagaTypeName()} — the saga state's fully-qualified class name, unique where
-   * the simple name is not. A dead timeout-runner thread ({@code isStarted() && !isAlive()}) is
-   * reported DOWN, so a timed-out saga that never fires its compensation shows in the health check.
-   * A started, alive runner is reported DEGRADED while {@link
-   * SagaTimeoutRunner#claimsDeferredPastTheWait()} is above zero: its latest poll waited for a step
-   * of a saga past its deadline, the step was still in flight, and the claim is not made underneath
-   * it — that saga's deadline is not enforced in this process until the step returns. That happens
-   * only for a runner whose forward fence is off, or a timeout runner built with a step lock alone:
-   * with the fence on the claim is made once the wait has passed. It is reported DEGRADED too while
-   * {@link SagaTimeoutRunner#leaseUnanchored()}: it follows its runner's lease and no subscription
-   * of this process has anchored it, so it claims no deadline here.
+   * SagaTimeoutRunner#sagaType()} — the name the saga declares. A dead timeout-runner thread
+   * ({@code isStarted() && !isAlive()}) is reported DOWN, so a timed-out saga that never fires its
+   * compensation shows in the health check. A started, alive runner is reported DEGRADED while
+   * {@link SagaTimeoutRunner#claimsDeferredPastTheWait()} is above zero: its latest poll waited for
+   * a step of a saga past its deadline, the step was still in flight, and the claim is not made
+   * underneath it — that saga's deadline is not enforced in this process until the step returns.
+   * That happens only for a runner whose forward fence is off, or a timeout runner built with a
+   * step lock alone: with the fence on the claim is made once the wait has passed. It is reported
+   * DEGRADED too while {@link SagaTimeoutRunner#leaseUnanchored()}: it follows its runner's lease
+   * and no subscription of this process has anchored it, so it claims no deadline here.
    */
   public void registerSagaTimeoutRunner(SagaTimeoutRunner<?> runner) {
     if (runner == null) {
@@ -234,7 +266,7 @@ public class BackgroundRelayHealthContributor {
         new RelayStatusSource() {
           @Override
           public String name() {
-            return RelayComponentNames.sagaTimeout(runner.sagaTypeName());
+            return RelayComponentNames.sagaTimeout(runner.sagaType().value());
           }
 
           @Override
@@ -255,6 +287,61 @@ public class BackgroundRelayHealthContributor {
           @Override
           public boolean leavingWorkUndone() {
             return runner.claimsDeferredPastTheWait() > 0 || runner.leaseUnanchored();
+          }
+        });
+  }
+
+  /**
+   * Registers the watch over the saga types the stores hold ({@link SagaTypeWatch}), as the
+   * component {@value RelayComponentNames#SAGA_TYPES}. A {@code null} is ignored. The component is
+   * DEGRADED while a saga type is stranded — sagas that are not over, or saga dead letters, of a
+   * type no driver of the process drives, no other holder leads and the list of other services'
+   * types leaves out, found by two reads in a row — or while the latest read of the stores failed;
+   * UP otherwise. Its detail {@value #STRANDED_SAGA_TYPES} names the stranded types. Reading the
+   * component reads the stores at most once per {@link SagaTypeWatch#INTERVAL}.
+   */
+  public void registerSagaTypeWatch(SagaTypeWatch watch) {
+    if (watch == null) {
+      return;
+    }
+    register(
+        new RelayStatusSource() {
+          @Override
+          public String name() {
+            return RelayComponentNames.SAGA_TYPES;
+          }
+
+          @Override
+          public void refresh() {
+            watch.refreshIfDue();
+          }
+
+          @Override
+          public boolean started() {
+            return true;
+          }
+
+          @Override
+          public boolean alive() {
+            return true;
+          }
+
+          @Override
+          public int consecutiveFailures() {
+            return watch.consecutiveFailures();
+          }
+
+          @Override
+          public boolean leavingWorkUndone() {
+            return !watch.stranded().isEmpty();
+          }
+
+          @Override
+          public Map<String, String> details() {
+            Set<String> stranded = watch.stranded();
+            return stranded.isEmpty()
+                ? Map.of()
+                : Map.of(STRANDED_SAGA_TYPES, String.join(",", stranded));
           }
         });
   }
@@ -481,11 +568,12 @@ public class BackgroundRelayHealthContributor {
   public List<ComponentHealth> components() {
     var components = new ArrayList<ComponentHealth>(sources.size());
     for (RelayStatusSource s : sources) {
+      s.refresh();
       boolean started = s.started();
       boolean alive = s.alive();
       int failures = s.consecutiveFailures();
       Status status = s.status(started, alive, failures);
-      components.add(new ComponentHealth(s.name(), status, started, alive, failures));
+      components.add(new ComponentHealth(s.name(), status, started, alive, failures, s.details()));
     }
     return components;
   }

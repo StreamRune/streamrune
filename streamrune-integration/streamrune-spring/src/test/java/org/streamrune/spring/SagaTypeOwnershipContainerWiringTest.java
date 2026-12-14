@@ -22,15 +22,16 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.postgres.PostgresSagaStore;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 
 /**
- * The startup refusal of two saga runners over one saga state class, in the integration's DEFAULT
- * wiring: the application declares two {@code SagaRunner} beans that each take the auto-configured
- * {@code SagaStore} bean as a parameter, and the context is refreshed.
+ * The startup refusal of two saga runners of one saga type, in the integration's DEFAULT wiring:
+ * the application declares two {@code SagaRunner} beans that each take the auto-configured {@code
+ * SagaStore} bean as a parameter, and the context is refreshed.
  *
  * <p>{@link SagaEventPathRetentionWiringTest} covers the same refusal over a {@code SagaStore} bean
  * of the application's own.
@@ -70,6 +71,11 @@ class SagaTypeOwnershipContainerWiringTest {
 
   static class OrderOrchestrator extends NoOpOrchestrator<OrderState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
+    @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
     }
@@ -83,6 +89,11 @@ class SagaTypeOwnershipContainerWiringTest {
   static final class RefundOrchestrator extends OrderOrchestrator {}
 
   static final class ShipmentOrchestrator extends NoOpOrchestrator<ShipmentState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("shipment-state");
+    }
+
     @Override
     public Class<ShipmentState> stateType() {
       return ShipmentState.class;
@@ -125,7 +136,7 @@ class SagaTypeOwnershipContainerWiringTest {
         .build();
   }
 
-  /** Two sagas over one state class, each runner built from the auto-configured saga store. */
+  /** Two sagas of one saga type, each runner built from the auto-configured saga store. */
   @Configuration(proxyBeanMethods = false)
   static class TwoRunnersOverOneStateClass {
     @Bean
@@ -139,7 +150,7 @@ class SagaTypeOwnershipContainerWiringTest {
     }
   }
 
-  /** Two sagas, a state class each, both runners built from the auto-configured saga store. */
+  /** Two sagas, a saga type each, both runners built from the auto-configured saga store. */
   @Configuration(proxyBeanMethods = false)
   static class TwoRunnersOverTwoStateClasses {
     @Bean
@@ -154,7 +165,7 @@ class SagaTypeOwnershipContainerWiringTest {
   }
 
   /**
-   * One state class over two stores that share no row: the auto-configured one, and one of the
+   * One saga type over two stores that share no row: the auto-configured one, and one of the
    * application's own that is not a bean.
    */
   @Configuration(proxyBeanMethods = false)
@@ -178,7 +189,9 @@ class SagaTypeOwnershipContainerWiringTest {
   private final ApplicationContextRunner application =
       new ApplicationContextRunner()
           .withConfiguration(AutoConfigurations.of(StreamRuneAutoConfiguration.class))
-          .withBean(DataSource.class, () -> mock(DataSource.class))
+          .withBean(
+              DataSource.class,
+              () -> mock(DataSource.class, org.mockito.Answers.RETURNS_DEEP_STUBS))
           .withBean(EventStore.class, () -> mock(EventStore.class))
           .withBean(EventStoreFactory.class, SpringTestMocks::eventStoreFactoryReturningMockStore);
 
@@ -191,7 +204,7 @@ class SagaTypeOwnershipContainerWiringTest {
   }
 
   @Test
-  void twoRunnerBeansOverOneStateClass_eachTakingTheAutoConfiguredSagaStore_stopTheContext() {
+  void twoRunnerBeansOfOneSagaType_eachTakingTheAutoConfiguredSagaStore_stopTheContext() {
     application
         .withUserConfiguration(TwoRunnersOverOneStateClass.class)
         .run(
@@ -201,7 +214,7 @@ class SagaTypeOwnershipContainerWiringTest {
                     .getFailure()
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("Two SagaRunner instances drive the saga type")
-                    .hasMessageContaining(OrderState.class.getName())
+                    .hasMessageContaining("the saga type order-state")
                     .hasMessageContaining(OrderOrchestrator.class.getName())
                     .hasMessageContaining(RefundOrchestrator.class.getName()));
   }
@@ -220,7 +233,7 @@ class SagaTypeOwnershipContainerWiringTest {
   }
 
   @Test
-  void twoRunnerBeansOverTwoStateClasses_start() {
+  void twoRunnerBeansOfTwoSagaTypes_start() {
     applicationWithoutSweepers()
         .withUserConfiguration(TwoRunnersOverTwoStateClasses.class)
         .run(
@@ -231,7 +244,7 @@ class SagaTypeOwnershipContainerWiringTest {
   }
 
   @Test
-  void twoRunnerBeansOverOneStateClassAndTwoStores_start() {
+  void twoRunnerBeansOfOneSagaTypeOverTwoStores_start() {
     applicationWithoutSweepers()
         .withUserConfiguration(TwoRunnersOverTwoStores.class)
         .run(

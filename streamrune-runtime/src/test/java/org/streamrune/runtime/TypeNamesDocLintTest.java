@@ -20,6 +20,7 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.AggregateState;
 import org.streamrune.core.Command;
+import org.streamrune.core.CommandBus;
 import org.streamrune.core.CommandFailureClassification;
 import org.streamrune.core.CommandNames;
 import org.streamrune.core.DeciderFactory;
@@ -33,12 +34,18 @@ import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.UnregisteredCommandClassException;
 import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.saga.SagaId;
+import org.streamrune.core.saga.SagaStatus;
+import org.streamrune.core.saga.SagaTypeCollisionException;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.runtime.SagaCommandDispatch.CompensationOutcome;
 import org.streamrune.runtime.SagaCommandDispatch.ForwardVerdict;
+import org.streamrune.test.InMemorySagaDeadLetterStore;
+import org.streamrune.test.InMemorySagaStore;
 
 /**
  * Holds {@code docs/guide/advanced/type-names.md} to the code:
@@ -83,7 +90,9 @@ class TypeNamesDocLintTest {
       List.of(
           "org.streamrune.core.",
           "org.streamrune.core.audit.",
+          "org.streamrune.core.projection.",
           "org.streamrune.core.saga.",
+          "org.streamrune.core.subscription.",
           "org.streamrune.core.types.",
           "org.streamrune.runtime.",
           "org.streamrune.test.",
@@ -236,8 +245,97 @@ class TypeNamesDocLintTest {
         DerivedCommandNaming.coverageMessage(
             SimpleCommandTypeRegistry.builder().build(), List.of(Orders.Cancel.class)));
     messages.add(UnregisteredCommandClassException.forCommand(Plugin.class).getMessage());
+    messages.addAll(sagaNameMessages());
     return messages;
   }
+
+  /**
+   * The messages of the saga names: the syntax refusal, the refusal of one name over two state
+   * classes, the lines of the refusal of sagas of a type nothing drives, and the {@code ERROR} line
+   * of a start event quarantined over a row of another saga type.
+   */
+  private static List<String> sagaNameMessages() {
+    List<String> messages = new ArrayList<>();
+    messages.add(refusal(() -> SagaType.of("OrderFulfillment")));
+    var store = new InMemorySagaStore();
+    messages.add(
+        refusal(
+            () ->
+                SagaTypeOwnership.requireOneRunnerPerSagaType(
+                    List.of(
+                        SagaRunner.<SagaTypeOwnershipTest.OrderState>builder()
+                            .orchestrator(new SagaTypeOwnershipTest.OrderOrchestrator())
+                            .sagaStore(store)
+                            .commandBus(KEYED_BUS)
+                            .sagaDeadLetterStore(new InMemorySagaDeadLetterStore(store))
+                            .forwardFence(false)
+                            .build(),
+                        SagaRunner.<SagaTypeOwnershipTest.ShipmentState>builder()
+                            .orchestrator(new SagaTypeOwnershipTest.ShipmentNamedLikeOrder())
+                            .sagaStore(new InMemorySagaStore())
+                            .commandBus(KEYED_BUS)
+                            .sagaDeadLetterStore(
+                                new InMemorySagaDeadLetterStore(new InMemorySagaStore()))
+                            .forwardFence(false)
+                            .build()))));
+    store.create(
+        SagaId.of("r-1"),
+        SagaType.of("refund"),
+        new SagaTypeOwnershipTest.OrderState(SagaStatus.RUNNING),
+        SagaStatus.RUNNING);
+    var deadLetters = new InMemorySagaDeadLetterStore(store);
+    deadLetters.publish(
+        new org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry(
+            SagaId.of("r-2"),
+            SagaType.of("refund"),
+            org.streamrune.core.types.GlobalOffset.of(3L),
+            org.streamrune.core.types.EventType.of("Evt"),
+            "java.lang.IllegalStateException",
+            "boom",
+            java.time.Instant.EPOCH));
+    messages.addAll(
+        List.of(
+            refusal(
+                    () ->
+                        SagaTypeOwnership.requireNoUnclaimedRows(
+                            List.of(),
+                            List.of(),
+                            List.of(store),
+                            List.of(deadLetters),
+                            new org.streamrune.test.ScriptedSubscriptionLeadership(),
+                            List.of("billing")))
+                .split("\n")));
+    messages.add(
+        SagaStepExecutor.GENESIS_COLLISION_LOG
+            .replaceFirst(
+                "\\{\\}",
+                Matcher.quoteReplacement(
+                    new SagaTypeCollisionException(
+                            SagaId.of("o-1"),
+                            SagaType.of("order-fulfillment"),
+                            SagaType.of("fulfillment"))
+                        .getMessage()))
+            .replace("{}", "fulfillment"));
+    return messages;
+  }
+
+  private static final CommandBus KEYED_BUS =
+      new CommandBus() {
+        @Override
+        public boolean supportsIdempotentExecution() {
+          return true;
+        }
+
+        @Override
+        public <C extends Command> CommandResult execute(C command) {
+          throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
+          throw new UnsupportedOperationException();
+        }
+      };
 
   /**
    * The start-up refusals of the integrations the page quotes, each as a pattern: the string
@@ -345,10 +443,15 @@ class TypeNamesDocLintTest {
     Pattern tag = Pattern.compile("[a-z]+\\.[a-z]+");
     Pattern meter = Pattern.compile("streamrune\\.[a-z0-9_]+(?:\\.[a-z0-9_]+)*");
     Set<String> properties = configurationKeys();
+    Set<String> sagaForms = sagaForms();
+    Set<String> relayComponents = relayComponents();
+    Pattern tableName = Pattern.compile("[a-z][a-z0-9]*(?:_[a-z0-9]+)+");
     String baseline = String.join("\n", read(BASELINE));
     for (String name : spans) {
       Matcher m;
-      if ((m = method.matcher(name)).matches()) {
+      if (name.equals(BackgroundRelayHealthContributor.STRANDED_SAGA_TYPES)) {
+        // the detail of the saga-types health component
+      } else if ((m = method.matcher(name)).matches()) {
         Optional<Class<?>> type = classNamed(m.group(1));
         if (type.isEmpty()) {
           problems.add("no such class: " + m.group(1) + " (in " + name + ")");
@@ -394,6 +497,25 @@ class TypeNamesDocLintTest {
             .matcher(table.group(1))
             .find()) {
           problems.add("no column " + name + " in " + BASELINE);
+        }
+      } else if (relayComponents.contains(name)) {
+        // a health component of RelayComponentNames
+      } else if (tableName.matcher(name).matches()
+          && baseline.contains("CREATE TABLE " + name + " (")) {
+        // a table of the baseline
+      } else if (sagaForms.contains(PLACEHOLDER.matcher(name).replaceAll("<>"))) {
+        // a saga's key, correlation id or lease name, in the form the code builds
+      } else if (name.startsWith(SagaRunner.LEASE_NAME_PREFIX)
+          && SagaType.SYNTAX
+              .matcher(name.substring(SagaRunner.LEASE_NAME_PREFIX.length()))
+              .matches()) {
+        // the lease of one saga type
+      } else if (name.equals(SagaType.SYNTAX.pattern())) {
+        // the saga name syntax, as SagaType states it
+      } else if (name.contains("=")
+          && property.matcher(name.substring(0, name.indexOf('='))).matches()) {
+        if (!properties.contains(name.substring(0, name.indexOf('=')))) {
+          problems.add("not a configuration key of " + CONFIGURATION + ": " + name);
         }
       } else if (tag.matcher(name).matches()) {
         problems.add("a metric tag the test does not know: " + name);
@@ -579,7 +701,56 @@ class TypeNamesDocLintTest {
           org.streamrune.core.CommandNames.Builder.class,
           org.streamrune.core.SimpleCommandTypeRegistry.Builder.class,
           VirtualThreadCommandBus.Builder.class,
+          SagaTimeoutRunner.Builder.class,
           org.streamrune.core.DeadLetterRetryPolicy.class);
+
+  /** The health components of {@code RelayComponentNames} that are whole names. */
+  private static Set<String> relayComponents() {
+    Set<String> names = new TreeSet<>();
+    for (java.lang.reflect.Field field :
+        org.streamrune.runtime.health.RelayComponentNames.class.getFields()) {
+      if (field.getType() == String.class
+          && !field.getName().endsWith("_PREFIX")
+          && !field.getName().endsWith("_SUFFIX")) {
+        try {
+          names.add((String) field.get(null));
+        } catch (IllegalAccessException e) {
+          throw new IllegalStateException(e);
+        }
+      }
+    }
+    return names;
+  }
+
+  /**
+   * The forms the page writes a saga's stored names in, each built by the code and with its parts
+   * as {@code <placeholder>}s: the forward and the compensation idempotency key, the reserved
+   * correlation id and the lease name.
+   */
+  private static Set<String> sagaForms() {
+    SagaType type = SagaType.of("t");
+    SagaId id = SagaId.of("i");
+    Set<String> forms = new TreeSet<>();
+    forms.add(placeholders(SagaCommandDispatch.forwardKey(type, id, 1L, 2).value()));
+    forms.add(placeholders(SagaCommandDispatch.episodeCompensationKey(type, id, 1L, 2).value()));
+    forms.add(
+        placeholders(
+            org.streamrune.core.saga.SagaOrigin.dispatchedBy(type, id).correlationId().value()));
+    forms.add(placeholders(SagaRunner.LEASE_NAME_PREFIX + type.value()));
+    return forms;
+  }
+
+  /**
+   * {@code text} with each part of a saga name the test made ({@code t}, {@code i}, digits) as
+   * {@code <>}.
+   */
+  private static String placeholders(String text) {
+    return String.join(
+        ":",
+        java.util.Arrays.stream(text.split(":"))
+            .map(part -> part.equals("t") || part.equals("i") || part.matches("\\d+") ? "<>" : part)
+            .toList());
+  }
 
   /** The metric tags and the span name the page names, built from their constants. */
   private static final Set<String> TAGS_AND_SPANS =
@@ -616,6 +787,8 @@ class TypeNamesDocLintTest {
             SagaDeadLetterReplayer.ReplayOutcome.class,
             SagaDeadLetterReplayer.ResumeOutcome.class,
             IdempotencyKeyConflictException.RecordedName.class,
+            BackgroundRelayHealthContributor.Status.class,
+            DeadLetterRetryRunner.RetryOutcome.class,
             org.slf4j.event.Level.class)) {
       for (Enum<?> value : type.getEnumConstants()) {
         if (value.name().equals(name)) {
