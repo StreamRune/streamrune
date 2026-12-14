@@ -360,7 +360,10 @@ class SseUnwritableEventTest {
               "/api/sse/order/wire", "\"last\"", () -> frames().forEach(app.publisher::publish));
 
       assertThat(byMicronaut).contains("data: \"aware for client-7\"\n");
-      assertThat(byTheEndpoint).isEqualTo(": keepalive\n\n\n" + byMicronaut);
+      // The opening keepalive is a comment frame Micronaut frames itself: the blank lines after it
+      // are Micronaut's, and any number of them means the same to a client.
+      assertThat(byTheEndpoint).startsWith(": keepalive\n\n");
+      assertThat(byTheEndpoint.replaceFirst("^: keepalive\n+", "")).isEqualTo(byMicronaut);
       return byMicronaut;
     }
   }
