@@ -28,6 +28,11 @@ public enum ProjectionDeliveryMode {
    * redelivers the batch from the last committed checkpoint and the projection applies it again, so
    * it dedups, version-guards or upserts idempotently. This value IS the acknowledgement of
    * at-least-once delivery.
+   *
+   * <p>The {@code null} repository is a fixed rule of this mode, and projection code may rely on
+   * it. A projection writing to a non-transactional store writes through that store's own API (a
+   * repository the projection holds), which is also how it hands the store whatever it needs per
+   * event, a version for example.
    */
   AT_LEAST_ONCE_IDEMPOTENT,
   /**

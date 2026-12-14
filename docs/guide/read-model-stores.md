@@ -38,6 +38,12 @@ things:
 `checkpointTarget()` returns the last three as a `CheckpointTarget`, the pair a runner registration
 reads and commits through.
 
+A repository's `afterCommit(action)` runs `action` once the repository's writes are visible to other
+readers; a query cache evicts through it. The default runs the action at once, which is right for a
+repository whose writes are visible when the write call returns. A repository bound to a
+transaction runs it after the commit, and one whose writes become visible later (a search index
+after its refresh) runs it then.
+
 The PostgreSQL implementation is `PostgresReadModelStore` (`streamrune-postgres`): read models in
 `<name>_view` tables, checkpoints in `readmodel_checkpoint`, and a `JdbcProjectionRepository` that
 is both the repository and the processor. It has its own migration series
@@ -180,6 +186,18 @@ conditional on it. A processor declares that with `fencesCheckpoint()`.
 `JdbcProjectionRepository`, `SqliteProjectionRepository` and `PostgresSubscriptionCheckpointProcessor` fence; `AtomicBatchProcessor.nonAtomicAtLeastOnce()` does not, and is legal only with
 `SubscriptionLeadership.NOOP` (one instance per projection). A store whose processor cannot fence
 fails startup under real leadership, and the message names the store.
+
+The fence orders batches against the takeover; it does not wait for a batch already running. These
+three hold a lock across the batch (the checkpoint row's, or SQLite's write lock), so the takeover
+waits for it. A processor
+that cannot hold a lock across the batch (a search index, for example) checks the epoch and then
+writes: it rejects every batch that starts after the takeover and never moves the checkpoint for a
+superseded epoch, but a batch that passed the check before the takeover may still land its writes.
+Such a store keeps each document monotonic on its own, with a per-document version for example. A
+non-transactional processor whose checkpoint write loses to a takeover after the projection ran
+reports it as `ProjectionCommitFencedException` (`EPOCH_FENCE`); one whose checkpoint write fails
+reports `ProjectionCheckpointSaveException`. The runner stands by on the first, and backs off and
+re-reads on the second.
 
 The lease lives in the event store whatever store a projection uses. The epoch is just a number
 handed to each registration's processor, so a read-model store in a different database is fenced
