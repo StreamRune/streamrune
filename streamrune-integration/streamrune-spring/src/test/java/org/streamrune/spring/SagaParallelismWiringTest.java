@@ -425,6 +425,22 @@ class SagaParallelismWiringTest {
   }
 
   @Test
+  void anApplicationBeanOfTheCheckTypeDoesNotReplaceTheCheck() {
+    runner
+        .withBean(
+            "applicationCheck",
+            SagaParallelismStartupCheck.class,
+            () -> mock(SagaParallelismStartupCheck.class))
+        .withPropertyValues("streamrune.saga.subscriptions.nope.parallelism=3")
+        .run(
+            ctx ->
+                assertThat(ctx)
+                    .hasFailed()
+                    .getFailure()
+                    .hasStackTraceContaining("bound to: [nope]"));
+  }
+
+  @Test
   void withoutASagaRunnerASubscriptionPropertyRefusesTheStart() {
     runner
         .withPropertyValues("streamrune.saga.subscriptions.nope.parallelism=3")

@@ -1194,7 +1194,9 @@ calls, not API. The wiring helpers and startup checks that only the integrations
 (`SagaConnectionBudget`) of `streamrune-integration-api`, the pool-size reader `ConnectionPools` of
 `streamrune-postgres`, and the integrations' saga parallelism check
 (`SagaParallelismStartupCheck`), projection key check (`ProjectionKeysValidator`, Quarkus) and
-projection index declaration (`ProjectionIndexDeclarer`, Quarkus and Micronaut). The Spring
+projection index declaration (`ProjectionIndexDeclarer`, Quarkus and Micronaut). The integrations
+always register these `@Internal` beans themselves: a bean of the application's own of such a type
+does not replace them. The Spring
 auto-configuration classes listed in `META-INF/spring/…AutoConfiguration.imports`, whose names
 `spring.autoconfigure.exclude` takes, are public API. Interfaces that applications
 implement (`EventStore`, `CommandBus`, `CommandInterceptor`, `SagaStore` and the other ports) may
