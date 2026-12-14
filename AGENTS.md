@@ -70,9 +70,10 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
   request. Every task `quickCheck` runs is one `build` runs as well, and a `build` after a green
   `quickCheck` reuses its test results.
 - **Docker** is needed by the modules marked "yes" above: their tests start PostgreSQL, Kafka,
-  RabbitMQ, Vault or LocalStack through Testcontainers. Every PostgreSQL container takes its image
-  from `PostgresTestImage.NAME` (`gradle/test-support/`), and `verifyPostgresTestImage`, part of
-  `check`, fails the build on a test that names an image of its own.
+  RabbitMQ, Vault or LocalStack through Testcontainers. Every PostgreSQL container comes from
+  `PostgresTestImage.container()` (`gradle/test-support/`): the image from `-PpostgresImage`, no SSL
+  request, the port published on loopback. `verifyPostgresTestImage`, part of `check`, fails the
+  build on a test that constructs a container or names an image of its own.
 - **Coverage gate.** `check` fails a module below 0.80 instruction or 0.80 branch coverage
   (`streamrune-spring-boot-starter` is exempt; `streamrune-e2e` and `streamrune-quarkus-it` have
   no main sources). A build that fails after all its tests passed has usually failed this gate;
@@ -239,8 +240,9 @@ Gradle provisions the Java 25 toolchain; running Gradle itself needs JDK 17 or n
   and has a test per crash point that stops the flow there, runs it again and asserts that it
   converges. `FaultSchedule.crashAfter(method)` on the forwarding store of the write stops it
   there; `SagaFixture.redeliver()` delivers a saga's events again at the same offsets.
-- **PostgreSQL containers** start as `new PostgreSQLContainer(PostgresTestImage.NAME)`, and a
-  module whose tests start one is listed in `postgresBackedModules` in the root build script.
+- **PostgreSQL containers** come from `PostgresTestImage.container()` (image from
+  `-PpostgresImage`, no SSL request, port published on loopback), and a module whose tests start
+  one is listed in `postgresBackedModules` in the root build script.
 
 ## 5. Public text
 

@@ -145,9 +145,9 @@ limit fails the trial setup with a message saying so.
 With the environment variable `STREAMRUNE_BENCH_JDBC_URL` set, the benchmarks connect to that server
 as `STREAMRUNE_BENCH_JDBC_USER` with `STREAMRUNE_BENCH_JDBC_PASSWORD`; the nightly workflow points
 them at its PostgreSQL service this way. Without it, each JMH fork starts a Testcontainers
-`PostgreSQLContainer` on `PostgresTestImage.NAME` (Docker required), the image the module's tests
-use, but with `fsync` on: Testcontainers starts PostgreSQL with `fsync=off` unless told otherwise,
-as the module's tests run it, and a commit that never waits for its WAL flush would hide what an
+PostgreSQL container from `PostgresTestImage.container()` (Docker required), the one the
+module's tests use, but with `fsync` on: Testcontainers starts PostgreSQL with `fsync=off` unless
+told otherwise, as the module's tests run it, and a commit that never waits for its WAL flush would hide what an
 append costs. Every trial refuses a server with `fsync` off, the container and a configured server
 alike, and prints one line with the server version, `fsync`, `wal_sync_method`, the pool's
 `synchronous_commit` and the pool size.
