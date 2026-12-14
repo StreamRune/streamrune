@@ -4,13 +4,12 @@ Event sourcing framework for Java.
 
 ## Status
 
-`1.0.0` will be the first release of StreamRune. `1.0.0` is not on Maven Central yet: the
-coordinates under [Installation](#installation) resolve once it is released, and until then the
-preview build is the way to try StreamRune (see [Preview builds](#preview-builds)). Releases are
-published to Maven Central, signed, with every module under the `org.streamrune` group at the
-release's version; the [releases page](https://github.com/StreamRune/streamrune/releases) and the
+`1.0.0` is the first release of StreamRune; the coordinates under [Installation](#installation)
+name it. Releases are published to Maven Central, signed, with every module under the
+`org.streamrune` group at the release's version; the
+[releases page](https://github.com/StreamRune/streamrune/releases) and the
 [CHANGELOG](CHANGELOG.md) say what each release contains. The unsigned preview of the next release
-is published from `main`.
+is published from `main` (see [Preview builds](#preview-builds)).
 
 ## Installation
 

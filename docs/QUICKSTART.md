@@ -32,9 +32,9 @@ Step-by-step guide to building your first event-sourced application with StreamR
 StreamRune's modules all share the `org.streamrune` group and one version, and a release resolves
 from `mavenCentral()` — there is no local build step, and each module pulls in the rest of the
 framework it needs transitively. The next section shows a complete `build.gradle.kts` for `1.0.0`, the
-first release (the [CHANGELOG](https://github.com/StreamRune/streamrune/blob/main/CHANGELOG.md) says what it contains). `1.0.0` is not on Maven
-Central yet: until it is, use the unsigned preview of the next release instead — its version and the
-Maven Central snapshot repository it needs are in [Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds).
+first release (the [CHANGELOG](https://github.com/StreamRune/streamrune/blob/main/CHANGELOG.md) says what it contains). The unsigned
+preview of the next release, its version and the Maven Central snapshot repository it needs are in
+[Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds).
 
 ---
 
