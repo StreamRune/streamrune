@@ -23,6 +23,9 @@ import javax.sql.DataSource;
  * application.
  *
  * <p>The type names no pool library, so the pool behind it can change without changing a signature.
+ *
+ * <p><b>Provided by StreamRune.</b> StreamRune builds it; applications call it and do not implement
+ * it, and it may gain abstract methods in a minor release.
  */
 public interface ListenDataSource extends DataSource, AutoCloseable {
 

@@ -8,6 +8,10 @@ import javax.sql.DataSource;
  * <p>A backend is stateless: {@link #verify(DataSource)} checks that a {@code DataSource} is this
  * backend's database, and {@link #open(BackendContext)} builds the {@link BackendStores} bundle
  * over it. An application opens one bundle per {@code DataSource} and closes it on shutdown.
+ *
+ * <p><b>Provided by StreamRune.</b> StreamRune's backends (PostgreSQL and SQLite) implement it;
+ * applications call it and do not implement it, and it may gain abstract methods in a minor
+ * release.
  */
 public interface StreamRuneBackend {
 

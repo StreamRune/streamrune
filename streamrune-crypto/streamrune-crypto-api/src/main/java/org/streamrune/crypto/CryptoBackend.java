@@ -43,6 +43,9 @@ import org.streamrune.core.crypto.CryptoEngine;
  * hold nothing that needs releasing; they work over the caller's {@code DataSource}, which the
  * caller owns. A backend that needs to verify or guard something on a call opens what it needs for
  * that only briefly and closes it before the call returns.
+ *
+ * <p><b>Provided by StreamRune.</b> StreamRune's backends implement it; applications call it and do
+ * not implement it, and it may gain abstract methods in a minor release.
  */
 public interface CryptoBackend {
 

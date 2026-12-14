@@ -28,10 +28,11 @@ dependencies {
 
     implementation(libs.aws.kms)
     // api: public types take and implement Quarkus, CDI, MicroProfile Config, Mutiny and Quarkus
-    // Security types, which these bring.
+    // Security (SecurityIdentity) types, which these bring.
     api(libs.quarkus.core)
     api(libs.quarkus.arc)
-    api(libs.quarkus.vertx)
+    api(libs.quarkus.security.api)
+    implementation(libs.quarkus.vertx)
     compileOnly(libs.quarkus.rest)
     compileOnly(libs.quarkus.smallrye.health)
     // api: the tracing producer takes an OpenTelemetry instance.
@@ -46,8 +47,6 @@ dependencies {
     // builder provides them, so nothing is added to the application.
     compileOnly(libs.graalvm.nativeimage)
     testImplementation(libs.graalvm.nativeimage)
-    implementation(libs.jakarta.validation.api)
-    implementation(libs.micrometer.core)
     testImplementation(libs.micrometer.core)
     testImplementation(libs.jakarta.validation.api)
     testImplementation(libs.quarkus.security)
@@ -193,52 +192,75 @@ tasks.named("check") {
     dependsOn(agroalAbsentTest)
 }
 
-// The Micrometer version this build declares must not exceed the one the Quarkus BOM manages.
-// Gradle resolves the highest version requested, so a higher declared version would replace the
-// Quarkus-managed one in a Gradle-built Quarkus application; the Quarkus Micrometer extension's
-// native-image configuration is written for the managed version, and the image fails to build.
-// The configuration below resolves micrometer-core with only the Quarkus BOM deciding the version.
-val quarkusManagedMicrometer: Configuration = configurations.create("quarkusManagedMicrometer") {
+// The versions this build declares for libraries the Quarkus BOM manages must stay in step with it.
+// Gradle resolves the highest version requested, so a higher declared version replaces the
+// Quarkus-managed one in a Gradle-built Quarkus application.
+// - Micrometer: at most the managed version. The Quarkus Micrometer extension's native-image
+//   configuration is written for the managed version, and the image fails to build with a newer one.
+// - The Quarkus Security API (io.quarkus.security:quarkus-security, an api dependency) and Agroal
+//   (compileOnly): exactly the managed version, the one the application's Quarkus runs.
+// The configuration below resolves each with only the Quarkus BOM deciding the version.
+val quarkusManaged: Configuration = configurations.create("quarkusManaged") {
     isCanBeConsumed = false
     isCanBeResolved = true
 }
 
 dependencies {
-    quarkusManagedMicrometer(platform(libs.quarkus.bom))
-    quarkusManagedMicrometer("io.micrometer:micrometer-core")
+    quarkusManaged(platform(libs.quarkus.bom))
+    quarkusManaged("io.micrometer:micrometer-core")
+    quarkusManaged("io.quarkus.security:quarkus-security")
+    quarkusManaged("io.agroal:agroal-api")
 }
 
-val verifyMicrometerVersion = tasks.register("verifyMicrometerVersion") {
-    description = "Fails when the declared Micrometer version exceeds the one the Quarkus BOM manages."
+val verifyQuarkusManagedVersions = tasks.register("verifyQuarkusManagedVersions") {
+    description =
+        "Fails when a declared version of a library the Quarkus BOM manages is out of step with it."
     group = "verification"
-    val declared = libs.versions.micrometer.get()
-    val managed = quarkusManagedMicrometer.incoming.resolutionResult.rootComponent.map { root ->
+    val declared =
+        mapOf(
+            "io.micrometer:micrometer-core" to libs.versions.micrometer.get(),
+            "io.quarkus.security:quarkus-security" to libs.versions.quarkus.security.api.get(),
+            "io.agroal:agroal-api" to libs.versions.agroal.get(),
+        )
+    val managed = quarkusManaged.incoming.resolutionResult.rootComponent.map { root ->
         root.dependencies
             .filterIsInstance<org.gradle.api.artifacts.result.ResolvedDependencyResult>()
             .map { it.selected.moduleVersion!! }
-            .single { it.group == "io.micrometer" && it.name == "micrometer-core" }
-            .version
+            .associate { "${it.group}:${it.name}" to it.version }
     }
     inputs.property("declared", declared)
     inputs.property("managed", managed)
     doLast {
-        val managedVersion = managed.get()
+        val managedVersions = managed.get()
         fun parts(version: String) = version.split('.', '-').mapNotNull { it.toIntOrNull() }
-        val exceeds = parts(declared).zip(parts(managedVersion))
-            .firstOrNull { (d, m) -> d != m }
-            ?.let { (d, m) -> d > m } ?: false
-        if (exceeds) {
+        val problems = mutableListOf<String>()
+        declared.forEach { (module, version) ->
+            val bom = managedVersions[module]
+                ?: throw GradleException("The Quarkus BOM does not manage $module.")
+            if (module == "io.micrometer:micrometer-core") {
+                val exceeds = parts(version).zip(parts(bom))
+                    .firstOrNull { (d, m) -> d != m }
+                    ?.let { (d, m) -> d > m } ?: false
+                if (exceeds) {
+                    problems += "Micrometer $version, but the Quarkus BOM manages $bom. Declare at " +
+                        "most $bom: a higher version replaces the Quarkus-managed one in Gradle-built " +
+                        "Quarkus applications and breaks their native image."
+                }
+            } else if (version != bom) {
+                problems += "$module $version, but the Quarkus BOM manages $bom. Declare $bom, the " +
+                    "version the application's Quarkus runs."
+            }
+        }
+        if (problems.isNotEmpty()) {
             throw GradleException(
-                "gradle/libs.versions.toml declares Micrometer $declared, but the Quarkus BOM manages " +
-                    "$managedVersion. Declare at most $managedVersion: a higher version replaces the " +
-                    "Quarkus-managed one in Gradle-built Quarkus applications and breaks their native image.",
+                "gradle/libs.versions.toml declares " + problems.joinToString("\n  and "),
             )
         }
     }
 }
 
 tasks.named("check") {
-    dependsOn(verifyMicrometerVersion, sqliteCryptoAbsentTest)
+    dependsOn(verifyQuarkusManagedVersions, sqliteCryptoAbsentTest)
 }
 
 // ConfigurationDocLintTest reads the guides, this module's README, the pages listed in

@@ -44,6 +44,7 @@ public final class ApiSurfaceCheckTest {
     dependencyRule(scratch.resolve("scope"));
     decoratorRule(scratch.resolve("decorator"));
     decoratorShapes(scratch.resolve("decorator-shapes"));
+    decoratorOverloads(scratch.resolve("decorator-overloads"));
     differenceAndRecording(scratch.resolve("difference"));
     System.out.println("ApiSurfaceCheckTest: " + checks + " expectations hold");
   }
@@ -286,7 +287,12 @@ public final class ApiSurfaceCheckTest {
             dir.resolve("lib"),
             Map.of(
                 "com/acme/Client.java", "package com.acme; public class Client {}",
-                "com/acme/Unused.java", "package com.acme; public class Unused {}"));
+                "com/acme/Unused.java", "package com.acme; public class Unused {}",
+                "com/acme/Listener.java", "package com.acme; public interface Listener {}",
+                "com/acme/Failure.java",
+                    "package com.acme; public class Failure extends Exception {}",
+                "com/acme/Limit.java", "package com.acme; public class Limit {}",
+                "com/acme/Config.java", "package com.acme; public class Config {}"));
     Path classes =
         compile(
             dir.resolve("module"),
@@ -299,6 +305,17 @@ public final class ApiSurfaceCheckTest {
                   public java.time.Duration timeout() { return null; }
                   public javax.sql.DataSource dataSource() { return null; }
                   void hidden(com.acme.Unused unused) {}
+                }
+                """,
+                "org/streamrune/scope/Listening.java",
+                "package org.streamrune.scope; public class Listening implements com.acme.Listener {}",
+                "org/streamrune/scope/Holder.java",
+                """
+                package org.streamrune.scope;
+                public class Holder {
+                  public com.acme.Config config;
+                  public void open() throws com.acme.Failure {}
+                  public <T extends com.acme.Limit> void bounded(T value) {}
                 }
                 """),
             List.of(lib));
@@ -319,11 +336,53 @@ public final class ApiSurfaceCheckTest {
             && !runtimeScope.err.contains("Unused"),
         "JDK types and signatures that are not listed pass",
         runtimeScope);
+    expect(
+        runtimeScope.err.contains(
+            "org.streamrune.scope.Listening implements com.acme.Listener\n      names"
+                + " com.acme.Listener, which comes from"),
+        "a superinterface",
+        runtimeScope);
+    expect(
+        runtimeScope.err.contains("config\n      names com.acme.Config, which comes from"),
+        "a field type",
+        runtimeScope);
+    expect(
+        runtimeScope.err.contains(
+            "open() throws com.acme.Failure\n      names com.acme.Failure, which comes from"),
+        "a thrown type",
+        runtimeScope);
+    expect(
+        runtimeScope.err.contains("names com.acme.Limit, which comes from")
+            && runtimeScope.err.contains("<T extends com.acme.Limit>"),
+        "a type-parameter bound",
+        runtimeScope);
 
     Result compileScope = run(dir, "dump", classes, concat(base, "--consumer-classpath", lib));
     expect(compileScope.status == 0, "a type of a compile-scope jar passes", compileScope);
-    Result optional = run(dir, "dump", classes, concat(base, "--optional-classpath", lib));
-    expect(optional.status == 0, "a type of an optional jar passes", optional);
+    List<String> optionalJar = new ArrayList<>(base);
+    optionalJar.addAll(List.of("--optional-classpath", "com.acme:lib=" + lib));
+    Result unaccepted = run(dir, "dump", classes, optionalJar);
+    expect(unaccepted.status == 1, "a type of an optional jar not accepted fails", unaccepted);
+    expect(
+        unaccepted.err.contains(
+            "names com.acme.Client, which comes from the optional dependency com.acme:lib, which"
+                + " the module does not accept (--optional-dependency)"),
+        "the optional dependency is named",
+        unaccepted);
+    List<String> accepted = new ArrayList<>(optionalJar);
+    accepted.addAll(List.of("--optional-dependency", "com.acme:lib"));
+    Result optional = run(dir, "dump", classes, accepted);
+    expect(optional.status == 0, "a type of an accepted optional jar passes", optional);
+    List<String> staleOptional = new ArrayList<>(accepted);
+    staleOptional.addAll(List.of("--optional-dependency", "com.acme:gone"));
+    Result stale = run(dir, "dump", classes, staleOptional);
+    expect(stale.status == 1, "an accepted optional dependency no signature names fails", stale);
+    expect(
+        stale.err.contains(
+            "--optional-dependency com.acme:gone names no optional dependency that a listed"
+                + " signature names a type of"),
+        "the stale entry is named",
+        stale);
     Result off = run(dir, "dump", classes, List.of("--classpath", lib.toString()));
     expect(off.status == 0, "without --scope-check on the rule does not run", off);
   }
@@ -399,14 +458,14 @@ public final class ApiSurfaceCheckTest {
     expect(
         result.err.contains(
             "org.streamrune.dx.Partial decorates org.streamrune.dx.Spi and leaves to the default:"
-                + " answer (default) of org.streamrune.dx.Spi, base (default) of"
+                + " answer() (default) of org.streamrune.dx.Spi, base() (default) of"
                 + " org.streamrune.dx.Base"),
         "the decorator and every default it leaves, of the superinterface too",
         result);
     expect(
         result.err.contains(
             "org.streamrune.dx.Lazy decorates org.streamrune.dx.Spi and leaves to the default:"
-                + " base (default) of org.streamrune.dx.Base"),
+                + " base() (default) of org.streamrune.dx.Base"),
         "a field holding a supplier of the interface makes a decorator",
         result);
     expect(
@@ -421,9 +480,9 @@ public final class ApiSurfaceCheckTest {
             "dump",
             classes,
             List.of(
-                "--decorator-inherits", "org.streamrune.dx.Partial#answer",
-                "--decorator-inherits", "org.streamrune.dx.Partial#base",
-                "--decorator-inherits", "org.streamrune.dx.Lazy#base"));
+                "--decorator-inherits", "org.streamrune.dx.Partial#answer()",
+                "--decorator-inherits", "org.streamrune.dx.Partial#base()",
+                "--decorator-inherits", "org.streamrune.dx.Lazy#base()"));
     expect(kept.status == 0, "a named default passes", kept);
     Result stale =
         run(
@@ -431,17 +490,84 @@ public final class ApiSurfaceCheckTest {
             "dump",
             classes,
             List.of(
-                "--decorator-inherits", "org.streamrune.dx.Partial#answer",
-                "--decorator-inherits", "org.streamrune.dx.Partial#base",
-                "--decorator-inherits", "org.streamrune.dx.Lazy#base",
-                "--decorator-inherits", "org.streamrune.dx.Full#answer"));
+                "--decorator-inherits", "org.streamrune.dx.Partial#answer()",
+                "--decorator-inherits", "org.streamrune.dx.Partial#base()",
+                "--decorator-inherits", "org.streamrune.dx.Lazy#base()",
+                "--decorator-inherits", "org.streamrune.dx.Full#answer()"));
     expect(stale.status == 1, "a name no decorator needs fails the run", stale);
     expect(
         stale.err.contains(
-            "--decorator-inherits org.streamrune.dx.Full#answer names no method a decorator"
+            "--decorator-inherits org.streamrune.dx.Full#answer() names no method a decorator"
                 + " leaves to its default"),
         "the stale name is named",
         stale);
+  }
+
+  /**
+   * A kept default is named with its parameter types: naming one overload does not excuse another,
+   * and a name without the parameter types excuses none.
+   */
+  private static void decoratorOverloads(Path dir) throws IOException {
+    Path classes =
+        compile(
+            dir,
+            Map.of(
+                "org/streamrune/ox/Spi.java",
+                """
+                package org.streamrune.ox;
+                public interface Spi {
+                  void run();
+                  default int answer() { return 1; }
+                  default int answer(int scale, String[] labels) { return scale; }
+                }
+                """,
+                "org/streamrune/ox/Partial.java",
+                """
+                package org.streamrune.ox;
+                final class Partial implements Spi {
+                  private final Spi delegate;
+                  Partial(Spi delegate) { this.delegate = delegate; }
+                  @Override public void run() { delegate.run(); }
+                }
+                """));
+    Result one =
+        run(
+            dir,
+            "dump",
+            classes,
+            List.of("--decorator-inherits", "org.streamrune.ox.Partial#answer()"));
+    expect(one.status == 1, "an overload the named default does not cover fails the run", one);
+    expect(
+        one.err.contains(
+                "org.streamrune.ox.Partial decorates org.streamrune.ox.Spi and leaves to the default:"
+                    + " answer(int,java.lang.String[]) (default) of org.streamrune.ox.Spi")
+            && !one.err.contains("answer() (default)"),
+        "the overload left to its default is named with its parameter types",
+        one);
+    Result both =
+        run(
+            dir,
+            "dump",
+            classes,
+            List.of(
+                "--decorator-inherits", "org.streamrune.ox.Partial#answer()",
+                "--decorator-inherits",
+                    "org.streamrune.ox.Partial#answer(int,java.lang.String[])"));
+    expect(both.status == 0, "each overload named passes", both);
+    Result bare =
+        run(
+            dir,
+            "dump",
+            classes,
+            List.of("--decorator-inherits", "org.streamrune.ox.Partial#answer"));
+    expect(bare.status == 1, "a name without parameter types fails the run", bare);
+    expect(
+        bare.err.contains(
+                "--decorator-inherits org.streamrune.ox.Partial#answer names no method a decorator"
+                    + " leaves to its default")
+            && bare.err.contains("answer() (default) of org.streamrune.ox.Spi, answer(int,"),
+        "it excuses no overload and is reported as naming none",
+        bare);
   }
 
   /**
@@ -522,19 +648,19 @@ public final class ApiSurfaceCheckTest {
     expect(
         result.err.contains(
             "org.streamrune.ds.ViaSub decorates org.streamrune.ds.Spi and leaves to the default:"
-                + " answer (default) of org.streamrune.ds.Spi"),
+                + " answer() (default) of org.streamrune.ds.Spi"),
         "a subinterface implemented over a held base interface",
         result);
     expect(
         result.err.contains(
             "org.streamrune.ds.ViaConcrete decorates org.streamrune.ds.Spi and leaves to the"
-                + " default: answer (default) of org.streamrune.ds.Spi"),
+                + " default: answer() (default) of org.streamrune.ds.Spi"),
         "a held class implementing the interface",
         result);
     expect(
         result.err.contains(
             "org.streamrune.ds.HoldsSub decorates org.streamrune.ds.SubSpi and leaves to the"
-                + " default: extra (default) of org.streamrune.ds.SubSpi"),
+                + " default: extra() (default) of org.streamrune.ds.SubSpi"),
         "a held subinterface is checked with its own methods",
         result);
     expect(

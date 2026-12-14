@@ -5,6 +5,10 @@ quarkus = "3.40.1"
 # The Agroal connection pool Quarkus 3.40 pins; streamrune-quarkus compiles against its API only
 # (compileOnly) to open the crypto-forget LISTEN pool from the application's Agroal datasource.
 agroal = "3.2.1"
+# The Quarkus Security API (SecurityIdentity) Quarkus 3.40 pins; streamrune-quarkus names its types.
+# verifyQuarkusManagedVersions in streamrune-quarkus fails when it differs from the Quarkus BOM's,
+# and so it does for agroal above.
+quarkus-security-api = "2.3.2"
 micronaut = "5.2.27"
 micronaut-security = "5.4.0"
 micronaut-serde = "3.2.6"
@@ -55,7 +59,7 @@ opentelemetry = "1.47.0"
 # applies the application's BOM and Gradle takes the highest version requested. Declaring more than
 # the Quarkus-managed version would raise Micrometer in a Gradle-built Quarkus application above
 # the one the Quarkus Micrometer extension is written for, and its native image then fails to build
-# (verifyMicrometerVersion in streamrune-quarkus checks this).
+# (verifyQuarkusManagedVersions in streamrune-quarkus checks this).
 micrometer = "1.16.3"
 
 # Security
@@ -172,6 +176,7 @@ quarkus-agroal = { module = "io.quarkus:quarkus-agroal", version.ref = "quarkus"
 quarkus-smallrye-health = { module = "io.quarkus:quarkus-smallrye-health", version.ref = "quarkus" }
 quarkus-micrometer-prometheus = { module = "io.quarkus:quarkus-micrometer-registry-prometheus", version.ref = "quarkus" }
 quarkus-security = { module = "io.quarkus:quarkus-security", version.ref = "quarkus" }
+quarkus-security-api = { module = "io.quarkus.security:quarkus-security", version.ref = "quarkus-security-api" }
 quarkus-junit5 = { module = "io.quarkus:quarkus-junit5", version.ref = "quarkus" }
 # In-process real-Arc test harness (QuarkusUnitTest): builds a synthetic deployment from a
 # ShrinkWrap JavaArchive and boots a REAL Arc container + @ConfigMapping binding at test time,
@@ -187,6 +192,7 @@ micronaut-inject = { module = "io.micronaut:micronaut-inject", version.ref = "mi
 micronaut-graal = { module = "io.micronaut:micronaut-graal", version.ref = "micronaut" }
 micronaut-inject-java = { module = "io.micronaut:micronaut-inject-java", version.ref = "micronaut" }
 micronaut-runtime = { module = "io.micronaut:micronaut-runtime", version.ref = "micronaut" }
+micronaut-json-core = { module = "io.micronaut:micronaut-json-core", version.ref = "micronaut" }
 micronaut-http-server-netty = { module = "io.micronaut:micronaut-http-server-netty", version.ref = "micronaut" }
 micronaut-management = { module = "io.micronaut:micronaut-management", version.ref = "micronaut" }
 micronaut-security = { module = "io.micronaut.security:micronaut-security", version.ref = "micronaut-security" }

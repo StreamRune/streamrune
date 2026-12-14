@@ -5,9 +5,15 @@ import org.streamrune.core.OptimisticLockException;
 /**
  * Signals that an {@link AtomicBatchProcessor#executeAtomically atomic projection commit} was
  * rejected by one of the framework's own commit-boundary guards — the epoch fence (a newer leader
- * took over the lease), the first-offset overlap guard, or the monotonic offset guard —
- * <em>before</em> any read-model row was written. It is a leadership/CAS signal, never a
- * projection-logic failure; {@link #guard()} says which guard rejected the commit.
+ * took over the lease), the first-offset overlap guard, or the monotonic offset guard. It is a
+ * leadership/CAS signal, never a projection-logic failure; {@link #guard()} says which guard
+ * rejected the commit.
+ *
+ * <p>Under a {@linkplain AtomicBatchProcessor#transactional() transactional} processor the
+ * rejection comes before any read-model row is written, or rolls back what was written. A
+ * non-transactional processor may throw it with {@link Guard#EPOCH_FENCE} after its updater ran,
+ * when its conditional checkpoint write loses to a takeover: the batch's writes stay, and the
+ * checkpoint does not move (see {@link AtomicBatchProcessor#fencesCheckpoint()}).
  *
  * <p><b>Why a dedicated subtype.</b> A projection may legitimately use the versioned read-model
  * save API ({@code findById(..., LockMode.OPTIMISTIC)} + {@code save(name, id, model,

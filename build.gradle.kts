@@ -1376,7 +1376,9 @@ subprojects {
         // bring, transitively (Maven `compile` scope in the published POM: the `apiScopePath`
         // configuration below resolves exactly that), or an optional dependency: one declared
         // `compileOnly`, absent from the POM, which the application adds to use the feature that
-        // names it. A type from an `implementation` dependency (Maven `runtime` scope) fails it:
+        // names it, listed in `optionalDependencies` below. A type of an optional dependency
+        // the list leaves out fails it, and so does a listed one that no signature names a type of.
+        // A type from an `implementation` dependency (Maven `runtime` scope) fails it:
         // the application has the jar when it runs, not when it compiles, so the documented call
         // that passes such a type does not compile. (4) The decorator rule: a class that
         // implements a StreamRune interface and holds an instance of it declares every method of
@@ -1429,23 +1431,55 @@ subprojects {
                 configurations.named("runtimeClasspath")
                     .flatMap { it.incoming.artifacts.resolvedArtifacts }
                     .map { artifacts -> artifacts.mapNotNull { moduleOf(it) }.toSet() }
-            val apiOptionalPath: Provider<List<File>> =
+            val apiOptionalArtifacts: Provider<List<Pair<String, File>>> =
                 configurations.named("compileClasspath")
                     .flatMap { it.incoming.artifacts.resolvedArtifacts }
                     .zip(runtimeModules) { compile, runtime ->
-                        compile
-                            .filter { moduleOf(it).let { m -> m != null && m !in runtime } }
-                            .map { it.file }
+                        compile.mapNotNull { artifact ->
+                            moduleOf(artifact)?.takeIf { it !in runtime }?.let { it to artifact.file }
+                        }
                     }
-            val apiOptionalFiles: FileCollection = files(apiOptionalPath)
+            val apiOptionalFiles: FileCollection =
+                files(apiOptionalArtifacts.map { list -> list.map { it.second } })
+            // The optional dependencies a public signature of this module names a type of, as
+            // group:module: the application adds the dependency to use the feature that names it,
+            // and CHANGELOG ("Dependency scopes") lists them. A type of any other optional
+            // dependency fails the dependency rule, and so does an entry no signature needs.
+            val optionalDependencies: List<String> =
+                when (project.path) {
+                    // OpenTelemetryTracing.of(OpenTelemetry, TracingSettings).
+                    ":streamrune-runtime" -> listOf("io.opentelemetry:opentelemetry-api")
+                    // Spring MVC (SseController), the health module of Spring Boot Actuator
+                    // (StreamRuneHealthIndicator) and the Servlet API (ScopedValueFilter).
+                    ":streamrune-integration:streamrune-spring" ->
+                        listOf(
+                            "jakarta.servlet:jakarta.servlet-api",
+                            "org.springframework:spring-webmvc",
+                            "org.springframework.boot:spring-boot-health")
+                    // Quarkus REST, by the Jakarta REST API (StreamRuneRequestFilter, SseController),
+                    // and SmallRye Health, by the MicroProfile Health API (StreamRuneHealthCheck).
+                    ":streamrune-integration:streamrune-quarkus" ->
+                        listOf(
+                            "jakarta.ws.rs:jakarta.ws.rs-api",
+                            "org.eclipse.microprofile.health:microprofile-health-api")
+                    // Micronaut Management (StreamRuneHealthIndicator) and Micronaut Security
+                    // (MicronautAuthenticatedUserResolver).
+                    ":streamrune-integration:streamrune-micronaut" ->
+                        listOf(
+                            "io.micronaut:micronaut-management",
+                            "io.micronaut.security:micronaut-security")
+                    else -> emptyList()
+                }
             // The defaults a decorator of this module keeps on purpose (the decorator rule of the
-            // checker), as class#method, each with its reason.
+            // checker), as class#method(parameter types), each with its reason.
             val decoratorInherits: List<String> =
                 when (project.path) {
                     // or(other) composes through isConnectionFailure, which the class forwards; the
                     // default keeps the store's classifier read on first use.
                     ":streamrune-runtime" ->
-                        listOf("org.streamrune.runtime.StoreConnectionFailureClassifier#or")
+                        listOf(
+                            "org.streamrune.runtime.StoreConnectionFailureClassifier#or(" +
+                                "org.streamrune.core.ConnectionFailureClassifier)")
                     else -> emptyList()
                 }
             val apiLauncher =
@@ -1469,6 +1503,9 @@ subprojects {
                     inputs.files(apiOptionalFiles).withPropertyName("optionalClasspath")
                         .withNormalizer(ClasspathNormalizer::class.java)
                     inputs.property("decoratorInherits", decoratorInherits)
+                    inputs.property("optionalDependencies", optionalDependencies)
+                    inputs.property(
+                        "optionalModules", apiOptionalArtifacts.map { list -> list.map { it.first } })
                     // The JDK's class-file and compiler APIs read the classes and sources: a new
                     // toolchain runs the check again.
                     inputs.property("jdk", apiLauncher.map { it.metadata.javaRuntimeVersion })
@@ -1494,8 +1531,11 @@ subprojects {
                                 apiScopeFiles.files.flatMap {
                                     listOf("--consumer-classpath", it.absolutePath)
                                 } +
-                                apiOptionalFiles.files.flatMap {
-                                    listOf("--optional-classpath", it.absolutePath)
+                                apiOptionalArtifacts.get().flatMap { (module, file) ->
+                                    listOf("--optional-classpath", "$module=${file.absolutePath}")
+                                } +
+                                optionalDependencies.flatMap {
+                                    listOf("--optional-dependency", it)
                                 } +
                                 decoratorInherits.flatMap { listOf("--decorator-inherits", it) } +
                                 apiSources.files.flatMap { listOf("--sources", it.absolutePath) }

@@ -40,6 +40,8 @@ import java.lang.classfile.attribute.SignatureAttribute;
 import java.lang.classfile.attribute.SourceFileAttribute;
 import java.lang.classfile.constantpool.ClassEntry;
 import java.lang.classfile.constantpool.StringEntry;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.AccessFlag;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -99,10 +101,14 @@ import javax.tools.ToolProvider;
  * every type a listed signature names is the JDK's, the module's own, or on the compile class path
  * of an application that depends on the module: in a jar of the module's published compile scope
  * ({@code --consumer-classpath}, what the module's {@code api} dependencies bring, transitively),
- * or in a jar of an optional dependency ({@code --optional-classpath}: declared {@code
- * compileOnly}, absent from the published POM, added by the application that uses the feature). A
- * type from a dependency published at {@code runtime} scope is on the application's class path when
- * it runs but not when it compiles, so a call that has to pass such a type does not compile.
+ * or in a jar of an accepted optional dependency. An optional dependency is one the module compiles
+ * against but does not publish ({@code --optional-classpath <group>:<module>=<jar>}: declared
+ * {@code compileOnly}, absent from the published POM, added by the application that uses the
+ * feature), and it is accepted when {@code --optional-dependency <group>:<module>} names it. A type
+ * of an optional dependency that is not accepted fails, and so does an accepted one that no listed
+ * signature names a type of. A type from a dependency published at {@code runtime} scope is on the
+ * application's class path when it runs but not when it compiles, so a call that has to pass such a
+ * type does not compile.
  *
  * <p><b>The decorator rule</b> (both tasks fail on a violation): a class of the module that
  * implements a StreamRune interface (directly, through a superclass or as a superinterface of one
@@ -112,14 +118,20 @@ import javax.tools.ToolProvider;
  * the interface, the {@code default} ones included, itself or in a superclass of the module. A
  * {@code default} method added to the interface later would otherwise compile in the decorator and
  * answer with the default, not with what the decorated instance answers. A decorator that keeps a
- * default on purpose names it with {@code --decorator-inherits <binary class name>#<method name>}.
+ * default on purpose names it with {@code --decorator-inherits <binary class name>#<method
+ * name>(<parameter types>)}, the parameter types erased, as in the method descriptor, and written
+ * as binary names separated by commas (for example {@code
+ * org.acme.Logging#log(java.lang.String,int[])}; {@code <C extends Command> execute(C)} is {@code
+ * execute(org.streamrune.core.Command)}), so that an overload added later is not excused with it. A
+ * violation names the method in the same form.
  *
  * <p>Arguments: {@code --mode check|dump}, {@code --module <gradle path>}, {@code --baseline
  * <file>}, {@code --report <file>}, and one or more {@code --classes <dir>}, {@code --classpath
  * <dir or jar>} and {@code --sources <dir>}; optionally {@code --scope-check on} with any number of
- * {@code --consumer-classpath <dir or jar>} and {@code --optional-classpath <dir or jar>}; any
- * number of {@code --decorator-inherits}. It needs nothing but the JDK and runs with the source
- * launcher ({@code java ApiSurfaceCheck.java ...}).
+ * {@code --consumer-classpath <dir or jar>}, {@code --optional-classpath <group>:<module>=<jar>}
+ * and {@code --optional-dependency <group>:<module>}; any number of {@code --decorator-inherits}.
+ * It needs nothing but the JDK and runs with the source launcher ({@code java ApiSurfaceCheck.java
+ * ...}).
  */
 public final class ApiSurfaceCheck {
 
@@ -140,7 +152,8 @@ public final class ApiSurfaceCheck {
   private final Map<String, Info> own = new TreeMap<>();
   private final List<Root> classpath = new ArrayList<>();
   private final List<Root> consumer = new ArrayList<>();
-  private final List<Root> optional = new ArrayList<>();
+  private final Map<Root, String> optional = new LinkedHashMap<>();
+  private final Set<String> acceptedOptional = new TreeSet<>();
   private final Map<String, Optional<Info>> resolved = new HashMap<>();
 
   public static void main(String[] args) throws IOException {
@@ -166,7 +179,18 @@ public final class ApiSurfaceCheck {
     }
     roots(options, "--classpath", check.classpath);
     roots(options, "--consumer-classpath", check.consumer);
-    roots(options, "--optional-classpath", check.optional);
+    for (String entry : options.getOrDefault("--optional-classpath", List.of())) {
+      int eq = entry.indexOf('=');
+      if (eq < 1) {
+        throw new IllegalArgumentException(
+            "--optional-classpath takes <group>:<module>=<jar>, not " + entry);
+      }
+      Path path = Path.of(entry.substring(eq + 1));
+      if (Files.exists(path)) {
+        check.optional.put(new Root(path), entry.substring(0, eq));
+      }
+    }
+    check.acceptedOptional.addAll(options.getOrDefault("--optional-dependency", List.of()));
     boolean scopeCheck =
         options.containsKey("--scope-check") && one(options, "--scope-check").equals("on");
     List<String> api = check.dump();
@@ -218,8 +242,9 @@ public final class ApiSurfaceCheck {
           module
               + " names types in its public API that an application compiling against it does"
               + " not have: the published POM brings their jars at runtime scope or not at all."
-              + " Declare each jar's dependency api(...) (Maven compile scope), or stop naming the"
-              + " type:\n  "
+              + " Declare each jar's dependency api(...) (Maven compile scope), accept an optional"
+              + " dependency the application adds for the feature that names it, or stop naming"
+              + " the type:\n  "
               + String.join("\n  ", scopeViolations));
       failed = true;
     }
@@ -896,7 +921,8 @@ public final class ApiSurfaceCheck {
   /**
    * Every method of a StreamRune interface that a decorator of the module (a class implementing the
    * interface with a field of its own that holds one) neither declares nor inherits from a
-   * superclass of the module, except the ones {@code inherits} names as {@code class#method}.
+   * superclass of the module, except the ones {@code inherits} names as {@code
+   * class#method(parameter types)}.
    */
   private List<String> decoratorViolations(Set<String> inherits) {
     List<String> violations = new ArrayList<>();
@@ -937,7 +963,7 @@ public final class ApiSurfaceCheck {
               if (declared.contains(key)) {
                 return;
               }
-              String name = binary(info.name()) + "#" + key.substring(0, key.indexOf('('));
+              String name = binary(info.name()) + "#" + method(key);
               if (inherits.contains(name)) {
                 used.add(name);
               } else {
@@ -1038,13 +1064,41 @@ public final class ApiSurfaceCheck {
       String key = name + method.methodType().stringValue();
       methods.putIfAbsent(
           key,
-          name + (flags.has(AccessFlag.ABSTRACT) ? "" : " (default)") + " of " + binary(iface));
+          method(key)
+              + (flags.has(AccessFlag.ABSTRACT) ? "" : " (default)")
+              + " of "
+              + binary(iface));
     }
     boolean complete = true;
     for (ClassEntry parent : info.get().model().interfaces()) {
       complete &= interfaceMethods(parent.asInternalName(), methods, seen);
     }
     return complete;
+  }
+
+  /**
+   * A method, from its name and descriptor, as {@code --decorator-inherits} names it: the name and
+   * the parameter types, erased as in the descriptor, as binary names separated by commas, in
+   * parentheses.
+   */
+  private static String method(String nameAndDescriptor) {
+    int paren = nameAndDescriptor.indexOf('(');
+    MethodTypeDesc type = MethodTypeDesc.ofDescriptor(nameAndDescriptor.substring(paren));
+    return nameAndDescriptor.substring(0, paren)
+        + type.parameterList().stream()
+            .map(ApiSurfaceCheck::typeName)
+            .collect(Collectors.joining(",", "(", ")"));
+  }
+
+  private static String typeName(ClassDesc type) {
+    if (type.isArray()) {
+      return typeName(type.componentType()) + "[]";
+    }
+    if (type.isPrimitive()) {
+      return type.displayName();
+    }
+    String descriptor = type.descriptorString();
+    return descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
   }
 
   /** The methods, by name and descriptor, the class and its superclasses in the module declare. */
@@ -1070,10 +1124,12 @@ public final class ApiSurfaceCheck {
   /**
    * Every listed signature that names a class an application compiling against the module does not
    * have: not the JDK's, not the module's own, not in a jar of the published compile scope and not
-   * in a jar of an optional dependency.
+   * in a jar of an accepted optional dependency; and every accepted optional dependency that no
+   * listed signature names a type of.
    */
   private List<String> scopeViolations() {
     List<String> violations = new ArrayList<>();
+    Set<String> usedOptional = new TreeSet<>();
     listedSignatures()
         .forEach(
             (where, refs) -> {
@@ -1081,8 +1137,27 @@ public final class ApiSurfaceCheck {
                 String entry = ref + ".class";
                 if (own.containsKey(ref)
                     || ClassLoader.getPlatformClassLoader().getResource(entry) != null
-                    || consumer.stream().anyMatch(r -> r.has(entry))
-                    || optional.stream().anyMatch(r -> r.has(entry))) {
+                    || consumer.stream().anyMatch(r -> r.has(entry))) {
+                  continue;
+                }
+                String module =
+                    optional.entrySet().stream()
+                        .filter(e -> e.getKey().has(entry))
+                        .map(Map.Entry::getValue)
+                        .findFirst()
+                        .orElse(null);
+                if (module != null && acceptedOptional.contains(module)) {
+                  usedOptional.add(module);
+                  continue;
+                }
+                if (module != null) {
+                  violations.add(
+                      where
+                          + "\n      names "
+                          + binary(ref)
+                          + ", which comes from the optional dependency "
+                          + module
+                          + ", which the module does not accept (--optional-dependency)");
                   continue;
                 }
                 String from =
@@ -1100,6 +1175,14 @@ public final class ApiSurfaceCheck {
                         + ", not on an application's compile class path");
               }
             });
+    for (String module : acceptedOptional) {
+      if (!usedOptional.contains(module)) {
+        violations.add(
+            "--optional-dependency "
+                + module
+                + " names no optional dependency that a listed signature names a type of");
+      }
+    }
     return violations;
   }
 

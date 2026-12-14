@@ -1421,7 +1421,6 @@ public class StreamRuneAutoConfiguration {
    * @hidden
    */
   @Bean
-  @ConditionalOnMissingBean(SagaParallelismStartupCheck.class)
   @Internal
   public SagaParallelismStartupCheck sagaParallelismStartupCheck(
       ObjectProvider<org.streamrune.runtime.SagaRunner<?>> sagaRunners,

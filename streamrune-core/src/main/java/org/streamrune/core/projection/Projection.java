@@ -30,7 +30,8 @@ public interface Projection {
    * processors pass a repository bound to their open transaction, so projection writes and the
    * offset save commit — or roll back — together. The repository is {@code null} for an {@link
    * ProjectionDeliveryMode#AT_LEAST_ONCE_IDEMPOTENT} registration (the runner withholds it under
-   * every processor) and under {@link AtomicBatchProcessor#nonAtomicAtLeastOnce()}.
+   * every processor, a fixed rule code may rely on) and under {@link
+   * AtomicBatchProcessor#nonAtomicAtLeastOnce()}.
    *
    * <p>The default implementation ignores the repository and delegates to {@link #process(List)},
    * so a projection that captures its own repository gets at-least-once semantics. Override this

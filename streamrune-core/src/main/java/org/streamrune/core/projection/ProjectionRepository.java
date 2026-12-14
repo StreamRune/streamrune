@@ -10,8 +10,8 @@ import org.streamrune.core.Versioned;
 import org.streamrune.core.types.ProjectionName;
 
 /**
- * Repository for storing and retrieving projection read models in PostgreSQL. Tables are
- * automatically created based on the projection schema.
+ * Repository for storing and retrieving projection read models: the write API a projection uses,
+ * whatever store keeps the rows (see {@link ReadModelStore}).
  *
  * <p><b>One read-model type per projection name.</b> Rows are keyed by {@code (projectionName, id)}
  * only — the stored payload carries no type discriminator, and the {@code Class<T>} token passed to
@@ -180,9 +180,11 @@ public interface ProjectionRepository {
    * Runs {@code action} once the writes made through this repository are committed, so that other
    * readers can see them.
    *
-   * <p>The default runs {@code action} at once: a repository that is not bound to an open
-   * transaction commits each write as it makes it, so by the time a caller registers an action its
-   * writes are already visible.
+   * <p>The default runs {@code action} at once. It assumes that the writes made through this
+   * repository are visible when the write call returns, as they are for a repository that is not
+   * bound to an open transaction and commits each write as it makes it. A repository whose writes
+   * become visible only later (a search index that shows them after its next refresh, for example)
+   * overrides this too, and runs {@code action} once they are visible.
    *
    * <p>A repository bound to an open transaction (the one a transactional {@link
    * AtomicBatchProcessor} hands to its {@link AtomicBatchProcessor.ProjectionUpdater}) must
