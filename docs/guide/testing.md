@@ -373,6 +373,12 @@ locks, Flyway migrations) use the Testcontainers JUnit Jupiter extension.
 Start the PostgreSQL major version you run in production. StreamRune requires 17 or newer — an
 older server is refused at startup — so the image below is `postgres:17-alpine`.
 
+Application contexts that share one database must agree on its sagas. The integrations refuse a
+start while a saga that is not over, or a saga dead-letter entry, is stored under a saga type no
+`SagaRunner` of the context drives: a context with other saga beans than the one before it, or with
+none, meets the sagas the earlier one left. Empty `saga_state` and `saga_dead_letters` between such
+contexts, or list the other context's types in `streamrune.saga.other-service-types`.
+
 ### Gradle dependencies
 
 ```kotlin

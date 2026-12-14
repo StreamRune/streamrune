@@ -190,7 +190,9 @@ The dead-letter retry runner replays on the CommandBus bean <class>, which is no
 are abstract, so a saga without a name does not compile. Return a constant; each runner reads it
 once, when it is built, and a saga that returns null or throws is refused there. The name is
 independent of the saga's classes: rename or move the state class, the orchestrator or the decider
-freely.
+freely. A saga name is unique per database: every process on the database reads one name as one
+saga, its rows, its lease `saga:<name>` and its deadlines. Two services that share a database
+prefix their names ("billing.order", "shipping.order"; the syntax allows the dot).
 
 ```java
 public final class OrderFulfillmentSaga implements SagaOrchestrator<FulfillmentState> {
@@ -215,8 +217,10 @@ SagaType value must match ^[a-z][a-z0-9._-]{0,99}$ (a lowercase ASCII letter, th
 
 A timeout runner claims the sagas of the name its decider declares. Built with
 `SagaTimeoutRunner.Builder#sagaRunner`, it is refused unless the runner's saga declares the same
-name over the same store; the integrations log at `WARN` a `SagaTimeoutRunner` bean whose name no
-`SagaRunner` bean has, and at `INFO` the names of a process that runs timeout runners only.
+name over the same store and the same state class; at startup the integrations refuse a
+`SagaTimeoutRunner` bean whose name a `SagaRunner` bean, or another timeout runner, declares over
+another state class, log at `WARN` a `SagaTimeoutRunner` bean whose name no `SagaRunner` bean has,
+and at `INFO` the names of a process that runs timeout runners only.
 
 Two runners that declare one name over two state classes are two sagas claiming one identity —
 its rows, its lease, its metric series — and are refused at startup whatever their stores:
@@ -227,19 +231,21 @@ Two SagaRunner instances declare the saga type <name> over two state classes: on
 
 **Sagas of a type nothing drives.** At startup the integrations read the saga types the saga store
 and the saga dead-letter store hold rows of (`SagaStore#storedSagaTypes`,
-`SagaDeadLetterStore#storedSagaTypes`), and refuse the start while a saga that is not over
-(`STARTED`, `RUNNING`, `COMPENSATING` or `FAULTED`), or a saga dead-letter entry, is stored under a
-type that no `SagaRunner` of the application drives — in a process with no `SagaRunner`, a
-`SagaTimeoutRunner` built with `stepLock(...)` drives its type. Nothing in such a process would
-deliver the replies of those sagas, time them out, compensate them or replay their entries: a saga
-renamed without draining, a runner left out of a deployment, a rollback across a release that
-added a saga type. The refusal names each type, its sagas per status and its dead letters, and the
-line that lifts it, merged with the property's current value:
+`SagaDeadLetterStore#storedSagaTypes`), count the sagas of each type nothing drives that are not
+over (`SagaStore#countByStatus`), and refuse the start while a saga that is not over (`STARTED`,
+`RUNNING`, `COMPENSATING` or `FAULTED`), or a saga dead-letter entry, is stored under a type that no
+`SagaRunner` of the application drives — in a process with no `SagaRunner`, a `SagaTimeoutRunner`
+built with `stepLock(...)` drives its type. No runner in such a process delivers the replies of
+those sagas, compensates them or replays their entries: a saga renamed without draining, a runner
+left out of a deployment, a rollback across a release that added a saga type. The refusal names
+each type, its sagas per status that are not over and its dead letters, says that no other process
+holds the type's lease live (or that no leadership is configured), and prints the line that lifts
+it, merged with the property's current value:
 
 ```text
 The saga stores hold sagas that are not over, or saga dead letters, of saga types no SagaRunner of this application drives:
   <type>: <status>=<count>; saga dead letters: <count>
-Nothing in this application would deliver their replies, time them out, compensate them or replay their dead letters. If a saga was renamed or removed, drain it first with the release that drives it: see the section "Changing a stored name" of docs/guide/advanced/type-names.md. If another service, or another release during a rollout or a rollback, drives these types over the same database, list them; add this line to the configuration:
+No other process holds the lease saga:<type> of these types live. No SagaRunner of this application delivers their replies, compensates them or replays their dead letters. If a saga was renamed or removed, drain it first with the release that drives it: see the section "Changing a stored name" of docs/guide/advanced/type-names.md. If another service, or another release during a rollout or a rollback, drives these types over the same database, list them; add this line to the configuration:
   streamrune.saga.other-service-types=<types>
 (a hand-wired application passes [<types>] as otherServiceTypes to SagaTypeOwnership.requireNoUnclaimedRows).
 ```
@@ -249,14 +255,33 @@ saga another service drives over a shared database); another process holds the t
 `saga:<type>` live (a replica of another release that drives the type, during a rollout —
 `SubscriptionLeadership#heldByAnother`; logged at `WARN`); or the type's sagas have all ended
 (logged at `WARN`, with this page). Without leadership — a single node, SQLite — no lease is held
-by another process, and only the property lifts the refusal. With `streamrune.saga.enabled=false`
+by another process, and only the property lifts the refusal.
+
+The live lease lets a start go on; it does not make the type driven once that process stops. With
+leadership on (the PostgreSQL default), a release that renames or removes a saga, or a rollback,
+deployed as a rolling update starts every replica with the `WARN` while a replica of the other
+release still leads the type. When the last of those stops, nothing drives the type's sagas: they
+wait, and nothing delivers or times them out. The integrations watch for it while the application
+runs: the health component `saga-types` reads `DEGRADED`, and an `ERROR` names the types, while
+sagas that are not over, or saga dead letters, wait under a type no runner of the process drives,
+no other process leads and the property does not list (`SagaTypeWatch`, read at most once a
+minute). The next start of any replica is then refused. A start can also be refused once in the
+gap of a lease hand-over between two replicas of the other release; the next attempt starts.
+
+Who else the check refuses: any process that keeps the saga stores and drives none of a stored
+type while a saga of it is in flight — a second service on the database, a role of the same
+application that runs no `SagaRunner` (an API-only replica), and test contexts that share one
+database with different saga beans. Each lists the types, or (the tests) cleans `saga_state` and
+`saga_dead_letters` between contexts. With `streamrune.saga.enabled=false`
 the application keeps no sagas and runs no check. The check runs after the schema migration: the
 integrations obtain the event store first, whose creation applies the migration of the selected
 backend, so a first start on a fresh database reads empty tables and logs nothing. A store whose
 saga types cannot be read — an unreachable database, a schema that does not exist — refuses the
 start: the check cannot tell such a store from one that holds no saga of a type nothing drives. A
 store that does not report its saga types at all (an application's own `SagaStore` without
-`SagaStore#storedSagaTypes`) skips the check with a `WARN`.
+`SagaStore#storedSagaTypes`) skips the check with a `WARN`, and so does an application with two
+saga store beans and none marked primary: the integrations cannot tell which one to read. A
+hand-wired application with two stores calls the check once for each.
 
 Which timeout runners the integrations see: Spring and Quarkus every `SagaTimeoutRunner` bean.
 Micronaut sees the `SagaTimeoutRunner` beans it can inject into a list — a singleton class or a
@@ -387,26 +412,47 @@ for it, and no alias can name one.
 
 A saga's name has no alias. Its origins in event metadata, its correlation ids and its idempotency
 keys are written once under the name, so a saga changes its name only once no saga of the old name
-is in flight. The startup check refuses a release that skips a step: the release that drives the
-new name finds sagas of the old name that are not over, and no runner of it.
+is in flight. With every replica stopped (step 1), the startup check refuses a release that skips a
+step: the release that drives the new name finds sagas of the old name that are not over, and no
+runner of it. Deployed as a rolling update instead, the new release starts on the old release's
+live lease and the sagas of the old name are stranded once the old release stops: the health
+component `saga-types` reports it, and the next start is refused.
 
 0. Stop the saga's start events — a release that does not start it, or the producer held — and
    let the release that drives the old name drain it: in-flight sagas end only while a runner of
    their name runs. Quarantined ones need `SagaDeadLetterReplayer.replayAll`, or
    `SagaDeadLetterReplayer.discard` and `SagaDeadLetterReplayer.compensateFaulted`.
 1. Stop every replica.
-2. Check that no saga of the old name is `STARTED`, `RUNNING`, `COMPENSATING` or `FAULTED`
-   (`SagaStore#countByStatus` per status), and that no saga dead-letter entry of the old name is
-   left (`SagaDeadLetterStore#findAll`).
-3. Retype the ended sagas of the old name, or delete them, so that a start event of an ended saga
-   meets a row of its own name:
+2. Check that no saga of the old name is `STARTED`, `RUNNING`, `COMPENSATING` or `FAULTED`, and
+   that no saga dead-letter entry of the old name is left:
+
+```sql
+SELECT status, count(*) FROM saga_state WHERE saga_type = 'old-name' GROUP BY status;
+SELECT count(*) FROM saga_dead_letters WHERE saga_type = 'old-name';
+```
+
+3. Retype the ended sagas of the old name, so that a start event of an ended saga meets a row of
+   its own name. A deleted row meets nothing: a start event read again (step 4 skipped, or a
+   replay) starts that saga again under the new name, whose idempotency keys the command inbox has
+   never seen, so its commands run again. Delete only the rows of sagas whose start events will not
+   be read again:
 
 ```sql
 UPDATE saga_state SET saga_type = 'new-name' WHERE saga_type = 'old-name';
 UPDATE saga_dead_letters SET saga_type = 'new-name' WHERE saga_type = 'old-name';
 ```
 
-4. Move the checkpoint of the saga's subscription to the head of the event stream.
+4. Move the checkpoint of the saga's subscription to the head of the event stream: it matters when
+   the subscription's name changes with the saga's, as a new subscription starts at offset 0 and
+   reads every old start event. With every replica stopped, write the subscription's row of the
+   checkpoint table with the event store's last global offset:
+
+```sql
+INSERT INTO subscription_checkpoint (projection_name, last_offset)
+SELECT 'new-subscription', COALESCE(MAX(global_offset), 0) FROM event_stream
+ON CONFLICT (projection_name) DO UPDATE SET last_offset = EXCLUDED.last_offset;
+```
+
 5. Start the release that drives the new name.
 
 Never change the name in the release that fixes a quarantined naming mistake: its `FAULTED` sagas
@@ -414,7 +460,7 @@ are not over under the old name, and the startup check refuses exactly that.
 
 **Adding a saga type.** Release N+1 adds the saga "refund". During the rollout a replica of N that
 restarts starts, because a replica of N+1 holds the lease `saga:refund` live. Without leadership,
-and for a rollback after N+1's lease has expired, N refuses to start while a "refund" saga is in
+and for a rollback after N+1's replicas have stopped and its lease has expired, N refuses to start while a "refund" saga is in
 flight or has a dead-letter entry. Add the line the refusal prints to N's configuration —
 `streamrune.saga.other-service-types=refund` — before N+1 rolls out, or make it the first step of a
 rollback. The "refund" sagas then wait, untouched, for N+1's return; N cannot drain them, as it has
@@ -423,7 +469,10 @@ no runner and no replayer for the type.
 **Removing a saga type.** Release N+1 drops the saga "refund": drain it as in steps 0–2 above, then
 remove it; its ended sagas may stay (each start logs them at `WARN`) or be deleted. Or list
 "refund" in N+1's `streamrune.saga.other-service-types` and leave its sagas to an operator. While a
-replica of N still leads the type during the rollout, N+1 starts on the live lease.
+replica of N still leads the type during the rollout, N+1 starts on the live lease with a `WARN`;
+once the last replica of N stops, "refund" sagas that are not over are stranded: the health
+component `saga-types` reads `DEGRADED` and the next start of N+1 is refused. A rollback to N
+deployed while N+1 runs starts the same way and strands the type N+1 added when N+1 stops.
 
 ## Troubleshooting: a name the running release cannot match
 
@@ -522,18 +571,25 @@ whose saga id is held by a row of another saga type — a saga that ended under 
 not retyped (step 3 of the drain-and-switch), or two saga types that derive one saga id — would be
 refused by the store on every delivery. It is quarantined instead as a saga dead-letter entry with
 no saga id, of the starting saga's type, at the event's offset, with the error type
-`SagaTypeCollisionException`; the subscription goes on and nothing is written for the saga. The
-step logs at `ERROR`:
+`org.streamrune.core.saga.SagaTypeCollisionException` and the saga id as its target; the
+subscription goes on and nothing is written for the saga. The target keeps the entry from the saga
+dead-letter retention and counts it in the `streamrune.saga.faulted_backlog` gauge, and
+`SagaDeadLetterReplayer.replayAll(sagaId)` folds it in. A redelivery of the event finds the entry
+and writes no second one. The step logs at `ERROR`:
 
 ```text
-Saga id collision: '<saga id>' is already owned by saga type '<type>', but saga type '<type>' tried to start/claim the same id. Two distinct saga types must not derive the same SagaId — give each type a distinct id prefix (e.g. "fulfillment-" + orderId vs "refund-" + orderId). The start event is quarantined as a null-saga dead-letter entry of the saga type <type> and the subscription goes on. Retype or delete the other saga type's row (the drain-and-switch of the type names guide page), then replay the entry with SagaDeadLetterReplayer.replay(null, offset).
+Saga id collision: '<saga id>' is already owned by saga type '<type>', but saga type '<type>' tried to start/claim the same id. Two distinct saga types must not derive the same SagaId — give each type a distinct id prefix (e.g. "fulfillment-" + orderId vs "refund-" + orderId). The start event is quarantined as a null-saga dead-letter entry of the saga type <type>, with the saga id as its target, so retention keeps it and the faulted backlog gauge counts it, and the subscription goes on. Retype or delete the other saga type's row (the drain-and-switch of the type names guide page), or give the two sagas distinct saga ids, then replay the entry with SagaDeadLetterReplayer.replay(null, offset).
 ```
 
 A replay before the repair answers `STILL_POISON` and keeps the entry; once the row is retyped, the
 replay finds the ended saga of its own type and discards the entry as moot. Two saga types that
-derive one saga id need distinct ids (a prefix per type) and are replayed after that fix. A start
+derive one saga id need distinct ids (a prefix per type) and are replayed after that fix. A replay
+later than the command-inbox retention after its first attempt answers `STALE_REDRIVE_BLOCKED`;
+nothing of a start that met another type's row was ever dispatched, so `replay(..., force=true)` is
+safe there. A start
 event that is poison before its saga's row exists (its `evolve` throws) over such a row keeps its
-entry under its saga id and stays without a row, logged at `ERROR`.
+entry under its saga id and stays without a row, logged at `ERROR`; a replay of that entry while
+the other row is still there records the collision on the same entry.
 
 An `UnknownEventTypeException` met while a saga's subscription reads its page of events is not one
 of these: the subscription stops at its checkpoint and retries the page until a release that
