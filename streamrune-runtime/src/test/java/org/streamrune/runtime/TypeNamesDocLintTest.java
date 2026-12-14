@@ -343,6 +343,7 @@ class TypeNamesDocLintTest {
     Pattern column = Pattern.compile("([a-z][a-z0-9_]*)\\.([a-z][a-z0-9_]*)");
     Pattern property = Pattern.compile("streamrune\\.[a-z0-9.-]+");
     Pattern tag = Pattern.compile("[a-z]+\\.[a-z]+");
+    Pattern meter = Pattern.compile("streamrune\\.[a-z0-9_]+(?:\\.[a-z0-9_]+)*");
     Set<String> properties = configurationKeys();
     String baseline = String.join("\n", read(BASELINE));
     for (String name : spans) {
@@ -376,6 +377,10 @@ class TypeNamesDocLintTest {
       } else if (property.matcher(name).matches()) {
         if (!properties.contains(name)) {
           problems.add("not a configuration key of " + CONFIGURATION + ": " + name);
+        }
+      } else if (meter.matcher(name).matches()) {
+        if (!meterNames().contains(name)) {
+          problems.add("not a meter of MetricNames: " + name);
         }
       } else if (TAGS_AND_SPANS.contains(name)) {
         // a metric tag or the command span's name, checked by the set's construction
@@ -570,7 +575,11 @@ class TypeNamesDocLintTest {
           SimpleEventTypeRegistry.Builder.class,
           SagaDeadLetterReplayer.class,
           org.streamrune.core.saga.SagaDecider.class,
-          org.streamrune.core.EventMetadata.class);
+          org.streamrune.core.EventMetadata.class,
+          org.streamrune.core.CommandNames.Builder.class,
+          org.streamrune.core.SimpleCommandTypeRegistry.Builder.class,
+          VirtualThreadCommandBus.Builder.class,
+          org.streamrune.core.DeadLetterRetryPolicy.class);
 
   /** The metric tags and the span name the page names, built from their constants. */
   private static final Set<String> TAGS_AND_SPANS =
@@ -579,13 +588,34 @@ class TypeNamesDocLintTest {
           org.streamrune.core.metrics.MetricNames.TAG_SAGA_TYPE,
           org.streamrune.core.tracing.TraceAttributes.commandSpanName("<name>"));
 
-  /** Whether {@code name} is a saga status, a replay or resume outcome, or a log level. */
+  /** The names of the meters {@code MetricNames} declares. */
+  private static Set<String> meterNames() {
+    Set<String> names = new TreeSet<>();
+    for (java.lang.reflect.Field field :
+        org.streamrune.core.metrics.MetricNames.class.getFields()) {
+      if (java.lang.reflect.Modifier.isStatic(field.getModifiers())
+          && field.getType() == String.class) {
+        try {
+          names.add((String) field.get(null));
+        } catch (IllegalAccessException e) {
+          throw new IllegalStateException(e);
+        }
+      }
+    }
+    return names;
+  }
+
+  /**
+   * Whether {@code name} is a saga status, a replay or resume outcome, the stamp of a key conflict,
+   * or a log level.
+   */
   private static boolean isConstant(String name) {
     for (Class<? extends Enum<?>> type :
         List.<Class<? extends Enum<?>>>of(
             org.streamrune.core.saga.SagaStatus.class,
             SagaDeadLetterReplayer.ReplayOutcome.class,
             SagaDeadLetterReplayer.ResumeOutcome.class,
+            IdempotencyKeyConflictException.RecordedName.class,
             org.slf4j.event.Level.class)) {
       for (Enum<?> value : type.getEnumConstants()) {
         if (value.name().equals(name)) {

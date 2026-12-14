@@ -36,14 +36,14 @@ types (`AggregateType`, see [Concepts](../concepts.md)), which the application w
 ## Defaults and startup refusals
 
 **The default rule.** A command class is stored under its simple class name: PlaceOrder for a
-class `com.shop.PlaceOrder`, Create for a record `com.shop.OrderCommand.Create`. The command bus
+class com.shop.PlaceOrder, Create for a record com.shop.OrderCommand.Create. The command bus
 derives its registry from its decider registrations (`DerivedCommandTypes`): every concrete class of a registered sealed root,
 through every sealed level, and every registered concrete root. Nothing has to be listed twice, and
 the names cannot drift from the deciders. A name starts with a character that can start a Java
-identifier; every other character is one that can follow it in a Java identifier, or `.`, `-` or
-`:`, and no character is an invisible one (a control, format or other default-ignorable character);
+identifier; every other character is one that can follow it in a Java identifier, or a full stop,
+a hyphen or a colon, and no character is an invisible one (a control, format or other default-ignorable character);
 a name is at most 255 characters long. Every simple class name without such invisible characters
-passes, non-ASCII letters included. The prefix `GDPR_` (in any case) is reserved for the
+passes, non-ASCII letters included. The prefix GDPR_ (in any case) is reserved for the
 framework's audit rows.
 
 **Choosing names.** `CommandNames` holds the names an application chooses itself, applied to the
@@ -125,11 +125,11 @@ A CommandTypeRegistry bean is declared, and 1 of the 2 VirtualThreadCommandBus b
 The check compares the bean a bus was built with by instance, so that a bus built with other names
 is never taken for one built with the bean. A bus built with another instance with the same names is
 refused with a message of its own. Either the bean is not a singleton and gives every injection
-point an instance of its own — a producer without a scope on Quarkus (`@Dependent`, refused before
-anything else is checked), a `@Bean` without a scope on Micronaut, a prototype bean on Spring — or
-the method that builds the bus called the bean's `@Bean` method directly, which returns a new
-instance where nothing intercepts the call (Spring `@Configuration(proxyBeanMethods = false)`, a
-Micronaut `@Factory`): take the bean as a parameter and pass that.
+point an instance of its own — a producer without a scope on Quarkus (the dependent scope, refused
+before anything else is checked), a bean method without a scope on Micronaut, a prototype bean on
+Spring — or the method that builds the bus called the bean's method directly, which returns a new
+instance where nothing intercepts the call (a Spring configuration class with proxyBeanMethods set
+to false, a Micronaut factory): take the bean as a parameter and pass that.
 
 ```text
 A VirtualThreadCommandBus bean was built with another instance of the <bean> bean, with the same names. The start-up check compares the bean each bus was built with by instance, so that a bus built with other names is never taken for one built with the bean. Either the bean is not a singleton, and every injection point gets an instance of its own (a producer without a scope on Quarkus, which is @Dependent; a @Bean without a scope on Micronaut; a prototype bean on Spring): declare it @Singleton, or @ApplicationScoped on Quarkus, or the default scope on Spring. Or the bus's builder was given a copy: a @Bean method called directly returns a new instance (Spring @Configuration(proxyBeanMethods = false), a Micronaut @Factory): inject the bean into the method that builds the bus and pass it, instead of calling its method.
@@ -161,7 +161,7 @@ name for a class a bus does not register is refused on that bus as an override t
 Give the bus that registers the class a `CommandNames` of its own, with no bean, or declare one
 `CommandTypeRegistry` bean that names the commands of every bus — an explicit registry may name
 classes a bus does not route — and build every bus with it. With two buses, keep one of them the container's default and give the other a
-qualifier of its own: on Quarkus, two `@Default` command buses refuse the start of the dead-letter
+qualifier of its own: on Quarkus, two default command buses refuse the start of the dead-letter
 retry runner, which could not choose the bus to replay on.
 
 The dead-letter retry runner reads stored names with the registry of the bus it replays on. Over a
@@ -178,7 +178,7 @@ The dead-letter retry runner replays on the CommandBus bean <class>, which is no
 **Native image.** The derivation walks the sealed command roots every time a bus is built. A
 GraalVM native image lists the permitted subclasses only of a sealed type registered for
 reflection; for any other it reports none, and the bus build is refused with "Sealed type
-`<class>` reports no permitted subclasses, so command type derivation cannot see the types it
+(the root) reports no permitted subclasses, so command type derivation cannot see the types it
 permits". Register every sealed command root, and every nested sealed level, for reflection
 (the Quarkus and Micronaut READMEs say how).
 
@@ -197,16 +197,22 @@ sealed interface ProductCommand { record Create(...) implements ProductCommand {
 
 The bus refuses to build with the collision message of the previous section. Give the explicit
 name to the class that has **never been stored** under the colliding name, normally the one being
-added: `CommandNames.name("BillingCancel", billing.Cancel.class)`. The other keeps the name its
+added, with `CommandNames.Builder#name` (see the example below). The other keeps the name its
 inbox rows and dead-letter entries are stored under. Giving the override to the class already in
 production instead hands those rows to the newcomer: a keyed re-send of an old command is answered
 as the newcomer's, and an old dead-letter entry replays as the newcomer. An alias cannot repair
 it, because an alias of one class cannot be the canonical name of another.
 
-On an explicit registry the same fix is a name for the newcomer: `registerCommand("BillingCancel",
-billing.Cancel.class)` for a class registered on its own, and for a leaf of `registerSealed(Root)` a
-naming function, `registerSealed(Root.class, leaf -> leaf == Y.class ? "X" :
-leaf.getSimpleName())` — the message gives the line with the classes filled in.
+On an explicit registry the same fix is a name for the newcomer: `registerCommand` with its name
+for a class registered on its own, and a naming function for a leaf of `registerSealed` — the
+message gives the line with the classes filled in:
+
+```java
+CommandNames.builder().name("BillingCancel", billing.Cancel.class)          // derived registry
+SimpleCommandTypeRegistry.builder().registerCommand("BillingCancel", billing.Cancel.class)
+SimpleCommandTypeRegistry.builder()                                        // a sealed leaf
+    .registerSealed(Root.class, leaf -> leaf == Y.class ? "X" : leaf.getSimpleName())
+```
 
 A `naming(root, ...)` function changes the name of every leaf of the root. Introduced on a root
 whose commands are already stored, it renames all of them: keep the stored names for the window of
@@ -242,7 +248,7 @@ under. A saga's command is quarantined (section [Troubleshooting](#troubleshooti
 
 Moving a command class to another package changes nothing stored. Renaming it changes its default
 name, so a rename without a pin **is** a name change. Pin the name **as stored**: the old simple
-name, or what a `naming` function returned for the old class (`order.ShipOrder`), never the old
+name, or what a `naming` function returned for the old class (order.ShipOrder, say), never the old
 class name:
 
 ```java
@@ -274,7 +280,7 @@ under it. An alias removed too early shows as a keyed re-send refused with an
 entries the runner reports as an unknown command type. Do not give a former name to another class in the release that renames: a key recorded under it is
 then the other class's name (`KNOWN`), a keyed re-send of the old command is refused as a reuse, and
 in a saga the step compensates instead of being quarantined. Metrics tagged by `command.type` split
-at a name change, so a ratio such as `exhausted / published` for one command reads both names until
+at a name change, so a ratio such as exhausted over published for one command reads both names until
 the old entries are gone. Entries under a name no command answers to are met again on every pass of
 the runner, each poll reading past them a page at a time, so pin or alias the name rather than let
 them wait. **Removing a command type:** replay or

@@ -346,16 +346,32 @@ final class SagaCommandDispatch {
   }
 
   /**
-   * The classes of the naming and registration refusals: a failure of one of them anywhere in a
-   * forward command's cause chain quarantines its saga ({@link #forwardVerdict}), and a
-   * compensation command that fails with one is retried and counted ({@link #compensationVerdict}).
-   * The guide's verdict tables are held to this list.
+   * The classes of the naming and registration refusals (an {@code IdempotencyKeyConflictException}
+   * only as {@link #isNamingRefusal} reads it): a failure of one of them anywhere in a forward
+   * command's cause chain quarantines its saga ({@link #forwardVerdict}), and a compensation
+   * command that fails with one is retried and counted ({@link #compensationVerdict}). The guide's
+   * verdict tables are held to this list.
    */
   static final List<Class<? extends Throwable>> NAMING_REFUSALS =
-      List.of(UnregisteredEventClassException.class, UnknownEventTypeException.class);
+      List.of(
+          UnregisteredEventClassException.class,
+          UnknownEventTypeException.class,
+          UnregisteredCommandClassException.class,
+          NoDeciderException.class,
+          IdempotencyKeyConflictException.class);
 
-  /** Whether {@code failure} itself is one of {@link #NAMING_REFUSALS}. */
+  /**
+   * Whether {@code failure} itself is one of {@link #NAMING_REFUSALS} — an {@link
+   * IdempotencyKeyConflictException} only on the command's own stream and stamped {@link
+   * IdempotencyKeyConflictException.RecordedName#UNKNOWN}. {@link NoDeciderException} and the
+   * conflict are {@code IllegalArgumentException}s, so this test runs before the permanent-evidence
+   * test sees them.
+   */
   private static boolean isNamingRefusal(Throwable failure) {
+    if (failure instanceof IdempotencyKeyConflictException conflict) {
+      return conflict.sameStream()
+          && conflict.recordedName() == IdempotencyKeyConflictException.RecordedName.UNKNOWN;
+    }
     for (Class<? extends Throwable> refusal : NAMING_REFUSALS) {
       if (refusal.isInstance(failure)) {
         return true;
@@ -400,22 +416,6 @@ final class SagaCommandDispatch {
       }
     }
     return null;
-  }
-
-  /**
-   * Whether {@code c} itself is a naming or registration refusal ({@link #namingRefusal}). {@link
-   * NoDeciderException} and a same-stream {@link IdempotencyKeyConflictException} stamped {@link
-   * IdempotencyKeyConflictException.RecordedName#UNKNOWN} are {@code IllegalArgumentException}s, so
-   * this test runs before the permanent-evidence test sees them.
-   */
-  private static boolean isNamingRefusal(Throwable c) {
-    return c instanceof UnregisteredEventClassException
-        || c instanceof UnknownEventTypeException
-        || c instanceof UnregisteredCommandClassException
-        || c instanceof NoDeciderException
-        || (c instanceof IdempotencyKeyConflictException conflict
-            && conflict.sameStream()
-            && conflict.recordedName() == IdempotencyKeyConflictException.RecordedName.UNKNOWN);
   }
 
   /**
