@@ -121,13 +121,15 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * multiplication) — and an authorization interceptor whose resolver needs a request may complete
    * it under the {@code dlq-replay} system principal.
    *
-   * <p>The marker belongs to the replayed command alone. The first dispatch that is the replay
-   * ({@link ReplayedEntry#isOf}) claims the entry for its run; every other dispatch while the
-   * marker is bound — any command dispatched while the replayed one runs (from an interceptor, an
-   * inline projection, a listener on the same thread, an asynchronous dispatch), whatever it equals
-   * and whatever key it carries — binds the marker to {@code false} for its own run. Such a command
-   * is a dispatch like any other: its failure is dead-lettered, and it is authorized as the user
-   * the replay binds, with no system principal. A marker bound without an entry marks no replay.
+   * <p>The marker belongs to the replayed command alone. A dispatch that is the replay ({@link
+   * ReplayedEntry#isOf}) while the entry is not claimed claims it for its run, and the claim ends
+   * when that dispatch returns: a decorator's second dispatch of the replayed command (a retry) is
+   * the replay again. Every command dispatched while a claiming dispatch runs (from an interceptor,
+   * an inline projection, a listener on the same thread, an asynchronous dispatch), whatever it
+   * equals and whatever key it carries, binds the marker to {@code false} for its own run. Such a
+   * command is a dispatch like any other: its failure is dead-lettered, and it is authorized as the
+   * user the replay binds, with no system principal. A marker bound without an entry marks no
+   * replay.
    *
    * <p>Bound by the runtime only; application code does not bind it.
    *
@@ -198,17 +200,21 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * Whether a dispatch of {@code candidate} under {@code candidateKey}, met while the entry is
      * not yet claimed, is the replay of this entry: the instance the runner handed the bus, an
      * equal command of the same class (a decorator between the runner and the bus that copies it),
-     * or a command presented under the replay's key (one that rebuilds it). The first dispatch that
-     * is claims the entry; whatever is dispatched while it runs is not compared.
+     * or a command of the same class presented under the replay's key (one that rebuilds it). A
+     * dispatch that is claims the entry for its run; whatever is dispatched while it runs is not
+     * compared.
      *
      * @param candidate the command being dispatched
      * @param candidateKey the key it is dispatched under, or {@code null}
      * @return whether it is the replayed command
      */
     public boolean isOf(Command candidate, IdempotencyKey candidateKey) {
-      return candidate == command
-          || (candidate.getClass() == command.getClass() && command.equals(candidate))
-          || (candidateKey != null && key.equals(candidateKey));
+      if (candidate == command) {
+        return true;
+      }
+      // An equal copy, or a copy rebuilt under the replay's key: of the replayed command's class.
+      return candidate.getClass() == command.getClass()
+          && (command.equals(candidate) || (candidateKey != null && key.equals(candidateKey)));
     }
   }
 
@@ -468,6 +474,20 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     // command dispatched inside this one is not compared with it. Only the saga's own command takes
     // it: a keyed command a bus decorator dispatches first on this thread leaves it in place.
     SagaDispatchOffer dispatched = SagaDispatchOffer.take(command, key);
+    try {
+      return executeKeyed(command, key, dispatched);
+    } finally {
+      // The offer is claimed for the run of this dispatch alone: a command dispatched while it
+      // runs finds none, and a second dispatch of the saga's command by a decorator in front of
+      // the bus (a retry) is the saga's again. Saga dispatch withdraws it when its call returns.
+      if (dispatched != null) {
+        dispatched.giveBack();
+      }
+    }
+  }
+
+  private <C extends Command> CommandResult executeKeyed(
+      C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
     Objects.requireNonNull(key, "idempotencyKey is required");
     if (commandInbox == null) {
       throw new IllegalStateException(
@@ -3364,12 +3384,15 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      * entry would add a second, uncoordinated one: a replay of an existing entry ({@link
      * #DLQ_REPLAY}), a command a saga dispatched ({@link StreamRuneContext#SAGA_OWNED}), and a
      * command dispatched while a {@link StreamRuneContext#CAUSE} is bound — a saga's own dispatch,
+     * a command dispatched while a saga's command runs (from an interceptor, an inline projection),
      * or a listener's continuation of a stored event ({@link
      * StreamRuneContext#continuing(EventEnvelope)}), whether or not a saga caused that event. An
      * entry has no place for the causing event or for a saga origin, so its replay would store the
      * command's events without either; the listener lets a failure that a later attempt can cure
-     * propagate, and its subscription delivers the causing event again. A listener that wants a
-     * failed command parked in the queue dispatches it outside {@code continuing}.
+     * propagate, and its subscription delivers the causing event again. A command dispatched while
+     * a saga's command runs fails to its caller: a caller that swallows the failure (an inline
+     * projection's {@code after()}) loses it. A listener that wants a failed command parked in the
+     * queue dispatches it outside {@code continuing}.
      */
     public Builder deadLetterQueue(DeadLetterQueue deadLetterQueue) {
       this.deadLetterQueue = deadLetterQueue;

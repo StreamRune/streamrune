@@ -356,9 +356,11 @@ and trace id recorded on the entry, so the replayed events keep the original cor
 authorization check sees the original user. An entry for a command that ran with no context bound
 (a startup task, a background job) replays with no context bound.
 
-The replay is the replayed command's alone: the first dispatch that is the replayed command claims
-it, and a command dispatched while it runs — whatever it equals and whatever key it carries — is
-dead-lettered when it fails and authorized like any other, as the entry's user (see
+The replay is the replayed command's alone, while its dispatch runs: a dispatch of the replayed
+command (the instance, an equal copy, or a copy of its class under the replay's key) claims it for
+its run, and a decorator's retry of it after that dispatch returned claims it again. A command
+dispatched while it runs — whatever it equals and whatever key it carries — is dead-lettered when it
+fails and authorized like any other, as the entry's user (see
 [Commands that execute off the request thread](authorization.md#commands-that-execute-off-the-request-thread)).
 
 A replay restores those three values and nothing else. An entry has no place for a saga origin or

@@ -47,20 +47,28 @@ public final class StreamRuneContext {
 
   /**
    * Bound to {@code TRUE} around every command a saga dispatches, forward and compensation alike
-   * ({@code SagaCommandDispatch} binds it; {@code VirtualThreadCommandBus.executeAsync} carries it
-   * onto its virtual thread). Such a command runs as the system, not as an end user: it is usually
-   * dispatched from a subscription poll thread, a saga timeout thread or the compensation retry
-   * sweeper, where no user is bound.
+   * ({@code SagaCommandDispatch} binds it, beside the saga's dispatch it hands the bus). Such a
+   * command runs as the system, not as an end user: it is usually dispatched from a subscription
+   * poll thread, a saga timeout thread or the compensation retry sweeper, where no user is bound.
    *
-   * <p>While it is bound, both shipped authorization interceptors run the command as a trusted
-   * system principal (each has an opt-out), the command bus leaves a failure of the command to the
-   * saga instead of publishing it to the dead letter queue, {@link
+   * <p>While it is bound for the saga's own command, both shipped authorization interceptors run
+   * the command as a trusted system principal (each has an opt-out), the command bus leaves a
+   * failure of the command to the saga instead of publishing it to the dead letter queue, {@link
    * Authorization#requireOwnerOrSaga} admits it and {@link Authorization#requireOwner} denies it.
    * Domain code reads it through {@link #isSagaDispatch()}; only the saga dispatch path binds it.
    *
+   * <p><b>The saga's own command alone.</b> {@code VirtualThreadCommandBus} keeps the marker for
+   * the dispatch that takes the saga's dispatch — the saga's command, also when a decorator in
+   * front of the bus dispatches it again after a dispatch of it returned — and binds it to {@code
+   * FALSE} for every other: a command dispatched while the saga's runs, on its thread or through
+   * {@code executeAsync}, and a dispatch under a marker bound with no saga dispatch handed to the
+   * bus. The rule is that bus's: a command bus of another kind, or code that reads the marker
+   * outside a dispatch, reads it as bound.
+   *
    * <p><b>Bound by the runtime.</b> Application code reads it through {@link #isSagaDispatch()} and
-   * does not bind it in production: binding it to {@code TRUE} runs a command with the authority of
-   * the saga system principal. A test that exercises domain code under saga dispatch may bind it.
+   * does not bind it in production. A test that exercises domain code under saga dispatch may bind
+   * it and call the domain code, or a test bus, directly: through {@code VirtualThreadCommandBus} a
+   * marker bound by hand marks no saga dispatch.
    *
    * <p>It states authority and dead-letter suppression, nothing else. Which saga caused a dispatch
    * is stated by {@link #CAUSE}.

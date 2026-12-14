@@ -994,7 +994,8 @@ license.
   writes nothing; the entry stays. A claimed compensation episode is still resumed.
 - Saga-dispatched commands run as the saga system principal: both authorization interceptors skip the
   per-user check for a saga dispatch (every skip is logged); `Decider.guard` admits one through
-  `Authorization.requireOwnerOrSaga`. Other interceptors still apply, and a veto decides nothing: the
+  `Authorization.requireOwnerOrSaga`. The principal belongs to the saga's command while its
+  dispatch runs: a command dispatched while it runs is authorized as the bound user. Other interceptors still apply, and a veto decides nothing: the
   saga stays as it is and the work is redelivered, bounded by the saga's `timeout()`.
 - `@Encrypted` saga-state fields are encrypted at rest and within forget scope when the
   `PostgresSagaStore` is built with `PostgresSagaStore.createObjectMapper(cryptoEngine)` — the mapper
@@ -1321,7 +1322,7 @@ license.
 - Off-thread authorization: request-scoped resolvers are evaluated once at the request edge and the
   result travels in `RequestContext.authority()`, so `executeAsync` authorizes like synchronous
   execution; the replayed command of a dead-letter replay runs under a recorded system principal,
-and a command dispatched while it runs is authorized like any other. The captured authority is
+  and a command dispatched while it runs is authorized like any other. The captured authority is
   process-local and never persisted.
 - Server-Sent Events `GET /api/sse/{aggregateType}/{aggregateId}` (all three integrations) is off by
   default (`streamrune.sse.enabled`); when on, every stream is denied until an `SseAuthorizer` bean

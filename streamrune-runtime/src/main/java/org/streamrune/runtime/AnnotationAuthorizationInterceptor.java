@@ -226,8 +226,11 @@ public final class AnnotationAuthorizationInterceptor implements CommandIntercep
             "A command dispatched while a dead-letter replay runs needs a role or a permission,"
                 + " and resolver "
                 + resolver.getClass().getName()
-                + " can answer only on a request: the replay thread has none, and only the"
-                + " replayed command itself runs under the dlq-replay system principal");
+                + " can answer only on a request: the replay thread has none. Only the command the"
+                + " replay hands the bus runs under the dlq-replay system principal: its instance,"
+                + " an equal copy, or a copy of its class under the replay's key. A decorator"
+                + " between the runner and the bus that hands the bus another command makes it a"
+                + " command like this one");
       }
       if (honorDlqReplaySystemPrincipal
           && AuthorizationSystemPrincipal.dlqReplay()

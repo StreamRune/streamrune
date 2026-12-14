@@ -163,17 +163,19 @@ license.
 
 Unreleased fixes to authorization (Fixed):
 
-- **A system principal belongs to its own command.** The first dispatch that is a dead-letter
-  replay's command — the runner's instance, an equal copy, or a command presented under the
-  replay's key — claims the `dlq-replay` exemption for its run; a saga's principal belongs to the
-  command that takes the saga's dispatch. A command dispatched while either runs (from an
-  interceptor, an inline projection, a listener, `executeAsync` or another bus), whatever it equals
-  and whatever key it carries, is a dispatch like any other: authorized as the bound user, and its
-  failure dead-lettered as an entry of its own during a replay. A request-scoped role resolver, which
-  cannot answer on the replay thread, denies such a command at once with an
-  `AuthorizationException`; on a saga's thread, with no user bound, it is refused
-  (`Authentication required`). Dispatch a follow-up that needs the system's authority from the saga
-  itself.
+- **A system principal belongs to its own command, while its dispatch runs.** A dispatch that is a
+  dead-letter replay's command — the runner's instance, an equal copy, or a copy of its class under
+  the replay's key — claims the `dlq-replay` exemption for its run; a saga's principal belongs
+  likewise to the dispatch of the saga's command. A later dispatch of that command after one
+  returned — a decorator's retry after a transient failure — gets it again. A command dispatched
+  while such a dispatch runs (from an interceptor, an inline projection, a listener, `executeAsync`
+  or another bus), whatever it equals and whatever key it carries, and a decorator's own command of
+  another class under the key, is a dispatch like any other: authorized as the bound user, and
+  during a replay its failure is dead-lettered as an entry of its own. A request-scoped role
+  resolver, which cannot answer on the replay thread, denies such a command at once with an
+  `AuthorizationException`; on a saga's background thread, with no user bound, it is refused
+  (`Authentication required`), and on a step an operator drives from a request it is authorized as
+  the operator. Dispatch a follow-up that needs the system's authority from the saga itself.
 
 Unreleased changes to read-model storage:
 

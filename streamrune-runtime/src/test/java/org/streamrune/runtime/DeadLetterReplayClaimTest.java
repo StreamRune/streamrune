@@ -44,9 +44,9 @@ import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 
 /**
- * The dead-letter replay exemption is claimed once: by the first dispatch that is the replayed
- * command (the runner's instance, an equal copy, or a command under the replay's key). Every
- * command dispatched while it runs — whatever it equals, whatever key it carries, on the same
+ * The dead-letter replay exemption is claimed for the run of a dispatch that is the replayed
+ * command (the runner's instance, an equal copy, or a copy of its class under the replay's key).
+ * Every command dispatched while it runs — whatever it equals, whatever key it carries, on the same
  * thread, asynchronously or on another bus — is a dispatch like any other: authorized as the
  * entry's user, denied when the resolver cannot answer, and dead-lettered when it fails.
  */
@@ -428,6 +428,48 @@ class DeadLetterReplayClaimTest {
     assertThat(refused.getFirst()).hasMessageContaining("Authentication required");
   }
 
+  @Test
+  void aRequestScopedResolverIsNotAskedForACommandDispatchedWhileTheReplayRuns() {
+    var asked = new java.util.concurrent.atomic.AtomicInteger();
+    UserRoleResolver counting =
+        new UserRoleResolver() {
+          @Override
+          public UserAuthority resolve(UserId userId) {
+            asked.incrementAndGet();
+            return UserAuthority.EMPTY;
+          }
+
+          @Override
+          public boolean requiresRequestContext() {
+            return true;
+          }
+        };
+    List<Throwable> refused = new ArrayList<>();
+    try (var replaying =
+        busA(
+                new AnnotationAuthorizationInterceptor(counting),
+                processManager(
+                    once(
+                        () -> {
+                          try {
+                            bus[0].execute(new GuardedPlace("o-2"));
+                          } catch (RuntimeException e) {
+                            refused.add(e);
+                          }
+                        })))
+            .build()) {
+      bus[0] = replaying;
+      publish("{\"orderId\":\"o-1\"}", "Place", "c-13", "k-13");
+
+      assertThat(retry(replaying, replaying, "c-13")).isEqualTo(RetryOutcome.REPLAYED);
+    }
+    assertThat(asked).as("denied at once, off-request").hasValue(0);
+    assertThat(refused).singleElement().isInstanceOf(AuthorizationException.class);
+    assertThat(refused.getFirst())
+        .hasMessageContaining("A command dispatched while a dead-letter replay runs")
+        .hasMessageContaining("A decorator between the runner and the bus");
+  }
+
   /** A decorator that hands the bus a rebuilt command and no key: the runner replays unkeyed. */
   private static CommandBus rebuilding(VirtualThreadCommandBus delegate, boolean equal) {
     return new CommandBus() {
@@ -509,6 +551,9 @@ class DeadLetterReplayClaimTest {
     assertThat(entry.isOf(new Place("o-1"), null)).as("an equal command").isTrue();
     assertThat(entry.isOf(new Place("o-2"), null)).as("an unequal command").isFalse();
     assertThat(entry.isOf(new Place("o-2"), key)).as("under the replay's key").isTrue();
+    assertThat(entry.isOf(new GuardedCancel("o-1"), key))
+        .as("another class under the replay's key")
+        .isFalse();
     assertThat(entry.isOf(new Place("o-2"), IdempotencyKey.of("other"))).isFalse();
     assertThat(
             new VirtualThreadCommandBus.ReplayedEntry(new Permissive(), null, key)
