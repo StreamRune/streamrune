@@ -21,7 +21,7 @@ class PostgresDeadLetterQueueContractTest extends DeadLetterQueueContract {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("dlq_contract");
+      PostgresTestImage.container().withDatabaseName("dlq_contract");
 
   static PGSimpleDataSource dataSource;
 

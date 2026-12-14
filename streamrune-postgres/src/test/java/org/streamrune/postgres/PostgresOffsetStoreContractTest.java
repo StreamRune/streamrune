@@ -23,7 +23,7 @@ class PostgresOffsetStoreContractTest extends OffsetStoreContract {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("offset_store_contract");
+      PostgresTestImage.container().withDatabaseName("offset_store_contract");
 
   static PGSimpleDataSource dataSource;
 

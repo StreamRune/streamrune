@@ -88,7 +88,7 @@ class GroupCommitFlightIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("group_commit_flight");
+      PostgresTestImage.container().withDatabaseName("group_commit_flight");
 
   private static final List<String> TABLES =
       List.of(

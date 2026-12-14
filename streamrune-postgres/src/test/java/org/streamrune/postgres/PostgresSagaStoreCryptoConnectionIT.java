@@ -67,7 +67,7 @@ class PostgresSagaStoreCryptoConnectionIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_crypto_conn_test");
+      PostgresTestImage.container().withDatabaseName("saga_crypto_conn_test");
 
   private static final int POOL_SIZE = 2;
   private static final int CONCURRENT_CREATES = POOL_SIZE * 3;

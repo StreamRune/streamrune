@@ -67,7 +67,7 @@ class PostgresEventStoreKeyedAppendIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("keyed_append");
+      PostgresTestImage.container().withDatabaseName("keyed_append");
 
   private static final EventType TYPE = new EventType("TestEvent");
 

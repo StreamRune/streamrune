@@ -56,7 +56,7 @@ class GlobalWriteLaneIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("global_write_lane");
+      PostgresTestImage.container().withDatabaseName("global_write_lane");
 
   public record Mark(String value) implements DomainEvent {}
 

@@ -57,7 +57,7 @@ class QuarkusReadModelStoreWiringTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_readmodel");
+      PostgresTestImage.container().withDatabaseName("streamrune_readmodel");
 
   private static final StreamRuneProducers PRODUCERS = new StreamRuneProducers();
 

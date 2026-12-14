@@ -19,7 +19,7 @@ class PostgresProjectionDeadLetterStoreContractTest extends ProjectionDeadLetter
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("proj_dlq_contract");
+      PostgresTestImage.container().withDatabaseName("proj_dlq_contract");
 
   static PGSimpleDataSource dataSource;
 

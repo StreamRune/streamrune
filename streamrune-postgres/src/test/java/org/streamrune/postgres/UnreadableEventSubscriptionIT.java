@@ -78,7 +78,7 @@ class UnreadableEventSubscriptionIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("unreadable_event");
+      PostgresTestImage.container().withDatabaseName("unreadable_event");
 
   record Started(String id) implements DomainEvent {}
 

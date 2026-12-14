@@ -50,7 +50,7 @@ class MigrationScriptLookupIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("script_lookup_test");
+      PostgresTestImage.container().withDatabaseName("script_lookup_test");
 
   @Test
   void theNativeImageLikeClassLoaderDefeatsFlywaysOwnClassPathScan() throws Exception {

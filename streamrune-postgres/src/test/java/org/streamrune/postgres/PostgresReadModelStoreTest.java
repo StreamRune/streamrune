@@ -44,7 +44,7 @@ class PostgresReadModelStoreTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("readmodel_store");
+      PostgresTestImage.container().withDatabaseName("readmodel_store");
 
   private final ObjectMapper mapper = new ObjectMapper();
 

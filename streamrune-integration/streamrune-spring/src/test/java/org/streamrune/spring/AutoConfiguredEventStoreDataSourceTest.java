@@ -32,7 +32,7 @@ class AutoConfiguredEventStoreDataSourceTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_ds_it");
+      PostgresTestImage.container().withDatabaseName("streamrune_ds_it");
 
   static PGSimpleDataSource dataSource;
   static final EventTypeRegistry TYPE_REGISTRY = SimpleEventTypeRegistry.builder().build();

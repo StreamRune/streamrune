@@ -81,7 +81,7 @@ class AppendFlightIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("append_flight");
+      PostgresTestImage.container().withDatabaseName("append_flight");
 
   private static final List<String> TABLES =
       List.of(

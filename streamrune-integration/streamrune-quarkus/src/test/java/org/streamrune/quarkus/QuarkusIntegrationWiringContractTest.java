@@ -530,7 +530,7 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
   protected DataSource database() {
     synchronized (QuarkusIntegrationWiringContractTest.class) {
       if (postgres == null) {
-        postgres = new PostgreSQLContainer(PostgresTestImage.NAME);
+        postgres = PostgresTestImage.container();
         postgres.start();
       }
     }

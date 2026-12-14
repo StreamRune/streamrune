@@ -39,7 +39,7 @@ class PostgresForgetPurgeFailureAuditTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("forget_purge_failure");
+      PostgresTestImage.container().withDatabaseName("forget_purge_failure");
 
   @Test
   void aPurgeRefusedByAForeignKeyIsRecordedWithoutTheKeyTheDriverQuotes() throws Exception {

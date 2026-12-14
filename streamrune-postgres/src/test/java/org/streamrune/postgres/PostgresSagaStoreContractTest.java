@@ -19,7 +19,7 @@ class PostgresSagaStoreContractTest extends SagaStoreContract {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_store_contract");
+      PostgresTestImage.container().withDatabaseName("saga_store_contract");
 
   static PGSimpleDataSource dataSource;
   static ObjectMapper objectMapper;

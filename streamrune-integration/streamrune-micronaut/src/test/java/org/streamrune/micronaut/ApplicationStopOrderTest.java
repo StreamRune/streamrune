@@ -34,7 +34,7 @@ class ApplicationStopOrderTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_stop_order");
+      PostgresTestImage.container().withDatabaseName("streamrune_stop_order");
 
   @Factory
   @Requires(property = "spec.name", value = SPEC)

@@ -40,8 +40,7 @@ class PgAdvisoryLockerTracingFailureIT {
   private static final String DATABASE = "lock_tracing_failure_it";
 
   @Container
-  static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName(DATABASE);
+  static final PostgreSQLContainer PG = PostgresTestImage.container().withDatabaseName(DATABASE);
 
   private static final AggregateType ORDER = AggregateType.of("order");
 

@@ -80,7 +80,7 @@ class PostgresAppendWaitsIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("append_waits");
+      PostgresTestImage.container().withDatabaseName("append_waits");
 
   private static final int PERMITS = 4;
   private static final int WAITING = 12;

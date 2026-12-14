@@ -51,7 +51,7 @@ class PostgresOutboxStoreTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_outbox_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_outbox_test");
 
   static PGSimpleDataSource dataSource;
   PostgresOutboxStore store;

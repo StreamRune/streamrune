@@ -32,8 +32,7 @@ class PostgresOutboxStoreRetentionIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_outbox_retention_it");
+      PostgresTestImage.container().withDatabaseName("streamrune_outbox_retention_it");
 
   static PGSimpleDataSource dataSource;
   PostgresOutboxStore store;

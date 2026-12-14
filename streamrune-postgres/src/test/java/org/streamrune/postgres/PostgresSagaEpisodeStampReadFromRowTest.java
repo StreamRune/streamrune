@@ -87,7 +87,7 @@ class PostgresSagaEpisodeStampReadFromRowTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_episode_key");
+      PostgresTestImage.container().withDatabaseName("streamrune_episode_key");
 
   record Opened(String orderId) implements DomainEvent {}
 

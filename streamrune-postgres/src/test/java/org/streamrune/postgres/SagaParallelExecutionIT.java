@@ -50,7 +50,7 @@ class SagaParallelExecutionIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_parallel_execution");
+      PostgresTestImage.container().withDatabaseName("saga_parallel_execution");
 
   private static final String SERIAL_SCHEMA = "serial_run";
   private static final int MAX_CYCLES = 2_000;

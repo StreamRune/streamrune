@@ -57,7 +57,7 @@ class PostgresNotificationSubscriptionLeaseTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_lease_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_lease_test");
 
   record Added(String sku) implements DomainEvent {}
 

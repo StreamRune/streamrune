@@ -93,8 +93,7 @@ class PostgresEventStoreCharacterizationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_event_store_characterization");
+      PostgresTestImage.container().withDatabaseName("streamrune_event_store_characterization");
 
   private static final AggregateType ORDER = AggregateType.of("order");
   private static final StreamId A = StreamId.of(ORDER, AggregateId.of("A"));

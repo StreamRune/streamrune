@@ -43,7 +43,7 @@ class FlywayServerSupportIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("flyway_support_test");
+      PostgresTestImage.container().withDatabaseName("flyway_support_test");
 
   @Test
   void initializeSchema_onTheTestedServer_logsNoFlywayWarning() {

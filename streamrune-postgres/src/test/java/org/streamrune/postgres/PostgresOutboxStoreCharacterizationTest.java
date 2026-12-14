@@ -72,8 +72,7 @@ class PostgresOutboxStoreCharacterizationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_outbox_store_characterization");
+      PostgresTestImage.container().withDatabaseName("streamrune_outbox_store_characterization");
 
   private static final AggregateType AGG = AggregateType.of("agg");
   private static final Duration LEASE = Duration.ofMinutes(4);

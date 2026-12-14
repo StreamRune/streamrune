@@ -79,8 +79,7 @@ class PostgresNullSagaDeadLetterReplayTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_nullsaga_replay_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_nullsaga_replay_test");
 
   static PGSimpleDataSource dataSource;
 

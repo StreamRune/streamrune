@@ -31,7 +31,7 @@ class PostgresProjectionDeadLetterStoreTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_proj_dlq_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_proj_dlq_test");
 
   static PGSimpleDataSource dataSource;
   PostgresProjectionDeadLetterStore store;

@@ -46,7 +46,7 @@ class PostgresOutboxStoreStrictOrderingIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("outbox_strict_ordering");
+      PostgresTestImage.container().withDatabaseName("outbox_strict_ordering");
 
   static PGSimpleDataSource dataSource;
   static final StreamId A = TestStreams.stream("agg-strict");

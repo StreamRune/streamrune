@@ -26,7 +26,7 @@ class PostgresServerVersionIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("server_version_it");
+      PostgresTestImage.container().withDatabaseName("server_version_it");
 
   private static PGSimpleDataSource dataSource() {
     var ds = new PGSimpleDataSource();

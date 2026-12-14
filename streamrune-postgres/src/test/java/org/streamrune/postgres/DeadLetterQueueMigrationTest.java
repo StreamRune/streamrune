@@ -25,7 +25,7 @@ class DeadLetterQueueMigrationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("dlq_migration_test");
+      PostgresTestImage.container().withDatabaseName("dlq_migration_test");
 
   static PGSimpleDataSource dataSource;
 

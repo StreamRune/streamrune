@@ -268,7 +268,7 @@ final class BenchmarkDatabase implements AutoCloseable {
     }
     if (container == null) {
       // The bare server command replaces Testcontainers' default "-c fsync=off".
-      var started = new PostgreSQLContainer(PostgresTestImage.NAME).withCommand("postgres");
+      var started = PostgresTestImage.container().withCommand("postgres");
       started.start();
       container = started;
     }

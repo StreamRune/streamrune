@@ -105,7 +105,7 @@ class EventStorePgBouncerTxModeIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
+      PostgresTestImage.container()
           .withDatabaseName("srune")
           .withUsername(USER)
           .withPassword(PASSWORD)

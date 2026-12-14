@@ -30,8 +30,7 @@ class PostgresComplianceReportQueryTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_compliance_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_compliance_test");
 
   private static PGSimpleDataSource dataSource;
   private PostgresComplianceReportQuery query;

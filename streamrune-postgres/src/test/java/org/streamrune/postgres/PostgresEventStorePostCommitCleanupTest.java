@@ -59,7 +59,7 @@ class PostgresEventStorePostCommitCleanupTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("postcommit_cleanup_test");
+      PostgresTestImage.container().withDatabaseName("postcommit_cleanup_test");
 
   static PGSimpleDataSource realDataSource;
   static ObjectMapper objectMapper;

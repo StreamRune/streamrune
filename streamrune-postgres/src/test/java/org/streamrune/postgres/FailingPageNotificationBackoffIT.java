@@ -50,7 +50,7 @@ class FailingPageNotificationBackoffIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("failing_page_backoff");
+      PostgresTestImage.container().withDatabaseName("failing_page_backoff");
 
   record Mark(String id) implements DomainEvent {}
 

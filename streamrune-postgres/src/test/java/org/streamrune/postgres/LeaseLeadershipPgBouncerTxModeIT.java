@@ -74,7 +74,7 @@ class LeaseLeadershipPgBouncerTxModeIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
+      PostgresTestImage.container()
           .withDatabaseName(DB)
           .withUsername(USER)
           .withPassword(PASSWORD)

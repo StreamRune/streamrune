@@ -66,7 +66,7 @@ class HeldSnapshotAppendRateIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("held_snapshot_rate");
+      PostgresTestImage.container().withDatabaseName("held_snapshot_rate");
 
   public record Mark(String value) implements DomainEvent {}
 

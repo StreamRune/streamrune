@@ -63,7 +63,7 @@ class PostgresEventStoreIsolationRestoreIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("isolation_restore");
+      PostgresTestImage.container().withDatabaseName("isolation_restore");
 
   static PGSimpleDataSource realDataSource;
   static ObjectMapper objectMapper;

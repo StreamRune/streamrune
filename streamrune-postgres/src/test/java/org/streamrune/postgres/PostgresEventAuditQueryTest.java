@@ -26,8 +26,7 @@ class PostgresEventAuditQueryTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_event_audit_query_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_event_audit_query_test");
 
   static PGSimpleDataSource dataSource;
   PostgresEventAuditStore store;

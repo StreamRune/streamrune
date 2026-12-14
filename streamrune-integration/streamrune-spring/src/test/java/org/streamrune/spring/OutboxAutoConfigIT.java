@@ -48,8 +48,7 @@ class OutboxAutoConfigIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_outbox_autoconfig_it");
+      PostgresTestImage.container().withDatabaseName("streamrune_outbox_autoconfig_it");
 
   record OrderPlaced(String orderId) implements DomainEvent {}
 

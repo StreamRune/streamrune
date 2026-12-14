@@ -24,8 +24,7 @@ class PostgresReadModelCheckpointsContractTest extends OffsetStoreContract {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("readmodel_checkpoints_contract");
+      PostgresTestImage.container().withDatabaseName("readmodel_checkpoints_contract");
 
   static PGSimpleDataSource dataSource;
 

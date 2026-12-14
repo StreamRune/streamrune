@@ -39,7 +39,7 @@ class AppendNotifierIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("append_notifier_test");
+      PostgresTestImage.container().withDatabaseName("append_notifier_test");
 
   record Added(String value) implements DomainEvent {}
 

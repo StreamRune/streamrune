@@ -30,7 +30,7 @@ class MicronautSagaForwardFenceWiringTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_fence");
+      PostgresTestImage.container().withDatabaseName("streamrune_fence");
 
   static volatile PGSimpleDataSource applicationDataSource;
 

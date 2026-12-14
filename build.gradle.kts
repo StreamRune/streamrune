@@ -2261,16 +2261,18 @@ tasks.register("postgresTest") {
 // default build is green on it — yet it makes the postgres-17 job run that test on 18, so the CI
 // leg would report a version it did not test. Two rules, scanned over every module's sources
 // (main, test, jmh, any other source set):
-//   1. `new PostgreSQLContainer(...)` (or a parameterized form) takes `PostgresTestImage.NAME`, and no
-//      source names a `"postgres:<tag>"` image literal (the shared class itself aside);
+//   1. no source constructs a PostgreSQLContainer itself: it takes one from
+//      `PostgresTestImage.container()`, which also keeps its connections reliable on a busy machine
+//      (no SSL request, port published on loopback). No source names a `"postgres:<tag>"` image
+//      literal (the shared class itself aside);
 //   2. only a module in `postgresBackedModules` constructs or imports PostgreSQLContainer — a
 //      module outside it would get neither the shared class nor the postgres-17 job's coverage
 //      (a Javadoc mention does not count).
 val verifyPostgresTestImage =
     tasks.register("verifyPostgresTestImage") {
         description =
-            "Fails when a PostgreSQL Testcontainers container does not take its image from " +
-                "PostgresTestImage, or a module outside postgresBackedModules starts one."
+            "Fails when a PostgreSQL Testcontainers container does not come from " +
+                "PostgresTestImage.container(), or a module outside postgresBackedModules starts one."
         group = "verification"
         val sharedClass = file("gradle/test-support/org/streamrune/testsupport/PostgresTestImage.java")
         val srcDirByModule = subprojects.associate { it.path to it.projectDir.resolve("src") }
@@ -2292,7 +2294,7 @@ val verifyPostgresTestImage =
                     "postgresBackedModules names projects that do not exist: $unknown")
             }
             val imageLiteral = Regex(""""(?:docker\.io/)?(?:library/)?postgres:[0-9A-Za-z][0-9A-Za-z._-]*"""")
-            val container = Regex("""new\s+(?:[\w.]+\.)?PostgreSQLContainer\s*(?:<[^>]*>\s*)?\(\s*(?!PostgresTestImage\.NAME\s*\))""")
+            val container = Regex("""new\s+(?:[\w.]+\.)?PostgreSQLContainer\b""")
             // A construction or an import starts/uses a container; a bare mention (Javadoc) does not.
             val usesContainer = Regex("""new\s+(?:[\w.]+\.)?PostgreSQLContainer\b|import\s+[\w.]+\.PostgreSQLContainer\s*;""")
             val violations = mutableListOf<String>()
@@ -2317,11 +2319,12 @@ val verifyPostgresTestImage =
                 }
                 container.findAll(text).forEach {
                     violations +=
-                        "$where: new PostgreSQLContainer(...) must take PostgresTestImage.NAME"
+                        "$where: new PostgreSQLContainer(...) — take the container from " +
+                            "PostgresTestImage.container()"
                 }
                 imageLiteral.findAll(text).forEach {
                     violations +=
-                        "$where: hard-coded image ${it.value} — use PostgresTestImage.NAME"
+                        "$where: hard-coded image ${it.value} — use PostgresTestImage.container()"
                 }
             }
             report.get().asFile.apply {

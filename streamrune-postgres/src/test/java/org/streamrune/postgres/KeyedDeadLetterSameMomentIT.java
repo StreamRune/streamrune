@@ -52,7 +52,7 @@ class KeyedDeadLetterSameMomentIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("dlq_same_moment");
+      PostgresTestImage.container().withDatabaseName("dlq_same_moment");
 
   private static final AggregateType COUNTER = AggregateType.of("counter");
 

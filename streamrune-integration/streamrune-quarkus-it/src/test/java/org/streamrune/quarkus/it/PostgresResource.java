@@ -12,7 +12,7 @@ public class PostgresResource implements QuarkusTestResourceLifecycleManager {
 
   @Override
   public Map<String, String> start() {
-    postgres = new PostgreSQLContainer(PostgresTestImage.NAME);
+    postgres = PostgresTestImage.container();
     postgres.start();
     return Map.of(
         "quarkus.datasource.jdbc.url", postgres.getJdbcUrl(),

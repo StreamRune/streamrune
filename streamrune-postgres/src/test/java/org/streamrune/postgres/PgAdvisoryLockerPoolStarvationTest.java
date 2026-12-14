@@ -38,7 +38,7 @@ class PgAdvisoryLockerPoolStarvationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_lock_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_lock_test");
 
   private static final int N = 4;
 

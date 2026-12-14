@@ -30,7 +30,7 @@ class PostgresAuditContractsTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("audit_contract");
+      PostgresTestImage.container().withDatabaseName("audit_contract");
 
   static PGSimpleDataSource dataSource;
 

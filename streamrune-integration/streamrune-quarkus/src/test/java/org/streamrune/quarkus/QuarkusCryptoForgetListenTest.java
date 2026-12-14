@@ -64,7 +64,7 @@ class QuarkusCryptoForgetListenTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_test");
 
   private static final String CHANNEL = "streamrune_crypto_forget";
   private static final String POSTGRES = "streamrune.crypto.postgres.enabled";
@@ -358,7 +358,7 @@ class QuarkusCryptoForgetListenTest {
                         .connectionFactoryConfiguration(
                             factory ->
                                 factory
-                                    .jdbcUrl(PG.getJdbcUrl() + "?tcpKeepAlive=false")
+                                    .jdbcUrl(PG.getJdbcUrl() + "&tcpKeepAlive=false")
                                     .principal(new NamePrincipal(PG.getUsername()))
                                     .credential(new SimplePassword(PG.getPassword()))));
     AgroalDataSource pool = AgroalDataSource.from(config.get());

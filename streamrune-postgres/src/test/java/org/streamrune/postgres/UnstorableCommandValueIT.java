@@ -51,7 +51,7 @@ class UnstorableCommandValueIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("unstorable_command");
+      PostgresTestImage.container().withDatabaseName("unstorable_command");
 
   /** A note: its text is copied into the event, its remark is not. */
   public record Note(String id, String text, String remark) implements Command {}

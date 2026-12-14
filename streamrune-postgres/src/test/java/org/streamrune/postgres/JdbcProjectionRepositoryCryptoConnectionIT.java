@@ -56,8 +56,7 @@ class JdbcProjectionRepositoryCryptoConnectionIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("projection_crypto_conn_test");
+      PostgresTestImage.container().withDatabaseName("projection_crypto_conn_test");
 
   private static final int POOL_SIZE = 3;
   private static final int CONCURRENT_CALLS = POOL_SIZE * 2;

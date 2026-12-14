@@ -50,7 +50,7 @@ class PostgresGaplessReaderIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_gapless_reader");
+      PostgresTestImage.container().withDatabaseName("streamrune_gapless_reader");
 
   static PGSimpleDataSource dataSource;
   static ObjectMapper objectMapper;

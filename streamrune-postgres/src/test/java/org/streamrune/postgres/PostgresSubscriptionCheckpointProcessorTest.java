@@ -60,8 +60,7 @@ class PostgresSubscriptionCheckpointProcessorTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_subscription_processor_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_subscription_processor_test");
 
   static PGSimpleDataSource dataSource;
   static PostgresSubscriptionCheckpointProcessor processor;

@@ -42,7 +42,7 @@ class LeastPrivilegeReadModelIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("least_privilege");
+      PostgresTestImage.container().withDatabaseName("least_privilege");
 
   private static final ProjectionName ORDERS = ProjectionName.of("orders");
   private static final ProjectionName ABSENT = ProjectionName.of("absent");

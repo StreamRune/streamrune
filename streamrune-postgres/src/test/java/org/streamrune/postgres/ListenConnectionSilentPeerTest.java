@@ -69,7 +69,7 @@ class ListenConnectionSilentPeerTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_silent_peer");
+      PostgresTestImage.container().withDatabaseName("streamrune_silent_peer");
 
   private static final long PROBE_INTERVAL_MS = 200;
   private static final long PROBE_TIMEOUT_MS = 500;

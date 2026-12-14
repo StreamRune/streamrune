@@ -46,7 +46,7 @@ class PostgresEventStoreLegacyMetadataIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("legacy_metadata");
+      PostgresTestImage.container().withDatabaseName("legacy_metadata");
 
   private static final String OVERSIZED_CORRELATION_ID = "legacy-corr-" + "x".repeat(300);
 

@@ -225,7 +225,7 @@ class PostgresSagaNamingQuarantineTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_naming_quarantine");
+      PostgresTestImage.container().withDatabaseName("saga_naming_quarantine");
 
   private static HikariDataSource pool;
 

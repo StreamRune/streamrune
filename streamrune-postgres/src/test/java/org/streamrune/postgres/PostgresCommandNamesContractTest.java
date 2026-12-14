@@ -24,7 +24,7 @@ class PostgresCommandNamesContractTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("command_names");
+      PostgresTestImage.container().withDatabaseName("command_names");
 
   private static HikariDataSource pool;
 

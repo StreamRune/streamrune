@@ -85,7 +85,7 @@ class ProjectionDeliveryModeCrashIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_crash_it");
+      PostgresTestImage.container().withDatabaseName("streamrune_crash_it");
 
   static PGSimpleDataSource processorDs; // application_name = crash-it-processor
   static PGSimpleDataSource ownDs; // application_name = crash-it-own (the projection's own writes)

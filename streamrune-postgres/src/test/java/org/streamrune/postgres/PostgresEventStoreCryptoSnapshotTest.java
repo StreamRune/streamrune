@@ -49,7 +49,7 @@ class PostgresEventStoreCryptoSnapshotTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_test");
 
   /** Aggregate state carrying one {@code @Encrypted} PII field, keyed off {@code customerId}. */
   record CustomerState(String customerId, @Encrypted(subjectId = "customerId") String email)

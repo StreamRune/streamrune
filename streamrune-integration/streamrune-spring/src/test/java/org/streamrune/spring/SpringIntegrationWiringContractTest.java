@@ -272,7 +272,7 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
   protected DataSource database() {
     synchronized (SpringIntegrationWiringContractTest.class) {
       if (postgres == null) {
-        postgres = new PostgreSQLContainer(PostgresTestImage.NAME);
+        postgres = PostgresTestImage.container();
         postgres.start();
       }
     }

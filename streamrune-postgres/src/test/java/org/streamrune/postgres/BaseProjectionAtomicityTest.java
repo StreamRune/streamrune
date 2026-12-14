@@ -35,7 +35,7 @@ class BaseProjectionAtomicityTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_baseproj_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_baseproj_test");
 
   static PGSimpleDataSource dataSource;
   static PostgresReadModelCheckpoints offsetStore;

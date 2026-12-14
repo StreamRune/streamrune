@@ -85,7 +85,7 @@ class JdbcProjectionRepositoryCharacterizationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
+      PostgresTestImage.container()
           .withDatabaseName("streamrune_projection_repository_characterization");
 
   private static final ProjectionName P = ProjectionName.of("p");

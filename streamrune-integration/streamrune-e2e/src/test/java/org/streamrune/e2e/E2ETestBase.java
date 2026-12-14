@@ -60,7 +60,7 @@ abstract class E2ETestBase {
    * singleton started in {@link #startContainer()} is shared across every IT in the module.
    */
   static final PostgreSQLContainer POSTGRES =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_e2e");
+      PostgresTestImage.container().withDatabaseName("streamrune_e2e");
 
   /**
    * Source pointed straight at the container. A {@link PGSimpleDataSource} opens a fresh physical

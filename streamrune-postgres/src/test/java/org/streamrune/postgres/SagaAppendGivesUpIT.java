@@ -40,7 +40,7 @@ class SagaAppendGivesUpIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_append_gives_up");
+      PostgresTestImage.container().withDatabaseName("saga_append_gives_up");
 
   private static final String ORDER = "1";
 

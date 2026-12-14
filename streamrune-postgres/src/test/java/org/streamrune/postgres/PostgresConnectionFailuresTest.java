@@ -21,7 +21,7 @@ class PostgresConnectionFailuresTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("connection_failures");
+      PostgresTestImage.container().withDatabaseName("connection_failures");
 
   private static PGSimpleDataSource dataSource() {
     var ds = new PGSimpleDataSource();

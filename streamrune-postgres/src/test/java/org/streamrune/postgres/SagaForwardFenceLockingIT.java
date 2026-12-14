@@ -82,7 +82,7 @@ class SagaForwardFenceLockingIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_forward_fence");
+      PostgresTestImage.container().withDatabaseName("saga_forward_fence");
 
   static PGSimpleDataSource dataSource;
   static EventTypeRegistry typeRegistry;

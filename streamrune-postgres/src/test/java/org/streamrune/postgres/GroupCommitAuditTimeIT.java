@@ -59,7 +59,7 @@ class GroupCommitAuditTimeIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("audit_time");
+      PostgresTestImage.container().withDatabaseName("audit_time");
 
   public record Mark(String value) implements DomainEvent {}
 

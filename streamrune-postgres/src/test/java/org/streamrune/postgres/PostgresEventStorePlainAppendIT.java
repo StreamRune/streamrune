@@ -67,7 +67,7 @@ class PostgresEventStorePlainAppendIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("plain_append");
+      PostgresTestImage.container().withDatabaseName("plain_append");
 
   private static final EventType TYPE = new EventType("TestEvent");
 

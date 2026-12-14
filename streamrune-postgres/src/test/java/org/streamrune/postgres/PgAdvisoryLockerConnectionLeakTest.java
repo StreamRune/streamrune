@@ -48,7 +48,7 @@ class PgAdvisoryLockerConnectionLeakTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_leak_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_leak_test");
 
   static PGSimpleDataSource realDs;
 

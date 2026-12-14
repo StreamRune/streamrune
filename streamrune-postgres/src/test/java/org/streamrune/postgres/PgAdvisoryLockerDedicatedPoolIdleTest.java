@@ -35,7 +35,7 @@ class PgAdvisoryLockerDedicatedPoolIdleTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_lock_idle");
+      PostgresTestImage.container().withDatabaseName("streamrune_lock_idle");
 
   private static final int MAX_POOL_SIZE = 8;
 

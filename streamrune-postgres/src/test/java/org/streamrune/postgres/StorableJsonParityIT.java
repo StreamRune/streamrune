@@ -30,7 +30,7 @@ class StorableJsonParityIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("storable_json_parity");
+      PostgresTestImage.container().withDatabaseName("storable_json_parity");
 
   private static final ObjectMapper ANY_LENGTH =
       JsonMapper.builder(

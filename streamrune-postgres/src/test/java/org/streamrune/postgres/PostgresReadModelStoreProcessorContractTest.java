@@ -26,8 +26,7 @@ class PostgresReadModelStoreProcessorContractTest extends AtomicBatchProcessorCo
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("readmodel_processor_contract");
+      PostgresTestImage.container().withDatabaseName("readmodel_processor_contract");
 
   static PGSimpleDataSource dataSource;
   static PostgresReadModelStore store;

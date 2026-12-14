@@ -31,7 +31,7 @@ class RecordingDataSourceTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_recorder_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_recorder_test");
 
   static PGSimpleDataSource dataSource;
 

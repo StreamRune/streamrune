@@ -32,7 +32,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class JdbcProjectionRepositoryTest {
 
   static PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_proj_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_proj_test");
 
   static org.postgresql.ds.PGSimpleDataSource dataSource;
   static JdbcProjectionRepository repo;

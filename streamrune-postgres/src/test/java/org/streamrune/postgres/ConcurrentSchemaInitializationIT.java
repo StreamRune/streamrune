@@ -55,7 +55,7 @@ class ConcurrentSchemaInitializationIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("concurrent_init");
+      PostgresTestImage.container().withDatabaseName("concurrent_init");
 
   private static final EventTypeRegistry REGISTRY = SimpleEventTypeRegistry.builder().build();
 

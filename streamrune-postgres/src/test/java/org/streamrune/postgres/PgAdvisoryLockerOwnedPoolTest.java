@@ -28,7 +28,7 @@ class PgAdvisoryLockerOwnedPoolTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_lock_owned");
+      PostgresTestImage.container().withDatabaseName("streamrune_lock_owned");
 
   private static final StreamId ORDER = StreamId.of(AggregateType.of("order"), AggregateId.of("1"));
 

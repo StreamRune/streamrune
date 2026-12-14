@@ -56,7 +56,7 @@ class PostgresCryptoEngineCipherIntegrationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_test");
 
   private static final byte[] PLAINTEXT = "alice@example.com".getBytes(StandardCharsets.UTF_8);
 

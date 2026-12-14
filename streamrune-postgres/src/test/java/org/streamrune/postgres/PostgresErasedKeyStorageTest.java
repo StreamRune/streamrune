@@ -35,7 +35,7 @@ class PostgresErasedKeyStorageTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("erased_key_storage");
+      PostgresTestImage.container().withDatabaseName("erased_key_storage");
 
   @Test
   void theErasedKeyStaysInTheTablesPagesUntilVacuumFullRewritesThem() throws Exception {

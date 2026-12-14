@@ -83,7 +83,7 @@ class PostgresSagaStepLockTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_step_lock");
+      PostgresTestImage.container().withDatabaseName("streamrune_step_lock");
 
   record Opened(String orderId) implements DomainEvent {}
 
