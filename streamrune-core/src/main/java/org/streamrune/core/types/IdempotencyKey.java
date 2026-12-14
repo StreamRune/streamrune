@@ -83,12 +83,13 @@ public record IdempotencyKey(@JsonValue String value) {
   public static IdempotencyKey of(String value) {
     IdempotencyKey key = new IdempotencyKey(value);
     IdConstraints.requireNoControlCharacters(value, "idempotencyKey");
-    requireNoReservedPrefix(value, "idempotencyKey");
+    requireNoReservedPrefix(
+        value, "idempotencyKey", "Scope a caller's key with IdempotencyKey.scopedTo");
     return key;
   }
 
   /** Refuses a value of the ingress doors that starts with a key prefix the framework derives. */
-  private static void requireNoReservedPrefix(String value, String field) {
+  private static void requireNoReservedPrefix(String value, String field, String remedy) {
     for (String prefix : RESERVED_PREFIXES) {
       if (value.startsWith(prefix)) {
         throw new IllegalArgumentException(
@@ -96,7 +97,8 @@ public record IdempotencyKey(@JsonValue String value) {
                 + " must not start with '"
                 + prefix
                 + "': the framework derives the keys of that prefix itself (saga commands, dead-letter"
-                + " replays). Scope a caller's key with IdempotencyKey.scopedTo");
+                + " replays). "
+                + remedy);
       }
     }
   }
@@ -143,7 +145,7 @@ public record IdempotencyKey(@JsonValue String value) {
     }
     IdConstraints.requireNoControlCharacters(scope, "scope");
     IdConstraints.requireNoControlCharacters(key, "key");
-    requireNoReservedPrefix(scope, "scope");
+    requireNoReservedPrefix(scope, "scope", "Choose a scope that does not start with it");
     return new IdempotencyKey(scope + SCOPE_SEPARATOR + key);
   }
 

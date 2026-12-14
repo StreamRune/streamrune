@@ -820,7 +820,11 @@ class SagaUnclaimedTypesStartupCheckTest {
                     null,
                     List.of()))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("fulfillment: RUNNING=1\n");
+        .hasMessageContaining(
+            "fulfillment: RUNNING=1 in a saga store no SagaRunner of fulfillment reads (build its"
+                + " runner over that store, or move the rows to the store its runner reads)\n")
+        .message()
+        .doesNotContain("No leadership is configured");
     assertThatCode(
             () ->
                 SagaTypeOwnership.requireNoUnclaimedRows(

@@ -60,7 +60,10 @@ import org.streamrune.runtime.health.RelayComponentNames;
  * Two runners of one saga type over stores with <em>different</em> identities are not refused. The
  * identity is what a store answers without I/O, so it has a limit: two {@code DataSource} objects
  * configured for one database, and a wrapper that does not forward the identity of the store it
- * wraps, are two stores to this check although their runners share rows.
+ * wraps, are two stores to this check although their runners share rows. The check of rows nobody
+ * drives reads such a split per identity: a type a runner drives over one of the two is refused for
+ * its rows read through the other, which no runner of it was built over. Give the two one identity
+ * (a wrapper forwards the identity of the store it wraps) to read them as one.
  *
  * <p>Lives in {@code org.streamrune.runtime} for the same reason {@code SagaStateCryptoValidation}
  * does: it reads {@link SagaRunner}'s package-private state.
@@ -236,7 +239,8 @@ public final class SagaTypeOwnership {
                     OTHER_SERVICE_TYPES_PROPERTY,
                     RUNBOOK));
     if (!found.refused().isEmpty()) {
-      throw new IllegalStateException(refusal(found.refused(), otherServiceTypes, leadership));
+      throw new IllegalStateException(
+          refusal(found.refused(), found.unreadStores(), otherServiceTypes, leadership));
     }
   }
 
@@ -511,9 +515,13 @@ public final class SagaTypeOwnership {
    * @param refused each type that refuses a start, with what waits under it
    * @param ledElsewhere each type whose lease another holder holds live, with what waits under it
    * @param endedOnly the types with ended sagas only
+   * @param unreadStores the refused types a runner of the process drives over another store
    */
   record Assessment(
-      Map<String, String> refused, Map<String, String> ledElsewhere, Set<String> endedOnly) {}
+      Map<String, String> refused,
+      Map<String, String> ledElsewhere,
+      Set<String> endedOnly,
+      Set<String> unreadStores) {}
 
   /**
    * Reads the stored saga types, and for each one no driver drives and the list leaves out, the
@@ -543,6 +551,7 @@ public final class SagaTypeOwnership {
     Map<String, String> refused = new TreeMap<>();
     Map<String, String> ledElsewhere = new TreeMap<>();
     Set<String> endedOnly = new TreeSet<>();
+    Set<String> unreadStores = new TreeSet<>();
     for (String type : stored) {
       if (listed.contains(type)) {
         continue;
@@ -579,13 +588,26 @@ public final class SagaTypeOwnership {
         continue;
       }
       String waiting = describe(notOver) + (deadLetters ? "; saga dead letters" : "");
+      if (drivenAnywhere) {
+        // A runner of the type is in this process, over another store: its lease covers that
+        // store's sagas, not these, so no lease is asked.
+        unreadStores.add(type);
+        refused.put(
+            type,
+            waiting
+                + " in a saga store no SagaRunner of "
+                + type
+                + " reads (build its runner over that store, or move the rows to the store its"
+                + " runner reads)");
+        continue;
+      }
       if (leadElsewhere(leadership, type)) {
         ledElsewhere.put(type, waiting);
       } else {
         refused.put(type, waiting);
       }
     }
-    return new Assessment(refused, ledElsewhere, endedOnly);
+    return new Assessment(refused, ledElsewhere, endedOnly, unreadStores);
   }
 
   private static Set<String> storedTypesOf(SagaStore sagaStore, boolean logSkips) {
@@ -687,6 +709,7 @@ public final class SagaTypeOwnership {
 
   private static String refusal(
       Map<String, String> refused,
+      Set<String> unreadStores,
       Collection<String> otherServiceTypes,
       SubscriptionLeadership leadership) {
     Set<String> merged = listed(otherServiceTypes);
@@ -695,11 +718,13 @@ public final class SagaTypeOwnership {
     StringBuilder message =
         new StringBuilder(
             "The saga stores hold sagas that are not over, or saga dead letters, of saga types no"
-                + " SagaRunner of this application drives:");
+                + " SagaRunner of this application drives over the store that holds them:");
     refused.forEach(
         (type, counts) -> message.append("\n  ").append(type).append(": ").append(counts));
     message.append('\n');
-    if (refused.keySet().stream().anyMatch(type -> SagaType.SYNTAX.matcher(type).matches())) {
+    if (refused.keySet().stream()
+        .anyMatch(
+            type -> !unreadStores.contains(type) && SagaType.SYNTAX.matcher(type).matches())) {
       message.append(
           leadership == null || leadership == SubscriptionLeadership.NOOP
               ? "No leadership is configured, so no lease of these types was asked for. "
@@ -715,7 +740,10 @@ public final class SagaTypeOwnership {
             ". In a rollback across a rename of a saga of this application, first restore the"
                 + " saga's subscription name of the release rolled back to (the rename renames the"
                 + " subscription with the saga): on the other release's subscription this"
-                + " application would read past the replies of their sagas. If another service,"
+                + " application would read past the replies of their sagas. When the release of the"
+                + " new name returns after such a rollback, do not list the old name: discard the"
+                + " collision entries the old release wrote under it (error type"
+                + " org.streamrune.core.saga.SagaTypeCollisionException). If another service,"
                 + " another release during a rollout, or a rollback on its own subscription drives"
                 + " these types over the same database, list them; add this line to the"
                 + " configuration:\n  ")

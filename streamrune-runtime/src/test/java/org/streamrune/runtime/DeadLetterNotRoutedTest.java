@@ -68,10 +68,50 @@ class DeadLetterNotRoutedTest {
   private final InMemoryEventStore events = new InMemoryEventStore(EVENTS).withCommandInbox(inbox);
   private final InMemoryDeadLetterQueue dlq = new InMemoryDeadLetterQueue();
 
+  /** The failed commands and duration samples a bus records. */
+  static final class CountingMetrics implements org.streamrune.core.StreamRuneMetrics {
+    final java.util.concurrent.atomic.AtomicInteger failed =
+        new java.util.concurrent.atomic.AtomicInteger();
+    final java.util.concurrent.atomic.AtomicInteger durations =
+        new java.util.concurrent.atomic.AtomicInteger();
+
+    @Override
+    public void recordCommandFailed() {
+      failed.incrementAndGet();
+    }
+
+    @Override
+    public void recordCommandFailed(String commandType) {
+      failed.incrementAndGet();
+    }
+
+    @Override
+    public void recordCommandDuration(long durationNanos) {
+      durations.incrementAndGet();
+    }
+
+    @Override
+    public void recordCommandDuration(String commandType, long durationNanos) {
+      durations.incrementAndGet();
+    }
+  }
+
+  private final CountingMetrics ordersMetrics = new CountingMetrics();
+
   private <C extends Command> VirtualThreadCommandBus bus(
       AggregateType aggregate, Class<C> type, Function<C, String> id, DomainEvent event) {
+    return bus(aggregate, type, id, event, org.streamrune.core.StreamRuneMetrics.NOOP);
+  }
+
+  private <C extends Command> VirtualThreadCommandBus bus(
+      AggregateType aggregate,
+      Class<C> type,
+      Function<C, String> id,
+      DomainEvent event,
+      org.streamrune.core.StreamRuneMetrics metrics) {
     var builder =
         VirtualThreadCommandBus.builder()
+            .metrics(metrics)
             .eventTypeRegistry(EVENTS)
             .eventStore(events)
             .commandInbox(inbox)
@@ -95,8 +135,9 @@ class DeadLetterNotRoutedTest {
     return builder.build();
   }
 
-  private DeadLetterRetryRunner runner(VirtualThreadCommandBus bus, boolean discard) {
+  private DeadLetterRetryRunner runner(org.streamrune.core.CommandBus bus, boolean discard) {
     return DeadLetterRetryRunner.builder()
+        .commandTypeRegistry(SHARED)
         .deadLetterQueue(dlq)
         .commandBus(bus)
         .objectMapper(new ObjectMapper())
@@ -108,7 +149,8 @@ class DeadLetterNotRoutedTest {
 
   @Test
   void anEntryOfAnotherBus_isNotRouted_countsNoAttempt_andIsReplayedByItsOwnBus() throws Exception {
-    try (var orders = bus(ORDER, ShipOrder.class, ShipOrder::orderId, new Shipped("o"));
+    try (var orders =
+            bus(ORDER, ShipOrder.class, ShipOrder::orderId, new Shipped("o"), ordersMetrics);
         var stock = bus(STOCK, Reserve.class, Reserve::sku, new Reserved("s"))) {
       failing.set(true);
       try {
@@ -129,6 +171,11 @@ class DeadLetterNotRoutedTest {
               .satisfies(e -> assertThat(e.dlqAttempts()).isEqualTo(entry.dlqAttempts()));
         }
       }
+
+      assertThat(ordersMetrics.failed)
+          .as("answered before the dispatch: the bus counts no failed command")
+          .hasValue(0);
+      assertThat(ordersMetrics.durations).hasValue(0);
 
       assertThat(runner(stock, false).retry(entry.commandId())).isEqualTo(RetryOutcome.REPLAYED);
       assertThat(dlq.all()).isEmpty();
@@ -160,6 +207,32 @@ class DeadLetterNotRoutedTest {
       assertThat(dlq.all())
           .singleElement()
           .satisfies(e -> assertThat(e.dlqAttempts()).isEqualTo(attempts));
+    }
+  }
+
+  /**
+   * Over a decorator bus the runner cannot read the deciders of, the dispatch answers: the bus's
+   * refusal for the replayed command's class is {@code NOT_ROUTED} too.
+   */
+  @Test
+  void overADecoratorBus_theDispatchsRefusalIsNotRouted() throws Exception {
+    try (var orders = bus(ORDER, ShipOrder.class, ShipOrder::orderId, new Shipped("o"));
+        var stock = bus(STOCK, Reserve.class, Reserve::sku, new Reserved("s"))) {
+      failing.set(true);
+      try {
+        stock.execute(new Reserve("sku-3"), IdempotencyKey.of("k-reserve-3"));
+      } catch (RuntimeException expected) {
+        // dead-lettered by the stock bus
+      }
+      failing.set(false);
+      var entry = dlq.all().getFirst();
+
+      var overDecorator = runner(new org.streamrune.test.ForwardingCommandBus(orders), false);
+
+      assertThat(overDecorator.retry(entry.commandId())).isEqualTo(RetryOutcome.NOT_ROUTED);
+      assertThat(dlq.all())
+          .singleElement()
+          .satisfies(e -> assertThat(e.dlqAttempts()).isEqualTo(entry.dlqAttempts()));
     }
   }
 }

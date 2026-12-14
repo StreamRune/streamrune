@@ -81,9 +81,39 @@ class SagaRenameAcrossReleasesTest {
     again.deliver();
     assertThat(decisions(w)).as("nothing runs twice").isEqualTo(beforeTheRollback);
 
-    // N+1 returns on its own subscription, at its own checkpoint.
+    // The old release quarantined b's start as a collision of its own type, with a target: the
+    // start check of N+1 refuses it until the old release discards it (nothing ran for it).
+    var collision = w.sagaDeadLetters.findAll(10);
+    assertThat(collision)
+        .singleElement()
+        .satisfies(
+            e -> {
+              assertThat(e.sagaType()).isEqualTo(OLD);
+              assertThat(e.targetSagaId()).isEqualTo(NamingQuarantineFixtures.sagaId("b"));
+            });
     flow.name = NEW;
     Node back = w.node(NamingQuarantineFixtures.FIXED);
+    assertThat(
+            org.assertj.core.api.Assertions.catchThrowable(
+                () ->
+                    SagaTypeOwnership.requireNoUnclaimedRows(
+                        java.util.List.of(back.runner()),
+                        java.util.List.of(),
+                        java.util.List.of(w.sagas),
+                        java.util.List.of(w.sagaDeadLetters),
+                        null,
+                        java.util.List.of())))
+        .hasMessageContaining("flow-state: no saga that is not over; saga dead letters");
+    assertThat(again.replayer().discard(null, collision.getFirst().eventOffset())).isTrue();
+    SagaTypeOwnership.requireNoUnclaimedRows(
+        java.util.List.of(back.runner()),
+        java.util.List.of(),
+        java.util.List.of(w.sagas),
+        java.util.List.of(w.sagaDeadLetters),
+        null,
+        java.util.List.of());
+
+    // N+1 returns on its own subscription, at its own checkpoint.
     w.checkpoint = checkpointOfTheNewSubscription;
     back.deliver();
     back.deliver();

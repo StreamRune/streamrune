@@ -29,12 +29,22 @@ class RetiredNamingTextRatchetTest {
   /** The retired phrases, as expressions over text whose whitespace is folded to one space. */
   private static final List<Pattern> RETIRED =
       List.of(
+          // The retired definition of a saga type. Narrow on purpose: a sentence that contrasts the
+          // declared name with a class name ("a declared name, not the class name") is not it.
           Pattern.compile("saga state's fully[- ]qualified class name"),
-          Pattern.compile("saga type[^.]{0,80}fully[- ]qualified class name"),
           Pattern.compile("learns command types"),
           Pattern.compile("SagaType\\.fromClass"),
           Pattern.compile("streamrune:saga:<sagaId>"),
-          Pattern.compile("saga:<(?:id|sagaId)>:"));
+          Pattern.compile("saga:<(?:id|sagaId)>:"),
+          // The dead-letter runner reads the registry of its bus; it registers no command itself.
+          Pattern.compile("DeadLetterRetryRunner\\.Builder[#.]registerCommand"),
+          Pattern.compile("registerCommand[^.]{0,40}on the (?:dead-letter )?runner"));
+
+  /** The internal planning directory's name, built from pieces as the tracker-id ratchet does. */
+  private static final String PLANNING = "super" + "powers";
+
+  /** Repository-relative directories that hold internal material and are never published. */
+  private static final Set<String> PRUNED_RELATIVE_PATHS = Set.of("docs/" + PLANNING);
 
   private static final Set<String> PRUNED =
       Set.of(
@@ -51,7 +61,10 @@ class RetiredNamingTextRatchetTest {
           "graal-report",
           "graal-report-aes",
           ".boost",
-          ".kotlin");
+          ".kotlin",
+          ".worktrees",
+          ".claude",
+          "." + PLANNING);
 
   private static final Pattern COMMENT_MARKERS =
       Pattern.compile("(?m)^\\s*(?:/\\*\\*|\\*/|\\*|//)");
@@ -88,7 +101,11 @@ class RetiredNamingTextRatchetTest {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
               Path name = dir.getFileName();
-              return name != null && !dir.equals(root) && PRUNED.contains(name.toString())
+              String relative = root.relativize(dir).toString().replace('\\', '/');
+              return name != null
+                      && !dir.equals(root)
+                      && (PRUNED.contains(name.toString())
+                          || PRUNED_RELATIVE_PATHS.contains(relative))
                   ? FileVisitResult.SKIP_SUBTREE
                   : FileVisitResult.CONTINUE;
             }

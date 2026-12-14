@@ -263,19 +263,22 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
      */
     UNKNOWN_COMMAND_TYPE,
     /**
-     * The command bus the runner replays on does not route the entry's command: it names the
-     * command (the entry's stored name resolves), and no decider of the bus answers to its class
-     * ({@link org.streamrune.core.NoDeciderException} or {@link
-     * org.streamrune.core.UnregisteredCommandClassException} for that class). The entry was dead-
-     * lettered by another bus of the application over the same dead-letter queue — a bus of another
-     * command root, which names the commands of every bus when the buses share one {@code
-     * CommandTypeRegistry}. Nothing was looked up or executed, and the failure is not the
-     * command's, so it is not counted, as for {@link #UNKNOWN_COMMAND_TYPE}: the entry keeps its
-     * attempt count, only its last attempt time becomes the replay's, it is never exhausted, nor
-     * discarded under {@code discardAfterMaxRetries}, and on the schedule such a replay takes no
-     * slot of the poll's batch. A poll names such command types in one {@code WARN} line. The entry
-     * is replayed by a runner on the bus that routes it: an application whose second bus
-     * dead-letters builds a {@code DeadLetterRetryRunner} for that bus.
+     * The command bus the runner replays on does not route the entry's command: the entry's stored
+     * name resolves, and no decider of the bus answers to the class — read from the bus's deciders
+     * before the dispatch on a {@code VirtualThreadCommandBus} or a {@code StreamRune}, and from
+     * the dispatch's {@link org.streamrune.core.NoDeciderException} or {@link
+     * org.streamrune.core.UnregisteredCommandClassException} for that class over any other bus.
+     * Three causes give it: an entry another command bus of the application dead-lettered (a bus of
+     * another command root, named by a {@code CommandTypeRegistry} the buses share); a command
+     * whose decider this release does not register (an explicit registry that still names a removed
+     * command, or one whose decider a later release adds); and, over a decorator bus, a registry
+     * given to the runner that names classes the bus behind it does not. Nothing was looked up or
+     * executed, and the failure is not the command's, so it is not counted, as for {@link
+     * #UNKNOWN_COMMAND_TYPE}: the entry keeps its attempt count, only its last attempt time becomes
+     * the replay's, it is never exhausted, nor discarded under {@code discardAfterMaxRetries}, and
+     * on the schedule such a replay takes no slot of the poll's batch. A poll names such command
+     * types in one {@code WARN} line. An entry of another bus is replayed by a runner on the bus
+     * that routes it.
      */
     NOT_ROUTED,
     /**
@@ -1075,9 +1078,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
     LOG.warn(
         "{} DLQ entr{} of this cycle's page {} not replayed: the command bus of this runner does"
-            + " not route the command type{} {}, which another command bus of the application"
-            + " dead-lettered. No attempt is counted; each is replayed again after its backoff."
-            + " Build a DeadLetterRetryRunner on the bus that routes them.",
+            + " not route the command type{} {}. No attempt is counted; each is replayed again after"
+            + " its backoff. An entry another command bus of the application dead-lettered is"
+            + " replayed by a DeadLetterRetryRunner on that bus; a command whose decider this release"
+            + " does not register replays once a release registers it; over a decorator bus, the"
+            + " registry given to the runner names a class the bus behind it does not.",
         notRouted,
         notRouted == 1 ? "y" : "ies",
         notRouted == 1 ? "was" : "were",
@@ -1270,6 +1275,11 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     Optional<Class<?>> commandClass = commandTypes.resolveCommandType(entry.commandType());
     if (commandClass.isEmpty()) {
       return unknownCommandTypeOutcome(entry, onDemand, readerBehind);
+    }
+    // A command the bus names and does not route executes nothing either: answered before the
+    // dispatch, so the bus counts no failed command and no duration for it on every backoff cycle.
+    if (!routedByTheBus(commandClass.get())) {
+      return notRoutedOutcome(entry, onDemand, readerBehind);
     }
     // Then: a stale keyed entry must not reach the bus, and the refusal leaves the entry exactly as
     // it was (no attempt bump — the entry has not failed, it cannot be replayed safely), so a crash
@@ -1573,6 +1583,16 @@ public final class DeadLetterRetryRunner implements AutoCloseable {
     }
     recordFailedAttempt(entry, e);
     return RetryOutcome.FAILED;
+  }
+
+  /**
+   * Whether the runner's bus routes {@code commandClass}, when the runner can read the bus's
+   * deciders (a {@code VirtualThreadCommandBus}, or a {@code StreamRune} over one); {@code true}
+   * over any other bus, whose dispatch then answers ({@link #notRoutedHere}).
+   */
+  private boolean routedByTheBus(Class<?> commandClass) {
+    CommandBus bus = commandBus instanceof StreamRune facade ? facade.commandBus() : commandBus;
+    return !(bus instanceof VirtualThreadCommandBus routing) || routing.routes(commandClass);
   }
 
   /** How deep the cause chain of a failed replay is read for the bus's routing refusal. */
