@@ -246,18 +246,18 @@ class InternalTrackerIdRatchetTest {
    * existed", "before the backend existed"), "before this" followed by check, hook, guard, view or
    * type unless a verb of run time follows ("before this check runs"), "the old" followed by up to
    * three words and a part of the code that was replaced (check, catch, branch, prefix, binning or
-   * sentinel), "the original" followed by version, code or implementation, "once had", "change from
-   * the old", and "now driven" or "now one-shot"). Rejected outside test sources ({@link
-   * #isTestSource}) and outside code samples (a fenced block of a guide, a {@code <pre>} block of a
-   * javadoc), which quote code as it is written; read on into the next line ({@link
-   * #ruleBrokenBy}). Write the state as it is: "cannot" or "is not" for a state that ends at run
-   * time, "the recorded result" for a result recorded earlier, "the clock that computes" for a
-   * purpose. Left alone: {@code used to} after a form of "be", directly or with one word between
-   * ("is used to look up", "is not used to gate", "is also used to compute", "was successfully used
-   * to rehydrate"), the passive of "use"; "this wave of" ("replicas that join this wave of
-   * appends"), a state at run time; "before this" without the comma ("before this call returns");
-   * and "exactly as before" followed by an article or a determiner ("exactly as before the
-   * reinstate"), a state at run time.
+   * sentinel), "the old" followed by a quoted value and sentinel, check, default or behaviour, "the
+   * original" followed by version, code or implementation, "once had", "change from the old", and
+   * "now driven" or "now one-shot"). Rejected outside test sources ({@link #isTestSource}) and
+   * outside code samples (a fenced block of a guide, a {@code <pre>} block of a javadoc), which
+   * quote code as it is written; read on into the next line ({@link #ruleBrokenBy}). Write the
+   * state as it is: "cannot" or "is not" for a state that ends at run time, "the recorded result"
+   * for a result recorded earlier, "the clock that computes" for a purpose. Left alone: {@code used
+   * to} after a form of "be", directly or with one word between ("is used to look up", "is not used
+   * to gate", "is also used to compute", "was successfully used to rehydrate"), the passive of
+   * "use"; "this wave of" ("replicas that join this wave of appends"), a state at run time; "before
+   * this" without the comma ("before this call returns"); and "exactly as before" followed by an
+   * article or a determiner ("exactly as before the reinstate"), a state at run time.
    */
   private static final Pattern HISTORY_NARRATION =
       Pattern.compile(
@@ -285,6 +285,7 @@ class InternalTrackerIdRatchetTest {
               + "(?! (?:runs|returns|ran|is|fires|completes|commits)\\b)"
               + "|\\bthe old (?:\\S+ ){0,3}?(?:check|catch|branch|prefix|binning|sentinel)\\b"
               + "|\\bthe original (?:version|code|implementation)\\b"
+              + "|\\bthe old \"[^\"]{1,80}\" (?:sentinel|check|default|behaviou?r)\\b"
               + "|\\bonce had\\b|\\bchange from the old\\b|\\bnow (?:driven|one-shot)\\b"
               + "|\\bexactly as before\\b"
               + "(?!\\s+(?:the|a|an|its|this|that|their|any|each|every)\\b)");
@@ -674,7 +675,9 @@ class InternalTrackerIdRatchetTest {
             "the hole the FAILED sweep once h" + "ad",
             "the behavior change from the o" + "ld halt-after-DLQ",
             "the resume (now dri" + "ven by the executor)",
-            "the (now one-sh" + "ot-per-instance) probe")) {
+            "the (now one-sh" + "ot-per-instance) probe",
+            "never the old \"0 = skip the check\" sentin" + "el",
+            "the old \"retry forever\" defa" + "ult")) {
       assertTrue(HISTORY_NARRATION.matcher(narration).find(), "the rule must reject: " + narration);
     }
     for (String roadmap :
@@ -763,6 +766,11 @@ class InternalTrackerIdRatchetTest {
         "a/src/main/java/A.java",
         "   * a transient alarm counted (under the",
         "   * old bare-{@code RuntimeException} ENTRY binn" + "ing, it was terminal)");
+    assertWrapped(
+        "HISTORY_NARRATION",
+        "a/src/main/java/A.java",
+        "    // never the old",
+        "    // \"0 = skip the check, use anything\" sentin" + "el: a snapshot");
     assertWrapped("ROADMAP", "docs/guide/x.md", "Envelope encryption is on the", "road" + "map.");
     assertWrapped(
         "STRAY_SPACE_BEFORE_PERIOD",
@@ -882,7 +890,8 @@ class InternalTrackerIdRatchetTest {
             "the old name and the old one as an alias",
             "the original request",
             "the cutoff (now - lease)",
-            "the thread's (now empty) set")) {
+            "the thread's (now empty) set",
+            "keep the old \"OrderPlaced\" name as an alias")) {
       assertFalse(FORBIDDEN.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(CRASH_POINT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(SHORT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);

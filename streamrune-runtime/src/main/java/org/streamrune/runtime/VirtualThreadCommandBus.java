@@ -1858,7 +1858,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
           }
         }
         // Under SnapshotPolicy.never() there is no version to match, and — critically —
-        // no stored snapshot may be consulted at all (EventStore.IGNORE_SNAPSHOT), never the old
+        // no stored snapshot may be consulted at all (EventStore.IGNORE_SNAPSHOT), never a
         // "0 = skip the check, use anything" sentinel: a snapshot left over from before the policy
         // switched to never() must not silently keep rehydrating a state whose schema may have
         // moved on since.
