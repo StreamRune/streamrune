@@ -1200,7 +1200,12 @@ does not replace them. The Spring
 auto-configuration classes listed in `META-INF/spring/…AutoConfiguration.imports`, whose names
 `spring.autoconfigure.exclude` takes, are public API. Interfaces that applications
 implement (`EventStore`, `CommandBus`, `CommandInterceptor`, `SagaStore` and the other ports) may
-gain `default` methods in a minor release. A `CommandBus` or `EventStore` decorator forwards every
+gain `default` methods in a minor release. The interfaces StreamRune alone implements
+(`StreamRuneBackend`, `BackendStores`, `CryptoBackend`, `StreamSubscription`, `AsyncCommandBus`,
+`RetentionSweeper`, `ListenDataSource`) may gain abstract methods. Records may gain components (the
+existing constructors stay; record patterns are not covered), public enums may gain constants
+except the closed `CommandBus.ShortCircuitReason`, and sealed hierarchies may gain permitted
+subtypes. A `CommandBus` or `EventStore` decorator forwards every
 method, the defaults included, on the calling thread (the class javadoc of each says why);
 `ForwardingCommandBus` and `ForwardingEventStore` in `streamrune-test` do. So does every decorator
 StreamRune ships (the caching crypto engine, the query-bus and projection decorators, the

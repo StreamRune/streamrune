@@ -12,6 +12,9 @@ import org.streamrune.core.types.StreamId;
  * <p>Delivery is at-least-once to the {@link EventListener} supplied at construction; failure
  * handling follows the {@link EventListener} contract (a throwing listener causes redelivery, never
  * a silent skip).
+ *
+ * <p><b>Provided by StreamRune.</b> StreamRune implements it; applications call it and do not
+ * implement it, and it may gain abstract methods in a minor release.
  */
 public interface StreamSubscription extends AutoCloseable {
 

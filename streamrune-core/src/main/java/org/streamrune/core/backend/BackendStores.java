@@ -40,8 +40,9 @@ import org.streamrune.core.types.SubjectId;
  *       #eventStoreFactory(EventStoreOptions)}, {@link #outboxStore(OutboxOptions)} and {@link
  *       #leadership(Duration)} return the instance they built for an equal argument. {@link
  *       #snapshotPurger(Function)} is the one exception: it builds a new purger on every call.
- *   <li><b>Complete.</b> Every accessor is supported. An accessor may refuse only where its own
- *       documentation says so.
+ *   <li><b>Supported.</b> Every accessor of the backend's version of this interface is supported:
+ *       an accessor may refuse only where its own documentation says so. A minor release may add an
+ *       accessor, for a new storage port, and each of StreamRune's backends implements it.
  * </ul>
  *
  * <p>The interface holds no state; the memoization is each implementation's. The bundle has no
@@ -60,6 +61,9 @@ import org.streamrune.core.types.SubjectId;
  * holds one for its store writes). {@link #releaseConnections()} returns it as a shutdown step, so
  * that a container that closes the {@code DataSource} before the bundle finds every connection back
  * in the pool.
+ *
+ * <p><b>Provided by StreamRune.</b> StreamRune's backends build it; applications call it and do not
+ * implement it, and it may gain abstract methods in a minor release.
  */
 public interface BackendStores extends AutoCloseable {
 

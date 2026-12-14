@@ -203,6 +203,24 @@ Interfaces that applications implement (an `EventStore`, a `CommandBus` decorato
 release. A class that implements such an interface keeps compiling; a decorator forwards a new
 method once it wants the delegate's answer instead of the default.
 
+Some interfaces are provided by StreamRune only: applications call them and do not implement them,
+and they may gain abstract methods in a minor release. They are `StreamRuneBackend`,
+`BackendStores`, `CryptoBackend`, `StreamSubscription`, `AsyncCommandBus`, `RetentionSweeper` and
+`ListenDataSource`; the javadoc of each says so.
+
+Within 1.x, these changes are compatible as well:
+
+- A record of the API may gain components. The constructors it has stay, as overloads, and its
+  accessors only get added. Read a record through its accessors: a record pattern
+  (`case EventEnvelope(var a, ...)`) and code that depends on the number or order of components are
+  not covered. A component added to a record that an application's own store returns has a defined
+  value when that store does not set it, the one that keeps the behaviour from before the
+  component.
+- A public enum may gain constants, so a `switch` over one needs a `default` branch. The exception
+  is an enum listed here as closed, which never gains one: `CommandBus.ShortCircuitReason`.
+- A sealed hierarchy of the API (`SnapshotPolicy`, `SagaDeadLetterStore.HoldResult`) may gain
+  permitted subtypes, so a `switch` over one needs a `default` branch too.
+
 ## License
 
 StreamRune is dual-licensed:

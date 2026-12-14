@@ -14,6 +14,9 @@ package org.streamrune.runtime;
  * The three accessors are the same trio the outbox relay, the DLQ retry runner and the saga drivers
  * already expose, mapped the same way: started-but-not-alive is DOWN, alive with consecutive
  * failures is DEGRADED, otherwise UP.
+ *
+ * <p><b>Provided by StreamRune.</b> StreamRune's sweepers implement it; applications call it and do
+ * not implement it, and it may gain abstract methods in a minor release.
  */
 public interface RetentionSweeper extends AutoCloseable {
 

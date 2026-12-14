@@ -132,6 +132,11 @@ public interface CommandBus {
    * success) as a rejection. Prefer {@link CommandResult#vetoed()} / {@link
    * CommandResult#idempotentReplay()} over raw {@link CommandResult#shortCircuited()} when the
    * distinction matters.
+   *
+   * <p><b>Closed.</b> This enum never gains a constant, so a {@code switch} over it may list the
+   * three without a {@code default} branch. A command bus or decorator that rejects a command for
+   * another reason (a rate limit, backpressure, a refused tenant) throws an exception, and never
+   * returns a result with a new reason.
    */
   enum ShortCircuitReason {
     /** The command ran to completion (or produced no events); this is not a short-circuit. */
