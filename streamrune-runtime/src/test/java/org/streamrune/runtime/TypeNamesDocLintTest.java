@@ -157,13 +157,20 @@ class TypeNamesDocLintTest {
   }
 
   @Test
-  void everyClassAndMethodThePageNamesExists() {
+  void everyNameThePageUsesExists() {
     List<String> problems = new ArrayList<>();
     List<String> spans = inlineSpans(PAGE, problems);
     Pattern method =
-        Pattern.compile("([A-Z]\\w*(?:\\.[A-Z]\\w*)*)(?:#|\\.)([a-z]\\w*)(?:\\(.*\\))?");
+        Pattern.compile("([A-Z]\\w*(?:\\.[A-Z]\\w*)*)(?:#|\\.)([a-z]\\w*)(\\([^()]*\\))?");
     Pattern simpleClass = Pattern.compile("[A-Z][a-z]\\w*(?:\\.[A-Z]\\w*)*");
     Pattern qualified = Pattern.compile("(?:[a-z]\\w*\\.)+[A-Z]\\w*");
+    Pattern bareMethod = Pattern.compile("([a-z][a-zA-Z0-9]*)(\\([^()]*\\))?");
+    Pattern constant = Pattern.compile("[A-Z][A-Z0-9_]*");
+    Pattern column = Pattern.compile("([a-z][a-z0-9_]*)\\.([a-z][a-z0-9_]*)");
+    Pattern property = Pattern.compile("streamrune\\.[a-z0-9.-]+");
+    Pattern tag = Pattern.compile("[a-z]+\\.[a-z]+");
+    Set<String> properties = configurationKeys();
+    String baseline = String.join("\n", read(BASELINE));
     for (String name : spans) {
       Matcher m;
       if ((m = method.matcher(name)).matches()) {
@@ -183,6 +190,36 @@ class TypeNamesDocLintTest {
         } catch (ClassNotFoundException e) {
           problems.add("no such class: " + name);
         }
+      } else if ((m = bareMethod.matcher(name)).matches()) {
+        String methodName = m.group(1);
+        if (METHOD_OWNERS.stream().noneMatch(owner -> hasMethod(owner, methodName))) {
+          problems.add("no method of " + METHOD_OWNERS + " is named " + name);
+        }
+      } else if (constant.matcher(name).matches()) {
+        if (!isConstant(name)) {
+          problems.add("not a status, a replay outcome or a log level: " + name);
+        }
+      } else if (property.matcher(name).matches()) {
+        if (!properties.contains(name)) {
+          problems.add("not a configuration key of " + CONFIGURATION + ": " + name);
+        }
+      } else if (TAGS_AND_SPANS.contains(name)) {
+        // a metric tag or the command span's name, checked by the set's construction
+      } else if ((m = column.matcher(name)).matches()) {
+        Matcher table =
+            Pattern.compile("CREATE TABLE " + m.group(1) + " \\((.*?)\\n\\);", Pattern.DOTALL)
+                .matcher(baseline);
+        if (!table.find()) {
+          problems.add("no table " + m.group(1) + " in " + BASELINE + " (in " + name + ")");
+        } else if (!Pattern.compile("(?m)^\\s+" + m.group(2) + "\\s")
+            .matcher(table.group(1))
+            .find()) {
+          problems.add("no column " + name + " in " + BASELINE);
+        }
+      } else if (tag.matcher(name).matches()) {
+        problems.add("a metric tag the test does not know: " + name);
+      } else {
+        problems.add("a span of no checked shape: " + name);
       }
     }
     assertNoProblems("problem(s) with the names " + PAGE + " uses", problems);
@@ -341,6 +378,62 @@ class TypeNamesDocLintTest {
     }
     regex.append(Pattern.quote(quoted.substring(from)));
     return Pattern.compile(regex.toString(), Pattern.DOTALL);
+  }
+
+  /** The baseline whose tables and columns the page names. */
+  private static final String BASELINE =
+      "streamrune-postgres/src/main/resources/db/streamrune-migration/V001__streamrune_baseline.sql";
+
+  /**
+   * The configuration reference, whose key table each integration's configuration doc-lint holds to
+   * its properties type.
+   */
+  private static final String CONFIGURATION = "docs/guide/configuration.md";
+
+  /** The classes a method the page names without its class belongs to. */
+  private static final List<Class<?>> METHOD_OWNERS =
+      List.of(
+          SimpleEventTypeRegistry.Builder.class,
+          SagaDeadLetterReplayer.class,
+          org.streamrune.core.saga.SagaDecider.class,
+          org.streamrune.core.EventMetadata.class);
+
+  /** The metric tags and the span name the page names, built from their constants. */
+  private static final Set<String> TAGS_AND_SPANS =
+      Set.of(
+          org.streamrune.core.metrics.MetricNames.TAG_COMMAND_TYPE,
+          org.streamrune.core.metrics.MetricNames.TAG_SAGA_TYPE,
+          org.streamrune.core.tracing.TraceAttributes.commandSpanName("<name>"));
+
+  /** Whether {@code name} is a saga status, a replay or resume outcome, or a log level. */
+  private static boolean isConstant(String name) {
+    for (Class<? extends Enum<?>> type :
+        List.<Class<? extends Enum<?>>>of(
+            org.streamrune.core.saga.SagaStatus.class,
+            SagaDeadLetterReplayer.ReplayOutcome.class,
+            SagaDeadLetterReplayer.ResumeOutcome.class,
+            org.slf4j.event.Level.class)) {
+      for (Enum<?> value : type.getEnumConstants()) {
+        if (value.name().equals(name)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** The keys of the configuration reference's tables. */
+  private static Set<String> configurationKeys() {
+    Set<String> keys = new TreeSet<>();
+    Pattern row = Pattern.compile("^\\| `(streamrune\\.[a-z0-9.-]+)` \\|");
+    for (String line : read(CONFIGURATION)) {
+      Matcher key = row.matcher(line);
+      if (key.find()) {
+        keys.add(key.group(1));
+      }
+    }
+    assertFalse(keys.isEmpty(), CONFIGURATION + " lists no key");
+    return keys;
   }
 
   /** The class a page names: a simple name in one of {@link #PACKAGES}, nested types after dots. */

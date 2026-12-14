@@ -110,6 +110,10 @@ tasks.named<Test>("docLintTest") {
         .files(
             rootDir.resolve("docs/guide/advanced/type-names.md"),
             rootDir.resolve("docs/guide/advanced/saga.md"),
+            rootDir.resolve("docs/guide/configuration.md"),
+            rootDir.resolve(
+                "streamrune-postgres/src/main/resources/db/streamrune-migration/" +
+                    "V001__streamrune_baseline.sql"),
         )
         .withPropertyName("typeNamesDocs")
         .withPathSensitivity(PathSensitivity.RELATIVE)

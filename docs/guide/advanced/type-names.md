@@ -74,11 +74,11 @@ state with `SagaDeadLetterReplayer.compensateFaulted`.
 **Past the inbox window.** The commands that ran before the refusal are recorded in the command
 inbox, which prunes a row once it is older than `streamrune.inbox.retention-max-age` (7 days by
 default). The dead-letter entry of such a quarantine is anchored at the time of the triggering
-event, no earlier than which those commands ran, and the anchor stays when a later replay poisons the entry for
+event (or the instant it was recorded, if earlier), no earlier than which those commands ran, and the anchor stays when a later replay poisons the entry for
 another reason. Past the window from the anchor a replay answers `STALE_REDRIVE_BLOCKED` and
 dispatches nothing, because a command whose inbox row is gone would run again. First check which of
 the step's commands stored their events (the events carry the saga's id in their `sagaOrigin`).
-Then either replay with `force` set (`replayAll(sagaId, true)`): each such command whose inbox row
+Then either replay with force set (`replayAll(sagaId, true)`): each such command whose inbox row
 was pruned runs again (the others answer from the inbox), and each either repeats its effect or is
 rejected by its decider — a rejection compensates the saga, so
 the step may not complete; or give up with `discard` and `compensateFaulted`. A
