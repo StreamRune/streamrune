@@ -720,6 +720,14 @@ license.
 - `SagaOrchestrator<S extends SagaState>` (routing + logic) or `SagaDecider<S>` (logic only, routing
   configured on the builder with `startWhen`, `extractSagaId` and the optional
   `correlateByEventData`), driven by `SagaRunner` as an `EventListener` on any subscription.
+  Each declares its name in `sagaType()` (`^[a-z][a-z0-9._-]{0,99}$`): its rows, its saga
+  dead-letter entries, the origin and the correlation id of the events its commands produce, its
+  idempotency keys and its lease carry it, and renaming its classes changes nothing stored. A
+  changed name is a drain-and-switch; the integrations refuse a start while sagas that are not over,
+  or saga dead letters, are stored under a type no `SagaRunner` drives, unless
+  `streamrune.saga.other-service-types` lists it or another process holds its lease live
+  (`SagaTypeOwnership.requireNoUnclaimedRows`). A start event over a row of another saga type is
+  quarantined as a null-saga entry.
   `SagaCommand.of(command, aggregateId)` names each dispatch's target. Domain code recognises a saga
   dispatch through `StreamRuneContext.isSagaDispatch()` (`StreamRuneContext.SAGA_OWNED`).
 - Saga routing: a start event names its saga through `extractSagaId`. The reply to a command a saga
@@ -733,7 +741,7 @@ license.
   reacts to a saga's event with a command of its own keeps the origin with
   `StreamRuneContext.continuing`. A correlation id is tracing data a client chooses with
   `X-Correlation-Id`; it routes nothing. Saga dispatch binds the reserved correlation id
-  `streamrune:saga:<sagaId>` around a saga's commands and a continuation of a saga-caused event
+  `streamrune:saga:<sagaType>:<sagaId>` around a saga's commands and a continuation of a saga-caused event
   keeps it, so an event a shipped command bus stores carries a correlation id with the
   `streamrune:` prefix if and only if it carries a saga origin: the request edge refuses the
   prefix from a client, and the command buses and the query buses (`VirtualThreadCommandBus`,
@@ -746,9 +754,10 @@ license.
   the correlation id the events of the dispatch carry, so an audit row has the reserved form only
   for a dispatch that ran with that saga's origin bound. A command dispatched with neither a
   request context nor a saga origin bound is audited under the id the command bus generates for
-  its events, chosen before the interceptors run. A saga state class belongs to one saga:
-  the three integrations refuse, at startup, two `SagaRunner` beans that drive the same state class
-  over the same `SagaStore` (`SagaTypeOwnership.requireOneRunnerPerSagaType`), in their default
+  its events, chosen before the interceptors run. A saga type belongs to one saga:
+  the three integrations refuse, at startup, two `SagaRunner` beans that declare the same saga name
+  over the same `SagaStore`, and two that declare one name over two state classes
+  (`SagaTypeOwnership.requireOneRunnerPerSagaType`), in their default
   wiring and with a store of the application's own. One store is one instance, or two instances
   with equal `SagaStore.storageIdentity()` — the store itself by default, the `DataSource` for
   `PostgresSagaStore`; a custom store that shares rows between instances overrides it, and
@@ -874,8 +883,8 @@ license.
   repeat. The report changes no outcome and reads the row once, on a path that has already lost
   its write.
 - Effectively-once dispatch: every saga command goes through `CommandBus.execute(command, key)` —
-  forward commands keyed `saga:<sagaId>:<triggerOffset>:<index>`, every compensation command
-  keyed `saga:<sagaId>:episode:<episodeVersion>:comp:<index>` — so a redelivery, a crash-resume
+  forward commands keyed `saga:<sagaType>:<sagaId>:<triggerOffset>:<index>`, every compensation
+  command keyed `saga:<sagaType>:<sagaId>:episode:<episodeVersion>:comp:<index>` — so a redelivery, a crash-resume
   or a concurrent re-driver dedups in the command inbox instead of re-executing a refund.
 - Forward-command failure classification: a proven retry-later failure (`CircuitBreakerOpenException`,
   an interceptor veto, `CommandBusClosedException`, `CommandBusOverloadedException`,

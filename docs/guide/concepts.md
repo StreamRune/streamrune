@@ -268,9 +268,9 @@ The runners check the name a projection is registered under through
 the `StreamRune` facade, `startProjections()` runs each `ContinuousProjectionRunner` on a thread of
 its own, so there a bad name is logged at ERROR when that thread starts (still before any event is
 read) and `startProjections()` itself returns normally. The name a `BaseProjection` saves under is
-checked on its first write; its class-derived default is snake_case (`CartViewProjection` →
-`cart_view`, `OrderProjection` → `order`) and always valid, and a class name with no valid
-snake_case form fails in the constructor. The runner builders and the integrations refuse a name
+the one given to its constructor (`super(repository, "orders")`), checked on its first write; it is
+never derived from the class, so renaming or moving a projection class leaves its read models where
+they are. The runner builders and the integrations refuse a name
 registered twice within one runner or one application context. As long as each projection saves
 under the name it is registered under, that also refuses two projections that would write one
 table; a projection that saves under another name, or two runners in one JVM, are not covered.

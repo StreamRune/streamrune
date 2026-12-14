@@ -136,7 +136,7 @@ public class OrderSummaryProjection {
 ```java
 public class OrderSummaryProjection extends BaseProjection {
     public OrderSummaryProjection(ProjectionRepository repo) {
-        super(repo, "order_summary"); // or super(repo): the derived name is also order_summary
+        super(repo, "order_summary"); // the name of its read models, kept when the class is renamed
     }
 
     @Override

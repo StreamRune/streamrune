@@ -671,7 +671,7 @@ EventListener processManager = events -> {
 
 // The reply to a command the saga dispatched itself.
 EventEnvelope initiated = SagaEnvelopes.causedBy(
-    OrderSaga.State.class, SagaId.of("order-saga-42"), payment, new PaymentInitiated("pay-1"));
+    OrderSaga.TYPE, SagaId.of("order-saga-42"), payment, new PaymentInitiated("pay-1"));
 
 processManager.onEvents(List.of(initiated));
 
@@ -739,10 +739,10 @@ name:
 
 | Call | The event it stands for |
 |---|---|
-| `causedBy(stateType, sagaId, streamId, event)` | the reply to a command the saga dispatched itself: the saga's origin at hop 0, no causation id |
+| `causedBy(sagaType, sagaId, streamId, event)` | the reply to a command the saga dispatched itself: the saga's origin at hop 0, no causation id |
 | `continuationOf(cause, streamId, event)` | the event of a command a listener dispatched inside `StreamRuneContext.continuing(cause)`: the origin of `cause` one hop further, the id of `cause` as the causation id, no user, no baggage |
-| `causedBy(stateType, sagaId, hop, streamId, event)` | the same saga-caused event `hop` continuations away: the last of a chain of `continuationOf` envelopes |
-| `metadataCausedBy(stateType, sagaId)`, `metadataOfContinuation(cause)` | the metadata alone, for an envelope you build at an offset of your choosing |
+| `causedBy(sagaType, sagaId, hop, streamId, event)` | the same saga-caused event `hop` continuations away: the last of a chain of `continuationOf` envelopes |
+| `metadataCausedBy(sagaType, sagaId)`, `metadataOfContinuation(cause)` | the metadata alone, for an envelope you build at an offset of your choosing |
 
 `continuationOf` binds `continuing(cause)` and asks `InMemoryCommandBus` for the metadata it writes
 under those bindings, so a hand-built continuation and a stored one cannot differ. A `SagaRunner`
@@ -1148,7 +1148,7 @@ Every public type of `streamrune-test` (package `org.streamrune.test`):
 | `CommandInboxContract` | The contract suite of every `CommandInbox`, written through the keyed append of its event store: the recorded result and retention. |
 | `DeadLetterQueueContract` | The contract suite of every `DeadLetterQueue`: newest-first read, retry bookkeeping, counts, lookup by idempotency key and retention. |
 | `CommandNamesContract` | The contract suite of the names a `VirtualThreadCommandBus` stores its commands under, over one backend's event store, command inbox and dead letter queue: inbox rows, dead-letter entries, a keyed re-send after a class rename, a replay through an alias. |
-| `StoredNamesAssertion` | Compares the command, event and state names an application writes with a names file it commits, and names the pin or alias that fixes a mismatch. |
+| `StoredNamesAssertion` | Compares the command, event, state and saga names an application writes with a names file it commits, and names the pin or alias that fixes a mismatch. |
 | `AuditStoreContract`, `EventAuditStoreContract` | The contract suites of the audit sinks: what `save` accepts, the one-entry-per-`eventId` rule and the atomic `saveAll`. |
 | `CryptoKeyStoreContract`, `ForgottenSubjectStoreContract` | The contract suites of a crypto engine that keeps per-subject keys and tombstones itself (per-subject keys, terminal erasure, `reinstate`, the ciphertext bound `maxCiphertextLength`; a heap-only engine skips the restart cases) and of a `ForgottenSubjectStore` (idempotent tombstones, first-write-wins evidence, durability across a restart). |
 | `CommandAuditQueryContract`, `EventAuditQueryContract`, `ComplianceReportQueryContract` | The contract suites of the audit reads: filters, inclusive time windows, order, paging, the causal chain and the compliance totals. |

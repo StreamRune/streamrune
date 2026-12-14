@@ -168,6 +168,7 @@ bean fail the start.
 |---|---|---|
 | `streamrune.saga.enabled` | `true` | Whether the backend's saga stores are created (with a `DataSource`). |
 | `streamrune.saga.forward-fence` | `auto` | The forward fence of the runners that set none: `auto` follows single-active-consumer, `on`, `off`. |
+| `streamrune.saga.other-service-types` | — | Saga types another service, or another release during a rollout, drives over the same database; the startup check for sagas of a type no runner drives leaves them alone. None by default. |
 | `streamrune.saga.parallelism` | `4` | Saga steps of one saga type in flight at once, 1–64, for the runners that set none. |
 | `streamrune.saga.subscriptions.<name>.parallelism` | — | The same for the saga whose subscription has that name; wins over the runner's builder. An unknown name fails startup. |
 | `streamrune.saga.compensation-retry-enabled` | `true` | Whether the compensation-retry sweeper re-drives stuck compensations; `false` leaves it sampling the gauges. |

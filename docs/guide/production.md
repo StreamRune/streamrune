@@ -1568,6 +1568,35 @@ Choose the procedure by the kind of change:
    instead), and its dead-letter runner counts the entry as an unknown command type and replays it
    without counting an attempt once a replica that knows the name holds its lease. See
    [Event, command and saga names](advanced/type-names.md).
+
+   **2d. A saga is renamed, added or removed.** A saga is stored under the name its `sagaType()`
+   returns. Renaming or moving its state class, its orchestrator or its decider changes nothing
+   stored. The name itself has no alias: its rows, its saga dead-letter entries, the origins and
+   correlation ids of the events its commands produced and its idempotency keys keep the name they
+   were written with. A changed name is therefore a drain-and-switch, never a rolling deployment:
+   (0) stop the saga's start events and let the release that drives the old name end its sagas,
+   replaying or compensating the quarantined ones; (1) stop every replica; (2) check that no saga of
+   the old name is `STARTED`, `RUNNING`, `COMPENSATING` or `FAULTED` and that no saga dead-letter
+   entry of it is left; (3) retype the ended rows (`UPDATE saga_state SET saga_type = 'new-name'
+   WHERE saga_type = 'old-name'`, and the same for `saga_dead_letters`) or delete them; (4) move the
+   saga subscription's checkpoint to the head; (5) start the release of the new name. Never change
+   a name in the release that fixes a quarantined naming mistake. A release that skips a step is
+   refused at startup: the integrations refuse a start while sagas that are not over, or saga
+   dead-letter entries, are stored under a type no `SagaRunner` of the application drives, and the
+   refusal prints the line that lifts it. That line is also the rule for the two other changes:
+   - **Adding a saga type** (release N+1 adds `refund`): during the rollout a replica of N that
+     restarts starts on N+1's live lease `saga:refund`. Without leadership (a single node, SQLite),
+     and for a rollback after that lease expired, N needs `streamrune.saga.other-service-types=refund`:
+     add it to N's configuration before rolling out N+1, or as the first step of a rollback. The
+     `refund` sagas then wait for N+1's return; N cannot drain them.
+   - **Removing a saga type** (release N+1 drops `refund`): drain it as in steps (0)–(2), then
+     remove it; its ended sagas may stay (logged at `WARN` on each start) or be deleted. Or list
+     `refund` in N+1's `streamrune.saga.other-service-types` and leave its sagas to an operator;
+     while a replica of N still leads the type during the rollout, N+1 starts on the live lease.
+
+   An application whose sagas another service drives over the same database lists their types in
+   `streamrune.saga.other-service-types` permanently. See
+   [Event, command and saga names](advanced/type-names.md#changing-a-sagas-name-drain-and-switch).
 3. **The aggregate's state class changes shape: bump `snapshotVersion`.** A snapshot is bound
    strictly too, but a field the state class gained binds as `null` from a snapshot the previous
    release wrote, and that snapshot then stands in for the events it covers. Raise the
@@ -1606,8 +1635,8 @@ Choose the procedure by the kind of change:
    forward command is not dead-lettered: its saga is left as it is and its event delivered again
    until an upgraded replica completes the step. Keep the window short, and send traffic to the
    upgraded replicas first where the load balancer allows it. Three kinds of change are the
-   exception: a new event type (procedure 2), a renamed one (procedure 2b) and a change to a
-   saga's state class (procedure 3b).
+   exception: a new event type (procedure 2), a renamed one (procedure 2b), a saga's changed name
+   (procedure 2d) and a change to a saga's state class (procedure 3b).
 5. **Stop and switch.** Stop every replica of the previous release, then start the new release
    (a blue/green cutover that stops the old fleet before the new one serves writes, or a scale to
    zero). No replica is ever behind.
@@ -2498,13 +2527,13 @@ Every stored event carries an `EventMetadata` record in `event_stream.metadata`,
 
 **The two fields no request reaches.** The command bus copies the saga origin and the causation id of an event from one binding, `StreamRuneContext.CAUSE`, and from nothing else. Saga dispatch binds it around every command a saga sends: the saga's origin, and the event the command reacts to — the triggering event of a forward command, the event that opened the episode of a compensation command. `StreamRuneContext.continuing(event)` binds it around a listener's reaction to a stored event: that event's id, and that event's origin one hop further. No header, no baggage entry and no dead-letter row is read into either field.
 
-**The reserved correlation form.** Saga dispatch binds `streamrune:saga:<sagaId>` as the correlation id of a saga's commands, and a continuation of a saga-caused event keeps it. An event stored by a shipped command bus therefore carries a correlation id with the `streamrune:` prefix if and only if it carries a saga origin. The whole prefix is reserved for ids the framework binds; the match is exact and case-sensitive, so `Streamrune:x`, `streamrune` and a bare saga id are ordinary correlation ids. A value in the reserved form is refused from anyone else, at three doors:
+**The reserved correlation form.** Saga dispatch binds `streamrune:saga:<sagaType>:<sagaId>` as the correlation id of a saga's commands, and a continuation of a saga-caused event keeps it. An event stored by a shipped command bus therefore carries a correlation id with the `streamrune:` prefix if and only if it carries a saga origin. The whole prefix is reserved for ids the framework binds; the match is exact and case-sensitive, so `Streamrune:x`, `streamrune` and a bare saga id are ordinary correlation ids. A value in the reserved form is refused from anyone else, at three doors:
 
 - `RequestContext.fromRequest` — the factory every shipped request filter builds its context with — throws `IllegalArgumentException`, as it does for an id longer than 255 characters and for a control character. Its message names the field and never the value.
 - The three request filters answer that refusal themselves, before any controller or resource method runs, and with the same answer on Spring, Quarkus and Micronaut: status `400 Bad Request`, content type `text/plain;charset=UTF-8`, and the body `The request's correlation id, trace id or user id is not acceptable` (`RequestIdentityPolicy.REFUSED_REQUEST_CONTEXT`). The Spring filter writes it without `sendError`, so no error dispatch is started: your error pages, your `@ControllerAdvice` and the rule your security filter chain has for the error path take no part. On Spring the `400` carries CORS headers only when CORS runs ahead of the filter (order `-90`) — Spring Security's `cors()`, or a `CorsFilter` registered with a lower order; with CORS configured in Spring MVC (`addCorsMappings`, `@CrossOrigin`) or a `CorsFilter` bean at its default order, a browser of another origin sees a network error instead of the status (see the [Spring integration README](../../streamrune-integration/streamrune-spring/README.md#request-identity)). The refused value is neither echoed nor logged.
 - The command buses (`VirtualThreadCommandBus`, `InMemoryCommandBus`) and the query buses (`SimpleQueryBus`, `CachingQueryBus`, `AuditingQueryBus`, `InMemoryQueryBus`) refuse a dispatch whose bound correlation id is reserved and is not the bound saga origin's own — no origin is bound, or the origin of another saga — with `ReservedCorrelationIdException`, first thing: before a handler is looked up and before any interceptor, authorizer, cache or audit store is reached. The command or query is not audited, not retried, not stored and not dead-lettered, and the production buses log the refusal at `WARN` with its fixed reason. A refused command is counted — `streamrune.commands.dispatched` before the check, `streamrune.commands.failed` after it — and a refused query is not counted by any meter. The exception is neither an `IllegalArgumentException` nor a `DomainException`, so code that takes a rejection by the domain as an answer does not swallow it. A bus of your own makes the same check with `StreamRuneContext.requireNoForeignReservedCorrelationId()` — a hand-written test double of `CommandBus` included (see [Testing a listener that dispatches commands](testing.md#testing-a-listener-that-dispatches-commands)).
 
-The reserved form is tracing data like every other correlation id. A saga is routed by the origin, its idempotency keys are derived from the saga id, and no API turns a correlation id back into a saga id. Reserving the form guarantees one thing: a correlation id that saga dispatch bound never came from a client. The command audit, the query audit and the event audit record the correlation id the dispatch ran under — the bound saga origin's whenever an origin is bound — so a row a shipped bus wrote carries `streamrune:saga:<sagaId>` if and only if the command or query ran with that saga's origin bound: a command the saga dispatched, a command of a continuation, a command or query nested in either. A command dispatched with neither a context nor an origin bound has an id the command bus generates before its interceptors run, and its audit row and its events carry that one. A log line or a trace of your own that prints the correlation id shows the same value. It is up to 16 characters longer than the saga id, so up to 271 characters; `event_stream.metadata` and the `correlation_id` columns of `audit_log`, `event_audit_log` and `dead_letter_queue` hold any length.
+The reserved form is tracing data like every other correlation id. A saga is routed by the origin, its idempotency keys are derived from the saga type and the saga id, and no API turns a correlation id back into a saga id. Reserving the form guarantees one thing: a correlation id that saga dispatch bound never came from a client. The command audit, the query audit and the event audit record the correlation id the dispatch ran under — the bound saga origin's whenever an origin is bound — so a row a shipped bus wrote carries `streamrune:saga:<sagaType>:<sagaId>` if and only if the command or query ran with that saga's origin bound: a command the saga dispatched, a command of a continuation, a command or query nested in either. A command dispatched with neither a context nor an origin bound has an id the command bus generates before its interceptors run, and its audit row and its events carry that one. A log line or a trace of your own that prints the correlation id shows the same value. It is up to 117 characters longer than the saga id (the prefix, a saga type of at most 100 characters and a separator), so up to 372 characters; `event_stream.metadata` and the `correlation_id` columns of `audit_log`, `event_audit_log` and `dead_letter_queue` hold any length.
 
 **A gateway or an upstream service.** A caller that propagates correlation ids of its own sees them stored exactly as sent, in every identity mode. A caller that consumed a saga-caused event of this service and sends that event's correlation id back in `X-Correlation-Id` is answered `400`: it sends an id of its own.
 

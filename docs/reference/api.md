@@ -286,7 +286,7 @@ sets it.
 The correlation id is the caller's: the first value of the request's `X-Correlation-Id` header, kept
 exactly as sent and generated when absent or blank. A client chooses it in every identity mode, so it is tracing data
 and nothing is addressed, authorized or deduplicated by it. One form is the framework's own: an
-event that carries a saga origin carries the reserved correlation id `streamrune:saga:<sagaId>`,
+event that carries a saga origin carries the reserved correlation id `streamrune:saga:<sagaType>:<sagaId>`,
 and no other event a shipped command bus stores carries a correlation id with the `streamrune:`
 prefix (`IdConstraints.RESERVED_PREFIX`; `IdConstraints.isReserved(String)` is the exact,
 case-sensitive prefix test). `RequestContext.fromRequest` refuses the prefix, the three request
@@ -303,8 +303,9 @@ The saga whose dispatch caused an event. Every command a saga dispatches — for
 compensation, on the event path, the timeout runner, the compensation-retry sweeper and the
 dead-letter replayer — runs with the saga's origin bound as the dispatch cause
 (`StreamRuneContext.CAUSE`), and the command bus copies it into `EventMetadata.sagaOrigin` of each
-event the command stores. `sagaType` is the saga state's fully-qualified class name, `sagaId` the
-saga instance, and `hop` is `0` for an event produced by a command the saga dispatched itself and
+event the command stores. `sagaType` is the name the saga declares (`SagaOrchestrator.sagaType()`,
+a `SagaType` of at most 100 characters matching `^[a-z][a-z0-9._-]{0,99}$`), `sagaId` the saga
+instance, and `hop` is `0` for an event produced by a command the saga dispatched itself and
 `n` for an event produced by the n-th continuation in a row after such an event (`nextHop()`,
 called by `StreamRuneContext.continuing` alone).
 
@@ -315,22 +316,23 @@ entry or dead-letter row sets it. An origin states who caused an event; it grant
 exactly) belongs to the saga the origin names, and the application is not asked; the hop count takes
 no part in that. Every other event is handed to `correlateByEventData(streamId, event)` — see
 [Saga › How it works](../guide/advanced/saga.md#how-it-works).
-In a test, `SagaEnvelopes.causedBy(stateType, sagaId, streamId, event)` from `streamrune-test`
+In a test, `SagaEnvelopes.causedBy(sagaType, sagaId, streamId, event)` from `streamrune-test`
 builds an envelope that carries one at hop 0, and `SagaEnvelopes.continuationOf(cause, streamId,
 event)` the envelope of a continuation's event: the origin of `cause` one hop further, with the id
 of `cause` as its `causationId`. Both reach the saga the same way; see
 [Testing a listener that dispatches commands](../guide/testing.md#testing-a-listener-that-dispatches-commands).
 
 ```java
-CorrelationId correlationId()   // streamrune:saga:<sagaId>
+CorrelationId correlationId()   // streamrune:saga:<sagaType>:<sagaId>
 ```
 
-The reserved correlation id of the origin's saga: the `streamrune:` prefix, `saga:`, then the saga
-id verbatim. It depends on the saga id alone, so every hop of one saga's work shares it. Saga
+The reserved correlation id of the origin's saga: the `streamrune:` prefix, `saga:`, the saga type,
+`:`, then the saga id verbatim. It depends on the saga type and the saga id alone, so every hop of
+one saga's work shares it, and two sagas of different types over one business id have two. Saga
 dispatch binds it around each command, and the command bus writes it into every event that carries
 the origin, whatever the bound request context holds. It is a derived value, not a component: the
-stored origin has the three keys `sagaType`, `sagaId` and `hop`. It can be up to 271 characters
-long, 16 more than a saga id.
+stored origin has the three keys `sagaType`, `sagaId` and `hop`. It can be up to 372 characters
+long, 117 more than a saga id.
 
 ### StreamRuneContext.continuing
 

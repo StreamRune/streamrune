@@ -131,6 +131,8 @@ streamrune.saga.enabled=true
 streamrune.saga.forward-fence=auto
 streamrune.saga.parallelism=4
 # streamrune.saga.subscriptions.<name>.parallelism=
+# saga types another service (or another release) drives over this database; none by default
+# streamrune.saga.other-service-types=
 streamrune.saga.compensation-retry-enabled=true
 streamrune.saga.compensation-retry-interval=PT60S
 streamrune.saga.compensation-retry-give-up-after=PT1H

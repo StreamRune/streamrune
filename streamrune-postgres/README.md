@@ -166,8 +166,8 @@ holds the name the registry gives the state class (`stateTypeOf`).
 `correlationId`, `causationId`, `userId`, `timestamp`, `baggage`, `sagaOrigin` (the
 saga whose dispatch caused the event as `{"sagaType": …, "sagaId": …, "hop": …}`, `null` for every
 other event) and `spanContext` (the span of the command that appended the event as `{"traceId": …,
-"spanId": …}`, left out when the command was not traced). An event with an origin holds the reserved correlation id `streamrune:saga:<sagaId>`,
-up to 271 characters; every other event holds the caller's own, which the request edge bounds at
+"spanId": …}`, left out when the command was not traced). An event with an origin holds the reserved correlation id `streamrune:saga:<sagaType>:<sagaId>`,
+up to 372 characters; every other event holds the caller's own, which the request edge bounds at
 255 characters and refuses with the `streamrune:` prefix.
 
 ## Key Components

@@ -1036,6 +1036,59 @@ Unreleased changes to event type names (Changed):
 - **The Quarkus authorization and request-identity validators check qualified buses.** They read
   every `VirtualThreadCommandBus` bean whatever its qualifiers, so a second bus the application
   qualifies is checked like the default one.
+- **A saga declares its name.** `SagaOrchestrator.sagaType()` and `SagaDecider.sagaType()` are
+  abstract: a saga returns a constant `SagaType`, and its rows, its saga dead-letter entries, the
+  origin of the events its commands produce (`EventMetadata.sagaOrigin().sagaType()`), its lease
+  (`saga:<sagaType>`), its metric tag and its health components carry that name. Renaming or moving
+  the state class changes nothing stored. `SagaType.fromClass` and
+  `SagaTimeoutRunner.Builder.sagaType` are removed; each runner reads `sagaType()` once, when it is
+  built, refuses a saga that returns `null` or throws, and a timeout runner claims the sagas its
+  decider names (`sagaRunner(...)` of another name is refused). `SagaRunner.sagaType()` is public.
+  A saga name matches `^[a-z][a-z0-9._-]{0,99}$` (`SagaType.SYNTAX`, `SagaType.MAX_LENGTH` = 100),
+  applied by the `SagaType` constructor at every door (a declaration, an origin read from event
+  metadata, a row read from a store); both baselines declare `saga_state.saga_type` and
+  `saga_dead_letters.saga_type` as `VARCHAR(100)` with the `CHECK` constraints
+  `saga_state_saga_type_syntax` and `saga_dead_letters_saga_type_syntax`, and both schema validators
+  require them. `SagaTypeOwnership.requireOneRunnerPerSagaType` also refuses two runners that
+  declare one name over two state classes. The test kit's `SagaEnvelopes` takes the saga's
+  `SagaType`, `SagaFixture` reads it from the runner, and `StoredNamesAssertion.sagas(...)` compares
+  the saga names with the names file (`saga <name>`).
+- **The saga name is in the saga's idempotency keys.** Forward commands are keyed
+  `saga:<sagaType>:<sagaId>:<offset>:<index>` and compensation commands
+  `saga:<sagaType>:<sagaId>:episode:<version>:comp:<index>`, so two saga types that derive one saga
+  id never share a key in the command inbox.
+- **The saga name is in the saga's reserved correlation id.** The reserved correlation id of a
+  saga's work is `streamrune:saga:<sagaType>:<sagaId>`, so a log line, an audit row, a dead-letter
+  entry or an outbox message names the saga and its type.
+- **Sagas of a type nothing drives refuse the start.** `SagaStore.storedSagaTypes()` and
+  `SagaDeadLetterStore.storedSagaTypes()` (optional; implemented by the PostgreSQL, SQLite and
+  in-memory stores and forwarded by the test kit's forwarding stores) report the stored saga types.
+  `SagaTypeOwnership.requireNoUnclaimedRows`, run by the Spring, Quarkus and Micronaut
+  integrations at startup, refuses a start while a saga that is not over, or a saga dead-letter
+  entry, is stored under a type no `SagaRunner` of the application drives — unless the new property
+  `streamrune.saga.other-service-types` lists it, or another process holds its lease live
+  (`SubscriptionLeadership.heldByAnother`, read by `LeaseBasedLeadership` on the database clock;
+  `NOOP` answers `false`). The refusal names each type with its sagas per status and its dead
+  letters, and prints the property line that lifts it; ended sagas alone are logged at `WARN`.
+  `SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner` logs a `SagaTimeoutRunner` bean of a
+  type no `SagaRunner` bean drives. The guide page gives the drain-and-switch of a saga name change
+  and the rules for adding and removing a saga type, and procedure 2d of the production guide's
+  rollout section repeats them.
+- **A start event over another saga type's row is quarantined.** A start whose saga id is held by a
+  row of another saga type (a saga that ended under a former name and was not retyped, or two types
+  that derive one id) is quarantined as a null-saga dead-letter entry of its type, logged at
+  `ERROR`, and the subscription goes on, where the store's `SagaTypeCollisionException` was
+  delivered again without end. A replay before the repair answers `STILL_POISON` and writes no named
+  entry; after the retype it discards the entry as moot. A poison start over such a row keeps its
+  entry and stays row-less, logged at `ERROR`.
+- **The stored error types of the saga holds are pinned.** The entries of a held event and of an
+  event skipped while its saga is `FAULTED` store `org.streamrune.runtime.SagaEventHeldException`
+  and `org.streamrune.runtime.SagaSkippedWhileFaultedException` as constants, so moving either class
+  changes nothing stored.
+- **`BaseProjection` takes its name.** The one-argument constructor, which derived the name of the
+  read models from the class name, is removed: every projection passes its name to
+  `BaseProjection(repository, projectionName)`, so renaming a projection class leaves its read
+  models where they are.
 - **The documented query for the GDPR audit rows escapes its underscore.** In a `LIKE` pattern an
   unescaped `_` matches any character, so the javadoc of `GdprAuditWriter` and the audit guide give
   `LIKE 'GDPR\_%' ESCAPE '\'`.
