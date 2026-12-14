@@ -33,7 +33,7 @@ class SqliteWriteMutexStarvationTest {
   @ParameterizedTest(name = "{0} carrier(s), {1} waiting writer(s)")
   @CsvSource({"1, 1", "1, 3", "2, 2", "2, 6"})
   @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-  void writersBehindABatchThatParksCommitPromptlyOnFewCarriers(int carriers, int writers)
+  void writersBehindABatchThatParks_allCommitOnFewCarriers(int carriers, int writers)
       throws Exception {
     Path db = dir.resolve("starved-" + carriers + "-" + writers + ".db");
     List<String> lines;
@@ -63,7 +63,7 @@ class SqliteWriteMutexStarvationTest {
     assertThat(outcomes)
         .as("the batch and every writer reported: %s", lines)
         .hasSize(writers + 1)
-        .as("nothing failed: %s", lines)
-        .noneMatch(line -> line.contains(WriteStarvationChild.FAILED));
+        .as("each committed: %s", lines)
+        .allMatch(line -> line.contains(" " + WriteStarvationChild.OK + " "));
   }
 }

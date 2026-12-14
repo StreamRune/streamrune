@@ -1503,7 +1503,7 @@ class PostgresNotificationSubscriptionTest {
                   // Held until the test has seen the subscription running: the Error ends the
                   // listen thread, and an Error thrown at once could do so before that first look.
                   try {
-                    seenRunning.await();
+                    seenRunning.await(10, TimeUnit.SECONDS);
                   } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                   }
@@ -1535,11 +1535,14 @@ class PostgresNotificationSubscriptionTest {
               () ->
                   countMessages(appender, ch.qos.logback.classic.Level.ERROR, "unrecoverable error")
                       > 0);
+      // close() joins the listen thread: nothing logs after it, so the count is final.
+      sub.close();
       assertEquals(
           1,
           countMessages(appender, ch.qos.logback.classic.Level.ERROR, "unrecoverable error"),
           "the terminal stop must be surfaced as one ERROR naming the subscription");
     } finally {
+      seenRunning.countDown();
       detachSubscriptionLogAppender(appender);
       sub.close();
     }
