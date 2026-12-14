@@ -86,11 +86,12 @@ public final class NativeReflectionTypes {
   private static final String CORE_PACKAGE = "org.streamrune.core";
 
   /**
-   * Membership test for the reachability closure. Widened from {@code org.streamrune.core} to all
-   * of {@code org.streamrune}, so a registered root outside core drags its nested framework
-   * records/enums in with it. The old prefix silently truncated the closure at the core boundary —
-   * a serialised record in {@code org.streamrune.runtime} (e.g. {@code ProjectionStatus}, {@code
-   * ForgetResult.PurgeOutcome}) was skipped even when it WAS a component of a registered root.
+   * Membership test for the reachability closure: all of {@code org.streamrune}, not just {@code
+   * org.streamrune.core}, so a registered root outside core drags its nested framework
+   * records/enums in with it. A core-only prefix would silently truncate the closure at the core
+   * boundary — a serialised record in {@code org.streamrune.runtime} (e.g. {@code
+   * ProjectionStatus}, {@code ForgetResult.PurgeOutcome}) would be skipped even when it IS a
+   * component of a registered root.
    */
   private static final String FRAMEWORK_PACKAGE_PREFIX = "org.streamrune.";
 

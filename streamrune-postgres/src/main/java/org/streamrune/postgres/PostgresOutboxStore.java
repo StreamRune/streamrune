@@ -414,9 +414,9 @@ public final class PostgresOutboxStore implements OutboxStore {
           + " FROM outbox_events WHERE status = 'FAILED'";
 
   // SKIPPED retention: the DELETE_DELIVERED_BATCH shape over status='SKIPPED' AND skipped_at < ?.
-  // The OUTER status re-check is structural: SKIPPED is terminal today, and the guard
-  // keeps a future transition out of SKIPPED from reopening the EvalPlanQual hole the FAILED sweep
-  // once had. Pinned by
+  // The OUTER status re-check is structural: SKIPPED is terminal, and the guard
+  // keeps a future transition out of SKIPPED from opening the EvalPlanQual hole an unguarded
+  // FAILED sweep would have. Pinned by
   // PostgresOutboxStoreRetentionIT.deleteSkippedBatchSql_has_outer_status_guard.
   private static final String DELETE_SKIPPED_BATCH =
       "DELETE FROM outbox_events WHERE status = 'SKIPPED' AND entry_id IN ("

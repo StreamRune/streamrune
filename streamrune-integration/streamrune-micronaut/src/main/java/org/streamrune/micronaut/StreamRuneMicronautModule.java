@@ -823,11 +823,11 @@ public class StreamRuneMicronautModule {
    * <p><b>Snapshot policy:</b> the default is {@code
    * SnapshotPolicy.everyNEvents(streamrune.snapshot-every-n-events)} at snapshot schema version 1.
    * An application {@link SnapshotPolicy} bean replaces it wholesale — that is the ONLY way to bump
-   * the snapshot schema version or to switch snapshots off, and until this hook existed both were
-   * unreachable through this module: the version was pinned to 1, which also made every registered
-   * {@code SnapshotMigration} bean dead code (the store's migrate/discard branch is only entered on
-   * a version mismatch). It is deliberately a bean rather than a property — the version must track
-   * the application's state-class schema, so it belongs next to that code and is released with it.
+   * the snapshot schema version or to switch snapshots off. Without such a bean the version stays
+   * at 1, and a registered {@code SnapshotMigration} bean is never applied (the store migrates or
+   * discards a snapshot only on a version mismatch). It is deliberately a bean rather than a
+   * property — the version must track the application's state-class schema, so it belongs next to
+   * that code and is released with it.
    *
    * @param eventStore the event store
    * @param eventTypeRegistry the application's event type registry, {@code null} when it declares

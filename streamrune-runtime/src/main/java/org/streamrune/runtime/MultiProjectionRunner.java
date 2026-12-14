@@ -524,8 +524,8 @@ public final class MultiProjectionRunner implements AutoCloseable {
         throw new IllegalArgumentException("eventStore is required");
       }
       RegistrationCheckpoints.requireWholeDefaultPair(offsetStore, atomicProcessor);
-      // toMillis() < 1 also rejects a positive sub-millisecond value, which the
-      // old null/negative/zero check let through — it truncated to stopTimeoutMs == 0, and
+      // toMillis() < 1 also rejects a positive sub-millisecond value, which a
+      // null/negative/zero check alone would let through — it truncates to stopTimeoutMs == 0, and
       // Thread.join(0) waits FOREVER, turning the tightest configurable stop bound into an
       // unbounded shutdown hang on a stuck projection thread. Same sentinel-inversion class as the
       // sub-ms lock-timeout band: reject, never round, so the runner only ever honours

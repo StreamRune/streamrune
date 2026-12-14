@@ -85,13 +85,13 @@ import org.streamrune.runtime.gdpr.ForgetSubjectService;
  * <p><strong>Ordering:</strong> this class is explicitly ordered AFTER all four crypto engine
  * configurations. Absent that declaration, auto-configurations are processed in alphabetical order,
  * which puts {@code VaultCryptoEngineConfiguration} (V &gt; S) <em>after</em> this class: {@link
- * #forgetSubjectService}'s {@code @ConditionalOnBean(CryptoEngine.class)} was then evaluated before
- * the Vault engine's bean definition existed, so a correctly configured Vault deployment silently
- * got no GDPR Article-17 erasure service (and an app injecting {@code ForgetSubjectService} failed
- * startup with a confusing {@code NoSuchBeanDefinitionException}). The filesystem, Postgres, and
- * AWS-KMS backends happened to sort before "StreamRune" and worked. Any new crypto backend must be
- * added to this list — {@code SpringGdprAutoConfigTest} enforces that against the
- * auto-configuration imports file.
+ * #forgetSubjectService}'s {@code @ConditionalOnBean(CryptoEngine.class)} would then be evaluated
+ * before the Vault engine's bean definition is registered, so a correctly configured Vault
+ * deployment would silently get no GDPR Article-17 erasure service (and an app injecting {@code
+ * ForgetSubjectService} would fail startup with a confusing {@code NoSuchBeanDefinitionException}),
+ * while the filesystem, Postgres and AWS-KMS backends, which sort before "StreamRune", would work.
+ * Any new crypto backend must be added to this list — {@code SpringGdprAutoConfigTest} enforces
+ * that against the auto-configuration imports file.
  */
 @AutoConfiguration(
     after = {
@@ -634,12 +634,12 @@ public class StreamRuneAutoConfiguration {
    * <p><b>Snapshot policy:</b> the default is {@code
    * SnapshotPolicy.everyNEvents(streamrune.snapshot-every-n-events)} at snapshot schema version 1.
    * An application {@link SnapshotPolicy} bean replaces it wholesale — that is the ONLY way to bump
-   * the snapshot schema version or to switch snapshots off, and until this hook existed both were
-   * unreachable through the auto-configuration: the version was pinned to 1, which also made every
-   * registered {@code SnapshotMigration} bean dead code (the store's migrate/discard branch is only
-   * entered on a version mismatch). It is deliberately a bean rather than a property — the version
-   * must track the application's state-class schema, so it belongs next to that code and is
-   * released with it, exactly as {@code docs/guide/advanced/snapshot-versioning.md} specifies.
+   * the snapshot schema version or to switch snapshots off. Without such a bean the version stays
+   * at 1, and a registered {@code SnapshotMigration} bean is never applied (the store migrates or
+   * discards a snapshot only on a version mismatch). It is deliberately a bean rather than a
+   * property — the version must track the application's state-class schema, so it belongs next to
+   * that code and is released with it, exactly as {@code
+   * docs/guide/advanced/snapshot-versioning.md} specifies.
    *
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code

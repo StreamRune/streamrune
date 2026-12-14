@@ -289,9 +289,9 @@ public class StreamRuneProducers {
    * #streamRuneBackendStores} bundle.
    *
    * <p>The command bus ({@link #virtualThreadCommandBus}) resolves the same {@code CommandInbox}
-   * bean, so the bus and the store share one inbox: the half-override the framework once had to
-   * detect (the bus on the application's inbox, the store on the framework's) cannot happen, and an
-   * inbox the backend cannot write in the append's transaction fails here.
+   * bean, so the bus and the store share one inbox: a half-override (the bus on the application's
+   * inbox, the store on the framework's) cannot happen, and an inbox the backend cannot write in
+   * the append's transaction fails here.
    *
    * <p>On SQLite, which has no statement timeout, a {@code
    * streamrune.event-store.statement-timeout} the application set is ignored and logged once as a
@@ -1548,12 +1548,11 @@ public class StreamRuneProducers {
    * <p><b>Snapshot policy:</b> the default is {@code
    * SnapshotPolicy.everyNEvents(streamrune.snapshot-every-n-events)} at snapshot schema version 1.
    * An application {@link SnapshotPolicy} bean replaces it wholesale — that is the ONLY way to bump
-   * the snapshot schema version or to switch snapshots off, and until this hook existed both were
-   * unreachable through these producers: the version was pinned to 1, which also made every
-   * registered {@code SnapshotMigration} bean dead code (the store's migrate/discard branch is only
-   * entered on a version mismatch). It is deliberately a bean rather than a property — the version
-   * must track the application's state-class schema, so it belongs next to that code and is
-   * released with it.
+   * the snapshot schema version or to switch snapshots off. Without such a bean the version stays
+   * at 1, and a registered {@code SnapshotMigration} bean is never applied (the store migrates or
+   * discards a snapshot only on a version mismatch). It is deliberately a bean rather than a
+   * property — the version must track the application's state-class schema, so it belongs next to
+   * that code and is released with it.
    *
    * @throws IllegalStateException if a {@link DeciderRegistration} bean exists and no {@link
    *     EventTypeRegistry} bean does, with the message of {@code
