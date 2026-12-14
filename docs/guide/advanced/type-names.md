@@ -244,7 +244,7 @@ it, merged with the property's current value:
 
 ```text
 The saga stores hold sagas that are not over, or saga dead letters, of saga types no SagaRunner of this application drives:
-  <type>: <status>=<count>; saga dead letters: <count>
+  <type>: <status>=<count>; saga dead letters
 No other process holds the lease saga:<type> of these types live. No SagaRunner of this application delivers their replies, compensates them or replays their dead letters. If a saga was renamed or removed, drain it first with the release that drives it: see the section "Changing a stored name" of docs/guide/advanced/type-names.md. If another service, or another release during a rollout or a rollback, drives these types over the same database, list them; add this line to the configuration:
   streamrune.saga.other-service-types=<types>
 (a hand-wired application passes [<types>] as otherServiceTypes to SagaTypeOwnership.requireNoUnclaimedRows).
@@ -261,12 +261,17 @@ The live lease lets a start go on; it does not make the type driven once that pr
 leadership on (the PostgreSQL default), a release that renames or removes a saga, or a rollback,
 deployed as a rolling update starts every replica with the `WARN` while a replica of the other
 release still leads the type. When the last of those stops, nothing drives the type's sagas: they
-wait, and nothing delivers or times them out. The integrations watch for it while the application
-runs: the health component `saga-types` reads `DEGRADED`, and an `ERROR` names the types, while
-sagas that are not over, or saga dead letters, wait under a type no runner of the process drives,
-no other process leads and the property does not list (`SagaTypeWatch`, read at most once a
-minute). The next start of any replica is then refused. A start can also be refused once in the
-gap of a lease hand-over between two replicas of the other release; the next attempt starts.
+wait, and nothing delivers or times them out. The integrations register a watch over the same rows
+as the health component `saga-types` (`SagaTypeWatch`). It is computed when the health is read, at
+most once a minute, so a process whose health endpoint nobody reads reports nothing. A type is
+reported once two reads in a row find its sagas that are not over, or its saga dead letters,
+waiting under a type no runner of the process drives, no other process leads and the property does
+not list: the component reads `DEGRADED`, its detail `strandedSagaTypes` names the types, and an
+`ERROR` names them when they change. One read in the gap of a lease hand-over between two replicas
+of the other release reports nothing; a read that finds nothing stranded clears the component.
+`DEGRADED` does not change the overall health status. The next start of any replica is then
+refused. A start can also be refused once in the gap of a lease hand-over between two replicas of
+the other release; the next attempt starts.
 
 Who else the check refuses: any process that keeps the saga stores and drives none of a stored
 type while a saga of it is in flight — a second service on the database, a role of the same
@@ -279,9 +284,9 @@ backend, so a first start on a fresh database reads empty tables and logs nothin
 saga types cannot be read — an unreachable database, a schema that does not exist — refuses the
 start: the check cannot tell such a store from one that holds no saga of a type nothing drives. A
 store that does not report its saga types at all (an application's own `SagaStore` without
-`SagaStore#storedSagaTypes`) skips the check with a `WARN`, and so does an application with two
-saga store beans and none marked primary: the integrations cannot tell which one to read. A
-hand-wired application with two stores calls the check once for each.
+`SagaStore#storedSagaTypes`) skips the check with a `WARN`. The check reads every saga store and
+saga dead-letter store the application has — each bean, and each store a runner was built with —
+once: an application with two saga stores is checked over both, whichever is the default bean.
 
 Which timeout runners the integrations see: Spring and Quarkus every `SagaTimeoutRunner` bean.
 Micronaut sees the `SagaTimeoutRunner` beans it can inject into a list — a singleton class or a
@@ -378,8 +383,9 @@ runner names, at `ERROR` when it starts, every stored name no registered command
 
 Renaming or moving a saga's state class, its orchestrator or its decider changes nothing stored:
 the saga's name is what it returns from `sagaType()`, and a saga in flight across the rename
-completes. Give `StoredNamesAssertion` the sagas too (`StoredNamesAssertion#sagas`), so that a
-changed `sagaType()` fails a test.
+completes. Give `StoredNamesAssertion` the sagas too (`StoredNamesAssertion#sagas` for the
+orchestrators, `StoredNamesAssertion#timeoutDeciders` for the deciders), so that a changed
+`sagaType()` fails a test.
 
 ## Changing a stored name
 
@@ -449,7 +455,7 @@ UPDATE saga_dead_letters SET saga_type = 'new-name' WHERE saga_type = 'old-name'
 
 ```sql
 INSERT INTO subscription_checkpoint (projection_name, last_offset)
-SELECT 'new-subscription', COALESCE(MAX(global_offset), 0) FROM event_stream
+SELECT 'new-subscription', COALESCE(MAX(global_offset), 0) FROM event_stream WHERE true
 ON CONFLICT (projection_name) DO UPDATE SET last_offset = EXCLUDED.last_offset;
 ```
 

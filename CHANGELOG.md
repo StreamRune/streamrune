@@ -1045,7 +1045,8 @@ Unreleased changes to event type names (Changed):
   built, refuses a saga that returns `null` or throws, and a timeout runner claims the sagas its
   decider names (`sagaRunner(...)` of another name or another state class is refused).
   `SagaRunner.sagaType()`, `SagaTimeoutRunner.sagaType()` and
-  `SagaCompensationRetrySweeper.sagaType()` are public.
+  `SagaCompensationRetrySweeper.sagaType()` are public; `SagaTimeoutRunner.sagaTypeName()` and
+  `SagaCompensationRetrySweeper.sagaTypeName()` are removed (`sagaType().value()`).
   A saga name matches `^[a-z][a-z0-9._-]{0,99}$` (`SagaType.SYNTAX`, `SagaType.MAX_LENGTH` = 100),
   applied by the `SagaType` constructor at every door (a declaration, an origin read from event
   metadata, a row read from a store); the PostgreSQL baseline declares `saga_state.saga_type` and
@@ -1054,13 +1055,13 @@ Unreleased changes to event type names (Changed):
   `saga_dead_letters_saga_type_syntax` (on SQLite also refusing an embedded NUL), and both schema
   validators require them with that definition. `SagaTypeOwnership.requireOneRunnerPerSagaType`
   also refuses two runners that declare one name over two state classes, and
-  `SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner` a timeout runner that declares a saga
+  `SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas` a timeout runner that declares a saga
   runner's or another timeout runner's name over another state class. A saga name is unique per
   database. The test kit's `SagaEnvelopes` takes the saga's `SagaType`, `SagaFixture` reads it from
   the runner, `InMemorySagaStore.load` refuses a state that is not of the class asked for (as the
-  JSON binding of the database stores does), and `StoredNamesAssertion.sagas(...)` compares the
-  saga names with the names file (`saga <name>`), taking the orchestrator and the decider of one
-  saga as one name.
+  JSON binding of the database stores does), and `StoredNamesAssertion.sagas(orchestrators)` and
+  `StoredNamesAssertion.timeoutDeciders(deciders)` compare the saga names with the names file
+  (`saga <name>`), taking the orchestrator and the decider of one saga as one name.
 - **The saga name is in the saga's idempotency keys.** Forward commands are keyed
   `saga:<sagaType>:<sagaId>:<offset>:<index>` and compensation commands
   `saga:<sagaType>:<sagaId>:episode:<version>:comp:<index>`, so two saga types that derive one saga
@@ -1068,9 +1069,10 @@ Unreleased changes to event type names (Changed):
 - **The saga name is in the saga's reserved correlation id.** The reserved correlation id of a
   saga's work is `streamrune:saga:<sagaType>:<sagaId>`, so a log line, an audit row, a dead-letter
   entry or an outbox message names the saga and its type.
-- **Sagas of a type nothing drives refuse the start.** `SagaStore.storedSagaTypes()` (the set of
-  stored saga types, read on PostgreSQL and SQLite one index probe per type) and
-  `SagaDeadLetterStore.storedSagaTypes()` (each type with its entry count) are optional, implemented
+- **Sagas of a type nothing drives refuse the start.** `SagaStore.storedSagaTypes()` and
+  `SagaDeadLetterStore.storedSagaTypes()` (the sets of stored saga types, read on PostgreSQL and
+  SQLite one index probe per type; both baselines index `saga_dead_letters.saga_type` for it,
+  `idx_saga_dead_letters_type`) are optional, implemented
   by the PostgreSQL, SQLite and in-memory stores and forwarded by the test kit's forwarding stores;
   the check counts the sagas of a type nothing drives with `SagaStore.countByStatus`.
   `SagaTypeOwnership.requireNoUnclaimedRows`, run by the Spring, Quarkus and Micronaut
@@ -1079,16 +1081,19 @@ Unreleased changes to event type names (Changed):
   `streamrune.saga.other-service-types` lists it, or another process holds its lease live
   (`SubscriptionLeadership.heldByAnother`, read by `LeaseBasedLeadership` on the database clock;
   `NOOP` answers `false`). The refusal names each type with its sagas per status that are not over
-  and its dead letters, says whether a lease was asked, and prints the property line that lifts it;
+  and whether it has dead letters, says whether a lease was asked, and prints the property line that lifts it;
   ended sagas alone are logged at `WARN`. The integrations run it after the schema migration, and a
   store whose saga types cannot be read (an unreachable database, a missing schema) refuses the
-  start; with two saga store beans and none primary the check is skipped with a `WARN`. A type
-  admitted on another process's live lease is stranded once that process stops: the integrations
-  register `SagaTypeOwnership.watchUnclaimedRows` as the health component `saga-types`
-  (`SagaTypeWatch`, `BackgroundRelayHealthContributor.registerSagaTypeWatch`), `DEGRADED` while
-  such sagas wait, with an `ERROR` naming the types, read at most once a minute.
-  `SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner` logs a `SagaTimeoutRunner` bean of a
-  type no `SagaRunner` bean drives. The guide page gives the drain-and-switch of a saga name change
+  start. It reads every saga store and saga dead-letter store of the application, beans and the
+  stores the runners were built with, each once. A type admitted on another process's live lease
+  is stranded once that process stops: the integrations register
+  `SagaTypeOwnership.watchUnclaimedRows` as the health component `saga-types` (`SagaTypeWatch`,
+  `BackgroundRelayHealthContributor.registerSagaTypeWatch`), computed when the health is read and
+  at most once a minute. It reports a type once two reads in a row find it stranded, so one read in
+  a lease hand-over gap raises nothing: `DEGRADED`, the types in its detail `strandedSagaTypes`
+  (`BackgroundRelayHealthContributor.ComponentHealth.details()`), and an `ERROR` naming them.
+  `SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas` refuses a timeout runner of another
+  state class and logs a `SagaTimeoutRunner` bean of a type no `SagaRunner` bean drives. The guide page gives the drain-and-switch of a saga name change
   and the rules for adding and removing a saga type, and procedure 2d of the production guide's
   rollout section repeats them.
 - **A start event over another saga type's row is quarantined.** A start whose saga id is held by a
@@ -1097,7 +1102,9 @@ Unreleased changes to event type names (Changed):
   its target, logged at `ERROR`, and the subscription goes on instead of meeting the store's
   `SagaTypeCollisionException` on every delivery. The target keeps the entry from retention and
   counts it in the faulted backlog gauge; a redelivery finds the entry and writes no second row. A
-  replay before the repair answers `STILL_POISON` and refreshes the entry it replays; after the
+  replay before the repair answers `STILL_POISON` and writes no other entry: a null-saga entry that
+  records the collision is kept as it is, one of another cause (a router's poison) and a named
+  entry are given the collision as their cause; after the
   retype it discards the entry as moot. A poison start over such a row keeps its entry and stays
   row-less, logged at `ERROR`.
 - **The stored error types of the saga holds are pinned.** The entries of a held event and of an
