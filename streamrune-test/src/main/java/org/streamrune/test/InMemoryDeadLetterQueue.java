@@ -49,10 +49,12 @@ import org.streamrune.runtime.jdbc.RetentionBatches;
  * document the concurrent gap here. See {@link InMemoryOutboxStore} for a store whose production
  * counterpart <em>does</em> persist claims and which therefore models them.
  *
- * <p><b>One entry per command under a key</b>, as {@link DeadLetterQueue#publish} requires of a
- * queue that looks entries up by key: a keyed request for a command — its type and its stream —
- * this queue already holds under the key stores nothing. Publishing is serialized, so two
- * concurrent such requests store one entry, as the production unique index does.
+ * <p><b>One entry per command name under a key</b>, as {@link DeadLetterQueue#publish} requires of
+ * a queue that looks entries up by key: a keyed request for a command — its stored name and its
+ * stream — this queue already holds under the key stores nothing. Two names of one command (a
+ * rename window) are two entries; both replay under the key and the inbox deduplicates them.
+ * Publishing is serialized, so two concurrent such requests store one entry, as the production
+ * unique index does.
  *
  * <p>Use {@link #all()} in assertions to inspect all stored entries directly.
  */

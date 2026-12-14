@@ -953,6 +953,18 @@ Unreleased changes to event type names (Changed):
   `IdempotencyKeyConflictException` (an `IllegalArgumentException`) stamped `KNOWN` or `UNKNOWN`.
   The bus walks the sealed command roots at every build, so a native image must register them for
   reflection whether or not it runs the authorization interceptor or a dead-letter runner.
+- **What a bus refuses at build.** Two command classes the derivation gives one name (two classes
+  with one simple name, or a naming function's name equal to another class's default) are refused
+  with a message naming the class to give `CommandNames.name`; so is a class whose simple name
+  starts with `GDPR_` in any letter case or breaks the other name rules, a `CommandNames` entry
+  (`name`, `alias` or `naming`) that no decider registration covers, an alias of a class without a
+  name, and a name an explicit `CommandTypeRegistry` gives that breaks the rules (a custom registry
+  is held to them at dispatch as well). A registration whose interface or abstract root no named
+  class implements is logged at `WARN`: every command through it is refused. The test kit's
+  `InMemoryCommandBus` derives the same names and takes `commandNames(...)`, so the same refusals
+  meet a test bus. A custom store's contract suites meet two new requirements:
+  `DeadLetterQueueContract` checks `storedCommandTypes()`, and `EventStoreContract` the type of the
+  key conflict (`IdempotencyKeyConflictException`).
 - **A saga quarantines a lost command name.** A forward command refused with
   `UnregisteredCommandClassException`, `NoDeciderException`, or an `IdempotencyKeyConflictException`
   on its own stream stamped `UNKNOWN` (a command class renamed without keeping its stored name)

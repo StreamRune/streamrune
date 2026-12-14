@@ -224,7 +224,9 @@ CREATE TABLE dead_letter_queue (
 ) STRICT;
 
 CREATE INDEX idx_dlq_published_at ON dead_letter_queue (published_at DESC);
--- One entry per command under a key; a command is its type and its stream. Postgres declares the
+-- One entry per command name under a key; a command is its stored name and its stream. During a
+-- rename two replicas can store one command under its two names; both replay under the key and the
+-- inbox deduplicates them. Postgres declares the
 -- index NULLS NOT DISTINCT so a keyed command without a stream is stored once; SQLite has no such
 -- clause, so the stream columns are indexed through ifnull(..., ''). '' cannot be a real value
 -- there: an aggregate type matches [a-z]..., and the id is NULL exactly when the type is.
