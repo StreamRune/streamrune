@@ -1320,7 +1320,8 @@ license.
   caller.
 - Off-thread authorization: request-scoped resolvers are evaluated once at the request edge and the
   result travels in `RequestContext.authority()`, so `executeAsync` authorizes like synchronous
-  execution; a dead-letter replay runs under a recorded system principal. The captured authority is
+  execution; the replayed command of a dead-letter replay runs under a recorded system principal,
+and a command dispatched while it runs is authorized like any other. The captured authority is
   process-local and never persisted.
 - Server-Sent Events `GET /api/sse/{aggregateType}/{aggregateId}` (all three integrations) is off by
   default (`streamrune.sse.enabled`); when on, every stream is denied until an `SseAuthorizer` bean

@@ -356,6 +356,11 @@ and trace id recorded on the entry, so the replayed events keep the original cor
 authorization check sees the original user. An entry for a command that ran with no context bound
 (a startup task, a background job) replays with no context bound.
 
+The replay is the replayed command's alone: the first dispatch that is the replayed command claims
+it, and a command dispatched while it runs — whatever it equals and whatever key it carries — is
+dead-lettered when it fails and authorized like any other, as the entry's user (see
+[Commands that execute off the request thread](authorization.md#commands-that-execute-off-the-request-thread)).
+
 A replay restores those three values and nothing else. An entry has no place for a saga origin or
 for a causing event, and the runner binds neither, so the events of a replayed command carry no
 `sagaOrigin` and no `causationId`. Two rules follow:
@@ -465,15 +470,14 @@ The bus stores each entry under the command's registered name — its simple cla
 [Event, command and saga names](type-names.md)) — and the runner resolves the name through the
 registry of the bus it replays on when that bus is a `VirtualThreadCommandBus` or a `StreamRune`
 facade. A runner on another `CommandBus` (a decorator) needs `commandTypeRegistry(...)` with the
-registry the bus names commands with. The replay is the replayed command's alone: a command it
-dispatches while it runs is dead-lettered when it fails and authorized like any other (see
-[Commands that execute off the request thread](authorization.md#commands-that-execute-off-the-request-thread)).
-Beside a bus it can read, the runner always reads with the
+registry the bus names commands with. Beside a bus it can read, the runner always reads with the
 bus's registry: a registry given as well is only compared with it, and `build()` refuses one whose
 canonical names resolve differently in either. `runner.commandTypes()` returns the registry it
 reads with. A replay runs only on the stream the entry was stored for: a command the
 release routes to another stream (a name reused for another class) is refused before the
-interceptors and the decider, and the refusal counts as a failed attempt.
+interceptors and the decider, and the refusal counts as a failed attempt. The check reaches the
+replayed command when the bus is handed it, an equal copy or the replay's key; a decorator that
+hands the bus another command without the key makes an ordinary dispatch of it.
 
 #### Unknown command names
 

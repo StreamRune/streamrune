@@ -185,11 +185,16 @@ class CommandDeadLetteredExceptionTest {
   void theReplayOfAnEntry_propagatesTheFailureItself_andStoresNoSecondEntry() {
     var bus = bus(deadLetters);
 
+    var replayed = new Adjust("c-8", 5);
     Throwable thrown =
         catchThrowable(
             () ->
                 ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, Boolean.TRUE)
-                    .call(() -> bus.execute(new Adjust("c-8", 5), IdempotencyKey.of("op-8"))));
+                    .where(
+                        VirtualThreadCommandBus.DLQ_REPLAY_ENTRY,
+                        new VirtualThreadCommandBus.ReplayedEntry(
+                            replayed, null, IdempotencyKey.of("op-8")))
+                    .call(() -> bus.execute(replayed, IdempotencyKey.of("op-8"))));
 
     assertThat(thrown).isSameAs(storeFailure.get());
     assertThat(deadLetters.all()).isEmpty();

@@ -2426,20 +2426,26 @@ class VirtualThreadCommandBusTest {
 
   // === DLQ replay tests ===
 
+  /** The replay bindings the runner makes around a replayed command. */
+  private static ScopedValue.Carrier replayOf(Command command, String key) {
+    return ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, true)
+        .where(
+            VirtualThreadCommandBus.DLQ_REPLAY_ENTRY,
+            new VirtualThreadCommandBus.ReplayedEntry(
+                command, null, org.streamrune.core.types.IdempotencyKey.of(key)));
+  }
+
   @Test
   void dlqReplayExecutionDoesNotRepublishToDlq() {
     var store = new InMemoryEventStore();
     var dlq = new RecordingDlq();
-    var bus = failingBusBuilder(store).deadLetterQueue(dlq).build();
+    var bus = infraFailingBusBuilder(store).deadLetterQueue(dlq).build();
+    var replayed = new FailingCommand.Fail("fail-replay");
 
     runWithContext(
         () ->
-            ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, true)
-                .run(
-                    () ->
-                        assertThrows(
-                            DomainException.class,
-                            () -> bus.execute(new FailingCommand.Fail("fail-replay")))));
+            replayOf(replayed, "replay-1")
+                .run(() -> assertThrows(RuntimeException.class, () -> bus.execute(replayed))));
 
     assertTrue(
         dlq.entries.isEmpty(),
@@ -2447,25 +2453,42 @@ class VirtualThreadCommandBusTest {
   }
 
   @Test
-  void dlqReplayMarkerPropagatesThroughExecuteAsync() {
+  void aCommandDispatchedAsynchronouslyWhileAReplayRunsIsDeadLettered() {
     var store = new InMemoryEventStore();
     var dlq = new RecordingDlq();
-    var bus = failingBusBuilder(store).deadLetterQueue(dlq).build();
+    var bus = infraFailingBusBuilder(store).deadLetterQueue(dlq).build();
+
+    runWithContext(
+        () ->
+            replayOf(new FailingCommand.Fail("the-replayed-one"), "replay-2")
+                .run(
+                    () -> {
+                      var future = bus.executeAsync(new FailingCommand.Fail("fail-async"));
+                      assertThrows(
+                          java.util.concurrent.ExecutionException.class,
+                          () -> future.get(5, java.util.concurrent.TimeUnit.SECONDS));
+                    }));
+
+    assertEquals(
+        1, dlq.entries.size(), "a command dispatched while a replay runs is not the replay");
+  }
+
+  @Test
+  void aMarkerBoundWithoutAnEntryMarksNoReplay() {
+    var store = new InMemoryEventStore();
+    var dlq = new RecordingDlq();
+    var bus = infraFailingBusBuilder(store).deadLetterQueue(dlq).build();
 
     runWithContext(
         () ->
             ScopedValue.where(VirtualThreadCommandBus.DLQ_REPLAY, true)
                 .run(
-                    () -> {
-                      var future = bus.executeAsync(new FailingCommand.Fail("fail-replay-async"));
-                      var ex =
-                          assertThrows(
-                              java.util.concurrent.ExecutionException.class,
-                              () -> future.get(5, java.util.concurrent.TimeUnit.SECONDS));
-                      assertInstanceOf(DomainException.class, ex.getCause());
-                    }));
+                    () ->
+                        assertThrows(
+                            RuntimeException.class,
+                            () -> bus.execute(new FailingCommand.Fail("no-entry")))));
 
-    assertTrue(dlq.entries.isEmpty(), "DLQ_REPLAY must survive the executeAsync thread hop");
+    assertEquals(1, dlq.entries.size(), "without an entry the dispatch is an ordinary one");
   }
 
   @Test

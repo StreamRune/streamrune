@@ -121,12 +121,13 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * multiplication) — and an authorization interceptor whose resolver needs a request may complete
    * it under the {@code dlq-replay} system principal.
    *
-   * <p>The marker belongs to the replayed command alone. Every dispatch re-binds it for its own
-   * run: {@code true} for the replayed command ({@link ReplayedEntry#isOf}), {@code false} for any
-   * command dispatched while it runs (from an interceptor, an inline projection, a listener on the
-   * same thread, an asynchronous dispatch). Such a command is a dispatch like any other: its
-   * failure is dead-lettered, and it is authorized as the user the replay binds, with no system
-   * principal.
+   * <p>The marker belongs to the replayed command alone. The first dispatch that is the replay
+   * ({@link ReplayedEntry#isOf}) claims the entry for its run; every other dispatch while the
+   * marker is bound — any command dispatched while the replayed one runs (from an interceptor, an
+   * inline projection, a listener on the same thread, an asynchronous dispatch), whatever it equals
+   * and whatever key it carries — binds the marker to {@code false} for its own run. Such a command
+   * is a dispatch like any other: its failure is dead-lettered, and it is authorized as the user
+   * the replay binds, with no system principal. A marker bound without an entry marks no replay.
    *
    * <p>Bound by the runtime only; application code does not bind it.
    *
@@ -142,9 +143,9 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * the entry's, before the inbox lookup and the interceptors: the entry's stream is its second
    * discriminator, as the stream of an inbox row is, and a command name reused for another class
    * over time, or a name pinned on the wrong class, targets another stream whenever the two classes
-   * target different aggregate types or ids. A command the replayed one dispatches while it runs
-   * (from an interceptor, an inline projection, a listener on the same thread) is not compared: it
-   * targets its own stream by design.
+   * target different aggregate types or ids. A command dispatched while the replayed one runs (from
+   * an interceptor, an inline projection, a listener on the same thread) finds the entry claimed
+   * and is not compared: it targets its own stream by design.
    *
    * <p>Bound by the runtime only; application code does not bind it.
    *
@@ -157,13 +158,16 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * The command a dead-letter replay re-dispatches, as the runner deserialized it, the stream its
    * entry was stored for, and the key the replay runs under.
    *
-   * @param command the replayed command instance
+   * @param command the replayed command instance; once claimed, the instance the bus runs
    * @param streamId the entry's stream, or {@code null} when the entry has none
    * @param key the key the replay runs under: the entry's own, or {@code dlq-replay:<commandId>}
+   * @param claimed whether a dispatch has claimed the entry: the replayed command is running, and a
+   *     dispatch that finds the entry claimed is a command dispatched while it runs
    * @hidden
    */
   @Internal
-  public record ReplayedEntry(Command command, StreamId streamId, IdempotencyKey key) {
+  public record ReplayedEntry(
+      Command command, StreamId streamId, IdempotencyKey key, boolean claimed) {
     /**
      * Checks the arguments.
      *
@@ -175,10 +179,27 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     }
 
     /**
-     * Whether a dispatch of {@code candidate} under {@code candidateKey} is the replay of this
-     * entry: the instance the runner handed the bus, an equal command (a decorator between the
-     * runner and the bus that copies it), or any command presented under the replay's key (one that
-     * rebuilds it). A command dispatched while the replay runs presents neither.
+     * The entry as the runner binds it: not yet claimed by a dispatch.
+     *
+     * @param command the replayed command instance
+     * @param streamId the entry's stream, or {@code null} when the entry has none
+     * @param key the key the replay runs under
+     */
+    public ReplayedEntry(Command command, StreamId streamId, IdempotencyKey key) {
+      this(command, streamId, key, false);
+    }
+
+    /** This entry, claimed by the dispatch of {@code replayedCommand}. */
+    ReplayedEntry claimedBy(Command replayedCommand) {
+      return new ReplayedEntry(replayedCommand, streamId, key, true);
+    }
+
+    /**
+     * Whether a dispatch of {@code candidate} under {@code candidateKey}, met while the entry is
+     * not yet claimed, is the replay of this entry: the instance the runner handed the bus, an
+     * equal command of the same class (a decorator between the runner and the bus that copies it),
+     * or a command presented under the replay's key (one that rebuilds it). The first dispatch that
+     * is claims the entry; whatever is dispatched while it runs is not compared.
      *
      * @param candidate the command being dispatched
      * @param candidateKey the key it is dispatched under, or {@code null}
@@ -186,7 +207,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
      */
     public boolean isOf(Command candidate, IdempotencyKey candidateKey) {
       return candidate == command
-          || command.equals(candidate)
+          || (candidate.getClass() == command.getClass() && command.equals(candidate))
           || (candidateKey != null && key.equals(candidateKey));
     }
   }
@@ -556,26 +577,38 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    */
   private <C extends Command> CommandResult executeCounted(
       C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
+    if (dispatched == null && StreamRuneContext.isSagaDispatch()) {
+      // A saga's command is running on this thread, and this dispatch did not take its offer: a
+      // command dispatched while it runs (from an interceptor, an inline projection, a listener, an
+      // asynchronous dispatch). The saga marker belongs to the saga's own command alone, so this
+      // one is a dispatch like any other — authorized as the bound user, with no saga system
+      // principal. Its cause stays bound, as a continuation's does: its events carry the saga's
+      // provenance.
+      return ScopedValue.where(StreamRuneContext.SAGA_OWNED, Boolean.FALSE)
+          .call(() -> executeCountedOfItsReplay(command, key, dispatched));
+    }
+    return executeCountedOfItsReplay(command, key, dispatched);
+  }
+
+  /**
+   * Runs the dispatch under the replay marker that belongs to it: the first dispatch that is the
+   * replay claims the entry; any other while the marker is bound — a command dispatched while the
+   * replayed one runs, whatever it equals and whatever key it carries, or a dispatch that finds the
+   * marker with no entry — runs with the marker {@code false}, dead-lettered and authorized like
+   * any other.
+   */
+  private <C extends Command> CommandResult executeCountedOfItsReplay(
+      C command, IdempotencyKey key, SagaDispatchOffer dispatched) {
     if (!Boolean.TRUE.equals(ScopedValueReads.valueOrNull(DLQ_REPLAY))) {
       return executeCountedAsDispatched(command, key, dispatched);
     }
-    // A dead-letter replay is in progress on this thread. The replay marker belongs to the
-    // replayed command alone: bound to this instance for it, and unbound for every command it
-    // dispatches while it runs, so that such a command is dead-lettered and authorized like any
-    // other.
     ReplayedEntry replayed = ScopedValueReads.valueOrNull(DLQ_REPLAY_ENTRY);
-    if (replayed == null) {
-      // Marked as a replay with no entry (a caller of its own): this dispatch is the replay.
-      replayed =
-          new ReplayedEntry(
-              command, null, key != null ? key : new IdempotencyKey("dlq-replay:unidentified"));
-    } else if (!replayed.isOf(command, key)) {
+    if (replayed == null || replayed.claimed() || !replayed.isOf(command, key)) {
       return ScopedValue.where(DLQ_REPLAY, Boolean.FALSE)
           .call(() -> executeCountedAsDispatched(command, key, dispatched));
-    } else if (replayed.command() != command) {
-      replayed = new ReplayedEntry(command, replayed.streamId(), replayed.key());
     }
-    return ScopedValue.where(DLQ_REPLAY_ENTRY, replayed)
+    ReplayedEntry claimed = replayed.claimedBy(command);
+    return ScopedValue.where(DLQ_REPLAY_ENTRY, claimed)
         .call(() -> executeCountedAsDispatched(command, key, dispatched));
   }
 
@@ -777,8 +810,8 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
 
   /**
    * Refuses a dead-letter replay whose command targets another stream than the entry it replays
-   * ({@link #DLQ_REPLAY_ENTRY}): the replayed instance only, never a command it dispatches while it
-   * runs. Nothing of the command is looked up or written.
+   * ({@link #DLQ_REPLAY_ENTRY}): only the dispatch that claimed the entry, never a command
+   * dispatched while it runs. Nothing of the command is looked up or written.
    *
    * @throws IllegalStateException naming both streams
    */
@@ -1469,10 +1502,12 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
    * thrown from this method itself.
    *
    * <p>Caller context that does not cross {@code Thread.start()} is captured at submission: {@link
-   * StreamRuneContext#CURRENT}, {@code DLQ_REPLAY}, {@link StreamRuneContext#SAGA_OWNED} and {@link
-   * StreamRuneContext#CAUSE} are re-bound on the new thread, the trace context is carried by the
-   * {@link Builder#tracing tracing}'s {@link StreamRuneTracing#propagating(Runnable)}, so the
-   * command's span is a child of the caller's, and the configured {@link
+   * StreamRuneContext#CURRENT}, {@code DLQ_REPLAY}, {@code DLQ_REPLAY_ENTRY}, {@link
+   * StreamRuneContext#SAGA_OWNED} and {@link StreamRuneContext#CAUSE} are re-bound on the new
+   * thread, where the dispatch is decided again: a command dispatched asynchronously while a
+   * replayed or a saga's command runs is neither, the trace context is carried by the {@link
+   * Builder#tracing tracing}'s {@link StreamRuneTracing#propagating(Runnable)}, so the command's
+   * span is a child of the caller's, and the configured {@link
    * Builder#asyncTaskWrapper(UnaryOperator) asyncTaskWrapper} can capture other thread-bound state.
    * When {@code CURRENT} is not bound at submission, the {@link
    * Builder#unboundRequestContext(Supplier) unbound-request-context source} is asked on the
@@ -1606,13 +1641,14 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
   /**
    * Builds the runnable that {@link #executeAsync} runs on its new virtual thread. Runs on the
    * submitting thread so caller context can be captured before it is lost: ScopedValues ({@link
-   * StreamRuneContext#CURRENT}, {@code DLQ_REPLAY}, {@link StreamRuneContext#SAGA_OWNED}, {@link
-   * StreamRuneContext#CAUSE}) don't inherit across {@code Thread.start()} and are re-bound via a
-   * carrier, the configured {@link Builder#asyncTaskWrapper(java.util.function.UnaryOperator)
-   * asyncTaskWrapper} is applied around them so it can capture other thread-bound caller state, and
-   * the tracing's {@link StreamRuneTracing#propagating(Runnable)} wraps the result: the wrapper
-   * runs under the caller's trace context, so a span it opens nests under the caller's span, and a
-   * context it makes current itself (a fresh root) is the one the command runs under.
+   * StreamRuneContext#CURRENT}, {@code DLQ_REPLAY}, {@code DLQ_REPLAY_ENTRY}, {@link
+   * StreamRuneContext#SAGA_OWNED}, {@link StreamRuneContext#CAUSE}) don't inherit across {@code
+   * Thread.start()} and are re-bound via a carrier, the configured {@link
+   * Builder#asyncTaskWrapper(java.util.function.UnaryOperator) asyncTaskWrapper} is applied around
+   * them so it can capture other thread-bound caller state, and the tracing's {@link
+   * StreamRuneTracing#propagating(Runnable)} wraps the result: the wrapper runs under the caller's
+   * trace context, so a span it opens nests under the caller's span, and a context it makes current
+   * itself (a fresh root) is the one the command runs under.
    */
   private <C extends Command> Runnable prepareAsyncTask(
       C command, CompletableFuture<CommandResult> future, AdmissionSlot slot) {

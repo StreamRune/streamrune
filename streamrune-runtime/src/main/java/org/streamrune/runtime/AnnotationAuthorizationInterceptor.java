@@ -59,10 +59,11 @@ import org.streamrune.core.types.UserId;
  *       whole request context onto the async thread, so the captured answer rides along and
  *       off-request execution decides exactly as the request thread did.
  *   <li><b>DLQ-replay system principal</b> — the command is the one a dead-letter replay
- *       re-dispatches (the command bus binds the replay marker to that command alone, never to a
- *       command dispatched while it runs), {@code honorDlqReplaySystemPrincipal} is on, and {@link
- *       UserRoleResolver#requiresRequestContext()} says the resolver provably cannot answer on this
- *       thread: allow, RECORDED. See the safety argument below.
+ *       re-dispatches (the command bus binds the replay marker to the first dispatch that is the
+ *       replay alone, never to a command dispatched while it runs; such a command, with a resolver
+ *       that requires a request, is denied at once), {@code honorDlqReplaySystemPrincipal} is on,
+ *       and {@link UserRoleResolver#requiresRequestContext()} says the resolver provably cannot
+ *       answer on this thread: allow, RECORDED. See the safety argument below.
  *   <li><b>Otherwise</b> — {@code resolver.resolve(userId)} and enforce: the ordinary check. A
  *       resolver that is a pure function of the {@code userId} therefore keeps being consulted on
  *       every path, including DLQ replay, so a genuine role revocation still denies a queued
@@ -216,6 +217,18 @@ public final class AnnotationAuthorizationInterceptor implements CommandIntercep
 
     UserAuthority authority = requestContext.authority();
     if (authority == null) {
+      if (resolver.requiresRequestContext()
+          && AuthorizationSystemPrincipal.dispatchedWhileAReplayRuns()) {
+        // A command dispatched while a dead-letter replay runs: no request is on the replay
+        // thread, so the resolver cannot answer, and no system principal applies to it. Denied
+        // at once, without touching the resolver's request-scoped state off-request.
+        throw new AuthorizationException(
+            "A command dispatched while a dead-letter replay runs needs a role or a permission,"
+                + " and resolver "
+                + resolver.getClass().getName()
+                + " can answer only on a request: the replay thread has none, and only the"
+                + " replayed command itself runs under the dlq-replay system principal");
+      }
       if (honorDlqReplaySystemPrincipal
           && AuthorizationSystemPrincipal.dlqReplay()
           && resolver.requiresRequestContext()) {

@@ -161,6 +161,20 @@ test kit — and the guarantees of the shipped code are described in detail in
 The parts below list its modules, its API stability policy, requirements, known limitations and
 license.
 
+Unreleased fixes to authorization (Fixed):
+
+- **A system principal belongs to its own command.** The first dispatch that is a dead-letter
+  replay's command — the runner's instance, an equal copy, or a command presented under the
+  replay's key — claims the `dlq-replay` exemption for its run; a saga's principal belongs to the
+  command that takes the saga's dispatch. A command dispatched while either runs (from an
+  interceptor, an inline projection, a listener, `executeAsync` or another bus), whatever it equals
+  and whatever key it carries, is a dispatch like any other: authorized as the bound user, and its
+  failure dead-lettered as an entry of its own during a replay. A request-scoped role resolver, which
+  cannot answer on the replay thread, denies such a command at once with an
+  `AuthorizationException`; on a saga's thread, with no user bound, it is refused
+  (`Authentication required`). Dispatch a follow-up that needs the system's authority from the saga
+  itself.
+
 Unreleased changes to read-model storage:
 
 - **Read-model stores.** A `ReadModelStore` (name, repository, checkpoints, processor, plus
@@ -1017,12 +1031,6 @@ Unreleased changes to event type names (Changed):
   or several buses; on Quarkus, two `@Default` command buses refuse the runner's start.
   `DeadLetterRetryRunner.commandTypes()` returns the registry a runner reads with. The integration
   TCK states these rules.
-- **A dead-letter replay is the replayed command's alone.** The command bus binds the replay marker
-  to the command the runner re-dispatches (that instance, an equal copy, or a command presented
-  under the replay's key) and to no command dispatched while it runs. Such a command is a dispatch
-  like any other: its failure is dead-lettered as an entry of its own, and it is authorized as the
-  user the replay binds, never under the `dlq-replay` system principal — with a request-scoped
-  role resolver, which cannot answer on the replay thread, it is denied.
 - **The Quarkus authorization and request-identity validators check qualified buses.** They read
   every `VirtualThreadCommandBus` bean whatever its qualifiers, so a second bus the application
   qualifies is checked like the default one.

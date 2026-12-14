@@ -22,13 +22,15 @@ import org.streamrune.core.types.IdempotencyKey;
  * <p><b>Only the saga's own command takes it.</b> A keyed dispatch of another command on the same
  * thread before the saga's — a bus decorator in front of the bus that dispatches an audit or
  * metering command of its own and then delegates — leaves the offer in place: the dispatch takes it
- * only when it carries the saga's command (the same instance) or the saga's key. That other command
- * is dispatched as any command under the saga's bindings is: its events carry the bound saga
- * provenance and it is not fenced, since the forward marker names the saga's key, not its own. The
- * saga's command still takes the offer, is compared with it and is fenced against it, also when a
- * decorator hands it to the bus under another key. A decorator that hands the bus another command
- * object under another key makes the saga's command neither compared nor fenced, as a bus of
- * another kind does: a decorator forwards either the command instance or its key.
+ * only when it carries the saga's command (the same instance) or the saga's key. That other
+ * command, like any command dispatched while the saga's runs, is not the saga's: the bus binds the
+ * saga marker to {@code false} for it, so it is authorized as any command is, with no saga system
+ * principal. Its events carry the bound saga provenance and it is not fenced, since the forward
+ * marker names the saga's key, not its own. The saga's command still takes the offer, is compared
+ * with it and is fenced against it, also when a decorator hands it to the bus under another key. A
+ * decorator that hands the bus another command object under another key makes the saga's command
+ * neither compared nor fenced, as a bus of another kind does: a decorator forwards either the
+ * command instance or its key.
  *
  * @param origin the saga the dispatch is made for
  * @param causationId the causation id of the dispatch's cause: the event that caused it, or {@code
