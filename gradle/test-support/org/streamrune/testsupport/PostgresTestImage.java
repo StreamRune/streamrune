@@ -5,6 +5,7 @@ import com.github.dockerjava.api.model.PortBinding;
 import com.github.dockerjava.api.model.Ports;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Optional;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -39,6 +40,14 @@ public final class PostgresTestImage {
   /** The image used when {@link #PROPERTY} is unset or blank: the newest supported server. */
   public static final String DEFAULT = "postgres:18-alpine";
 
+  /**
+   * Environment variable that, set to {@code false}, keeps Docker's default publication of the port
+   * on every address: for a Docker endpoint on a loopback address whose daemon runs elsewhere, as
+   * behind a tunnel. A test task the build cache restores does not see a change of it; run such a
+   * task with {@code --rerun}.
+   */
+  public static final String BIND_LOOPBACK_ENV = "STREAMRUNE_TEST_POSTGRES_BIND_LOOPBACK";
+
   /** The image {@link #container()} starts. */
   public static final String NAME = resolve(System.getProperty(PROPERTY));
 
@@ -54,11 +63,13 @@ public final class PostgresTestImage {
    *       its backend late, as on a loaded machine, then fails the connection with a {@code
    *       SocketTimeoutException}. Without the request a connection waits for the server as long as
    *       its own timeouts allow.
-   *   <li>When Docker runs on this machine, its port is published on {@code 127.0.0.1} alone.
-   *       Docker publishes on every address by default, and on macOS a process that binds {@code
-   *       127.0.0.1} to the same port is still allowed to; the connections to {@code localhost}
-   *       then reach that process instead of the database, and fail while setting up SSL or the
-   *       session. Published on {@code 127.0.0.1}, the port cannot be taken there by anyone else.
+   *   <li>When Docker is reached on a loopback address, the port is published on that address alone
+   *       ({@code 127.0.0.1} for {@code localhost}), unless {@value #BIND_LOOPBACK_ENV} is {@code
+   *       false}. Docker publishes on every address by default, and on macOS a process that binds
+   *       {@code 127.0.0.1} to the same port is still allowed to; the connections to {@code
+   *       localhost} then reach that process instead of the database, and fail while setting up SSL
+   *       or the session. Published on the loopback address, the port cannot be taken there by
+   *       anyone else.
    * </ul>
    *
    * @return a container that is not started
@@ -67,25 +78,32 @@ public final class PostgresTestImage {
     return new PostgreSQLContainer(NAME)
         .withUrlParam("sslmode", "disable")
         .withCreateContainerCmdModifier(
-            command -> {
-              if (dockerRunsHere()) {
-                command
-                    .getHostConfig()
-                    .withPortBindings(
-                        new PortBinding(
-                            Ports.Binding.bindIp("127.0.0.1"),
-                            ExposedPort.tcp(PostgreSQLContainer.POSTGRESQL_PORT)));
-              }
-            });
+            command ->
+                loopbackAddress()
+                    .ifPresent(
+                        address ->
+                            command
+                                .getHostConfig()
+                                .withPortBindings(
+                                    new PortBinding(
+                                        Ports.Binding.bindIp(address),
+                                        ExposedPort.tcp(PostgreSQLContainer.POSTGRESQL_PORT)))));
   }
 
-  /** Whether the address the tests reach Docker's published ports on is this machine's loopback. */
-  private static boolean dockerRunsHere() {
+  /**
+   * The address to publish the port on: the one the tests reach Docker's published ports on, when
+   * it is a loopback address and {@value #BIND_LOOPBACK_ENV} is not {@code false}.
+   */
+  private static Optional<String> loopbackAddress() {
+    if ("false".equalsIgnoreCase(System.getenv(BIND_LOOPBACK_ENV))) {
+      return Optional.empty();
+    }
     try {
-      return InetAddress.getByName(DockerClientFactory.instance().dockerHostIpAddress())
-          .isLoopbackAddress();
+      InetAddress host =
+          InetAddress.getByName(DockerClientFactory.instance().dockerHostIpAddress());
+      return host.isLoopbackAddress() ? Optional.of(host.getHostAddress()) : Optional.empty();
     } catch (UnknownHostException e) {
-      return false;
+      return Optional.empty();
     }
   }
 

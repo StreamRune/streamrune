@@ -45,14 +45,18 @@ class PostgresTestImageContainerIT {
   }
 
   /**
-   * Another process cannot listen on the database's port at {@code 127.0.0.1}, where the tests
-   * connect to it. Published on every address instead, macOS lets it, and the tests then talk to
-   * that process.
+   * The port is published on the loopback address the tests connect to, so another process cannot
+   * listen on it there. Published on every address instead, macOS lets it, and the tests then talk
+   * to that process. The bind is tried on macOS only: elsewhere whether it fails depends on whether
+   * Docker forwards the port with a listening proxy, not on the address it is published on.
    */
   @Test
   void theDatabasePortCannotBeTakenOnTheLoopbackAddress() throws Exception {
     InetAddress host = InetAddress.getByName(PG.getHost());
     assumeTrue(host.isLoopbackAddress(), "Docker runs on another machine: " + PG.getHost());
+    assumeTrue(
+        !"false".equalsIgnoreCase(System.getenv(PostgresTestImage.BIND_LOOPBACK_ENV)),
+        "the loopback binding is switched off");
     int port = PG.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT);
 
     Ports.Binding[] bindings =
@@ -61,12 +65,12 @@ class PostgresTestImageContainerIT {
             .getPorts()
             .getBindings()
             .get(ExposedPort.tcp(PostgreSQLContainer.POSTGRESQL_PORT));
-    assertThat(bindings).extracting(Ports.Binding::getHostIp).containsOnly("127.0.0.1");
+    assertThat(bindings).extracting(Ports.Binding::getHostIp).containsOnly(host.getHostAddress());
 
+    assumeTrue(System.getProperty("os.name").startsWith("Mac"), "the bind is tried on macOS");
     try (var other = new ServerSocket()) {
       other.setReuseAddress(true);
-      assertThatThrownBy(
-              () -> other.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port)))
+      assertThatThrownBy(() -> other.bind(new InetSocketAddress(host, port)))
           .isInstanceOf(BindException.class);
     }
   }
