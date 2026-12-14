@@ -111,8 +111,30 @@ public final class StoredNamesAssertion {
             (kind, names) ->
                 names
                     .keySet()
-                    .forEach(name -> lines.append(kind).append(' ').append(name).append('\n')));
+                    .forEach(
+                        name ->
+                            lines.append(kind).append(' ').append(writable(name)).append('\n')));
     return lines.toString();
+  }
+
+  /**
+   * {@code name}, when a line of the file can hold it and read it back: no line break, no leading
+   * or trailing whitespace.
+   *
+   * @throws IllegalStateException for a name the file cannot hold
+   */
+  private static String writable(String name) {
+    if (name.isEmpty()
+        || !name.strip().equals(name)
+        || name.indexOf('\n') >= 0
+        || name.indexOf('\r') >= 0) {
+      throw new IllegalStateException(
+          "The stored name '"
+              + name.replace("\n", "\\n").replace("\r", "\\r")
+              + "' cannot be written to a names file: a line holds a name without a line break"
+              + " and without leading or trailing whitespace");
+    }
+    return name;
   }
 
   /**
@@ -143,7 +165,9 @@ public final class StoredNamesAssertion {
             problems.add(
                 ("%s name '%s' is in the names file and no registered class answers to it: what"
                         + " is stored under it would not be read. If its class was renamed, keep"
-                        + " the stored name: %s")
+                        + " the stored name: %s. If the name was retired on purpose (an alias"
+                        + " dropped once nothing stored under it remains, a removed command),"
+                        + " delete its line")
                     .formatted(capitalized(kind), name, fix));
           }
           for (var e : unlisted) {
@@ -191,7 +215,8 @@ public final class StoredNamesAssertion {
       if (line.isEmpty() || line.startsWith("#")) {
         continue;
       }
-      String[] parts = line.split("\\s+");
+      // The name is the rest of the line: an event or state name may hold a space.
+      String[] parts = line.split("\\s+", 2);
       if (parts.length != 2 || !List.of(COMMAND, EVENT, STATE).contains(parts[0])) {
         throw new AssertionError(
             "Line %d of %s is not '<command|event|state> <name>': %s"

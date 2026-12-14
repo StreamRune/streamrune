@@ -31,8 +31,9 @@ import org.streamrune.core.types.UserId;
  *
  * <p><b>Optional capabilities.</b> The methods that back an optional feature — scheduled DLQ retry
  * ({@link #updateAttempts}, {@link #readRetryable}), the depth gauge ({@link #countPending}),
- * retention pruning ({@link #deleteOlderThan}) and the lookup by key ({@link
- * #findByIdempotencyKey}) — are {@code default} methods that throw {@link
+ * retention pruning ({@link #deleteOlderThan}), the lookup by key ({@link #findByIdempotencyKey})
+ * and the list of stored command types the retry runner checks at start ({@link
+ * #storedCommandTypes}) — are {@code default} methods that throw {@link
  * UnsupportedOperationException}, so an implementation that does not support a feature fails loudly
  * — never silently — when that feature is enabled. Override them to opt in.
  */

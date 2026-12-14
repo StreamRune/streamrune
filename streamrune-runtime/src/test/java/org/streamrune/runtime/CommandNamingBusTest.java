@@ -384,7 +384,13 @@ class CommandNamingBusTest {
             IllegalArgumentException.class,
             () -> runner(bus).commandTypeRegistry(disagreeing).build());
     assertTrue(
-        refused.getMessage().contains("resolves the command name 'Place' of its command bus to"),
+        refused
+            .getMessage()
+            .contains(
+                "its command bus names "
+                    + OrderCommand.Place.class.getName()
+                    + " 'Place', and the given registry resolves that name to "
+                    + OrderCommand.Cancel.class.getName()),
         refused.getMessage());
   }
 

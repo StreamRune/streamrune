@@ -186,6 +186,53 @@ class StoredNamesAssertionTest {
     assertThrows(IllegalStateException.class, () -> StoredNamesAssertion.of(names).assertMatches());
   }
 
+  record OrderPlaced(String id) implements DomainEvent {}
+
+  @Test
+  void aNameWithASpaceIsWrittenAndReadBack() throws IOException {
+    var spaced =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent("Order Placed", OrderPlaced.class)
+            .registerState(OrderState.class)
+            .build();
+    String rendered = StoredNamesAssertion.of(dir.resolve("x")).events(spaced).render();
+
+    assertTrue(rendered.contains("event Order Placed\n"), rendered);
+    Path names = file(rendered);
+    assertDoesNotThrow(() -> StoredNamesAssertion.of(names).events(spaced).assertMatches());
+  }
+
+  @Test
+  void aNameTheFileCannotHoldIsRefusedWhenRendered() {
+    var padded =
+        SimpleEventTypeRegistry.builder()
+            .registerEvent(" Padded", OrderPlaced.class)
+            .registerState(OrderState.class)
+            .build();
+
+    var refused =
+        assertThrows(
+            IllegalStateException.class,
+            () -> StoredNamesAssertion.of(dir.resolve("x")).events(padded).render());
+    assertTrue(
+        refused.getMessage().contains("cannot be written to a names file"), refused.getMessage());
+  }
+
+  @Test
+  void anUnansweredNameSaysToDeleteItsLineWhenTheNameIsRetired() throws IOException {
+    Path names = file("command ShipOrder\ncommand Retired\n");
+
+    var failure =
+        assertThrows(
+            AssertionError.class,
+            () -> StoredNamesAssertion.of(names).commands(RELEASE_N).assertMatches());
+
+    assertTrue(
+        failure.getMessage().contains("If the name was retired on purpose")
+            && failure.getMessage().contains("delete its line"),
+        failure.getMessage());
+  }
+
   @Test
   void onlyTheKindsGivenAreCompared() throws IOException {
     Path names = file("command ShipOrder\nevent SomethingElse\n");
