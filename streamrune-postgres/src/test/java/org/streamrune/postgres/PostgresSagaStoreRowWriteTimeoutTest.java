@@ -59,7 +59,7 @@ class PostgresSagaStoreRowWriteTimeoutTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_row_write_bound");
+      PostgresTestImage.container().withDatabaseName("saga_row_write_bound");
 
   record BoundState(String step) implements SagaState {
     @Override

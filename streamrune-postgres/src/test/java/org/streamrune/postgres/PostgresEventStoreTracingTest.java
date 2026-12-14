@@ -62,7 +62,7 @@ class PostgresEventStoreTracingTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("tracing_test");
+      PostgresTestImage.container().withDatabaseName("tracing_test");
 
   private static final AggregateType LAMP = AggregateType.of("lamp");
   private static final StreamId STREAM = StreamId.of(LAMP, AggregateId.of("l-1"));

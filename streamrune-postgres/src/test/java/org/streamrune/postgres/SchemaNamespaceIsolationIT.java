@@ -56,7 +56,7 @@ class SchemaNamespaceIsolationIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("namespace_test");
+      PostgresTestImage.container().withDatabaseName("namespace_test");
 
   static PGSimpleDataSource dataSource;
 

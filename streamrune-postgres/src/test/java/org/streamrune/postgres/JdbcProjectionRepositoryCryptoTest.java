@@ -34,7 +34,7 @@ class JdbcProjectionRepositoryCryptoTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_proj_crypto");
+      PostgresTestImage.container().withDatabaseName("streamrune_proj_crypto");
 
   /** A read model carrying one {@code @Encrypted} PII field keyed off {@code customerId}. */
   record CustomerView(String customerId, @Encrypted(subjectId = "customerId") String email) {

@@ -19,25 +19,21 @@ import org.junit.jupiter.params.provider.CsvSource;
  * call and keeps its carrier; with as many waiting writers as carriers, the batch whose updater
  * parked inside its transaction cannot be resumed, every writer fails after {@code busy_timeout} (5
  * s), and only then does the batch commit. With the mutex the writers park in Java, the batch
- * resumes when its updater's wait ends, and every writer commits right after it.
+ * resumes when its updater's wait ends, and every writer commits right after it. The test tells the
+ * two apart by the writers' outcomes: a starved writer fails, a writer on a slow machine is only
+ * late.
  */
 class SqliteWriteMutexStarvationTest {
 
   /** How long the batch's updater parks inside its transaction. */
   static final long HOLD_MILLIS = 300;
 
-  /**
-   * The most any writer or the batch may take: well under the {@code busy_timeout} that a starved
-   * writer waits out ({@link WriteStarvationChild#BUSY_MILLIS}), with room for a slow machine.
-   */
-  static final long PROMPT_MILLIS = WriteStarvationChild.BUSY_MILLIS / 2;
-
   @TempDir Path dir;
 
   @ParameterizedTest(name = "{0} carrier(s), {1} waiting writer(s)")
   @CsvSource({"1, 1", "1, 3", "2, 2", "2, 6"})
   @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-  void writersBehindABatchThatParksCommitPromptlyOnFewCarriers(int carriers, int writers)
+  void writersBehindABatchThatParks_allCommitOnFewCarriers(int carriers, int writers)
       throws Exception {
     Path db = dir.resolve("starved-" + carriers + "-" + writers + ".db");
     List<String> lines;
@@ -62,17 +58,12 @@ class SqliteWriteMutexStarvationTest {
                     line.startsWith(WriteStarvationChild.BATCH)
                         || line.startsWith(WriteStarvationChild.WRITER))
             .toList();
+    // A starved writer is told apart by its outcome, not by how long it took: it waits out
+    // busy_timeout and fails. A slow machine makes a writer late, never failed.
     assertThat(outcomes)
         .as("the batch and every writer reported: %s", lines)
         .hasSize(writers + 1)
-        .as("nothing failed: %s", lines)
-        .noneMatch(line -> line.contains(WriteStarvationChild.FAILED));
-    for (String outcome : outcomes) {
-      String[] words = outcome.split(" ");
-      long millis = Long.parseLong(words[words.length - 1]);
-      assertThat(millis)
-          .as("'%s' did not wait out busy_timeout: %s", outcome, lines)
-          .isLessThan(PROMPT_MILLIS);
-    }
+        .as("each committed: %s", lines)
+        .allMatch(line -> line.contains(" " + WriteStarvationChild.OK + " "));
   }
 }

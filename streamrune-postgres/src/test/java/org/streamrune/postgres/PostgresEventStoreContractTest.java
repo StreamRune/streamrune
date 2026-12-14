@@ -32,7 +32,7 @@ class PostgresEventStoreContractTest extends EventStoreContract {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("event_store_contract");
+      PostgresTestImage.container().withDatabaseName("event_store_contract");
 
   static PGSimpleDataSource dataSource;
 

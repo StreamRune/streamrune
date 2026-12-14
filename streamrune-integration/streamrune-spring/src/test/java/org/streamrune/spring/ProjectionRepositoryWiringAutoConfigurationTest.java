@@ -42,7 +42,7 @@ class ProjectionRepositoryWiringAutoConfigurationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_repo_wiring");
+      PostgresTestImage.container().withDatabaseName("streamrune_repo_wiring");
 
   private static DataSource dataSource() {
     var dataSource = new PGSimpleDataSource();

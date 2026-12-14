@@ -547,7 +547,7 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
   protected DataSource database() {
     synchronized (MicronautIntegrationWiringContractTest.class) {
       if (postgres == null) {
-        postgres = new PostgreSQLContainer(PostgresTestImage.NAME);
+        postgres = PostgresTestImage.container();
         postgres.start();
       }
     }

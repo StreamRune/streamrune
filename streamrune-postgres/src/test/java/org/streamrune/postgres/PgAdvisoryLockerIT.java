@@ -33,7 +33,7 @@ class PgAdvisoryLockerIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("advisory_locker_it");
+      PostgresTestImage.container().withDatabaseName("advisory_locker_it");
 
   private static final StreamId PRODUCT_X =
       StreamId.of(AggregateType.of("product"), AggregateId.of("x"));

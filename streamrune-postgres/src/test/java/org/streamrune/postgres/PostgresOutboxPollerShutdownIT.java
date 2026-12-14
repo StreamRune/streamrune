@@ -46,7 +46,7 @@ class PostgresOutboxPollerShutdownIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_shutdown");
+      PostgresTestImage.container().withDatabaseName("streamrune_shutdown");
 
   /** Schema owner and verification path: a plain connection per call. */
   static PGSimpleDataSource plain;

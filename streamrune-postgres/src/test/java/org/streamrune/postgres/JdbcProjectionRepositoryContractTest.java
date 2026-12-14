@@ -26,7 +26,7 @@ class JdbcProjectionRepositoryContractTest extends AtomicBatchProcessorContract 
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_contract_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_contract_test");
 
   static PGSimpleDataSource dataSource;
   static JdbcProjectionRepository repo;

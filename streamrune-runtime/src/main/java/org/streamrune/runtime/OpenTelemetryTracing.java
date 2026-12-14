@@ -15,6 +15,7 @@ import io.opentelemetry.api.trace.TraceState;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Objects;
@@ -112,7 +113,7 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
       String spanName,
       SpanKind kind,
       SpanAttributes attributes,
-      java.time.Instant startTime) {
+      Instant startTime) {
     Objects.requireNonNull(startTime, "startTime is required");
     if (!enabled[area.ordinal()]) {
       return TraceScope.NOOP;
@@ -120,7 +121,7 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
     SpanBuilder builder = tracer.spanBuilder(spanName).setSpanKind(otelKind(kind));
     attributes.forEach((key, value) -> setAttribute(builder, key, value));
     builder.setStartTimestamp(startTime);
-    return current(builder.startSpan(), SpanBaggage.KEEP);
+    return current(builder.startSpan(), SpanBaggage.KEEP, startTime);
   }
 
   /**
@@ -176,6 +177,17 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
    * context current — ends the span, which nothing else would end, and goes to the guard.
    */
   private static TraceScope current(Span span, SpanBaggage baggage) {
+    return current(span, baggage, null);
+  }
+
+  /**
+   * Makes the started {@code span} current, as {@link #current(Span, SpanBaggage)} does; a span
+   * given its {@code startTime} ends on the clock that time came from (see {@link
+   * OpenTelemetryScope}).
+   *
+   * @param startTime the time the span was given, {@code null} when it starts now
+   */
+  private static TraceScope current(Span span, SpanBaggage baggage, Instant startTime) {
     Scope scope;
     try {
       Context context = Context.current().with(span);
@@ -187,7 +199,7 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
       scope = context.makeCurrent();
     } catch (Throwable t) {
       try {
-        span.end();
+        end(span, startTime);
       } catch (Throwable endFailure) {
         if (endFailure != t) {
           t.addSuppressed(endFailure);
@@ -196,20 +208,20 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
       throw t;
     }
     try {
-      return new OpenTelemetryScope(span, scope);
+      return new OpenTelemetryScope(span, scope, startTime);
     } catch (Throwable t) {
       // The context is current and nothing owns it yet: restore the previous one, end the span.
-      release(scope, span, t);
+      release(scope, span, startTime, t);
       throw t;
     }
   }
 
   /**
-   * Restores the context {@code scope} replaced and ends {@code span}, after {@code failure}, which
-   * the caller then throws: what either throws is suppressed on {@code failure}, never thrown in
-   * its place, and the span ends although the scope fails to close.
+   * Restores the context {@code scope} replaced and ends {@code span} ({@link #end}), after {@code
+   * failure}, which the caller then throws: what either throws is suppressed on {@code failure},
+   * never thrown in its place, and the span ends although the scope fails to close.
    */
-  static void release(Scope scope, Span span, Throwable failure) {
+  static void release(Scope scope, Span span, Instant startTime, Throwable failure) {
     try {
       scope.close();
     } catch (Throwable closeFailure) {
@@ -218,12 +230,29 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
       }
     }
     try {
-      span.end();
+      end(span, startTime);
     } catch (Throwable endFailure) {
       if (endFailure != failure) {
         failure.addSuppressed(endFailure);
       }
     }
+  }
+
+  /**
+   * Ends {@code span}. A span that starts now ends on the SDK's clock. A span given its {@code
+   * startTime} ends at the JVM's time, the clock its start time came from, and never before it
+   * started: the SDK would end it on its own clock, under a parent on the parent's, which counts
+   * from the parent's start and need not agree with the JVM's clock.
+   *
+   * @param startTime the time the span was given, {@code null} when it started now
+   */
+  static void end(Span span, Instant startTime) {
+    if (startTime == null) {
+      span.end();
+      return;
+    }
+    Instant now = Instant.now();
+    span.end(now.isBefore(startTime) ? startTime : now);
   }
 
   /**
@@ -350,8 +379,12 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
     appendFrames(trace, nested, indent, seen, depth + 1);
   }
 
-  /** A started span and the scope that made it current. */
-  private record OpenTelemetryScope(Span span, Scope scope) implements TraceScope {
+  /**
+   * A started span and the scope that made it current. A span given its start time ({@code
+   * startTime} not {@code null}) ends as {@link #end} says.
+   */
+  private record OpenTelemetryScope(Span span, Scope scope, Instant startTime)
+      implements TraceScope {
 
     @Override
     public void setAttribute(String key, String value) {
@@ -405,7 +438,7 @@ public final class OpenTelemetryTracing implements StreamRuneTracing {
     @Override
     public void close() {
       try {
-        span.end();
+        end(span, startTime);
       } finally {
         scope.close();
       }

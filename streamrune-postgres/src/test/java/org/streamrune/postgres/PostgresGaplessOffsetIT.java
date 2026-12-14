@@ -50,7 +50,7 @@ class PostgresGaplessOffsetIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_gapless");
+      PostgresTestImage.container().withDatabaseName("streamrune_gapless");
 
   static PGSimpleDataSource dataSource;
   static ObjectMapper objectMapper;

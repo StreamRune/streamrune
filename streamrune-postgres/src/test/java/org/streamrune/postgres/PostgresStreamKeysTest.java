@@ -22,7 +22,7 @@ class PostgresStreamKeysTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("stream_keys_test");
+      PostgresTestImage.container().withDatabaseName("stream_keys_test");
 
   static PGSimpleDataSource dataSource;
 

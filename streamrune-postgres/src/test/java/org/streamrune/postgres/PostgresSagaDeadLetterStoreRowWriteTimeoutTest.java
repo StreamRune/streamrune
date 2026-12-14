@@ -53,7 +53,7 @@ class PostgresSagaDeadLetterStoreRowWriteTimeoutTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_shield_bound");
+      PostgresTestImage.container().withDatabaseName("saga_shield_bound");
 
   record ShieldState(String step) implements SagaState {
     @Override

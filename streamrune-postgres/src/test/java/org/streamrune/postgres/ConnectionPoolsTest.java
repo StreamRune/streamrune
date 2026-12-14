@@ -21,7 +21,7 @@ class ConnectionPoolsTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_test");
 
   private static HikariDataSource hikari(int maximum) {
     var config = new HikariConfig();

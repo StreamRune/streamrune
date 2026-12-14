@@ -25,9 +25,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * connect to that server as {@value #USER_ENV} with {@value #PASSWORD_ENV}; the nightly workflow
  * points them at the job's PostgreSQL service this way. Environment variables, because JMH runs
  * every benchmark in a JVM of its own, which inherits the environment and not the system
- * properties. Without the URL the first trial of a JVM starts a Testcontainers {@code
- * PostgreSQLContainer} on {@link PostgresTestImage#NAME}, which every later trial of the same JVM
- * reuses.
+ * properties. Without the URL the first trial of a JVM starts a container from {@link
+ * PostgresTestImage#container()}, which every later trial of the same JVM reuses.
  *
  * <p><b>A durable server.</b> Testcontainers starts PostgreSQL with {@code fsync=off} unless told
  * otherwise, as the module's tests run it; the container here runs the server with its default
@@ -268,7 +267,7 @@ final class BenchmarkDatabase implements AutoCloseable {
     }
     if (container == null) {
       // The bare server command replaces Testcontainers' default "-c fsync=off".
-      var started = new PostgreSQLContainer(PostgresTestImage.NAME).withCommand("postgres");
+      var started = PostgresTestImage.container().withCommand("postgres");
       started.start();
       container = started;
     }

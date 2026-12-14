@@ -23,8 +23,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class StreamruneRaiseIT {
 
   @Container
-  static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("raise_it");
+  static final PostgreSQLContainer PG = PostgresTestImage.container().withDatabaseName("raise_it");
 
   private static PGSimpleDataSource dataSource(String currentSchema) {
     var ds = new PGSimpleDataSource();

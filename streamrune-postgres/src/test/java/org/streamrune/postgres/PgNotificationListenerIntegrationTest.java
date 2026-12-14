@@ -27,7 +27,7 @@ class PgNotificationListenerIntegrationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_listen_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_listen_test");
 
   static PGSimpleDataSource dataSource;
 

@@ -58,8 +58,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class PostgresAppendRefusalBeforeEncryptionIT {
 
   @Container
-  static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("refusals");
+  static final PostgreSQLContainer PG = PostgresTestImage.container().withDatabaseName("refusals");
 
   record Mark(String value) implements DomainEvent {}
 

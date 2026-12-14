@@ -27,8 +27,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /** Performance tests for PostgreSQL EventStore. */
 class PostgresPerformanceTest {
 
-  static PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_perf");
+  static PostgreSQLContainer PG = PostgresTestImage.container().withDatabaseName("streamrune_perf");
 
   static EventStore store;
   static CommandBus bus;

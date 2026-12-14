@@ -23,7 +23,7 @@ class PostgresOutboxStoreContractTest extends OutboxStoreContract {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("outbox_store_contract");
+      PostgresTestImage.container().withDatabaseName("outbox_store_contract");
 
   static PGSimpleDataSource dataSource;
 

@@ -32,7 +32,7 @@ class PostgresCommandInboxContractTest extends CommandInboxContract {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("command_inbox_contract");
+      PostgresTestImage.container().withDatabaseName("command_inbox_contract");
 
   static PGSimpleDataSource dataSource;
   static EventTypeRegistry typeRegistry;

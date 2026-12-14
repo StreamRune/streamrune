@@ -63,7 +63,7 @@ class PostgresOutboxTraceLinkTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_trace_link");
+      PostgresTestImage.container().withDatabaseName("streamrune_trace_link");
 
   static PGSimpleDataSource dataSource;
 

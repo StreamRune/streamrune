@@ -49,7 +49,7 @@ class JdbcProjectionRepositoryQueryContractTest extends ProjectionRepositoryQuer
    */
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
+      PostgresTestImage.container()
           .withDatabaseName("streamrune_query_contract")
           .withEnv("POSTGRES_INITDB_ARGS", "--locale-provider=icu --icu-locale=en-US");
 

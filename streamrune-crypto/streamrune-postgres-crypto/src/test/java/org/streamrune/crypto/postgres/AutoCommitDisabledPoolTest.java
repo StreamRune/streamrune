@@ -36,8 +36,7 @@ class AutoCommitDisabledPoolTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_crypto_autocommit_off_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_crypto_autocommit_off_test");
 
   /** The schema owner and the verification path: a plain, autoCommit=true connection per call. */
   static PGSimpleDataSource plain;

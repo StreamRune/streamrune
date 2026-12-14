@@ -41,7 +41,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class JdbcProjectionRepositoryConcurrentTableCreationTest {
 
   static PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_proj_race");
+      PostgresTestImage.container().withDatabaseName("streamrune_proj_race");
 
   static PGSimpleDataSource dataSource;
 

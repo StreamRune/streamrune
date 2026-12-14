@@ -82,7 +82,7 @@ class GroupCommitCrashPointIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("group_commit_crash");
+      PostgresTestImage.container().withDatabaseName("group_commit_crash");
 
   /** The {@code application_name} of the batcher's connections, and of no other. */
   private static final String BATCHER = "group-commit-batcher";

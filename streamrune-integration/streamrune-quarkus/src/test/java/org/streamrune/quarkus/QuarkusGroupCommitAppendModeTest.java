@@ -31,7 +31,7 @@ class QuarkusGroupCommitAppendModeTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_group_commit");
+      PostgresTestImage.container().withDatabaseName("streamrune_group_commit");
 
   /** The DataSource, the properties and the configuration every boot below takes. */
   @ApplicationScoped

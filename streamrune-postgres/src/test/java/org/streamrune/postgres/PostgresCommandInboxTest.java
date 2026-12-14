@@ -46,7 +46,7 @@ class PostgresCommandInboxTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("inbox_test");
+      PostgresTestImage.container().withDatabaseName("inbox_test");
 
   static PGSimpleDataSource dataSource;
   PostgresCommandInbox inbox;

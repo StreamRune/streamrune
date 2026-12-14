@@ -45,7 +45,7 @@ class PostgresDeadLetterQueueTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_dlq_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_dlq_test");
 
   static PGSimpleDataSource dataSource;
   PostgresDeadLetterQueue dlq;

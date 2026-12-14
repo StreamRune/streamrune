@@ -98,7 +98,7 @@ class MicronautReadModelStoreWiringTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_routing");
+      PostgresTestImage.container().withDatabaseName("streamrune_routing");
 
   /** The database of the running test; the infrastructure factory hands it out. */
   static volatile PGSimpleDataSource applicationDataSource;

@@ -23,7 +23,7 @@ class PostgresInstantCodecTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("instant_codec_test");
+      PostgresTestImage.container().withDatabaseName("instant_codec_test");
 
   static PGSimpleDataSource dataSource;
 

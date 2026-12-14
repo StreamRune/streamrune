@@ -47,7 +47,7 @@ class PostgresEventStoreMigrationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_test");
 
   static PGSimpleDataSource dataSource;
 

@@ -67,7 +67,7 @@ class PostgresEventStoreGlobalOffsetCollisionIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("offset_collision");
+      PostgresTestImage.container().withDatabaseName("offset_collision");
 
   static PGSimpleDataSource dataSource;
   static ObjectMapper objectMapper;

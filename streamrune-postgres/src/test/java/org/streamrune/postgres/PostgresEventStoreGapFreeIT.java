@@ -32,7 +32,7 @@ class PostgresEventStoreGapFreeIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_gapfree");
+      PostgresTestImage.container().withDatabaseName("streamrune_gapfree");
 
   static PGSimpleDataSource dataSource;
   static ObjectMapper objectMapper;

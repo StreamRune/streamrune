@@ -65,7 +65,7 @@ class PostgresEventStoreFactoryDataSourceTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("factory_datasource_test");
+      PostgresTestImage.container().withDatabaseName("factory_datasource_test");
 
   /** Bound used by the blocking tests: short enough to keep them quick, long enough to be real. */
   private static final Duration BOUND = Duration.ofMillis(300);

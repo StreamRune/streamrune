@@ -42,8 +42,7 @@ class PostgresCheckpointFenceCharacterizationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_fence_characterization");
+      PostgresTestImage.container().withDatabaseName("streamrune_fence_characterization");
 
   private static final ProjectionName P = ProjectionName.of("p");
 

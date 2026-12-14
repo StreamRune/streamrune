@@ -79,8 +79,7 @@ class AutoCommitDisabledPoolTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_autocommit_off_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_autocommit_off_test");
 
   record SnapshotState(String value) implements AggregateState {}
 

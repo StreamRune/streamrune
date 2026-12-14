@@ -33,7 +33,7 @@ class ApplicationStopOrderTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_stop_order");
+      PostgresTestImage.container().withDatabaseName("streamrune_stop_order");
 
   /** What the application found when it was told to stop. */
   record Found(boolean leaseGranted, boolean busOpen) {}

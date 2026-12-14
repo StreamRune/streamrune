@@ -66,7 +66,7 @@ class JdbcProjectionRepositoryAfterCommitTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_after_commit");
+      PostgresTestImage.container().withDatabaseName("streamrune_after_commit");
 
   static PGSimpleDataSource dataSource;
 

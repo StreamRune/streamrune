@@ -90,7 +90,7 @@ class ProjectionDeadLetterReplayConcurrencyIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_replay_it");
+      PostgresTestImage.container().withDatabaseName("streamrune_replay_it");
 
   static PGSimpleDataSource ds;
   static PGSimpleDataSource observerDs;

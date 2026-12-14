@@ -62,7 +62,7 @@ class PostgresStoreFailureOriginTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("failure_origin");
+      PostgresTestImage.container().withDatabaseName("failure_origin");
 
   static PGSimpleDataSource dataSource;
 

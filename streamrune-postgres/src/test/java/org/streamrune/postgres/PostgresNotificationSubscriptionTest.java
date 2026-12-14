@@ -55,7 +55,7 @@ class PostgresNotificationSubscriptionTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_notify_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_notify_test");
 
   record Added(String sku) implements DomainEvent {}
 
@@ -1473,9 +1473,12 @@ class PostgresNotificationSubscriptionTest {
       ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender,
       ch.qos.logback.classic.Level level,
       String fragment) {
-    return appender.list.stream()
-        .filter(e -> e.getLevel() == level && e.getFormattedMessage().contains(fragment))
-        .count();
+    // The appender appends under its own lock (AppenderBase.doAppend): read its list under it too.
+    synchronized (appender) {
+      return appender.list.stream()
+          .filter(e -> e.getLevel() == level && e.getFormattedMessage().contains(fragment))
+          .count();
+    }
   }
 
   @Test
@@ -1489,6 +1492,7 @@ class PostgresNotificationSubscriptionTest {
     // stayed UP. Sibling PollingEventSubscription.runPollLoop guards exactly this.
     HikariDataSource listenDs = PostgresNotificationSubscription.createListenPool(eventDataSource);
     var appender = attachSubscriptionLogAppender();
+    var seenRunning = new java.util.concurrent.CountDownLatch(1);
     var sub =
         PostgresNotificationSubscription.builder(SubscriptionName.of("error-sub"))
             .listenDataSource(listenDs)
@@ -1496,6 +1500,13 @@ class PostgresNotificationSubscriptionTest {
             .offsetStore(new InMemoryOffsetStore())
             .listener(
                 events -> {
+                  // Held until the test has seen the subscription running: the Error ends the
+                  // listen thread, and an Error thrown at once could do so before that first look.
+                  try {
+                    seenRunning.await(10, TimeUnit.SECONDS);
+                  } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                  }
                   throw new AssertionError("boom — an unrecoverable Error, not a RuntimeException");
                 })
             .config(FAST_CONFIG)
@@ -1508,6 +1519,7 @@ class PostgresNotificationSubscriptionTest {
     sub.start();
     try {
       assertTrue(sub.isRunning(), "subscription must be running right after start()");
+      seenRunning.countDown();
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
       while (sub.isRunning() && System.nanoTime() < deadline) {
         Thread.sleep(20);
@@ -1516,11 +1528,21 @@ class PostgresNotificationSubscriptionTest {
           sub.isRunning(),
           "an uncaught Error that kills the listen thread must flip isRunning() to false so the"
               + " owning runner surfaces a terminal ERROR — not leave it stuck running");
+      // The listen thread flips isRunning() before it logs, so the ERROR may follow a moment later.
+      org.awaitility.Awaitility.await()
+          .atMost(java.time.Duration.ofSeconds(10))
+          .until(
+              () ->
+                  countMessages(appender, ch.qos.logback.classic.Level.ERROR, "unrecoverable error")
+                      > 0);
+      // close() joins the listen thread: nothing logs after it, so the count is final.
+      sub.close();
       assertEquals(
           1,
           countMessages(appender, ch.qos.logback.classic.Level.ERROR, "unrecoverable error"),
           "the terminal stop must be surfaced as one ERROR naming the subscription");
     } finally {
+      seenRunning.countDown();
       detachSubscriptionLogAppender(appender);
       sub.close();
     }

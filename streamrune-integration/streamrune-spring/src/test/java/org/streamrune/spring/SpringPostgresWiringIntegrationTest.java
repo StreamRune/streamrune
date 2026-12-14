@@ -72,7 +72,7 @@ class SpringPostgresWiringIntegrationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_spring_it");
+      PostgresTestImage.container().withDatabaseName("streamrune_spring_it");
 
   record CustomerRegistered(String customerId, @Encrypted(subjectId = "customerId") String email)
       implements DomainEvent {}

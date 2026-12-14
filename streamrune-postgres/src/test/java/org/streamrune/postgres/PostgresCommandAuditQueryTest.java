@@ -32,8 +32,7 @@ class PostgresCommandAuditQueryTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_command_audit_query_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_command_audit_query_test");
 
   static PGSimpleDataSource dataSource;
   PostgresAuditStore store;

@@ -40,7 +40,7 @@ class PostgresCoverageSupplementTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_supp_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_supp_test");
 
   static PGSimpleDataSource dataSource;
 

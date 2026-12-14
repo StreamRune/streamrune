@@ -80,7 +80,7 @@ class MixedModeAppendIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("mixed_mode_append");
+      PostgresTestImage.container().withDatabaseName("mixed_mode_append");
 
   public record Mark(String value) implements DomainEvent {}
 

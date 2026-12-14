@@ -39,7 +39,7 @@ class PostgresEventStoreTypeNamesTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_type_names");
+      PostgresTestImage.container().withDatabaseName("streamrune_type_names");
 
   private static final AggregateType ORDER = AggregateType.of("order");
 

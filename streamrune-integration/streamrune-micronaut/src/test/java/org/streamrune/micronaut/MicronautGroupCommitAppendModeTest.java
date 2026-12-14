@@ -35,7 +35,7 @@ class MicronautGroupCommitAppendModeTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_group_commit");
+      PostgresTestImage.container().withDatabaseName("streamrune_group_commit");
 
   @Factory
   @Requires(property = "spec.name", value = SPEC)

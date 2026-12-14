@@ -47,7 +47,7 @@ class SagaForwardFencePartitionIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_fence_partition");
+      PostgresTestImage.container().withDatabaseName("saga_fence_partition");
 
   private static final String ORDER = "1";
   private static final Duration STATEMENT_TIMEOUT = Duration.ofSeconds(2);

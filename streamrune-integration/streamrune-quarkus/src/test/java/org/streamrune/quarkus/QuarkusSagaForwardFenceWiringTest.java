@@ -35,7 +35,7 @@ class QuarkusSagaForwardFenceWiringTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_fence");
+      PostgresTestImage.container().withDatabaseName("streamrune_fence");
 
   /** The pool the infrastructure producer hands to the container under test. */
   static volatile AgroalDataSource applicationPool;

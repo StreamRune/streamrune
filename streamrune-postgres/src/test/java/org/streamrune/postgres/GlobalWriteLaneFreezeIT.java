@@ -41,7 +41,7 @@ class GlobalWriteLaneFreezeIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("lane_freeze");
+      PostgresTestImage.container().withDatabaseName("lane_freeze");
 
   private static PGSimpleDataSource admin;
 

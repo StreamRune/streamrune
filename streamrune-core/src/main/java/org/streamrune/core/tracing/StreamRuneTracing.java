@@ -78,7 +78,9 @@ public interface StreamRuneTracing {
    *
    * <p>The span has no link ({@link SpanLink#NONE}) and keeps the current baggage ({@link
    * SpanBaggage#KEEP}). The default starts the span now, through {@link #start(TracingArea, String,
-   * SpanKind, SpanAttributes)}: an implementation that can set a start time overrides it.
+   * SpanKind, SpanAttributes)}: an implementation that can set a start time overrides it, and ends
+   * the span on the clock {@code startTime} came from, the JVM's ({@link java.time.Instant#now()}),
+   * never before {@code startTime}, so that its duration is never negative.
    *
    * @param area the area the span belongs to
    * @param spanName the span name; it holds types and configured names, never ids

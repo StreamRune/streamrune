@@ -45,8 +45,7 @@ class PostgresEventStoreOutboxIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_outbox_mapper_it");
+      PostgresTestImage.container().withDatabaseName("streamrune_outbox_mapper_it");
 
   static PGSimpleDataSource dataSource;
   static EventTypeRegistry typeRegistry;

@@ -43,7 +43,7 @@ class LeaseBasedLeadershipTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_lease_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_lease_test");
 
   static PGSimpleDataSource dataSource;
 

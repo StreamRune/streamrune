@@ -38,7 +38,7 @@ class PostgresAppendFailuresTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("append_failures");
+      PostgresTestImage.container().withDatabaseName("append_failures");
 
   private static final String INSERT =
       "INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version, event_type,"

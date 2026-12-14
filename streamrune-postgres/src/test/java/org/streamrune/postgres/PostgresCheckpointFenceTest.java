@@ -36,7 +36,7 @@ class PostgresCheckpointFenceTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_fence_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_fence_test");
 
   static PGSimpleDataSource dataSource;
 

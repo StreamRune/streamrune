@@ -46,7 +46,7 @@ class SagaForwardFenceCrashPointIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_fence_crash");
+      PostgresTestImage.container().withDatabaseName("saga_fence_crash");
 
   static PGSimpleDataSource direct;
 

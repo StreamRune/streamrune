@@ -80,8 +80,7 @@ class PostgresSagaStoreCharacterizationTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME)
-          .withDatabaseName("streamrune_saga_store_characterization");
+      PostgresTestImage.container().withDatabaseName("streamrune_saga_store_characterization");
 
   private static final SagaType TYPE = SagaType.of("order-fulfillment");
   private static final SagaType OTHER = SagaType.of("refund");

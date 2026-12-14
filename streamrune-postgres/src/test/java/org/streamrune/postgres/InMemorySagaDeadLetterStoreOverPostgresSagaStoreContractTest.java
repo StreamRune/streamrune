@@ -29,7 +29,7 @@ class InMemorySagaDeadLetterStoreOverPostgresSagaStoreContractTest
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_dlq_pairing");
+      PostgresTestImage.container().withDatabaseName("saga_dlq_pairing");
 
   static PGSimpleDataSource dataSource;
   static ObjectMapper objectMapper;

@@ -86,7 +86,7 @@ class QuarkusEpochFenceWiringTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_routing");
+      PostgresTestImage.container().withDatabaseName("streamrune_routing");
 
   static PGSimpleDataSource dataSource;
 

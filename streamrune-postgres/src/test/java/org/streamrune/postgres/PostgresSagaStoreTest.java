@@ -49,7 +49,7 @@ class PostgresSagaStoreTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_test");
+      PostgresTestImage.container().withDatabaseName("streamrune_test");
 
   // Jackson-annotated saga state for integration tests
   static class TestSagaState implements SagaState {

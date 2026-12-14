@@ -61,7 +61,7 @@ class PostgresSagaParallelCrashPointIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_parallel_crash");
+      PostgresTestImage.container().withDatabaseName("saga_parallel_crash");
 
   private static final String SAGA_A = "a";
   private static final String SAGA_B = "b";

@@ -54,7 +54,7 @@ class PostgresEventStoreAppendWithKeyTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("appendwithkey_test");
+      PostgresTestImage.container().withDatabaseName("appendwithkey_test");
 
   static PGSimpleDataSource dataSource;
   static ObjectMapper objectMapper;

@@ -78,7 +78,7 @@ class GroupCommitAppendIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("group_commit_append");
+      PostgresTestImage.container().withDatabaseName("group_commit_append");
 
   private static final Duration BOUND = Duration.ofSeconds(5);
   private static final String BATCHER_THREAD = "streamrune-append-batcher-";

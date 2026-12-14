@@ -51,7 +51,7 @@ class PostgresEventStoreOffsetReservationIT {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("offset_reservation");
+      PostgresTestImage.container().withDatabaseName("offset_reservation");
 
   private static final List<String> TABLES =
       List.of("event_stream", "outbox_events", "event_audit_log");

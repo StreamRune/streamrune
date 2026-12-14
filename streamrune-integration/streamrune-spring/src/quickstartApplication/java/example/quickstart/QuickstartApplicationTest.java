@@ -15,7 +15,6 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.streamrune.testsupport.PostgresTestImage;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * Starts the application of {@code docs/QUICKSTART.md}, section 8, on the class path its three
@@ -46,7 +45,7 @@ class QuickstartApplicationTest {
 
   @Test
   void theApplicationStartsAndPlacesAnOrder() throws Exception {
-    try (var postgres = new PostgreSQLContainer(PostgresTestImage.NAME)) {
+    try (var postgres = PostgresTestImage.container()) {
       postgres.start();
       try (ConfigurableApplicationContext context =
               SpringApplication.run(

@@ -87,7 +87,7 @@ class PostgresSagaCompensationUnderForwardStepSignalTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("streamrune_late_forward");
+      PostgresTestImage.container().withDatabaseName("streamrune_late_forward");
 
   record Opened(String orderId) implements DomainEvent {}
 

@@ -79,7 +79,7 @@ class PostgresBackendTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("postgres_backend_test");
+      PostgresTestImage.container().withDatabaseName("postgres_backend_test");
 
   record Mapped(String value) implements DomainEvent {}
 

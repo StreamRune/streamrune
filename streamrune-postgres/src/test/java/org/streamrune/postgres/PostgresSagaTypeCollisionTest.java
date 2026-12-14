@@ -127,7 +127,7 @@ class PostgresSagaTypeCollisionTest {
 
   @Container
   static final PostgreSQLContainer PG =
-      new PostgreSQLContainer(PostgresTestImage.NAME).withDatabaseName("saga_type_collision");
+      PostgresTestImage.container().withDatabaseName("saga_type_collision");
 
   private static PGSimpleDataSource dataSource;
 
