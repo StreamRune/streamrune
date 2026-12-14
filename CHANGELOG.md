@@ -1069,7 +1069,9 @@ Unreleased changes to event type names (Changed):
   `streamrune.saga.other-service-types` lists it, or another process holds its lease live
   (`SubscriptionLeadership.heldByAnother`, read by `LeaseBasedLeadership` on the database clock;
   `NOOP` answers `false`). The refusal names each type with its sagas per status and its dead
-  letters, and prints the property line that lifts it; ended sagas alone are logged at `WARN`.
+  letters, and prints the property line that lifts it; ended sagas alone are logged at `WARN`. The
+  integrations run it after the schema migration, and a store whose saga types cannot be read (an
+  unreachable database, a missing schema) refuses the start.
   `SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner` logs a `SagaTimeoutRunner` bean of a
   type no `SagaRunner` bean drives. The guide page gives the drain-and-switch of a saga name change
   and the rules for adding and removing a saga type, and procedure 2d of the production guide's

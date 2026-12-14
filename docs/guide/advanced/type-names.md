@@ -188,7 +188,7 @@ The dead-letter retry runner replays on the CommandBus bean <class>, which is no
 
 **Saga names.** A saga declares its name: `SagaOrchestrator#sagaType` and `SagaDecider#sagaType`
 are abstract, so a saga without a name does not compile. Return a constant; each runner reads it
-once, when it is built, and a saga that returns `null` or throws is refused there. The name is
+once, when it is built, and a saga that returns null or throws is refused there. The name is
 independent of the saga's classes: rename or move the state class, the orchestrator or the decider
 freely.
 
@@ -204,10 +204,10 @@ public final class OrderFulfillmentSaga implements SagaOrchestrator<FulfillmentS
 }
 ```
 
-A saga name is a lowercase ASCII letter followed by lowercase ASCII letters, digits, `.`, `_` or
-`-`, at most 100 characters (`^[a-z][a-z0-9._-]{0,99}$`). `SagaType` applies the rule wherever a
+A saga name is a lowercase ASCII letter followed by lowercase ASCII letters, digits, dots,
+underscores or hyphens, at most 100 characters (`^[a-z][a-z0-9._-]{0,99}$`). `SagaType` applies the rule wherever a
 name is made — a saga's declaration, an origin read from event metadata, a row read from a store —
-and both schema baselines hold the `saga_type` columns to it with a `CHECK`:
+and both schema baselines hold `saga_state.saga_type` and `saga_dead_letters.saga_type` to it with a CHECK constraint:
 
 ```text
 SagaType value must match ^[a-z][a-z0-9._-]{0,99}$ (a lowercase ASCII letter, then lowercase ASCII letters, digits, '.', '_' or '-', at most 100 characters)
@@ -250,9 +250,20 @@ saga another service drives over a shared database); another process holds the t
 `SubscriptionLeadership#heldByAnother`; logged at `WARN`); or the type's sagas have all ended
 (logged at `WARN`, with this page). Without leadership — a single node, SQLite — no lease is held
 by another process, and only the property lifts the refusal. With `streamrune.saga.enabled=false`
-the application keeps no sagas and runs no check. A store whose saga types cannot be read when the
-check runs — an unreachable database, or a schema the start creates after the check — skips the
-check with a `WARN`. A hand-wired application calls
+the application keeps no sagas and runs no check. The check runs after the schema migration: the
+integrations obtain the event store first, whose creation applies the migration of the selected
+backend, so a first start on a fresh database reads empty tables and logs nothing. A store whose
+saga types cannot be read — an unreachable database, a schema that does not exist — refuses the
+start: the check cannot tell such a store from one that holds no saga of a type nothing drives. A
+store that does not report its saga types at all (an application's own `SagaStore` without
+`SagaStore#storedSagaTypes`) skips the check with a `WARN`.
+
+Which timeout runners the integrations see: Spring and Quarkus every `SagaTimeoutRunner` bean.
+Micronaut sees the `SagaTimeoutRunner` beans it can inject into a list — a singleton class or a
+method of a factory — but not a runtime singleton registered with the application context's
+registerSingleton method: such a runner is neither reported nor counted as the driver of
+its type in a process without a `SagaRunner`. Declare the runner in a factory to make it
+visible. A hand-wired application calls
 `SagaTypeOwnership.requireNoUnclaimedRows` itself, after `SagaTypeOwnership.requireOneRunnerPerSagaType`.
 
 **Native image.** The derivation walks the sealed command roots every time a bus is built. A
@@ -390,10 +401,10 @@ new name finds sagas of the old name that are not over, and no runner of it.
 3. Retype the ended sagas of the old name, or delete them, so that a start event of an ended saga
    meets a row of its own name:
 
-   ```sql
-   UPDATE saga_state SET saga_type = 'new-name' WHERE saga_type = 'old-name';
-   UPDATE saga_dead_letters SET saga_type = 'new-name' WHERE saga_type = 'old-name';
-   ```
+```sql
+UPDATE saga_state SET saga_type = 'new-name' WHERE saga_type = 'old-name';
+UPDATE saga_dead_letters SET saga_type = 'new-name' WHERE saga_type = 'old-name';
+```
 
 4. Move the checkpoint of the saga's subscription to the head of the event stream.
 5. Start the release that drives the new name.
@@ -401,17 +412,17 @@ new name finds sagas of the old name that are not over, and no runner of it.
 Never change the name in the release that fixes a quarantined naming mistake: its `FAULTED` sagas
 are not over under the old name, and the startup check refuses exactly that.
 
-**Adding a saga type.** Release N+1 adds the saga `refund`. During the rollout a replica of N that
+**Adding a saga type.** Release N+1 adds the saga "refund". During the rollout a replica of N that
 restarts starts, because a replica of N+1 holds the lease `saga:refund` live. Without leadership,
-and for a rollback after N+1's lease has expired, N refuses to start while a `refund` saga is in
+and for a rollback after N+1's lease has expired, N refuses to start while a "refund" saga is in
 flight or has a dead-letter entry. Add the line the refusal prints to N's configuration —
 `streamrune.saga.other-service-types=refund` — before N+1 rolls out, or make it the first step of a
-rollback. The `refund` sagas then wait, untouched, for N+1's return; N cannot drain them, as it has
+rollback. The "refund" sagas then wait, untouched, for N+1's return; N cannot drain them, as it has
 no runner and no replayer for the type.
 
-**Removing a saga type.** Release N+1 drops the saga `refund`: drain it as in steps 0–2 above, then
+**Removing a saga type.** Release N+1 drops the saga "refund": drain it as in steps 0–2 above, then
 remove it; its ended sagas may stay (each start logs them at `WARN`) or be deleted. Or list
-`refund` in N+1's `streamrune.saga.other-service-types` and leave its sagas to an operator. While a
+"refund" in N+1's `streamrune.saga.other-service-types` and leave its sagas to an operator. While a
 replica of N still leads the type during the rollout, N+1 starts on the live lease.
 
 ## Troubleshooting: a name the running release cannot match
