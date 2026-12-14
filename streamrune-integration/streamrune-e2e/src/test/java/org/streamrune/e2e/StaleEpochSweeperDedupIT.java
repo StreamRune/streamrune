@@ -147,6 +147,11 @@ class StaleEpochSweeperDedupIT extends E2ETestBase {
 
   static final class OrderSaga implements SagaOrchestrator<OrderSagaState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-saga-state");
+    }
+
+    @Override
     public Class<OrderSagaState> stateType() {
       return OrderSagaState.class;
     }
@@ -290,7 +295,7 @@ class StaleEpochSweeperDedupIT extends E2ETestBase {
   void staleReplicaSweepReDrive_isDedupedByCommandInbox_notDoubleApplied() throws Exception {
     String orderId = "o-" + UUID.randomUUID();
     String sagaId = "saga-" + orderId;
-    SagaType sagaType = SagaType.fromClass(OrderSagaState.class);
+    SagaType sagaType = SagaType.of("order-saga-state");
 
     // The compensation side-effect counter is SHARED across both replicas' deciders: it counts
     // every
@@ -319,7 +324,8 @@ class StaleEpochSweeperDedupIT extends E2ETestBase {
     // The shared, episode-scoped compensation key BOTH replicas derive for this episode — identical
     // to SagaCommandDispatch.episodeCompensationKey(SagaId.of(sagaId), V=1, index=0). It is
     // the seam B.5 relies on: same episode key ⇒ command-inbox dedup.
-    IdempotencyKey episodeKey = IdempotencyKey.of("saga:" + sagaId + ":episode:1:comp:0");
+    IdempotencyKey episodeKey =
+        IdempotencyKey.of("saga:order-saga-state:" + sagaId + ":episode:1:comp:0");
 
     // 2. LEADER re-drive via the real SagaCompensationRetrySweeper (NOOP leadership = always
     // leader).
@@ -422,7 +428,7 @@ class StaleEpochSweeperDedupIT extends E2ETestBase {
     assertThat(
             count(
                 "SELECT COUNT(*) FROM command_inbox WHERE idempotency_key LIKE ?",
-                "saga:" + sagaId + ":%"))
+                "saga:order-saga-state:" + sagaId + ":%"))
         .as("only the single compensation episode key is present for this saga")
         .isEqualTo(1L);
     assertThat(sagaStatus(sagaId))

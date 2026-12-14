@@ -41,6 +41,11 @@ class SagaTimeoutRunnerHealthRegistrarTest {
 
   static final class FakeDecider implements SagaDecider<FakeState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
+    @Override
     public Class<FakeState> stateType() {
       return FakeState.class;
     }
@@ -108,7 +113,6 @@ class SagaTimeoutRunnerHealthRegistrarTest {
         .decider(decider)
         .sagaStore(sagaStore)
         .commandBus(NOOP_BUS)
-        .sagaType(SagaType.fromClass(FakeState.class))
         .sagaRunner(sagaRunner)
         .build();
   }
@@ -122,9 +126,7 @@ class SagaTimeoutRunnerHealthRegistrarTest {
 
     assertTrue(
         contributor.components().stream()
-            .anyMatch(
-                c ->
-                    c.name().equals("saga-timeout:" + SagaType.fromClass(FakeState.class).value())),
+            .anyMatch(c -> c.name().equals("saga-timeout:" + SagaType.of("fake-state").value())),
         "the timeout runner must be health-registered even with the sweeper disabled");
   }
 
@@ -194,10 +196,7 @@ class SagaTimeoutRunnerHealthRegistrarTest {
       ctx.getBean(SagaTimeoutRunnerHealthRegistrar.class).registerTimeoutRunnerHealth();
       assertTrue(
           KillSwitchWithRunnerFixture.CONTRIBUTOR.components().stream()
-              .anyMatch(
-                  c ->
-                      c.name()
-                          .equals("saga-timeout:" + SagaType.fromClass(FakeState.class).value())),
+              .anyMatch(c -> c.name().equals("saga-timeout:" + SagaType.of("fake-state").value())),
           "the application-owned timeout runner must be health-registered");
     }
   }

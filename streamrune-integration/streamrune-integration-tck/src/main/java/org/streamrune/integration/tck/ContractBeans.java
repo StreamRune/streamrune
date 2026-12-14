@@ -51,10 +51,12 @@ import org.streamrune.core.projection.Projection;
 import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ReadModelStore;
 import org.streamrune.core.saga.SagaCommand;
+import org.streamrune.core.saga.SagaDecider;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
+import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
@@ -69,6 +71,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.integration.SseAuthorizer;
@@ -79,6 +82,8 @@ import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.runtime.OpenTelemetryTracing;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SagaStepLock;
+import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.runtime.ScheduledProjectionRunner;
 import org.streamrune.runtime.TracingCommandInterceptor;
 import org.streamrune.runtime.TracingSettings;
@@ -1208,6 +1213,81 @@ public final class ContractBeans {
   /** The state of the contract's saga. */
   public record ContractSagaState(SagaStatus status) implements SagaState {}
 
+  /** The name the contract's saga declares. */
+  public static final SagaType CONTRACT_SAGA = SagaType.of("contract-saga");
+
+  /** The name of a saga no runner of the contract drives. */
+  public static final SagaType SAGA_NOBODY_DRIVES = SagaType.of("refund");
+
+  /**
+   * A {@link SagaStore}, the test kit's in-memory one, that holds one running saga of {@link
+   * #SAGA_NOBODY_DRIVES}: a saga renamed without draining, or of a release the application rolled
+   * back from.
+   */
+  public static final class SagaStoreWithASagaNobodyDrives implements Supplier<SagaStore> {
+    @Override
+    public SagaStore get() {
+      var store = new InMemorySagaStore();
+      store.create(
+          SagaId.of("refund-1"),
+          SAGA_NOBODY_DRIVES,
+          new ContractSagaState(SagaStatus.RUNNING),
+          SagaStatus.RUNNING);
+      return store;
+    }
+  }
+
+  /**
+   * A {@link SagaTimeoutRunner} of {@link #SAGA_NOBODY_DRIVES}, built with {@code stepLock(...)}:
+   * beside the contract's saga runner, its saga type matches no runner. Its stores are the test
+   * kit's in-memory ones and its command bus executes nothing; it is never started.
+   */
+  public static final class TimeoutRunnerOfASagaNobodyDrives
+      implements Supplier<SagaTimeoutRunner<ContractSagaState>> {
+    @Override
+    public SagaTimeoutRunner<ContractSagaState> get() {
+      return SagaTimeoutRunner.<ContractSagaState>builder()
+          .decider(new RefundDecider())
+          .sagaStore(new InMemorySagaStore())
+          .commandBus(new NoCommandBus())
+          .stepLock(new SagaStepLock())
+          .build();
+    }
+  }
+
+  /** The logic of {@link #SAGA_NOBODY_DRIVES}, for its timeout runner. */
+  static final class RefundDecider implements SagaDecider<ContractSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return SAGA_NOBODY_DRIVES;
+    }
+
+    @Override
+    public Class<ContractSagaState> stateType() {
+      return ContractSagaState.class;
+    }
+
+    @Override
+    public ContractSagaState initialState(SagaId sagaId) {
+      return new ContractSagaState(SagaStatus.STARTED);
+    }
+
+    @Override
+    public ContractSagaState evolve(ContractSagaState state, EventEnvelope event) {
+      return state;
+    }
+
+    @Override
+    public List<SagaCommand> handle(ContractSagaState state, EventEnvelope event) {
+      return List.of();
+    }
+
+    @Override
+    public Optional<Duration> timeout() {
+      return Optional.of(Duration.ofHours(1));
+    }
+  }
+
   /**
    * A {@link SagaRunner} built without a lease: its saga type is delivered on every replica. Its
    * stores are the test kit's in-memory ones and its command bus executes nothing.
@@ -1283,6 +1363,11 @@ public final class ContractBeans {
 
   /** A saga that no event starts. */
   static final class ContractSagaOrchestrator implements SagaOrchestrator<ContractSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return CONTRACT_SAGA;
+    }
+
     @Override
     public Class<ContractSagaState> stateType() {
       return ContractSagaState.class;

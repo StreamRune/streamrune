@@ -283,13 +283,18 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
   record Fulfillment(SagaStatus status, String orderId, boolean reserved, boolean paid)
       implements SagaState {}
 
-  private static final SagaType TYPE = SagaType.fromClass(Fulfillment.class);
+  private static final SagaType TYPE = SagaType.of("fulfillment");
 
   static SagaId sagaIdOf(String orderId) {
     return SagaId.of("fulfillment-" + orderId);
   }
 
   static final class FulfillmentSaga implements SagaDecider<Fulfillment> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fulfillment");
+    }
+
     private final Faults faults;
 
     FulfillmentSaga(Faults faults) {
@@ -710,7 +715,6 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
               .decider(saga)
               .sagaStore(sagaStore)
               .commandBus(bus)
-              .sagaType(TYPE)
               .pollInterval(Duration.ofMillis(20))
               .clock(TEN_MINUTES_LATER)
               .sagaRunner(runner)
@@ -913,7 +917,7 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
    * by the event it reacted to. A compensation key must carry the episode version of the saga row.
    */
   private List<String> inboxKeys(String orderId) {
-    String ofTheSaga = "saga:" + sagaIdOf(orderId).value() + ":";
+    String ofTheSaga = "saga:" + TYPE.value() + ":" + sagaIdOf(orderId).value() + ":";
     Map<String, String> nameByOffset = new HashMap<>();
     Map<String, EventEnvelope> byId = new HashMap<>();
     for (EventEnvelope event : everything()) {
@@ -961,7 +965,7 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
         originText = "another saga: " + origin;
       }
       String correlation = metadata.correlationId().value();
-      if (correlation.equals("streamrune:saga:" + sagaId.value())) {
+      if (correlation.equals("streamrune:saga:" + TYPE.value() + ":" + sagaId.value())) {
         correlation = THE_SAGAS;
       } else if (correlation.equals("request-" + orderId)) {
         correlation = THE_REQUESTS;
@@ -999,7 +1003,13 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
   private void assertEveryCompensationKeyIsTheRowsStamp(String orderId) {
     LoadedSaga<Fulfillment> row = row(orderId).orElseThrow();
     String scope =
-        "saga:" + sagaIdOf(orderId).value() + ":episode:" + row.episodeVersion() + ":comp:";
+        "saga:"
+            + TYPE.value()
+            + ":"
+            + sagaIdOf(orderId).value()
+            + ":episode:"
+            + row.episodeVersion()
+            + ":comp:";
     List<String> compensations =
         presented.stream()
             .filter(key -> key.startsWith("ReleaseStock ") || key.startsWith("RefundPayment "))
@@ -1920,6 +1930,8 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
     assertThat(outcome(order)).isEqualTo(reference);
     String forwardKey =
         "ShipOrder saga:"
+            + TYPE.value()
+            + ":"
             + sagaIdOf(order).value()
             + ":"
             + the(order, PaymentCaptured.class).globalOffset().value()
@@ -1985,7 +1997,7 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
       assertThat(node.sagaLoop.deliverNext()).isTrue();
       assertThat(node.sagaLoop.deliverNext()).isTrue();
       EventEnvelope reply = the(order, StockReserved.class);
-      String theOthers = "streamrune:saga:" + sagaIdOf(other).value();
+      String theOthers = "streamrune:saga:" + TYPE.value() + ":" + sagaIdOf(other).value();
       update(
           "UPDATE event_stream SET metadata = jsonb_set(metadata, '{correlationId}', to_jsonb(?))"
               + " WHERE global_offset = ?",
@@ -2027,7 +2039,7 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
                 new Stored(
                     "StockReserved",
                     "this saga, hop 0",
-                    "streamrune:saga:" + sagaIdOf(other).value(),
+                    "streamrune:saga:" + TYPE.value() + ":" + sagaIdOf(other).value(),
                     "OrderPlaced"),
                 causedByTheSaga("PaymentCaptured", 1, "StockReserved"),
                 causedByTheSaga("OrderShipped", 0, "PaymentCaptured")));
@@ -2051,7 +2063,8 @@ class SagaContinuationCrashPointIT extends E2ETestBase {
       EventEnvelope stripped = the(order, StockReserved.class);
       assertThat(stripped.metadata().sagaOrigin()).isNull();
       assertThat(stripped.metadata().correlationId())
-          .isEqualTo(CorrelationId.of("streamrune:saga:" + sagaIdOf(order).value()));
+          .isEqualTo(
+              CorrelationId.of("streamrune:saga:" + TYPE.value() + ":" + sagaIdOf(order).value()));
       LoadedSaga<Fulfillment> before = row(order).orElseThrow();
 
       assertThat(node.sagaLoop.deliverNext()).as("the reply is delivered").isTrue();

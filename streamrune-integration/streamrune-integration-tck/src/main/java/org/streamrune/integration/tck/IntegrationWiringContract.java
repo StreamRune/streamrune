@@ -90,7 +90,6 @@ import org.streamrune.integration.tck.ContractBeans.ContractEventTypes;
 import org.streamrune.integration.tck.ContractBeans.ContractInlineProjection;
 import org.streamrune.integration.tck.ContractBeans.ContractOutboxMapper;
 import org.streamrune.integration.tck.ContractBeans.ContractProjection;
-import org.streamrune.integration.tck.ContractBeans.ContractSagaState;
 import org.streamrune.integration.tck.ContractBeans.ContractScheduledProjection;
 import org.streamrune.integration.tck.ContractBeans.CryptoEngineBean;
 import org.streamrune.integration.tck.ContractBeans.DeadLetterQueueBean;
@@ -1016,11 +1015,71 @@ public abstract class IntegrationWiringContract {
   public void sagaRunnerWithoutLeadershipLogsTheDocumentedWarn() {
     String documented = documentedUngatedSagaWarning();
     String expected =
-        documented.replace("Saga type X", "Saga type " + ContractSagaState.class.getName());
+        documented.replace("Saga type X", "Saga type " + ContractBeans.CONTRACT_SAGA.value());
     try (Application application =
         start(null, Map.of(), Set.of(FirstLeadership.class, UngatedSagaRunner.class))) {
       assertStarted(application);
       List<String> lines = application.startupLogLines();
+      assertTrue(
+          lines.stream().anyMatch(line -> line.startsWith("WARN") && line.contains(expected)),
+          () ->
+              "the start must log the WARN \""
+                  + expected
+                  + "\"; it logged:\n  "
+                  + String.join("\n  ", lines));
+    }
+  }
+
+  /**
+   * A saga that is not over, stored under a saga type no {@code SagaRunner} of the application
+   * drives, refuses the start: nothing would deliver its replies, time it out or compensate it. The
+   * refusal names the type and prints the property line that lifts it.
+   */
+  @Test
+  public void aSagaOfATypeNoRunnerDrivesRefusesStartWithTheLineToAdd() {
+    try (Application application =
+        start(null, Map.of(), Set.of(ContractBeans.SagaStoreWithASagaNobodyDrives.class))) {
+      assertRefused(
+          application,
+          ContractBeans.SAGA_NOBODY_DRIVES.value() + ": RUNNING=1",
+          "streamrune.saga.other-service-types=" + ContractBeans.SAGA_NOBODY_DRIVES.value());
+    }
+  }
+
+  /**
+   * A saga type {@code streamrune.saga.other-service-types} lists is another service's: its sagas
+   * are left alone and the start goes on.
+   */
+  @Test
+  public void aSagaTypeListedAsAnotherServicesStarts() {
+    try (Application application =
+        start(
+            null,
+            Map.of("streamrune.saga.other-service-types", ContractBeans.SAGA_NOBODY_DRIVES.value()),
+            Set.of(ContractBeans.SagaStoreWithASagaNobodyDrives.class))) {
+      assertStarted(application);
+    }
+  }
+
+  /**
+   * A {@code SagaTimeoutRunner} bean whose saga type no {@code SagaRunner} bean drives is reported
+   * at {@code WARN}, naming the type: its decider names another saga, or the runner of its saga is
+   * missing.
+   */
+  @Test
+  public void aTimeoutRunnerOfASagaNoRunnerDrivesIsReported() {
+    try (Application application =
+        start(
+            null,
+            Map.of(),
+            Set.of(
+                UngatedSagaRunner.class, ContractBeans.TimeoutRunnerOfASagaNobodyDrives.class))) {
+      assertStarted(application);
+      List<String> lines = application.startupLogLines();
+      String expected =
+          "["
+              + ContractBeans.SAGA_NOBODY_DRIVES.value()
+              + "] match no SagaRunner of this application";
       assertTrue(
           lines.stream().anyMatch(line -> line.startsWith("WARN") && line.contains(expected)),
           () ->
@@ -1279,7 +1338,7 @@ public abstract class IntegrationWiringContract {
   /** The start logged the saga runner's {@code INFO} line, and it contains {@code fragment}. */
   private static void assertSagaLine(Application application, String fragment) {
     List<String> lines = application.startupLogLines();
-    String type = "saga type " + ContractSagaState.class.getName();
+    String type = "saga type " + ContractBeans.CONTRACT_SAGA.value();
     assertTrue(
         lines.stream()
             .anyMatch(

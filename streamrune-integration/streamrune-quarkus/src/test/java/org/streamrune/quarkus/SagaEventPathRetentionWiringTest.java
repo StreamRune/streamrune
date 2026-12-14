@@ -24,10 +24,12 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
 import org.streamrune.core.IdGenerator;
 import org.streamrune.core.saga.SagaCommand;
+import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
+import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
@@ -58,6 +60,11 @@ class SagaEventPathRetentionWiringTest {
   record FakeState(SagaStatus status, String id) implements SagaState {}
 
   static class FakeOrchestrator implements SagaOrchestrator<FakeState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
     @Override
     public Class<FakeState> stateType() {
       return FakeState.class;
@@ -169,7 +176,10 @@ class SagaEventPathRetentionWiringTest {
     when(instance.get()).thenReturn(leadership);
     Instance<AppendSignal> noSignal = mock(Instance.class);
     when(noSignal.isUnsatisfied()).thenReturn(true);
-    return new SagaEventPathRetentionConfigurer(runners, properties, instance, null, noSignal);
+    Instance<SagaStore> noSagaStore = mock(Instance.class);
+    Instance<SagaDeadLetterStore> noDeadLetterStore = mock(Instance.class);
+    return new SagaEventPathRetentionConfigurer(
+        runners, properties, instance, null, noSignal, List.of(), noSagaStore, noDeadLetterStore);
   }
 
   /**
@@ -304,7 +314,7 @@ class SagaEventPathRetentionWiringTest {
 
     var refused = assertThrows(IllegalStateException.class, () -> configurer.apply(null));
 
-    assertTrue(refused.getMessage().contains("the saga type " + FakeState.class.getName()));
+    assertTrue(refused.getMessage().contains("the saga type fake-state"));
     assertTrue(refused.getMessage().contains(FakeOrchestrator.class.getName()));
     assertTrue(refused.getMessage().contains(EventDataRoutingOrchestrator.class.getName()));
   }
@@ -341,7 +351,7 @@ class SagaEventPathRetentionWiringTest {
       var store = new InMemorySagaStore();
       store.create(
           SagaId.of("x"),
-          SagaType.fromClass(FakeState.class),
+          SagaType.of("fake-state"),
           new FakeState(SagaStatus.RUNNING, "x"),
           SagaStatus.RUNNING);
       return new RegisteredSaga(
@@ -360,7 +370,7 @@ class SagaEventPathRetentionWiringTest {
     long versionAfter(EventEnvelope event) {
       runner.asEventListener().onEvents(List.of(event));
       return store
-          .load(SagaId.of("x"), SagaType.fromClass(FakeState.class), FakeState.class)
+          .load(SagaId.of("x"), SagaType.of("fake-state"), FakeState.class)
           .orElseThrow()
           .version();
     }
@@ -400,7 +410,7 @@ class SagaEventPathRetentionWiringTest {
     assertEquals(2L, withAHook.versionAfter(ofAnotherCause), "the hook routes it by its data");
 
     EventEnvelope ownReply =
-        nudged(6L, SagaEnvelopes.metadataCausedBy(FakeState.class, SagaId.of("x")));
+        nudged(6L, SagaEnvelopes.metadataCausedBy(SagaType.of("fake-state"), SagaId.of("x")));
     assertEquals(2L, withoutAHook.versionAfter(ownReply), "the origin routes the saga's own reply");
     assertEquals(3L, withAHook.versionAfter(ownReply), "the origin routes the saga's own reply");
   }

@@ -1,6 +1,7 @@
 package org.streamrune.micronaut;
 
 import io.micronaut.context.BeanProvider;
+import io.micronaut.context.annotation.Property;
 import io.micronaut.context.env.Environment;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.StartupEvent;
@@ -12,6 +13,8 @@ import java.util.List;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.saga.SagaDeadLetterStore;
+import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaForwardFenceSetting;
@@ -21,6 +24,7 @@ import org.streamrune.runtime.SagaForwardFenceDefault;
 import org.streamrune.runtime.SagaLeaseWiring;
 import org.streamrune.runtime.SagaParallelismDefault;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.runtime.SagaTypeOwnership;
 
 /**
@@ -37,10 +41,10 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * value — including a deliberate zero/negative "leave the guard off".
  *
  * <p><b>One runner per saga type.</b> The same startup hook first refuses two {@link SagaRunner}
- * beans that drive one saga type — one saga state class — over the same {@code SagaStore} ({@link
- * SagaTypeOwnership#requireOneRunnerPerSagaType}): the application does not start, and the message
- * names the state class and what each runner is built from. Two such runners load and write the
- * same rows, and each takes the replies to the other's commands for its own. One store is one
+ * beans that drive one saga type — one name their sagas declare — over the same {@code SagaStore}
+ * ({@link SagaTypeOwnership#requireOneRunnerPerSagaType}): the application does not start, and the
+ * message names the saga type and what each runner is built from. Two such runners load and write
+ * the same rows, and each takes the replies to the other's commands for its own. One store is one
  * instance, or two instances that keep the same rows ({@code SagaStore.storageIdentity()}: two
  * {@code PostgresSagaStore}s over one {@code DataSource}).
  *
@@ -59,6 +63,13 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * <p><b>Append signal.</b> The same hook hands the {@link AppendSignal} bean to every runner
  * ({@link SagaAppendSignal}), so a saga's polling subscription that names no signal itself is woken
  * by an append on a backend that signals one (SQLite).
+ *
+ * <p><b>Saga types nobody drives.</b> The same hook refuses a start while the saga stores hold
+ * sagas that are not over, or saga dead letters, of a saga type no {@link SagaRunner} bean drives
+ * ({@link SagaTypeOwnership#requireNoUnclaimedRows}), unless {@code
+ * streamrune.saga.other-service-types} lists the type or another process holds its lease live, and
+ * reports a {@code SagaTimeoutRunner} bean of a saga type no {@code SagaRunner} bean drives. With
+ * {@code streamrune.saga.enabled=false} the process keeps no sagas and runs no check.
  *
  * <p><b>Leadership.</b> With a real {@link SubscriptionLeadership} bean (not the always-leading
  * {@code NOOP}), the same hook logs one WARN per {@link SagaRunner} that carries no lease: its saga
@@ -82,18 +93,31 @@ public class SagaEventPathRetentionConfigurer
   private final Environment environment;
   // Resolved when there is a runner to hand it to: creating it opens the backend's stores.
   private final BeanProvider<AppendSignal> appendSignal;
+  private final List<SagaTimeoutRunner<?>> timeoutRunners;
+  private final BeanProvider<SagaStore> sagaStore;
+  private final BeanProvider<SagaDeadLetterStore> deadLetterStore;
+  private final List<String> otherServiceTypes;
 
   public SagaEventPathRetentionConfigurer(
       List<SagaRunner<?>> sagaRunners,
       StreamRuneMicronautProperties properties,
       @Nullable SubscriptionLeadership leadership,
       Environment environment,
-      BeanProvider<AppendSignal> appendSignal) {
+      BeanProvider<AppendSignal> appendSignal,
+      List<SagaTimeoutRunner<?>> timeoutRunners,
+      BeanProvider<SagaStore> sagaStore,
+      BeanProvider<SagaDeadLetterStore> deadLetterStore,
+      @Nullable @Property(name = "streamrune.saga.other-service-types")
+          List<String> otherServiceTypes) {
     this.sagaRunners = sagaRunners;
     this.properties = properties;
     this.environment = environment;
     this.appendSignal = appendSignal;
     this.leadership = leadership != null ? leadership : SubscriptionLeadership.NOOP;
+    this.timeoutRunners = timeoutRunners != null ? timeoutRunners : List.of();
+    this.sagaStore = sagaStore;
+    this.deadLetterStore = deadLetterStore;
+    this.otherServiceTypes = otherServiceTypes != null ? otherServiceTypes : List.of();
   }
 
   // The validators' tier: a lower value than the listeners that start the integration's runners
@@ -110,11 +134,22 @@ public class SagaEventPathRetentionConfigurer
   }
 
   /**
-   * Package-private seam: refuses two of {@code runners} that share a saga type and a store, then
-   * applies the configured window and forward fence to them.
+   * Package-private seam: refuses two of {@code runners} that share a saga type and a store, and a
+   * start while the saga stores hold sagas or saga dead letters of a saga type none of them drives,
+   * then applies the configured window and forward fence to them.
    */
   void apply(List<SagaRunner<?>> runners) {
     SagaTypeOwnership.requireOneRunnerPerSagaType(runners);
+    SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(runners, timeoutRunners);
+    if (properties.sagaEnabled() && sagaStore != null) {
+      SagaTypeOwnership.requireNoUnclaimedRows(
+          runners,
+          timeoutRunners,
+          sagaStore.orElse(null),
+          deadLetterStore != null ? deadLetterStore.orElse(null) : null,
+          leadership,
+          otherServiceTypes);
+    }
     SagaLeaseWiring.warnUngatedUnderLeadership(runners, leadership);
     if (!runners.isEmpty()) {
       SagaAppendSignal.supply(runners, appendSignal.orElse(AppendSignal.NOOP));

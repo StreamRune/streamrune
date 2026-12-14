@@ -127,7 +127,10 @@ class SagaForwardFenceStressIT extends SagaForwardFenceNodes {
     LOG.log(Level.INFO, "fence off: forward commands stored after a compensation: {0}", late);
     assertThat(SagaForwardFenceInvariant.forwardKeysOf(late))
         .as("the held saga's Ship is stored after its compensation")
-        .anyMatch(key -> key.startsWith("saga:" + sagaOf(heldOrder(seed)).value() + ":"));
+        .anyMatch(
+            key ->
+                key.startsWith(
+                    "saga:" + TYPE.value() + ":" + sagaOf(heldOrder(seed)).value() + ":"));
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -334,7 +337,7 @@ class SagaForwardFenceStressIT extends SagaForwardFenceNodes {
           PreparedStatement ps =
               conn.prepareStatement(
                   "SELECT count(*) FROM command_inbox WHERE idempotency_key LIKE ?")) {
-        ps.setString(1, "saga:" + sagaOf(order).value() + ":episode:%:comp:0");
+        ps.setString(1, "saga:" + TYPE.value() + ":" + sagaOf(order).value() + ":episode:%:comp:0");
         while (System.nanoTime() < deadline) {
           try (ResultSet rs = ps.executeQuery()) {
             rs.next();

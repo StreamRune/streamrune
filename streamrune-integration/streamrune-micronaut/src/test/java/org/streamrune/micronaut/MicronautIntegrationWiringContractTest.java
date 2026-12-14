@@ -100,6 +100,9 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
   /** The property that declares the {@link ApplicationBeans#ungatedSagaRunner()} of a start. */
   static final String UNGATED_SAGA_RUNNER = "contract.ungated-saga-runner";
 
+  static final String SAGA_STORE_NOBODY_DRIVES = "contract.saga-store-nobody-drives";
+  static final String TIMEOUT_RUNNER_NOBODY_DRIVES = "contract.timeout-runner-nobody-drives";
+
   /** The property that declares the {@link ApplicationBeans#sagaWithSubscription()} of a start. */
   static final String SAGA_WITH_SUBSCRIPTION = "contract.saga-with-subscription";
 
@@ -245,6 +248,18 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     @Requires(property = UNGATED_SAGA_RUNNER, value = "true")
     SagaRunner<ContractSagaState> ungatedSagaRunner() {
       return new UngatedSagaRunner().get();
+    }
+
+    @Singleton
+    @Requires(property = SAGA_STORE_NOBODY_DRIVES, value = "true")
+    org.streamrune.core.saga.SagaStore sagaStoreWithASagaNobodyDrives() {
+      return new ContractBeans.SagaStoreWithASagaNobodyDrives().get();
+    }
+
+    @Singleton
+    @Requires(property = TIMEOUT_RUNNER_NOBODY_DRIVES, value = "true")
+    org.streamrune.runtime.SagaTimeoutRunner<ContractSagaState> timeoutRunnerOfASagaNobodyDrives() {
+      return new ContractBeans.TimeoutRunnerOfASagaNobodyDrives().get();
     }
 
     @Singleton
@@ -433,6 +448,10 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
       }
       if (beanClass == UngatedSagaRunner.class) {
         configuration.put(UNGATED_SAGA_RUNNER, "true");
+      } else if (beanClass == ContractBeans.SagaStoreWithASagaNobodyDrives.class) {
+        configuration.put(SAGA_STORE_NOBODY_DRIVES, "true");
+      } else if (beanClass == ContractBeans.TimeoutRunnerOfASagaNobodyDrives.class) {
+        configuration.put(TIMEOUT_RUNNER_NOBODY_DRIVES, "true");
       } else if (beanClass == SagaWithSubscription.class) {
         configuration.put(SAGA_WITH_SUBSCRIPTION, "true");
       } else if (beanClass == SagaWithBuilderParallelism.class) {

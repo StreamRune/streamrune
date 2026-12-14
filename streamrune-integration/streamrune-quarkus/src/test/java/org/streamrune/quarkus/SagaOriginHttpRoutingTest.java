@@ -309,7 +309,7 @@ class SagaOriginHttpRoutingTest {
     fixture = new SagaOriginHttpFixture(routing, false);
     victimAndAttackerWaitForConfirmed();
     String reserved = reservedCorrelationIdOf(VICTIM);
-    assertThat(reserved).isEqualTo("streamrune:saga:flow-saga-victim");
+    assertThat(reserved).isEqualTo("streamrune:saga:flow-state:flow-saga-victim");
     // What a service that reads the saga's events and forwards their correlation id would send.
     assertThat(fixture.stored(Prepared.class))
         .filteredOn(prepared -> prepared.event().equals(new Prepared(VICTIM)))

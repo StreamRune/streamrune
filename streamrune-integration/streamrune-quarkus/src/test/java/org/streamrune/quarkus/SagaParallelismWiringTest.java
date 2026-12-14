@@ -61,7 +61,7 @@ import org.streamrune.test.InMemorySagaStore;
  */
 class SagaParallelismWiringTest {
 
-  private static final String SAGA_TYPE = SagaType.fromClass(FakeState.class).value();
+  private static final String SAGA_TYPE = SagaType.of("fake-state").value();
 
   /** The marker {@link #start} records in the log when the start fails. */
   private static final String START_FAILED = "<the start failed>";

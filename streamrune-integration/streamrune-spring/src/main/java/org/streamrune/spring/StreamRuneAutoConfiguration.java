@@ -1385,6 +1385,25 @@ public class StreamRuneAutoConfiguration {
   }
 
   /**
+   * Refuses a start while the saga stores hold sagas that are not over, or saga dead letters, of a
+   * saga type no {@code SagaRunner} bean drives, unless {@code streamrune.saga.other-service-types}
+   * lists it or another process holds its lease live; reports a {@code SagaTimeoutRunner} bean of a
+   * saga type no {@code SagaRunner} bean drives.
+   */
+  @Bean
+  @ConditionalOnMissingBean(SagaTypeOwnershipValidator.class)
+  public SagaTypeOwnershipValidator sagaTypeOwnershipValidator(
+      ObjectProvider<org.streamrune.runtime.SagaRunner<?>> sagaRunners,
+      ObjectProvider<org.streamrune.runtime.SagaTimeoutRunner<?>> timeoutRunners,
+      ObjectProvider<SagaStore> sagaStore,
+      ObjectProvider<SagaDeadLetterStore> deadLetterStore,
+      ObjectProvider<org.streamrune.core.subscription.SubscriptionLeadership> leadership,
+      StreamRuneProperties properties) {
+    return new SagaTypeOwnershipValidator(
+        sagaRunners, timeoutRunners, sagaStore, deadLetterStore, leadership, properties);
+  }
+
+  /**
    * After every {@code SmartLifecycle} has started: unknown {@code
    * streamrune.saga.subscriptions.<name>.parallelism} names, one line per saga runner, the refusal
    * of a pool the aggregate locks can take whole, and the pool warning.

@@ -31,6 +31,7 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
@@ -45,6 +46,11 @@ class SagaCompensationRetryLifecycleTest {
   record FakeState(SagaStatus status, String id) implements SagaState {}
 
   static final class FakeOrchestrator implements SagaOrchestrator<FakeState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
     @Override
     public Class<FakeState> stateType() {
       return FakeState.class;

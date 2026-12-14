@@ -62,8 +62,7 @@ import org.streamrune.test.InMemorySagaStore;
  */
 class SagaParallelismWiringTest {
 
-  private static final String SAGA_TYPE =
-      SagaType.fromClass(SagaEventPathRetentionWiringTest.FakeState.class).value();
+  private static final String SAGA_TYPE = SagaType.of("fake-state").value();
 
   private static final String SPEC = "saga-parallelism-wiring";
 
@@ -151,6 +150,11 @@ class SagaParallelismWiringTest {
 
   /** The orchestrator of the second saga type; it reacts to nothing. */
   static class OtherOrchestrator implements org.streamrune.core.saga.SagaOrchestrator<OtherState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("other-state");
+    }
+
     @Override
     public Class<OtherState> stateType() {
       return OtherState.class;

@@ -13,6 +13,8 @@ import java.util.Locale;
 import org.eclipse.microprofile.config.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.saga.SagaDeadLetterStore;
+import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.integration.SagaForwardFenceSetting;
@@ -22,6 +24,7 @@ import org.streamrune.runtime.SagaForwardFenceDefault;
 import org.streamrune.runtime.SagaLeaseWiring;
 import org.streamrune.runtime.SagaParallelismDefault;
 import org.streamrune.runtime.SagaRunner;
+import org.streamrune.runtime.SagaTimeoutRunner;
 import org.streamrune.runtime.SagaTypeOwnership;
 
 /**
@@ -38,10 +41,10 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * value — including a deliberate zero/negative "leave the guard off".
  *
  * <p><b>One runner per saga type.</b> The same startup hook first refuses two {@link SagaRunner}
- * beans that drive one saga type — one saga state class — over the same {@code SagaStore} ({@link
- * SagaTypeOwnership#requireOneRunnerPerSagaType}): the application does not start, and the message
- * names the state class and what each runner is built from. Two such runners load and write the
- * same rows, and each takes the replies to the other's commands for its own. One store is one
+ * beans that drive one saga type — one name their sagas declare — over the same {@code SagaStore}
+ * ({@link SagaTypeOwnership#requireOneRunnerPerSagaType}): the application does not start, and the
+ * message names the saga type and what each runner is built from. Two such runners load and write
+ * the same rows, and each takes the replies to the other's commands for its own. One store is one
  * instance, or two instances that keep the same rows ({@code SagaStore.storageIdentity()}: two
  * {@code PostgresSagaStore}s over one {@code DataSource}).
  *
@@ -57,6 +60,13 @@ import org.streamrune.runtime.SagaTypeOwnership;
  * per-subscription keys are read from the application's {@code Config} bean. An unreadable value
  * fails startup; a subscription name no runner is bound to fails it later, in {@link
  * SagaParallelismStartupCheck}, once every subscription is built.
+ *
+ * <p><b>Saga types nobody drives.</b> The same hook refuses a start while the saga stores hold
+ * sagas that are not over, or saga dead letters, of a saga type no {@link SagaRunner} bean drives
+ * ({@link SagaTypeOwnership#requireNoUnclaimedRows}), unless {@code
+ * streamrune.saga.other-service-types} lists the type or another process holds its lease live, and
+ * reports a {@code SagaTimeoutRunner} bean of a saga type no {@code SagaRunner} bean drives. With
+ * {@code streamrune.saga.enabled=false} the process keeps no sagas and runs no check.
  *
  * <p><b>Append signal.</b> The same hook hands the {@link AppendSignal} bean to every runner
  * ({@link SagaAppendSignal}), so a saga's polling subscription that names no signal itself is woken
@@ -93,6 +103,9 @@ public class SagaEventPathRetentionConfigurer {
   private final Instance<SubscriptionLeadership> leadership;
   private final Instance<Config> config;
   private final Instance<AppendSignal> appendSignal;
+  private final List<SagaTimeoutRunner<?>> timeoutRunners;
+  private final Instance<SagaStore> sagaStore;
+  private final Instance<SagaDeadLetterStore> deadLetterStore;
 
   @jakarta.inject.Inject
   public SagaEventPathRetentionConfigurer(
@@ -100,12 +113,18 @@ public class SagaEventPathRetentionConfigurer {
       StreamRuneQuarkusProperties properties,
       Instance<SubscriptionLeadership> leadership,
       Instance<Config> config,
-      Instance<AppendSignal> appendSignal) {
+      Instance<AppendSignal> appendSignal,
+      @All List<SagaTimeoutRunner<?>> timeoutRunners,
+      Instance<SagaStore> sagaStore,
+      Instance<SagaDeadLetterStore> deadLetterStore) {
     this.sagaRunners = sagaRunners;
     this.properties = properties;
     this.leadership = leadership;
     this.config = config;
     this.appendSignal = appendSignal;
+    this.timeoutRunners = timeoutRunners;
+    this.sagaStore = sagaStore;
+    this.deadLetterStore = deadLetterStore;
   }
 
   /**
@@ -123,6 +142,9 @@ public class SagaEventPathRetentionConfigurer {
     this.leadership = null;
     this.config = null;
     this.appendSignal = null;
+    this.timeoutRunners = List.of();
+    this.sagaStore = null;
+    this.deadLetterStore = null;
   }
 
   /**
@@ -135,6 +157,16 @@ public class SagaEventPathRetentionConfigurer {
    */
   public void apply(@Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent event) {
     SagaTypeOwnership.requireOneRunnerPerSagaType(sagaRunners);
+    SagaTypeOwnership.reportTimeoutRunnersWithoutASagaRunner(sagaRunners, timeoutRunners);
+    if (properties.saga().enabled()) {
+      SagaTypeOwnership.requireNoUnclaimedRows(
+          sagaRunners,
+          timeoutRunners,
+          sagaStore.isResolvable() ? sagaStore.get() : null,
+          deadLetterStore.isResolvable() ? deadLetterStore.get() : null,
+          LeadershipInstances.resolve(leadership),
+          properties.saga().otherServiceTypes().orElse(List.of()));
+    }
     SagaLeaseWiring.warnUngatedUnderLeadership(
         sagaRunners, LeadershipInstances.resolve(leadership));
     if (!sagaRunners.isEmpty()) {

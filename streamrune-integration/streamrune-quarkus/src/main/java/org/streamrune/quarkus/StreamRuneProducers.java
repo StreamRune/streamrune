@@ -1203,7 +1203,7 @@ public class StreamRuneProducers {
    * object: each {@code SagaRunner} producer of the application that takes a {@code SagaStore}
    * parameter, the compensation-retry sweepers and the saga dead-letter wiring work on it. Runners
    * that share their rows so share their store, which is the first thing the startup check that
-   * refuses two saga runners over one saga state class and one store compares ({@code
+   * refuses two saga runners of one saga type and one store compares ({@code
    * SagaTypeOwnership.requireOneRunnerPerSagaType}). The product cannot be {@code @Singleton} like
    * the other shared products of this class, because the disabled case answers {@code null}, which
    * CDI permits for a dependent bean only.

@@ -27,6 +27,7 @@ import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.runtime.LocalStripedLocker;
 import org.streamrune.runtime.PollingEventSubscription;
@@ -47,6 +48,11 @@ class SagaParallelismAgroalAbsentTest {
   record State(SagaStatus status, String id) implements SagaState {}
 
   static final class Orchestrator implements SagaOrchestrator<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     @Override
     public Class<State> stateType() {
       return State.class;

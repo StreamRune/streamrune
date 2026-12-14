@@ -40,6 +40,7 @@ final class SagaForwardFenceInvariant {
         FROM command_inbox f
         JOIN command_inbox c
           ON split_part(c.idempotency_key, ':', 2) = split_part(f.idempotency_key, ':', 2)
+         AND split_part(c.idempotency_key, ':', 3) = split_part(f.idempotency_key, ':', 3)
        WHERE c.idempotency_key LIKE 'saga:%:episode:%:comp:%'
          AND f.idempotency_key LIKE 'saga:%'
          AND f.idempotency_key NOT LIKE 'saga:%:episode:%'
@@ -146,10 +147,10 @@ final class SagaForwardFenceInvariant {
     try (Connection conn = dataSource.getConnection();
         PreparedStatement ps =
             conn.prepareStatement(
-                "SELECT split_part(idempotency_key, ':', 2),"
-                    + " count(DISTINCT split_part(idempotency_key, ':', 4))"
+                "SELECT split_part(idempotency_key, ':', 3),"
+                    + " count(DISTINCT split_part(idempotency_key, ':', 5))"
                     + " FROM command_inbox WHERE idempotency_key LIKE 'saga:%:episode:%:comp:%'"
-                    + " GROUP BY 1 HAVING count(DISTINCT split_part(idempotency_key, ':', 4)) > 1");
+                    + " GROUP BY 1 HAVING count(DISTINCT split_part(idempotency_key, ':', 5)) > 1");
         ResultSet rs = ps.executeQuery()) {
       while (rs.next()) {
         twice.put(rs.getString(1), "compensation keys of " + rs.getLong(2) + " episodes");
@@ -166,7 +167,7 @@ final class SagaForwardFenceInvariant {
             conn.prepareStatement(
                 "SELECT idempotency_key FROM command_inbox WHERE idempotency_key LIKE ?"
                     + " ORDER BY idempotency_key")) {
-      ps.setString(1, "saga:" + sagaId + ":episode:%:comp:%");
+      ps.setString(1, "saga:%:" + sagaId + ":episode:%:comp:%");
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           keys.add(rs.getString(1));

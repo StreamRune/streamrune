@@ -30,6 +30,7 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.postgres.PostgresSagaStore;
 import org.streamrune.runtime.BackgroundRelayHealthContributor;
 import org.streamrune.runtime.SagaRunner;
@@ -81,6 +82,11 @@ class SagaTypeOwnershipContainerWiringTest {
 
   static class OrderOrchestrator extends NoOpOrchestrator<OrderState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
+    @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
     }
@@ -94,6 +100,11 @@ class SagaTypeOwnershipContainerWiringTest {
   static final class RefundOrchestrator extends OrderOrchestrator {}
 
   static final class ShipmentOrchestrator extends NoOpOrchestrator<ShipmentState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("shipment-state");
+    }
+
     @Override
     public Class<ShipmentState> stateType() {
       return ShipmentState.class;
@@ -253,7 +264,7 @@ class SagaTypeOwnershipContainerWiringTest {
     assertTrue(
         refusal.getMessage().contains("Two SagaRunner instances drive the saga type"),
         refusal.getMessage());
-    assertTrue(refusal.getMessage().contains(OrderState.class.getName()), refusal.getMessage());
+    assertTrue(refusal.getMessage().contains("the saga type order-state"), refusal.getMessage());
     assertTrue(
         refusal.getMessage().contains(OrderOrchestrator.class.getName()), refusal.getMessage());
     assertTrue(
@@ -296,7 +307,9 @@ class SagaTypeOwnershipContainerWiringTest {
   @Test
   void theRefusalRunsAheadOfTheListenersThatStartRunners() {
     int refusal =
-        new SagaEventPathRetentionConfigurer(List.of(), null, null, null, null).getOrder();
+        new SagaEventPathRetentionConfigurer(
+                List.of(), null, null, null, null, null, null, null, null)
+            .getOrder();
     int runnerStarter =
         new StreamRuneLifecycle(null, null, null, null, null, null, null, null, null).getOrder();
     int sweeperStarter =

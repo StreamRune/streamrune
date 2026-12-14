@@ -27,6 +27,7 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.postgres.PostgresSagaStore;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
@@ -77,6 +78,11 @@ class SagaTypeOwnershipContainerWiringTest {
 
   static class OrderOrchestrator extends NoOpOrchestrator<OrderState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
+    @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
     }
@@ -90,6 +96,11 @@ class SagaTypeOwnershipContainerWiringTest {
   static final class RefundOrchestrator extends OrderOrchestrator {}
 
   static final class ShipmentOrchestrator extends NoOpOrchestrator<ShipmentState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("shipment-state");
+    }
+
     @Override
     public Class<ShipmentState> stateType() {
       return ShipmentState.class;
@@ -243,7 +254,7 @@ class SagaTypeOwnershipContainerWiringTest {
                   assertThat(rootOf(thrown))
                       .isInstanceOf(IllegalStateException.class)
                       .hasMessageContaining("Two SagaRunner instances drive the saga type")
-                      .hasMessageContaining(OrderState.class.getName())
+                      .hasMessageContaining("the saga type order-state")
                       .hasMessageContaining(OrderOrchestrator.class.getName())
                       .hasMessageContaining(RefundOrchestrator.class.getName()));
     }

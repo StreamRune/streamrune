@@ -56,7 +56,7 @@ import org.streamrune.test.InMemorySagaStore;
  */
 class SagaParallelismWiringTest {
 
-  private static final String SAGA_TYPE = SagaType.fromClass(FakeState.class).value();
+  private static final String SAGA_TYPE = SagaType.of("fake-state").value();
 
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()

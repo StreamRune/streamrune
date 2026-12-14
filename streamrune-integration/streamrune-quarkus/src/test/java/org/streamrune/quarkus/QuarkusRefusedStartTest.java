@@ -447,7 +447,7 @@ class QuarkusRefusedStartTest {
       List.of(
           RelayComponentNames.INBOX_RETENTION_SWEEPER,
           RelayComponentNames.SAGA_DEAD_LETTER_RETENTION_SWEEPER,
-          "saga-compensation-retry-" + SagaType.fromClass(FakeState.class).value(),
+          "saga-compensation-retry-" + SagaType.of("fake-state").value(),
           "streamrune-poll-" + SseEventFeed.SUBSCRIPTION_NAME.value());
 
   /**

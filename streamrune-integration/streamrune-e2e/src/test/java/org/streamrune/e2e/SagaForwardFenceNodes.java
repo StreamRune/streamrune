@@ -124,7 +124,7 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
 
   record State(SagaStatus status, String orderId) implements SagaState {}
 
-  static final SagaType TYPE = SagaType.fromClass(State.class);
+  static final SagaType TYPE = SagaType.of("state");
 
   /** The saga's deadline in the cases that move a clock past it. */
   static final Duration TIMEOUT = Duration.ofMinutes(5);
@@ -179,7 +179,14 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
 
   /** The key of the {@code index}-th forward command the saga dispatched for {@code trigger}. */
   static String forwardKey(String orderId, EventEnvelope trigger, int index) {
-    return "saga:" + sagaOf(orderId).value() + ":" + trigger.globalOffset().value() + ":" + index;
+    return "saga:"
+        + TYPE.value()
+        + ":"
+        + sagaOf(orderId).value()
+        + ":"
+        + trigger.globalOffset().value()
+        + ":"
+        + index;
   }
 
   static ObjectMapper mapper() {
@@ -222,6 +229,11 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
    * and a refund.
    */
   static final class OrderSaga implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     private final Duration timeout;
     volatile boolean startAlsoShips = true;
 
@@ -518,7 +530,6 @@ abstract class SagaForwardFenceNodes extends E2ETestBase {
               .decider(saga)
               .sagaStore(rows)
               .commandBus(bus)
-              .sagaType(TYPE)
               .clock(clock)
               .sagaRunner(runner)
               .batchSize(1_000)

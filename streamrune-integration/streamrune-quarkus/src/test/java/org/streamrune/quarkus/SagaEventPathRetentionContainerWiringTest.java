@@ -37,6 +37,7 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.runtime.SagaEventPathRetention;
 import org.streamrune.runtime.SagaForwardFenceDefault;
@@ -65,6 +66,11 @@ class SagaEventPathRetentionContainerWiringTest {
   record FakeState(SagaStatus status, String id) implements SagaState {}
 
   static final class FakeOrchestrator implements SagaOrchestrator<FakeState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
     @Override
     public Class<FakeState> stateType() {
       return FakeState.class;

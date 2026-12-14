@@ -47,6 +47,7 @@ import org.streamrune.core.saga.SagaDeadLetterStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.postgres.LeaseBasedLeadership;
 import org.streamrune.postgres.PostgresCommandInbox;
 import org.streamrune.runtime.AnnotationAuthorizationInterceptor;
@@ -2188,6 +2189,11 @@ class MicronautBeanWiringTest {
       when(commandBus.supportsIdempotentExecution()).thenReturn(true);
       org.streamrune.core.saga.SagaDecider<OrderingEncryptedSagaState> decider =
           new org.streamrune.core.saga.SagaDecider<>() {
+            @Override
+            public SagaType sagaType() {
+              return SagaType.of("ordering-encrypted-saga-state");
+            }
+
             @Override
             public Class<OrderingEncryptedSagaState> stateType() {
               return OrderingEncryptedSagaState.class;
