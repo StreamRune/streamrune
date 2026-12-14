@@ -271,7 +271,6 @@ class SagaTimeoutRunnerParallelClaimTest {
               .decider(p.saga)
               .sagaStore(p.sagaStore)
               .commandBus(p.bus)
-              .sagaType(SagaStepLockFixture.TYPE)
               .clock(p.clock)
               .stepLock(p.lock)
               .build();
@@ -706,7 +705,6 @@ class SagaTimeoutRunnerParallelClaimTest {
               .decider(p.saga)
               .sagaStore(p.sagaStore)
               .commandBus(p.bus)
-              .sagaType(SagaStepLockFixture.TYPE)
               .clock(p.clock)
               .sagaRunner(p.runner)
               .claimWait(claimWait)

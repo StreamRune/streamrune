@@ -6,7 +6,6 @@ import static org.streamrune.runtime.NamingQuarantineFixtures.CUSTOMERS;
 import static org.streamrune.runtime.NamingQuarantineFixtures.FIXED;
 import static org.streamrune.runtime.NamingQuarantineFixtures.ORDERS;
 import static org.streamrune.runtime.NamingQuarantineFixtures.PAYMENTS;
-import static org.streamrune.runtime.NamingQuarantineFixtures.SAGA_TYPE;
 import static org.streamrune.runtime.NamingQuarantineFixtures.SHIPMENTS;
 import static org.streamrune.runtime.NamingQuarantineFixtures.STOCK;
 import static org.streamrune.runtime.NamingQuarantineFixtures.sagaId;
@@ -358,7 +357,6 @@ class SagaSystemPrincipalScopeTest {
             .decider(w.flow)
             .sagaStore(w.sagas)
             .commandBus(sagaBus)
-            .sagaType(SAGA_TYPE)
             .stepLock(new SagaStepLock())
             .clock(w.clock)
             .build();

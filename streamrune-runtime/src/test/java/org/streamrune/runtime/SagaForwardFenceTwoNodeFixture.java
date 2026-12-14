@@ -205,7 +205,6 @@ final class SagaForwardFenceTwoNodeFixture implements AutoCloseable {
               .decider(saga)
               .sagaStore(sagaStore)
               .commandBus(bus)
-              .sagaType(SagaStepLockFixture.TYPE)
               .clock(clock)
               .sagaRunner(runner)
               .batchSize(1_000)
@@ -302,14 +301,18 @@ final class SagaForwardFenceTwoNodeFixture implements AutoCloseable {
     for (EventEnvelope event : eventStore.readGlobalStream(GlobalOffset.initial(), 100_000)) {
       for (int index = 0; index < 4; index++) {
         inbox
-            .find(SagaCommandDispatch.forwardKey(sagaId, event.globalOffset().value(), index))
+            .find(
+                SagaCommandDispatch.forwardKey(
+                    SagaStepLockFixture.TYPE, sagaId, event.globalOffset().value(), index))
             .ifPresent(forward::add);
       }
     }
     for (long episode = 1; episode <= 20; episode++) {
       for (int index = 0; index < 4; index++) {
         inbox
-            .find(SagaCommandDispatch.episodeCompensationKey(sagaId, episode, index))
+            .find(
+                SagaCommandDispatch.episodeCompensationKey(
+                    SagaStepLockFixture.TYPE, sagaId, episode, index))
             .ifPresent(compensation::add);
       }
     }

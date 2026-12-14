@@ -1453,7 +1453,7 @@ public final class SagaDeadLetterReplayer {
   }
 
   private SagaType sagaType() {
-    return SagaType.fromClass(stateType());
+    return sagaRunner.sagaType();
   }
 
   private ReplayOutcome record(ReplayOutcome outcome) {

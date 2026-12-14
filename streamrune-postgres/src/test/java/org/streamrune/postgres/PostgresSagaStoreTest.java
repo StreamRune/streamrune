@@ -94,7 +94,7 @@ class PostgresSagaStoreTest {
   PostgresSagaStore sagaStore;
 
   SagaId casId = SagaId.of("saga-cas-1");
-  SagaType casType = SagaType.of("TestSaga");
+  SagaType casType = SagaType.of("test-saga");
   TestSagaState casState = new TestSagaState(SagaStatus.RUNNING, "order-cas");
 
   @BeforeAll
@@ -438,7 +438,7 @@ class PostgresSagaStoreTest {
     var id = SagaId.of("saga-order-1");
     var state = new TestSagaState(SagaStatus.RUNNING, "order-1");
 
-    sagaStore.create(id, SagaType.of("TestSaga"), state, SagaStatus.RUNNING);
+    sagaStore.create(id, SagaType.of("test-saga"), state, SagaStatus.RUNNING);
 
     var loaded = sagaStore.load(id, casType, TestSagaState.class);
     assertTrue(loaded.isPresent());
@@ -451,12 +451,12 @@ class PostgresSagaStoreTest {
     var id = SagaId.of("saga-order-2");
     sagaStore.create(
         id,
-        SagaType.of("TestSaga"),
+        SagaType.of("test-saga"),
         new TestSagaState(SagaStatus.STARTED, "order-2"),
         SagaStatus.STARTED);
     sagaStore.update(
         id,
-        SagaType.of("TestSaga"),
+        SagaType.of("test-saga"),
         new TestSagaState(SagaStatus.RUNNING, "order-2"),
         SagaStatus.RUNNING,
         1L);
@@ -471,12 +471,12 @@ class PostgresSagaStoreTest {
     var id = SagaId.of("saga-version");
     sagaStore.create(
         id,
-        SagaType.of("TestSaga"),
+        SagaType.of("test-saga"),
         new TestSagaState(SagaStatus.STARTED, "order-v"),
         SagaStatus.STARTED);
     sagaStore.update(
         id,
-        SagaType.of("TestSaga"),
+        SagaType.of("test-saga"),
         new TestSagaState(SagaStatus.RUNNING, "order-v"),
         SagaStatus.RUNNING,
         1L);
@@ -496,12 +496,12 @@ class PostgresSagaStoreTest {
     var id = SagaId.of("saga-terminal");
     sagaStore.create(
         id,
-        SagaType.of("TestSaga"),
+        SagaType.of("test-saga"),
         new TestSagaState(SagaStatus.RUNNING, "order-t"),
         SagaStatus.RUNNING);
     sagaStore.update(
         id,
-        SagaType.of("TestSaga"),
+        SagaType.of("test-saga"),
         new TestSagaState(SagaStatus.COMPLETED, "order-t"),
         SagaStatus.COMPLETED,
         1L);
@@ -513,7 +513,7 @@ class PostgresSagaStoreTest {
             () ->
                 sagaStore.update(
                     id,
-                    SagaType.of("TestSaga"),
+                    SagaType.of("test-saga"),
                     new TestSagaState(SagaStatus.RUNNING, "order-t"),
                     SagaStatus.RUNNING,
                     2L));
@@ -534,16 +534,16 @@ class PostgresSagaStoreTest {
     var id = SagaId.of("saga-order-3");
     sagaStore.create(
         id,
-        SagaType.of("TestSaga"),
+        SagaType.of("test-saga"),
         new TestSagaState(SagaStatus.RUNNING, "order-3"),
         SagaStatus.RUNNING);
-    sagaStore.delete(id, SagaType.of("TestSaga"));
+    sagaStore.delete(id, SagaType.of("test-saga"));
     assertTrue(sagaStore.load(id, casType, TestSagaState.class).isEmpty());
   }
 
   @Test
   void delete_nonexistent_is_noop() {
-    assertDoesNotThrow(() -> sagaStore.delete(SagaId.of("never-saved"), SagaType.of("TestSaga")));
+    assertDoesNotThrow(() -> sagaStore.delete(SagaId.of("never-saved"), SagaType.of("test-saga")));
   }
 
   @Test
@@ -561,7 +561,7 @@ class PostgresSagaStoreTest {
   void findTimedOut_excludes_faulted_sagas() {
     var running = SagaId.of("saga-running-to");
     var faulted = SagaId.of("saga-faulted-to");
-    var type = SagaType.of("TimeoutSaga");
+    var type = SagaType.of("timeout-saga");
     sagaStore.create(
         running, type, new TestSagaState(SagaStatus.RUNNING, "order-r"), SagaStatus.RUNNING);
     sagaStore.create(
@@ -581,7 +581,7 @@ class PostgresSagaStoreTest {
     // the full enum partition (see SagaStatusTest#activeStatuses_areExactlyTheNonHaltedSet, and the
     // idx_saga_state_deadline_timeout partial-index predicate, which must match the forward
     // STARTED/RUNNING set exactly).
-    var type = SagaType.of("AllStatusesTimeoutSaga");
+    var type = SagaType.of("all-statuses-timeout-saga");
 
     var started = SagaId.of("saga-started-allstatus");
     var running = SagaId.of("saga-running-allstatus");
@@ -616,7 +616,7 @@ class PostgresSagaStoreTest {
   @Test
   void load_returns_persisted_status_even_when_it_differs_from_state_status() {
     var sagaId = SagaId.of("saga-status-divergence");
-    var sagaType = SagaType.of("TestSaga");
+    var sagaType = SagaType.of("test-saga");
     // state.status() == RUNNING, but the framework persists COMPENSATED
     SagaState running = new TestSaga(SagaStatus.RUNNING);
     sagaStore.create(sagaId, sagaType, running, SagaStatus.COMPENSATED); // framework override
@@ -630,8 +630,8 @@ class PostgresSagaStoreTest {
 
   @Test
   void findByStatus_filtersTypeAndStatus_newestFirst_limited() throws Exception {
-    var type = SagaType.of("StatusOrderSaga");
-    var otherType = SagaType.of("StatusPaymentSaga");
+    var type = SagaType.of("status-order-saga");
+    var otherType = SagaType.of("status-payment-saga");
 
     var oldest = SagaId.of("status-faulted-oldest");
     var middle = SagaId.of("status-faulted-middle");
@@ -660,7 +660,7 @@ class PostgresSagaStoreTest {
 
   @Test
   void findByStatus_empty_whenNoMatch() {
-    var type = SagaType.of("StatusEmptySaga");
+    var type = SagaType.of("status-empty-saga");
     sagaStore.create(
         SagaId.of("status-running-only"),
         type,
@@ -674,7 +674,7 @@ class PostgresSagaStoreTest {
 
   @Test
   void findCompensating_returnsOnlyCompensatingRows_withUpdatedAt() {
-    var type = SagaType.of("CompSweepSaga");
+    var type = SagaType.of("comp-sweep-saga");
     var compensating = SagaId.of("comp-sweep-compensating");
     sagaStore.create(
         compensating,
@@ -706,7 +706,7 @@ class PostgresSagaStoreTest {
 
   @Test
   void findCompensating_appliesAgeCutoff_excludesRowsNewerThanCutoff() {
-    var type = SagaType.of("CompCutoffSaga");
+    var type = SagaType.of("comp-cutoff-saga");
     sagaStore.create(
         SagaId.of("comp-cutoff-fresh"),
         type,
@@ -722,7 +722,7 @@ class PostgresSagaStoreTest {
 
   @Test
   void findCompensating_ordersOldestFirst_respectsLimit() throws Exception {
-    var type = SagaType.of("CompOrderSaga");
+    var type = SagaType.of("comp-order-saga");
     var oldest = SagaId.of("comp-order-oldest");
     var middle = SagaId.of("comp-order-middle");
     var newest = SagaId.of("comp-order-newest");
@@ -756,7 +756,7 @@ class PostgresSagaStoreTest {
     // the
     // deadline start, which activity does not move, so this saga has blown its 1h SLA and MUST be
     // selected — even though it was active 5 min ago. An inactivity (updated_at) reading fails it.
-    var type = SagaType.of("MultiStepAbsoluteSaga");
+    var type = SagaType.of("multi-step-absolute-saga");
     var saga = SagaId.of("multistep-running-absolute");
     sagaStore.create(saga, type, new TestSagaState(SagaStatus.RUNNING, "o"), SagaStatus.RUNNING);
     Instant now = Instant.now();
@@ -773,7 +773,7 @@ class PostgresSagaStoreTest {
     // COMPENSATING episode (claimed 5 min ago) must NOT be re-selected even though it was created
     // long ago — this is what spaces out crash-resume re-drives. But once its updated_at ages past
     // the cutoff it IS re-picked.
-    var type = SagaType.of("CompensatingInactivitySaga");
+    var type = SagaType.of("compensating-inactivity-saga");
     var saga = SagaId.of("compensating-inactivity");
     sagaStore.create(
         saga, type, new TestSagaState(SagaStatus.COMPENSATING, "o"), SagaStatus.COMPENSATING);
@@ -823,8 +823,8 @@ class PostgresSagaStoreTest {
   @Test
   void create_whenSameIdOwnedByDifferentType_throwsLoudCollision_notSilentOptimisticLock() {
     var sagaId = SagaId.of("order-collision-1");
-    var fulfillmentType = SagaType.fromClass(FulfillmentState.class);
-    var refundType = SagaType.fromClass(RefundState.class);
+    var fulfillmentType = SagaType.of("fulfillment-state");
+    var refundType = SagaType.of("refund-state");
     sagaStore.create(
         sagaId,
         fulfillmentType,
@@ -848,8 +848,8 @@ class PostgresSagaStoreTest {
   @Test
   void typeScopedLoad_ofAForeignType_returnsEmpty_soTheSecondTypeIsNotServedTheFirstTypesState() {
     var sagaId = SagaId.of("order-collision-2");
-    var fulfillmentType = SagaType.fromClass(FulfillmentState.class);
-    var refundType = SagaType.fromClass(RefundState.class);
+    var fulfillmentType = SagaType.of("fulfillment-state");
+    var refundType = SagaType.of("refund-state");
     sagaStore.create(
         sagaId,
         fulfillmentType,
@@ -867,8 +867,8 @@ class PostgresSagaStoreTest {
   @Test
   void update_ofAForeignType_isRejected_soCrossTypeStateCannotBeOverwritten() {
     var sagaId = SagaId.of("order-collision-3");
-    var fulfillmentType = SagaType.fromClass(FulfillmentState.class);
-    var refundType = SagaType.fromClass(RefundState.class);
+    var fulfillmentType = SagaType.of("fulfillment-state");
+    var refundType = SagaType.of("refund-state");
     sagaStore.create(
         sagaId,
         fulfillmentType,
@@ -895,8 +895,8 @@ class PostgresSagaStoreTest {
   void typeScopedDelete_ofAForeignType_isNoOp_soCrossTypeStateCannotBeDeleted() {
     // A delete stamped with the wrong saga_type must not remove the owning type's row.
     var sagaId = SagaId.of("order-collision-delete");
-    var fulfillmentType = SagaType.fromClass(FulfillmentState.class);
-    var refundType = SagaType.fromClass(RefundState.class);
+    var fulfillmentType = SagaType.of("fulfillment-state");
+    var refundType = SagaType.of("refund-state");
     sagaStore.create(
         sagaId,
         fulfillmentType,
@@ -916,7 +916,7 @@ class PostgresSagaStoreTest {
     // A genuine same-type concurrent-create race must stay a benign OptimisticLockException (the
     // SagaRunner's start-event dedup), NOT a loud collision.
     var sagaId = SagaId.of("order-collision-4");
-    var fulfillmentType = SagaType.fromClass(FulfillmentState.class);
+    var fulfillmentType = SagaType.of("fulfillment-state");
     sagaStore.create(
         sagaId,
         fulfillmentType,
@@ -1120,7 +1120,8 @@ class PostgresSagaStoreTest {
         assertThrows(
             SagaTypeCollisionException.class,
             () ->
-                sagaStore.create(HOSTILE, SagaType.of("OtherSaga"), casState, SagaStatus.RUNNING)));
+                sagaStore.create(
+                    HOSTILE, SagaType.of("other-saga"), casState, SagaStatus.RUNNING)));
     assertLogSafe(
         assertThrows(
             OptimisticLockException.class,

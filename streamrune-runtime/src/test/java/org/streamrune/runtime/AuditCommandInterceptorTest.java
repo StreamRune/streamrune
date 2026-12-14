@@ -150,7 +150,7 @@ class AuditCommandInterceptorTest {
   void after_savesTheBoundSagaOriginsCorrelationId_whateverTheContextHolds() {
     SagaOrigin origin = SagaOrigins.of("order-saga-42");
     var cause = new StreamRuneContext.DispatchCause(null, origin);
-    CorrelationId reserved = CorrelationId.of("streamrune:saga:order-saga-42");
+    CorrelationId reserved = CorrelationId.of("streamrune:saga:test-saga:order-saga-42");
 
     // As saga dispatch binds it; an application's own context beside the origin; no context.
     for (CorrelationId bound :

@@ -2,7 +2,6 @@ package org.streamrune.core.projection;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.regex.Pattern;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.types.ProjectionName;
 
@@ -11,10 +10,11 @@ import org.streamrune.core.types.ProjectionName;
  * repository to persist read models in PostgreSQL.
  *
  * <p>The projection name namespaces this projection's read models in the {@link
- * ProjectionRepository}. Two projections with the same name silently share (and overwrite) each
- * other's read models, so names must be unique across the application — including across packages,
- * since the derived name uses the simple class name only. All read models saved under one name must
- * also be of a single Java type (see the one-type-per-projection-name contract on {@link
+ * ProjectionRepository}: every projection passes its name to the constructor, and the name is not
+ * derived from the class, so renaming or moving the class leaves the read models where they are.
+ * Two projections with the same name silently share (and overwrite) each other's read models, so
+ * names must be unique across the application. All read models saved under one name must also be of
+ * a single Java type (see the one-type-per-projection-name contract on {@link
  * ProjectionRepository}). The name should also match the name the projection is registered under
  * for offset tracking (e.g. {@code @ProjectionConfig.name()} or the name passed to a projection
  * runner); otherwise offsets and read models are tracked under different keys.
@@ -43,11 +43,6 @@ import org.streamrune.core.types.ProjectionName;
  */
 public abstract class BaseProjection implements Projection {
 
-  private static final String PROJECTION_SUFFIX = "Projection";
-
-  /** The read-model name rule of JdbcProjectionRepository, the strictest built-in repository. */
-  private static final Pattern DERIVED_NAME = Pattern.compile("[a-z_][a-z0-9_]{0,57}");
-
   /**
    * The repository this projection was constructed with. Outside a batch the helpers write through
    * it; inside {@code process} write through the helpers only (see the class javadoc).
@@ -72,25 +67,11 @@ public abstract class BaseProjection implements Projection {
   private final ThreadLocal<ProjectionRepository> transactionalRepository = new ThreadLocal<>();
 
   /**
-   * Derives the projection name from the simple class name: the {@code Projection} suffix is
-   * removed and the rest is converted to snake_case (e.g. {@code CartViewProjection} becomes {@code
-   * cart_view}, {@code OrderProjection} becomes {@code order}). The derived name always matches
-   * {@code [a-z_][a-z0-9_]{0,57}}, so every repository, JdbcProjectionRepository included, stores
-   * it as given.
+   * Creates the projection with its name.
    *
-   * @throws IllegalStateException if no valid name can be derived (anonymous class, a class named
-   *     exactly {@code Projection}, or a class name with characters other than ASCII letters,
-   *     digits and underscores, or too long) — use {@link #BaseProjection(ProjectionRepository,
-   *     String)} instead
-   */
-  protected BaseProjection(ProjectionRepository repository) {
-    this.repository = repository;
-    this.projectionName = ProjectionName.of(deriveProjectionName(getClass().getSimpleName()));
-  }
-
-  /**
-   * Uses the given explicit projection name instead of deriving one from the class name.
-   *
+   * @param repository the repository the projection's read models are stored in
+   * @param projectionName the projection's name, the namespace of its read models; keep it when the
+   *     class is renamed or moved
    * @throws IllegalArgumentException if {@code projectionName} is null or blank
    */
   protected BaseProjection(ProjectionRepository repository, String projectionName) {
@@ -172,57 +153,5 @@ public abstract class BaseProjection implements Projection {
   /** Returns the projection name, the namespace of its read models in the repository. */
   protected ProjectionName projectionName() {
     return projectionName;
-  }
-
-  /**
-   * The snake_case projection name for a simple class name: the {@code Projection} suffix removed,
-   * an underscore before each upper-case letter that starts a word, everything lower-cased ({@code
-   * HTTPRequestLog} becomes {@code http_request_log}).
-   *
-   * @throws IllegalStateException if the result does not match {@code [a-z_][a-z0-9_]{0,57}}
-   */
-  static String deriveProjectionName(String simpleName) {
-    String stem =
-        simpleName.endsWith(PROJECTION_SUFFIX)
-            ? simpleName.substring(0, simpleName.length() - PROJECTION_SUFFIX.length())
-            : simpleName;
-    StringBuilder snake = new StringBuilder(stem.length() + 8);
-    for (int i = 0; i < stem.length(); i++) {
-      char c = stem.charAt(i);
-      if (Character.isUpperCase(c) && i > 0 && startsWord(stem, i)) {
-        snake.append('_');
-      }
-      snake.append(Character.toLowerCase(c));
-    }
-    String name = snake.toString();
-    if (!DERIVED_NAME.matcher(name).matches()) {
-      throw new IllegalStateException(
-          "Cannot derive a projection name from "
-              + (simpleName.isEmpty()
-                  ? "an anonymous class"
-                  : "the class name '" + simpleName + "'")
-              + ": the derived name '"
-              + name
-              + "' must match [a-z_][a-z0-9_]{0,57}; pass an explicit name via"
-              + " BaseProjection(repository, projectionName)");
-    }
-    return name;
-  }
-
-  /**
-   * Whether the upper-case letter at {@code i} starts a new word: {@code cartView}, {@code
-   * SKUList}.
-   */
-  private static boolean startsWord(String stem, int i) {
-    char previous = stem.charAt(i - 1);
-    if (previous == '_') {
-      return false;
-    }
-    if (Character.isLowerCase(previous) || Character.isDigit(previous)) {
-      return true;
-    }
-    return Character.isUpperCase(previous)
-        && i + 1 < stem.length()
-        && Character.isLowerCase(stem.charAt(i + 1));
   }
 }

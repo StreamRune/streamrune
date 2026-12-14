@@ -72,6 +72,11 @@ class SagaTwoTypesRoutingTest {
 
   static final class PaymentSaga extends CountingSaga<PaymentState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("payment-state");
+    }
+
+    @Override
     public Class<PaymentState> stateType() {
       return PaymentState.class;
     }
@@ -100,6 +105,11 @@ class SagaTwoTypesRoutingTest {
   }
 
   static final class ShippingSaga extends CountingSaga<ShippingState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("shipping-state");
+    }
+
     @Override
     public Class<ShippingState> stateType() {
       return ShippingState.class;
@@ -211,19 +221,19 @@ class SagaTwoTypesRoutingTest {
             origin));
   }
 
-  private static SagaOrigin origin(Class<? extends SagaState> stateType, SagaId sagaId) {
-    return SagaOrigin.dispatchedBy(SagaType.fromClass(stateType), sagaId);
+  private static SagaOrigin origin(SagaType sagaType, SagaId sagaId) {
+    return SagaOrigin.dispatchedBy(sagaType, sagaId);
   }
 
   private int paymentReplies() {
-    return rows.load(PAYMENT_SAGA, SagaType.fromClass(PaymentState.class), PaymentState.class)
+    return rows.load(PAYMENT_SAGA, SagaType.of("payment-state"), PaymentState.class)
         .orElseThrow()
         .state()
         .replies();
   }
 
   private int shippingReplies() {
-    return rows.load(SHIPPING_SAGA, SagaType.fromClass(ShippingState.class), ShippingState.class)
+    return rows.load(SHIPPING_SAGA, SagaType.of("shipping-state"), ShippingState.class)
         .orElseThrow()
         .state()
         .replies();
@@ -233,7 +243,7 @@ class SagaTwoTypesRoutingTest {
   void neitherRunnerLoadsTheOtherTypesSaga() {
     int shippingCalls = shippingStore.calls().size();
 
-    deliverToBoth(envelope(3L, new Replied(), origin(PaymentState.class, PAYMENT_SAGA)));
+    deliverToBoth(envelope(3L, new Replied(), origin(SagaType.of("payment-state"), PAYMENT_SAGA)));
 
     assertThat(paymentReplies()).isEqualTo(1);
     assertThat(shippingStore.calls())
@@ -241,7 +251,8 @@ class SagaTwoTypesRoutingTest {
         .hasSize(shippingCalls);
 
     int paymentCalls = paymentStore.calls().size();
-    deliverToBoth(envelope(4L, new Replied(), origin(ShippingState.class, SHIPPING_SAGA)));
+    deliverToBoth(
+        envelope(4L, new Replied(), origin(SagaType.of("shipping-state"), SHIPPING_SAGA)));
 
     assertThat(shippingReplies()).isEqualTo(1);
     assertThat(paymentStore.calls())
@@ -258,7 +269,7 @@ class SagaTwoTypesRoutingTest {
   void anOriginOfTheOtherTypeNamingThisTypesSagaId_doesNotReachThatSaga() {
     int shippingCalls = shippingStore.calls().size();
 
-    deliverToBoth(envelope(3L, new Replied(), origin(PaymentState.class, SHIPPING_SAGA)));
+    deliverToBoth(envelope(3L, new Replied(), origin(SagaType.of("payment-state"), SHIPPING_SAGA)));
 
     assertThat(shippingReplies()).isZero();
     assertThat(shippingStore.calls()).hasSize(shippingCalls);

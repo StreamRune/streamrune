@@ -59,7 +59,7 @@ class SqliteSagaCommandRenameTest {
   static final AggregateType SHIPMENTS = AggregateType.of("p_shipment");
   static final AggregateType CUSTOMERS = AggregateType.of("p_customer");
   static final AggregateType PAYMENTS = AggregateType.of("p_payment");
-  static final SagaType SAGA_TYPE = SagaType.fromClass(FlowState.class);
+  static final SagaType SAGA_TYPE = SagaType.of("flow-state");
 
   public record PlaceOrder(String id) implements Command {}
 
@@ -127,6 +127,11 @@ class SqliteSagaCommandRenameTest {
 
     Flow(boolean renamed) {
       this.renamed = renamed;
+    }
+
+    @Override
+    public SagaType sagaType() {
+      return SAGA_TYPE;
     }
 
     @Override
@@ -333,7 +338,7 @@ class SqliteSagaCommandRenameTest {
               .value();
       assertThat(
               inbox
-                  .find(new IdempotencyKey("saga:saga-a:" + offset + ":1"))
+                  .find(new IdempotencyKey("saga:flow-state:saga-a:" + offset + ":1"))
                   .orElseThrow()
                   .commandType())
           .isEqualTo("ShipOrder");

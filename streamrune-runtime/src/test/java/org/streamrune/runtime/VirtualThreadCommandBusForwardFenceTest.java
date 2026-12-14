@@ -62,7 +62,7 @@ class VirtualThreadCommandBusForwardFenceTest {
 
   private static final AggregateType TYPE = AggregateType.of("shipment");
   private static final SagaOrigin ORIGIN =
-      SagaOrigin.dispatchedBy(SagaType.of("orders.Fulfillment"), SagaId.of("saga-1"));
+      SagaOrigin.dispatchedBy(SagaType.of("orders.fulfillment"), SagaId.of("saga-1"));
 
   record Ship(String shipmentId, boolean emitsEvent) implements Command {}
 

@@ -70,7 +70,7 @@ public final class RelayComponentNames {
   /**
    * The compensation-retry sweeper of one saga type, {@link
    * org.streamrune.runtime.SagaCompensationRetrySweeper}: {@code saga-compensation-retry:<saga
-   * type>}, the saga type being the saga state's fully qualified class name.
+   * type>}, the saga type being the name the saga declares.
    */
   public static String sagaCompensationRetry(String sagaType) {
     return SAGA_COMPENSATION_RETRY_PREFIX + sagaType;
@@ -78,7 +78,7 @@ public final class RelayComponentNames {
 
   /**
    * The timeout runner of one saga type, {@link org.streamrune.runtime.SagaTimeoutRunner}: {@code
-   * saga-timeout:<saga type>}, the saga type being the saga state's fully qualified class name.
+   * saga-timeout:<saga type>}, the saga type being the name the saga declares.
    */
   public static String sagaTimeout(String sagaType) {
     return SAGA_TIMEOUT_PREFIX + sagaType;

@@ -127,7 +127,8 @@ class SagaDeliveryRetryTest {
       for (int index = 0; index < 2; index++) {
         assertThat(
                 f.inbox.find(
-                    SagaCommandDispatch.episodeCompensationKey(sagaOf(ORDER), episode, index)))
+                    SagaCommandDispatch.episodeCompensationKey(
+                        TYPE, sagaOf(ORDER), episode, index)))
             .as("compensation command %d is in the inbox", index)
             .isPresent();
       }

@@ -146,7 +146,7 @@ class SagaForwardDispatchClassificationTest {
     var sagaId = SagaId.of("fulfil-order-1");
     sagaStore.create(
         sagaId,
-        SagaType.fromClass(FulfilState.class),
+        SagaType.of("fulfil-state"),
         new FulfilState(SagaStatus.RUNNING, "order-1"),
         SagaStatus.RUNNING);
 
@@ -171,10 +171,7 @@ class SagaForwardDispatchClassificationTest {
                 + " compensation.")
         .isInstanceOf(CircuitBreakerOpenException.class);
 
-    var row =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class)
-            .orElseThrow();
+    var row = sagaStore.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class).orElseThrow();
     assertThat(row.status())
         .as("the saga must still be RUNNING — nothing durable was written")
         .isEqualTo(SagaStatus.RUNNING);
@@ -399,7 +396,7 @@ class SagaForwardDispatchClassificationTest {
     var sagaId = SagaId.of("saga-1");
     store.create(
         sagaId,
-        SagaType.fromClass(FulfilState.class),
+        SagaType.of("fulfil-state"),
         new FulfilState(SagaStatus.RUNNING, "order-1"),
         SagaStatus.RUNNING);
     bus.failOnce("step-2", () -> new CircuitBreakerOpenException("circuit is OPEN"));
@@ -410,14 +407,14 @@ class SagaForwardDispatchClassificationTest {
             () ->
                 exec.execute(
                     sagaId,
-                    store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class),
+                    store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class),
                     new SagaTrigger.ForwardStep(event, false, false)));
     assertThat(first).isInstanceOf(CircuitBreakerOpenException.class);
     assertThat(bus.count("step-1")).isEqualTo(1);
     assertThat(bus.count("step-2")).isZero();
     assertThat(
             store
-                .load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class)
+                .load(sagaId, SagaType.of("fulfil-state"), FulfilState.class)
                 .orElseThrow()
                 .version())
         .isEqualTo(1L);
@@ -426,14 +423,13 @@ class SagaForwardDispatchClassificationTest {
     StepOutcome second =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class),
+            store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class),
             new SagaTrigger.ForwardStep(event, false, false));
 
     assertThat(second).isEqualTo(StepOutcome.FORWARD_PROGRESSED);
     assertThat(bus.count("step-1")).as("index 0 dedups on its stable forward key").isEqualTo(1);
     assertThat(bus.count("step-2")).as("only the failed index re-runs").isEqualTo(1);
-    var row =
-        store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class).orElseThrow();
+    var row = store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class).orElseThrow();
     assertThat(row.status()).isEqualTo(SagaStatus.RUNNING);
     assertThat(row.version()).isEqualTo(2L);
   }
@@ -458,7 +454,7 @@ class SagaForwardDispatchClassificationTest {
     var sagaId = SagaId.of("saga-1");
     store.create(
         sagaId,
-        SagaType.fromClass(FulfilState.class),
+        SagaType.of("fulfil-state"),
         new FulfilState(SagaStatus.RUNNING, "order-1"),
         SagaStatus.RUNNING);
     bus.failOnce(
@@ -471,14 +467,14 @@ class SagaForwardDispatchClassificationTest {
             () ->
                 exec.execute(
                     sagaId,
-                    store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class),
+                    store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class),
                     new SagaTrigger.ForwardStep(event, false, false)));
     assertThat(duringShutdown).isInstanceOf(CommandBusClosedException.class);
     assertThat(bus.count("step-1")).isEqualTo(1);
     assertThat(bus.count("step-2")).isZero();
     assertThat(bus.count("undo-1")).as("shutdown must never claim a compensation").isZero();
     var rowAfterShutdown =
-        store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class).orElseThrow();
+        store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class).orElseThrow();
     assertThat(rowAfterShutdown.status()).isEqualTo(SagaStatus.RUNNING);
     assertThat(rowAfterShutdown.version()).as("nothing durable was written").isEqualTo(1L);
 
@@ -486,14 +482,13 @@ class SagaForwardDispatchClassificationTest {
     StepOutcome afterRestart =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class),
+            store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class),
             new SagaTrigger.ForwardStep(event, false, false));
 
     assertThat(afterRestart).isEqualTo(StepOutcome.FORWARD_PROGRESSED);
     assertThat(bus.count("step-1")).as("index 0 dedups on its stable forward key").isEqualTo(1);
     assertThat(bus.count("step-2")).as("only the rejected index re-runs").isEqualTo(1);
-    var row =
-        store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class).orElseThrow();
+    var row = store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class).orElseThrow();
     assertThat(row.status()).isEqualTo(SagaStatus.RUNNING);
     assertThat(row.version()).isEqualTo(2L);
   }
@@ -525,8 +520,7 @@ class SagaForwardDispatchClassificationTest {
                     new SagaTrigger.ForwardStep(correlated("order-1", 3L), true, false)));
 
     assertThat(thrown).isInstanceOf(CircuitBreakerOpenException.class);
-    var row =
-        store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class).orElseThrow();
+    var row = store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class).orElseThrow();
     assertThat(row.status())
         .as("the genesis-pending row is RUNNING — never a compensation claim, never a quarantine")
         .isEqualTo(SagaStatus.RUNNING);
@@ -876,7 +870,7 @@ class SagaForwardDispatchClassificationTest {
     var sagaId = SagaId.of("saga-1");
     store.create(
         sagaId,
-        SagaType.fromClass(FulfilState.class),
+        SagaType.of("fulfil-state"),
         new FulfilState(SagaStatus.RUNNING, "order-1"),
         SagaStatus.RUNNING);
     bus.failAlways("step-2", failure);
@@ -886,12 +880,11 @@ class SagaForwardDispatchClassificationTest {
             () ->
                 exec.execute(
                     sagaId,
-                    store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class),
+                    store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class),
                     new SagaTrigger.ForwardStep(correlated("order-1", 9L), false, false)));
 
     assertThat(thrown).isSameAs(bus.lastThrown());
-    var row =
-        store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class).orElseThrow();
+    var row = store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class).orElseThrow();
     assertThat(row.status()).isEqualTo(SagaStatus.RUNNING);
     assertThat(row.version()).isEqualTo(1L);
     assertThat(bus.count("undo-1")).as("no compensation may be dispatched").isZero();
@@ -905,7 +898,7 @@ class SagaForwardDispatchClassificationTest {
     var sagaId = SagaId.of("saga-1");
     store.create(
         sagaId,
-        SagaType.fromClass(FulfilState.class),
+        SagaType.of("fulfil-state"),
         new FulfilState(SagaStatus.RUNNING, "order-1"),
         SagaStatus.RUNNING);
     bus.failAlways("step-2", failure);
@@ -913,13 +906,13 @@ class SagaForwardDispatchClassificationTest {
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class),
+            store.load(sagaId, SagaType.of("fulfil-state"), FulfilState.class),
             new SagaTrigger.ForwardStep(correlated("order-1", 9L), false, false));
 
     assertThat(outcome).isEqualTo(StepOutcome.COMPENSATED);
     assertThat(
             store
-                .load(sagaId, SagaType.fromClass(FulfilState.class), FulfilState.class)
+                .load(sagaId, SagaType.of("fulfil-state"), FulfilState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -984,6 +977,11 @@ class SagaForwardDispatchClassificationTest {
 
   /** One forward command, one undo. {@code compensate} runs {@code onCompensate} first. */
   static final class FulfilOrchestrator implements SagaOrchestrator<FulfilState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fulfil-state");
+    }
+
     private final Runnable onCompensate;
 
     FulfilOrchestrator(Runnable onCompensate) {
@@ -1042,6 +1040,11 @@ class SagaForwardDispatchClassificationTest {
 
   /** Two forward commands ("step-1", "step-2") and one undo ("undo-1"). */
   static final class TwoStepOrchestrator implements SagaOrchestrator<FulfilState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fulfil-state");
+    }
+
     @Override
     public Class<FulfilState> stateType() {
       return FulfilState.class;

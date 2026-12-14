@@ -292,10 +292,10 @@ final class ForwardingDecoratorChecks {
       return SagaId.of("saga-" + n);
     }
     if (type == SagaType.class) {
-      return SagaType.of("saga.Type" + n);
+      return SagaType.of("saga.type" + n);
     }
     if (type == SagaOrigin.class) {
-      return SagaOrigin.dispatchedBy(SagaType.of("saga.Origin" + n), SagaId.of("origin-" + n));
+      return SagaOrigin.dispatchedBy(SagaType.of("saga.origin" + n), SagaId.of("origin-" + n));
     }
     if (type == EventId.class) {
       return EventId.of("event-" + n);

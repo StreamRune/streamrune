@@ -43,7 +43,7 @@ import org.streamrune.core.types.SagaType;
  */
 class StreamRuneContextVirtualThreadReadTest {
 
-  private static final SagaType SAGA = SagaType.of("org.example.FulfilmentState");
+  private static final SagaType SAGA = SagaType.of("org.example.fulfilment-state");
   private static final Object[] MONITORS = {new Object(), new Object(), new Object()};
   private static final ReentrantLock[] LOCKS = {
     new ReentrantLock(), new ReentrantLock(), new ReentrantLock()

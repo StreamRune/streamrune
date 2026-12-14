@@ -89,7 +89,7 @@ class PostgresEventStoreKeyedAppendIT {
   private static final StreamId X = TestStreams.stream("x");
   private static final IdempotencyKey K = IdempotencyKey.of("k");
   private static final SagaOrigin FORWARD =
-      SagaOrigin.dispatchedBy(SagaType.of("keyed.Saga"), SagaId.of("saga-1"));
+      SagaOrigin.dispatchedBy(SagaType.of("keyed.saga"), SagaId.of("saga-1"));
 
   static PGSimpleDataSource real;
 
@@ -109,7 +109,7 @@ class PostgresEventStoreKeyedAppendIT {
     execute(
         "TRUNCATE event_stream, command_inbox, outbox_events, event_audit_log, saga_state",
         "INSERT INTO saga_state (saga_id, saga_type, status, state_json)"
-            + " VALUES ('saga-1', 'keyed.Saga', 'RUNNING', '{}')");
+            + " VALUES ('saga-1', 'keyed.saga', 'RUNNING', '{}')");
     recorder = new RecordingDataSource(real);
   }
 

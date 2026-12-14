@@ -108,7 +108,7 @@ class PostgresSagaEpisodeStampReadFromRowTest {
   record State(SagaStatus status, String orderId) implements SagaState {}
 
   private static final String ORDER = "42";
-  private static final SagaType TYPE = SagaType.fromClass(State.class);
+  private static final SagaType TYPE = SagaType.of("state");
 
   static final class OneEventDecider<C extends Command>
       implements Decider<C, Untouched, DomainEvent> {
@@ -141,6 +141,11 @@ class PostgresSagaEpisodeStampReadFromRowTest {
 
   /** The start event evolves to COMPENSATING and still issues a forward command. */
   static final class BornCompensatingSaga implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     @Override
     public Class<State> stateType() {
       return State.class;
@@ -293,7 +298,8 @@ class PostgresSagaEpisodeStampReadFromRowTest {
 
     /** The two compensation keys the row's stamp gives, in dispatch order. */
     List<String> keysOfTheRowsEpisode() {
-      String scope = "saga:" + sagaId.value() + ":episode:" + row().episodeVersion() + ":comp:";
+      String scope =
+          "saga:state:" + sagaId.value() + ":episode:" + row().episodeVersion() + ":comp:";
       return List.of("Release " + scope + 0, "Refund " + scope + 1);
     }
 

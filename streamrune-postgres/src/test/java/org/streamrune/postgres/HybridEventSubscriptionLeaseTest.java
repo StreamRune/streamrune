@@ -65,6 +65,11 @@ class HybridEventSubscriptionLeaseTest {
   /** A saga that starts on {@link Opened} and issues no command. */
   static final class QuietSaga implements SagaDecider<OrderState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
+    @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
     }
@@ -155,10 +160,7 @@ class HybridEventSubscriptionLeaseTest {
           .atMost(5, TimeUnit.SECONDS)
           .until(
               () ->
-                  rows.load(
-                          SagaId.of("order-1"),
-                          SagaType.fromClass(OrderState.class),
-                          OrderState.class)
+                  rows.load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
                       .isPresent());
       assertThat(runner.lease().isLeadingHere()).isTrue();
     }

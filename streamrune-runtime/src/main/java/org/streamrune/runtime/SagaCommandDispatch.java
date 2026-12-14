@@ -42,6 +42,7 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.EventId;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.LogSanitizer;
+import org.streamrune.core.types.SagaType;
 
 /**
  * Shared saga command dispatch + compensation classification used by SagaRunner and
@@ -62,7 +63,7 @@ final class SagaCommandDispatch {
    * org.streamrune.core.EventMetadata#sagaOrigin()} and {@link
    * org.streamrune.core.EventMetadata#causationId()} of every event the command produces. The
    * request correlation id bound is the origin's ({@link SagaOrigin#correlationId()}, {@code
-   * streamrune:saga:<sagaId>}), a form the request edge refuses from a client; ambient
+   * streamrune:saga:<sagaType>:<sagaId>}), a form the request edge refuses from a client; ambient
    * trace/user/baggage is preserved. The {@code key} is recorded atomically with the append so
    * redelivered correlated events short-circuit without re-running the handler.
    *
@@ -73,17 +74,18 @@ final class SagaCommandDispatch {
    * ({@link org.streamrune.core.saga.LoadedSaga#episodeCauseEventId()}). A first attempt, a
    * redelivery, a replay feed, a timeout re-pick and a sweeper resume of the same command therefore
    * bind equal values: whichever attempt commits the command stores the same saga origin, the same
-   * correlation id (a function of the origin's saga id) and the same causation id. The idempotency
-   * keys are derived from the saga id and not from the correlation id ({@link #forwardKey}, {@link
-   * #episodeCompensationKey}), so the form of the correlation id takes no part in what the command
-   * inbox deduplicates. The trace id, the user id and the baggage of the stored events are those of
-   * the ambient context of the thread that commits the command (none on a subscription thread, an
-   * operator's on a replay run from a request). The ambient context is {@link
-   * StreamRuneContext#CURRENT}, or — with a {@link VirtualThreadCommandBus} and {@code CURRENT}
-   * unbound — the bus's {@link VirtualThreadCommandBus.Builder#unboundRequestContext
-   * unbound-request-context source}, so a replay run from a request on a thread outside the request
-   * filter's binding records the operator too. It contributes nothing else: the saga's correlation
-   * id, {@link StreamRuneContext#SAGA_OWNED} and the saga origin are bound as always.
+   * correlation id (a function of the origin's saga type and saga id) and the same causation id.
+   * The idempotency keys are derived from the saga type and the saga id and not from the
+   * correlation id ({@link #forwardKey}, {@link #episodeCompensationKey}), so the form of the
+   * correlation id takes no part in what the command inbox deduplicates. The trace id, the user id
+   * and the baggage of the stored events are those of the ambient context of the thread that
+   * commits the command (none on a subscription thread, an operator's on a replay run from a
+   * request). The ambient context is {@link StreamRuneContext#CURRENT}, or — with a {@link
+   * VirtualThreadCommandBus} and {@code CURRENT} unbound — the bus's {@link
+   * VirtualThreadCommandBus.Builder#unboundRequestContext unbound-request-context source}, so a
+   * replay run from a request on a thread outside the request filter's binding records the operator
+   * too. It contributes nothing else: the saga's correlation id, {@link
+   * StreamRuneContext#SAGA_OWNED} and the saga origin are bound as always.
    *
    * <p><b>A VETO is never a silent success.</b> A user {@link
    * org.streamrune.core.CommandInterceptor} whose {@code before()} returns {@code false}
@@ -128,7 +130,7 @@ final class SagaCommandDispatch {
    * that path.
    *
    * <p>Note also why "sanitize instead of reject" would have been the worse answer here: {@link
-   * #forwardKey} and {@link #episodeCompensationKey} both embed {@code sagaId.value()} directly, so
+   * #forwardKey} and {@link #episodeCompensationKey} both embed {@code sagaId.value()} verbatim, so
    * rewriting the id would change every idempotency key derived from it. During a rolling upgrade
    * the two node versions would derive DIFFERENT keys for the same logical command, the command
    * inbox would not dedup them, and the side effect — a refund — would execute twice.
@@ -224,8 +226,11 @@ final class SagaCommandDispatch {
   }
 
   /**
-   * Forward command key: deterministic per (saga, triggering event offset, command index), with the
-   * text {@code saga:<sagaId>:<triggerOffset>:<index>}.
+   * Forward command key: deterministic per (saga type, saga, triggering event offset, command
+   * index), with the text {@code saga:<sagaType>:<sagaId>:<triggerOffset>:<index>}. The saga type
+   * keeps two saga types that derive one saga id apart in the command inbox; a saga type name holds
+   * no {@code ':'}, so the text parses unambiguously. The longest key (a 100-character type, a
+   * 255-character id) fits the 512-character key.
    *
    * <p>Built through {@link IdempotencyKey}'s canonical constructor — its DECODE door — never
    * {@link IdempotencyKey#of}, the ingress factory that refuses control characters. The key is
@@ -234,8 +239,10 @@ final class SagaCommandDispatch {
    * the derivation must stay byte-identical so a rerun presents the key an earlier run recorded.
    * The same holds for {@link #episodeCompensationKey}.
    */
-  static IdempotencyKey forwardKey(SagaId sagaId, long triggerOffset, int index) {
-    return new IdempotencyKey("saga:" + sagaId.value() + ":" + triggerOffset + ":" + index);
+  static IdempotencyKey forwardKey(
+      SagaType sagaType, SagaId sagaId, long triggerOffset, int index) {
+    return new IdempotencyKey(
+        "saga:" + sagaType.value() + ":" + sagaId.value() + ":" + triggerOffset + ":" + index);
   }
 
   /**
@@ -257,12 +264,20 @@ final class SagaCommandDispatch {
    * double-delivery of the same logical compensation dedups in the command inbox instead of
    * double-executing the side effect.
    *
-   * <p>The key text is {@code saga:<sagaId>:episode:<episodeVersion>:comp:<index>}.
+   * <p>The key text is {@code saga:<sagaType>:<sagaId>:episode:<episodeVersion>:comp:<index>}.
    */
-  static IdempotencyKey episodeCompensationKey(SagaId sagaId, long episodeVersion, int index) {
+  static IdempotencyKey episodeCompensationKey(
+      SagaType sagaType, SagaId sagaId, long episodeVersion, int index) {
     // The decode door, as forwardKey explains.
     return new IdempotencyKey(
-        "saga:" + sagaId.value() + ":episode:" + episodeVersion + ":comp:" + index);
+        "saga:"
+            + sagaType.value()
+            + ":"
+            + sagaId.value()
+            + ":episode:"
+            + episodeVersion
+            + ":comp:"
+            + index);
   }
 
   /**

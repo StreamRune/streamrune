@@ -14,7 +14,6 @@ import java.util.Optional;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.LockMode;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.Page;
@@ -23,7 +22,6 @@ import org.streamrune.core.Sort;
 import org.streamrune.core.SortDirection;
 import org.streamrune.core.Versioned;
 import org.streamrune.core.projection.AtomicBatchProcessor;
-import org.streamrune.core.projection.BaseProjection;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.ProjectionName;
@@ -446,54 +444,6 @@ class JdbcProjectionRepositoryTest {
       repo.save(pn, "id-1", new TestView("id-1", name));
       assertEquals(name, repo.findById(pn, "id-1", TestView.class).orElseThrow().data(), name);
       assertEquals(1, repo.findAll(pn, TestView.class).size(), name);
-    }
-  }
-
-  /** Saves under the name BaseProjection derives from its class name: {@code order}. */
-  static final class OrderProjection extends BaseProjection {
-    OrderProjection(ProjectionRepository repository) {
-      super(repository);
-    }
-
-    @Override
-    public void process(List<EventEnvelope> batch) {
-      save("derived-1", new TestView("derived-1", "order"));
-    }
-  }
-
-  /** Saves under the name BaseProjection derives from its class name: {@code cart_view}. */
-  static final class CartViewProjection extends BaseProjection {
-    CartViewProjection(ProjectionRepository repository) {
-      super(repository);
-    }
-
-    @Override
-    public void process(List<EventEnvelope> batch) {
-      save("derived-1", new TestView("derived-1", "cart view"));
-    }
-  }
-
-  /**
-   * D10 as the triage states it: {@code class OrderProjection extends BaseProjection} with the
-   * default constructor halted on its first event, because the derived name {@code Order} was
-   * rejected. The derived name is now snake_case ({@code order}, {@code cart_view}), so a
-   * projection that never names itself round-trips.
-   */
-  @Test
-  void aBaseProjectionWithTheDerivedDefaultNameRoundTrips_d10() {
-    var order = ProjectionName.of("order");
-    var cartView = ProjectionName.of("cart_view");
-    try {
-      new OrderProjection(repo).process(List.of());
-      new CartViewProjection(repo).process(List.of());
-
-      assertEquals("order", repo.findById(order, "derived-1", TestView.class).orElseThrow().data());
-      assertEquals(
-          "cart view", repo.findById(cartView, "derived-1", TestView.class).orElseThrow().data());
-    } finally {
-      // order_view is shared with aProjectionNamedLikeASqlKeywordRoundTrips_d10, which counts rows.
-      repo.delete(order, "derived-1");
-      repo.delete(cartView, "derived-1");
     }
   }
 

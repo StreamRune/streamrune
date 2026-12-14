@@ -165,15 +165,14 @@ public class BackgroundRelayHealthContributor {
    * saga-compensation-retry:<saga type>:sampling-only} when the sweeper was built with {@code
    * compensationRetryEnabled(false)}, so the component name itself does not imply an active
    * re-drive driver for one that only samples the saga backlog gauges. The saga type is {@link
-   * SagaCompensationRetrySweeper#sagaTypeName()}, the saga state's fully-qualified class name:
-   * keyed by the simple name, two saga-state classes sharing it across packages produced one name
-   * twice, and the framework health indicators — which key each component's details by {@code
-   * "relay." + name} — showed only one of them, so one saga's dead driver could hide. A dead
-   * sweeper thread ({@code isStarted() && !isAlive()}) is reported DOWN — the exact
-   * operator-blindness this contributor was built to prevent, now applied to the business-critical
-   * saga drivers that strand refunds/stock when they die. A started, alive sweeper is reported
-   * DEGRADED while {@link SagaCompensationRetrySweeper#leaseUnanchored()}: it follows its runner's
-   * lease and no subscription of this process has anchored it, so it re-drives nothing here.
+   * SagaCompensationRetrySweeper#sagaTypeName()}, the name the saga declares: one name per saga, so
+   * the framework health indicators — which key each component's details by {@code "relay." + name}
+   * — show each saga's driver. A dead sweeper thread ({@code isStarted() && !isAlive()}) is
+   * reported DOWN — the exact operator-blindness this contributor was built to prevent, now applied
+   * to the business-critical saga drivers that strand refunds/stock when they die. A started, alive
+   * sweeper is reported DEGRADED while {@link SagaCompensationRetrySweeper#leaseUnanchored()}: it
+   * follows its runner's lease and no subscription of this process has anchored it, so it re-drives
+   * nothing here.
    */
   public void registerSagaCompensationRetrySweeper(SagaCompensationRetrySweeper<?> sweeper) {
     if (sweeper == null) {
@@ -214,17 +213,16 @@ public class BackgroundRelayHealthContributor {
   /**
    * Registers a {@link SagaTimeoutRunner} to be reported on. A {@code null} is ignored. The
    * component name is {@code saga-timeout:<saga type>}, the saga type being {@link
-   * SagaTimeoutRunner#sagaTypeName()} — the saga state's fully-qualified class name, unique where
-   * the simple name is not. A dead timeout-runner thread ({@code isStarted() && !isAlive()}) is
-   * reported DOWN, so a timed-out saga that never fires its compensation shows in the health check.
-   * A started, alive runner is reported DEGRADED while {@link
-   * SagaTimeoutRunner#claimsDeferredPastTheWait()} is above zero: its latest poll waited for a step
-   * of a saga past its deadline, the step was still in flight, and the claim is not made underneath
-   * it — that saga's deadline is not enforced in this process until the step returns. That happens
-   * only for a runner whose forward fence is off, or a timeout runner built with a step lock alone:
-   * with the fence on the claim is made once the wait has passed. It is reported DEGRADED too while
-   * {@link SagaTimeoutRunner#leaseUnanchored()}: it follows its runner's lease and no subscription
-   * of this process has anchored it, so it claims no deadline here.
+   * SagaTimeoutRunner#sagaTypeName()} — the name the saga declares. A dead timeout-runner thread
+   * ({@code isStarted() && !isAlive()}) is reported DOWN, so a timed-out saga that never fires its
+   * compensation shows in the health check. A started, alive runner is reported DEGRADED while
+   * {@link SagaTimeoutRunner#claimsDeferredPastTheWait()} is above zero: its latest poll waited for
+   * a step of a saga past its deadline, the step was still in flight, and the claim is not made
+   * underneath it — that saga's deadline is not enforced in this process until the step returns.
+   * That happens only for a runner whose forward fence is off, or a timeout runner built with a
+   * step lock alone: with the fence on the claim is made once the wait has passed. It is reported
+   * DEGRADED too while {@link SagaTimeoutRunner#leaseUnanchored()}: it follows its runner's lease
+   * and no subscription of this process has anchored it, so it claims no deadline here.
    */
   public void registerSagaTimeoutRunner(SagaTimeoutRunner<?> runner) {
     if (runner == null) {

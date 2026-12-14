@@ -1627,7 +1627,7 @@ class VirtualThreadCommandBusTest {
   /** The reply to a saga's own command, as a listener reads it from the store: origin at hop 0. */
   private static EventEnvelope sagaCausedEvent() {
     return SagaEnvelopes.causedBy(
-        ReplyingSagaState.class,
+        SagaType.of("replying-saga-state"),
         CONTINUED_SAGA,
         StreamId.of(COUNTER, AggregateId.of("counter-reply")),
         new CounterEvent.Incremented());
@@ -1909,7 +1909,7 @@ class VirtualThreadCommandBusTest {
     assertEquals(1, events.size());
     var metadata = events.getFirst().metadata();
     assertEquals(
-        new SagaOrigin(SagaType.fromClass(ReplyingSagaState.class), CONTINUED_SAGA, 1),
+        new SagaOrigin(SagaType.of("replying-saga-state"), CONTINUED_SAGA, 1),
         metadata.sagaOrigin());
     assertEquals(CausationId.of(cause.metadata().eventId().value()), metadata.causationId());
     assertEquals(cause.metadata().correlationId(), metadata.correlationId());

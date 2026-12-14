@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.streamrune.runtime.NamingQuarantineFixtures.FIXED;
 import static org.streamrune.runtime.NamingQuarantineFixtures.ORDERS;
 import static org.streamrune.runtime.NamingQuarantineFixtures.PAYMENTS;
+import static org.streamrune.runtime.NamingQuarantineFixtures.SAGA_TYPE;
 import static org.streamrune.runtime.NamingQuarantineFixtures.SHIPMENTS;
 import static org.streamrune.runtime.NamingQuarantineFixtures.STOCK;
 import static org.streamrune.runtime.NamingQuarantineFixtures.sagaId;
@@ -29,6 +30,7 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.runtime.NamingQuarantineFixtures.Emit;
 import org.streamrune.runtime.NamingQuarantineFixtures.FlowState;
 import org.streamrune.runtime.NamingQuarantineFixtures.OrderPlaced;
@@ -58,6 +60,11 @@ class SagaCompensationCommandRenameTest {
 
     Flow(boolean renamed) {
       this.renamed = renamed;
+    }
+
+    @Override
+    public SagaType sagaType() {
+      return SAGA_TYPE;
     }
 
     @Override
@@ -203,7 +210,8 @@ class SagaCompensationCommandRenameTest {
     assertThat(w.row("a").status()).isEqualTo(SagaStatus.COMPENSATING);
     assertThat(w.stored(PAYMENTS, "a")).containsExactly("PaymentRefunded");
     var compensationKey =
-        SagaCommandDispatch.episodeCompensationKey(sagaId("a"), w.row("a").episodeVersion(), 0);
+        SagaCommandDispatch.episodeCompensationKey(
+            SAGA_TYPE, sagaId("a"), w.row("a").episodeVersion(), 0);
     assertThat(w.inbox.find(compensationKey).orElseThrow().commandType())
         .isEqualTo("RefundPayment");
     n.bus().close();

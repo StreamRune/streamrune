@@ -188,7 +188,7 @@ class ReservedCorrelationIdQueryBusTest {
                                       entry.correlationId() == null
                                           ? null
                                           : entry.correlationId().value())
-                              .doesNotContain("streamrune:saga:order-saga-42")
+                              .doesNotContain(ORIGIN.correlationId().value())
                               .allSatisfy(
                                   id -> {
                                     if (id != null) {
@@ -209,7 +209,7 @@ class ReservedCorrelationIdQueryBusTest {
     Map<String, ScopedValue.Carrier> bindings = new LinkedHashMap<>();
     bindings.put(
         "as saga dispatch binds it",
-        ScopedValue.where(StreamRuneContext.CURRENT, contextWith("streamrune:saga:order-saga-42"))
+        ScopedValue.where(StreamRuneContext.CURRENT, contextWith(ORIGIN.correlationId().value()))
             .where(StreamRuneContext.SAGA_OWNED, Boolean.TRUE)
             .where(StreamRuneContext.CAUSE, new StreamRuneContext.DispatchCause(null, ORIGIN)));
     bindings.put(

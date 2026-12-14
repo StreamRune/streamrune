@@ -76,6 +76,10 @@ class SagaRunnerPoisonIsolationTest {
    * (to test the poison path of the routing hook).
    */
   static class FakeOrchestrator implements SagaOrchestrator<FakeState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
 
     /** If non-null, handle() throws for this saga id. */
     SagaId handleThrowsFor;
@@ -272,17 +276,16 @@ class SagaRunnerPoisonIsolationTest {
     // A is FAULTED
     assertThat(
             sagaStore
-                .load(sagaIdA, SagaType.fromClass(FakeState.class), FakeState.class)
+                .load(sagaIdA, SagaType.of("fake-state"), FakeState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.FAULTED);
 
     // B was processed (no head-of-line block)
-    assertThat(sagaStore.load(sagaIdB, SagaType.fromClass(FakeState.class), FakeState.class))
-        .isPresent();
+    assertThat(sagaStore.load(sagaIdB, SagaType.of("fake-state"), FakeState.class)).isPresent();
     assertThat(
             sagaStore
-                .load(sagaIdB, SagaType.fromClass(FakeState.class), FakeState.class)
+                .load(sagaIdB, SagaType.of("fake-state"), FakeState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.RUNNING);
@@ -333,13 +336,12 @@ class SagaRunnerPoisonIsolationTest {
 
     // A has no persisted row: initialState() throws again on the FAULTED-row create path, which is
     // guarded to skip the create (the poison is already recorded) rather than wedge.
-    assertThat(sagaStore.load(sagaIdA, SagaType.fromClass(FakeState.class), FakeState.class))
-        .isEmpty();
+    assertThat(sagaStore.load(sagaIdA, SagaType.of("fake-state"), FakeState.class)).isEmpty();
 
     // B was processed (no head-of-line block)
     assertThat(
             sagaStore
-                .load(sagaIdB, SagaType.fromClass(FakeState.class), FakeState.class)
+                .load(sagaIdB, SagaType.of("fake-state"), FakeState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.RUNNING);
@@ -559,19 +561,19 @@ class SagaRunnerPoisonIsolationTest {
     // Saga-A must be FAULTED
     assertThat(
             sagaStore
-                .load(sagaIdA, SagaType.fromClass(FakeState.class), FakeState.class)
+                .load(sagaIdA, SagaType.of("fake-state"), FakeState.class)
                 .orElseThrow()
                 .status())
         .as("saga-A must be FAULTED after throwing compensate()")
         .isEqualTo(SagaStatus.FAULTED);
 
     // Saga-B must still have been processed (no head-of-line block)
-    assertThat(sagaStore.load(sagaIdB, SagaType.fromClass(FakeState.class), FakeState.class))
+    assertThat(sagaStore.load(sagaIdB, SagaType.of("fake-state"), FakeState.class))
         .as("saga-B must be present (processed despite saga-A's poison)")
         .isPresent();
     assertThat(
             sagaStore
-                .load(sagaIdB, SagaType.fromClass(FakeState.class), FakeState.class)
+                .load(sagaIdB, SagaType.of("fake-state"), FakeState.class)
                 .orElseThrow()
                 .status())
         .as("saga-B must be in RUNNING state (healthy processing)")

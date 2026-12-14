@@ -117,6 +117,11 @@ class SagaConcurrencyRaceTest {
    */
   static class TimeoutOrchestrator implements SagaDecider<FulfillState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fulfill-state");
+    }
+
+    @Override
     public Class<FulfillState> stateType() {
       return FulfillState.class;
     }
@@ -157,6 +162,11 @@ class SagaConcurrencyRaceTest {
    * routed by the order id in its payload. {@link AdvanceOrder} is dispatched on start.
    */
   static class FulfillOrchestrator implements SagaOrchestrator<FulfillState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fulfill-state");
+    }
+
     @Override
     public Class<FulfillState> stateType() {
       return FulfillState.class;
@@ -385,18 +395,13 @@ class SagaConcurrencyRaceTest {
   // (SagaType.fromClass(stateType)), and both its type-scoped load and its CAS-update now enforce
   // it, so a pre-seeded row must carry the SAME type the FulfillOrchestrator
   // (stateType=FulfillState)
-  // uses — a human label like "FulfillOrchestrator" would make the runner's load/update miss the
-  // row.
-  static final SagaType FULFILL_TYPE = SagaType.fromClass(FulfillState.class);
-  // Same rule for the timeout path: SagaStepExecutor claims/terminalizes with
-  // SagaType.fromClass(orchestrator.stateType()) and TimeoutOrchestrator.stateType() ==
-  // FulfillState,
-  // so the seed row MUST carry SagaType.fromClass(FulfillState.class). A human label like
-  // "TimeoutOrchestrator" would make the claim CAS miss on TYPE (label != fromClass) and throw an
-  // OptimisticLockException regardless of the version race — disarming the pin (it would go green
-  // even if the version-CAS logic broke). With the fromClass type, the claim CAS races on VERSION,
-  // which is what timeoutRunner_losesClaim_noCompensationExecuted is meant to prove.
-  static final SagaType TIMEOUT_TYPE = SagaType.fromClass(FulfillState.class);
+  // declares — another name would make the runner's load/update miss the row.
+  static final SagaType FULFILL_TYPE = SagaType.of("fulfill-state");
+  // Same rule for the timeout path: the executor claims and terminalizes under the saga type the
+  // TimeoutOrchestrator declares, which is the one FulfillOrchestrator declares, so the claim CAS
+  // races on VERSION, which is what timeoutRunner_losesClaim_noCompensationExecuted is meant to
+  // prove.
+  static final SagaType TIMEOUT_TYPE = SagaType.of("fulfill-state");
 
   MutableClock clock;
   InMemorySagaStore underlying;
@@ -450,7 +455,6 @@ class SagaConcurrencyRaceTest {
             .decider(new TimeoutOrchestrator())
             .sagaStore(interleaving)
             .commandBus(commandBus)
-            .sagaType(TIMEOUT_TYPE)
             .build();
 
     // The timeout runner reads the row twice: once to route it, and once more with the saga's step
@@ -476,9 +480,7 @@ class SagaConcurrencyRaceTest {
 
     // The newer write (event path, v2) must survive — not overwritten by the timeout runner.
     var after =
-        underlying
-            .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
-            .orElseThrow();
+        underlying.load(sagaId, SagaType.of("fulfill-state"), FulfillState.class).orElseThrow();
     assertThat(after.status())
         .as(
             "newer event-path write must survive: RUNNING (not COMPENSATING/COMPENSATED from"
@@ -539,7 +541,7 @@ class SagaConcurrencyRaceTest {
         () ->
             underlying.create(
                 startSagaId,
-                SagaType.fromClass(FulfillState.class),
+                SagaType.of("fulfill-state"),
                 new FulfillState(SagaStatus.RUNNING, "concurrent-order", "created-by-other"),
                 SagaStatus.RUNNING));
 
@@ -557,7 +559,7 @@ class SagaConcurrencyRaceTest {
     // The surviving row is the one created by the hook (version=1).
     var loaded =
         underlying
-            .load(startSagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
+            .load(startSagaId, SagaType.of("fulfill-state"), FulfillState.class)
             .orElseThrow();
     assertThat(loaded.version())
         .as("surviving saga must be at version 1 (created by concurrent winner)")
@@ -658,9 +660,7 @@ class SagaConcurrencyRaceTest {
 
     // Saga is in a non-failed terminal-or-running state (shipped → RUNNING with shipped step).
     var finalSaga =
-        underlying
-            .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
-            .orElseThrow();
+        underlying.load(sagaId, SagaType.of("fulfill-state"), FulfillState.class).orElseThrow();
     assertThat(finalSaga.status())
         .as("saga must not be spuriously compensated after the retry")
         .isNotIn(SagaStatus.COMPENSATED, SagaStatus.FAILED);
@@ -680,6 +680,11 @@ class SagaConcurrencyRaceTest {
    * so forward vs. compensation dispatch can be told apart.
    */
   static class CompensatingOrchestrator implements SagaOrchestrator<FulfillState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fulfill-state");
+    }
+
     @Override
     public Class<FulfillState> stateType() {
       return FulfillState.class;
@@ -811,12 +816,10 @@ class SagaConcurrencyRaceTest {
             "the attempt that lost the claim dispatches no compensation under the disjoint"
                 + " offset-based key; the run again resumes the timeout runner's episode under"
                 + " the shared episode-scoped key, so the side effect is keyed once")
-        .containsExactly(SagaCommandDispatch.episodeCompensationKey(sagaId, 2L, 0));
+        .containsExactly(SagaCommandDispatch.episodeCompensationKey(FULFILL_TYPE, sagaId, 2L, 0));
 
     var after =
-        underlying
-            .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
-            .orElseThrow();
+        underlying.load(sagaId, SagaType.of("fulfill-state"), FulfillState.class).orElseThrow();
     assertThat(after.status())
         .as("the resumed episode ends at the terminal write")
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -861,12 +864,10 @@ class SagaConcurrencyRaceTest {
         .as(
             "event-path compensation must use the shared episode-scoped key (episodeVersion=2) that"
                 + " the timeout path also uses — not the disjoint offset-based key")
-        .containsExactly(SagaCommandDispatch.episodeCompensationKey(sagaId, 2L, 0));
+        .containsExactly(SagaCommandDispatch.episodeCompensationKey(FULFILL_TYPE, sagaId, 2L, 0));
 
     var after =
-        underlying
-            .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
-            .orElseThrow();
+        underlying.load(sagaId, SagaType.of("fulfill-state"), FulfillState.class).orElseThrow();
     assertThat(after.status())
         .as("event-path compensation must terminalize")
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -976,9 +977,7 @@ class SagaConcurrencyRaceTest {
         .isInstanceOf(SimulatedCrashError.class);
 
     var afterCrash =
-        underlying
-            .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
-            .orElseThrow();
+        underlying.load(sagaId, SagaType.of("fulfill-state"), FulfillState.class).orElseThrow();
     assertThat(afterCrash.status())
         .as("crash left the saga COMPENSATING (claim committed, terminal write never ran)")
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -998,12 +997,10 @@ class SagaConcurrencyRaceTest {
         .as(
             "resume must re-drive compensation under the SHARED episode-scoped key at the existing"
                 + " version (episodeVersion=2) — the same key a timeout resume would use")
-        .containsExactly(SagaCommandDispatch.episodeCompensationKey(sagaId, 2L, 0));
+        .containsExactly(SagaCommandDispatch.episodeCompensationKey(FULFILL_TYPE, sagaId, 2L, 0));
 
     var resumed =
-        underlying
-            .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
-            .orElseThrow();
+        underlying.load(sagaId, SagaType.of("fulfill-state"), FulfillState.class).orElseThrow();
     assertThat(resumed.status())
         .as("resume must terminalize the crashed episode — a no-timeout saga is not wedged forever")
         .isEqualTo(SagaStatus.COMPENSATED);

@@ -858,7 +858,7 @@ class SagaRunnerParallelTest {
               .as(id)
               .containsExactly(new Stepped(id, offset));
           assertThat(end.inboxKeys())
-              .contains(SagaCommandDispatch.forwardKey(SagaId.of(id), offset, 0));
+              .contains(SagaCommandDispatch.forwardKey(SAGA_TYPE, SagaId.of(id), offset, 0));
         }
         assertThat(end.inboxKeys()).hasSize(200);
         assertThat(end.deadLettersBySaga()).isEmpty();
@@ -1317,7 +1317,7 @@ class SagaRunnerParallelTest {
       assertThat(end.inboxKeys())
           .contains(
               SagaCommandDispatch.forwardKey(
-                  SagaId.of("a"), started.get(0).globalOffset().value(), 0))
+                  SAGA_TYPE, SagaId.of("a"), started.get(0).globalOffset().value(), 0))
           .hasSize(3); // a's and b's forward keys and c's compensation key
     }
   }

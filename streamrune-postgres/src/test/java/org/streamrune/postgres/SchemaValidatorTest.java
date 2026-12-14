@@ -391,6 +391,65 @@ class SchemaValidatorTest {
         () -> "Should report " + table + " (" + messagePart + "): " + result.issues());
   }
 
+  /**
+   * The saga type columns hold a saga's declared name: a CHECK applies the syntax, so a row a
+   * hand-written statement could store and no saga could read is refused by the database.
+   */
+  @Test
+  void theSagaTypeColumnsRefuseANameOutsideTheSyntax() throws Exception {
+    var ds = migratedSchema("saga_type_check", "saga_type_check");
+    for (String type : new String[] {"Order", "com.shop.OrderSaga$State", "a".repeat(101), ""}) {
+      var stateRefused =
+          org.junit.jupiter.api.Assertions.assertThrows(
+              java.sql.SQLException.class,
+              () ->
+                  executeSql(
+                      ds,
+                      "INSERT INTO saga_state (saga_id, saga_type, status, state_json) VALUES ('s-1',"
+                          + " '"
+                          + type
+                          + "', 'RUNNING', '{}')"));
+      assertTrue(
+          stateRefused.getMessage().contains("saga_state_saga_type_syntax")
+              || stateRefused.getMessage().contains("value too long"),
+          stateRefused.getMessage());
+      var entryRefused =
+          org.junit.jupiter.api.Assertions.assertThrows(
+              java.sql.SQLException.class,
+              () ->
+                  executeSql(
+                      ds,
+                      "INSERT INTO saga_dead_letters (saga_type, event_offset, event_type,"
+                          + " error_type) VALUES ('"
+                          + type
+                          + "', 1, 'Evt', 'x')"));
+      assertTrue(
+          entryRefused.getMessage().contains("saga_dead_letters_saga_type_syntax")
+              || entryRefused.getMessage().contains("value too long"),
+          entryRefused.getMessage());
+    }
+    executeSql(
+        ds,
+        "INSERT INTO saga_state (saga_id, saga_type, status, state_json) VALUES ('s-1',"
+            + " 'order-fulfillment.v2_x', 'RUNNING', '{}')");
+  }
+
+  @Test
+  void aSagaTypeColumnWithoutItsCheck_isReported() throws Exception {
+    var ds = migratedSchema("saga_type_unchecked", "saga_type_unchecked");
+    executeSql(ds, "ALTER TABLE saga_state DROP CONSTRAINT saga_state_saga_type_syntax");
+
+    assertIssue(ds, "saga_state", "Missing CHECK constraint saga_state_saga_type_syntax");
+  }
+
+  @Test
+  void aSagaTypeColumnOfAnotherWidth_isReported() throws Exception {
+    var ds = migratedSchema("saga_type_wide", "saga_type_wide");
+    executeSql(ds, "ALTER TABLE saga_dead_letters ALTER COLUMN saga_type TYPE VARCHAR(255)");
+
+    assertIssue(ds, "saga_dead_letters", "a saga type name is VARCHAR(100)");
+  }
+
   @Test
   void missingLaneRow_isReported() throws Exception {
     var ds = migratedSchema("\"Lane-Row\"", "Lane-Row");

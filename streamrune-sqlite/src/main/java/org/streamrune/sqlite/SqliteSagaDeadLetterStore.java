@@ -9,7 +9,9 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -198,6 +200,9 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
           + " AND NOT "
           + ROWLESS_NAMED
           + " ORDER BY sdl.first_faulted_at ASC LIMIT ?)";
+
+  private static final String STORED_SAGA_TYPES =
+      "SELECT saga_type, count(*) FROM saga_dead_letters GROUP BY saga_type";
 
   private static final String COUNT_FAULTED_BACKLOG =
       "SELECT count(*) FROM saga_dead_letters sdl WHERE "
@@ -664,6 +669,21 @@ public final class SqliteSagaDeadLetterStore implements SagaDeadLetterStore {
         COUNT_FAULTED_BACKLOG,
         "Failed to count the FAULTED saga dead-letter backlog",
         SqliteQueries.NO_PARAMETERS);
+  }
+
+  @Override
+  public Map<String, Long> storedSagaTypes() {
+    Map<String, Long> types = new TreeMap<>();
+    for (Map.Entry<String, Long> type :
+        SqliteQueries.list(
+            dataSource,
+            rs -> Map.entry(rs.getString(1), rs.getLong(2)),
+            STORED_SAGA_TYPES,
+            "Failed to read the saga types of the saga dead letters",
+            SqliteQueries.NO_PARAMETERS)) {
+      types.put(type.getKey(), type.getValue());
+    }
+    return types;
   }
 
   /** Runs {@code work} as one write transaction, through {@link SqliteWriter#write}. */

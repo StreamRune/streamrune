@@ -49,7 +49,7 @@ import org.streamrune.test.SagaStoreContract.ContractState;
  */
 class SqliteSagaDeadLetterStoreTest {
 
-  private static final SagaType TYPE = SagaType.fromClass(ContractState.class);
+  private static final SagaType TYPE = SagaType.of("contract-state");
   private static final SagaId A = SagaId.of("dl-sqlite-a");
   private static final Instant T0 = Instant.parse("2026-11-23T10:00:00.123456Z");
   private static final ContractState RUNNING = new ContractState(SagaStatus.RUNNING, "r");

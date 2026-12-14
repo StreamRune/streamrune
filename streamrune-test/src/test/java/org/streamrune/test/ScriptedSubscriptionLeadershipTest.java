@@ -14,7 +14,7 @@ class ScriptedSubscriptionLeadershipTest {
   @Test
   void everyMethodOfTheInterfaceIsOverridden() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        SubscriptionLeadership.class, ScriptedSubscriptionLeadership.class, 4);
+        SubscriptionLeadership.class, ScriptedSubscriptionLeadership.class, 5);
   }
 
   @Test

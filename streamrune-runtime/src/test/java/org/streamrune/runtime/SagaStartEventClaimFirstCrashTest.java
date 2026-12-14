@@ -90,6 +90,11 @@ class SagaStartEventClaimFirstCrashTest {
 
   static final class FakeOrchestrator implements SagaOrchestrator<FakeSagaState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-saga-state");
+    }
+
+    @Override
     public Class<FakeSagaState> stateType() {
       return FakeSagaState.class;
     }
@@ -356,7 +361,7 @@ class SagaStartEventClaimFirstCrashTest {
         Version.initial(),
         new EventType("Poke"),
         new Poke("poke"),
-        SagaEnvelopes.metadataCausedBy(FakeSagaState.class, SagaId.of(sagaId)));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("fake-saga-state"), SagaId.of(sagaId)));
   }
 
   InMemorySagaStore backing;
@@ -401,8 +406,7 @@ class SagaStartEventClaimFirstCrashTest {
         .as("the refund executed exactly once during the crashed attempt")
         .isEqualTo(1);
 
-    var afterCrash =
-        backing.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class);
+    var afterCrash = backing.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class);
     assertThat(afterCrash)
         .as(
             "claim-first must have durably written a COMPENSATING row BEFORE dispatching the refund"
@@ -422,9 +426,7 @@ class SagaStartEventClaimFirstCrashTest {
     runner.asEventListener().onEvents(List.of(start));
 
     var afterRedelivery =
-        backing
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        backing.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(afterRedelivery.status())
         .as("start redelivery RESUMES compensation to terminal COMPENSATED — never re-runs forward")
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -439,7 +441,7 @@ class SagaStartEventClaimFirstCrashTest {
     // The claim records that event's id on the saga row, and the resume reads it from the row, so
     // the crashed attempt and the resume bind equal values: whichever attempt commits a command
     // stores the same saga origin and causation id.
-    var origin = new SagaOrigin(SagaType.fromClass(FakeSagaState.class), sagaId, 0);
+    var origin = new SagaOrigin(SagaType.of("fake-saga-state"), sagaId, 0);
     var causedByTheStartEvent =
         new StreamRuneContext.DispatchCause(
             CausationId.of(start.metadata().eventId().value()), origin);
@@ -457,7 +459,7 @@ class SagaStartEventClaimFirstCrashTest {
 
     assertThat(
             backing
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .as("the saga stays terminal COMPENSATED")
@@ -493,7 +495,7 @@ class SagaStartEventClaimFirstCrashTest {
     // Seed the crashed state directly: COMPENSATING at v1, refund NOT yet executed.
     backing.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.COMPENSATING);
     assertThat(bus.execCount("undo-1")).as("no refund has run yet").isZero();
@@ -502,9 +504,7 @@ class SagaStartEventClaimFirstCrashTest {
     plainRunner.asEventListener().onEvents(List.of(startEnvelope("x", 0L)));
 
     var after =
-        backing
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        backing.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(after.status())
         .as("start redelivery drives the wedged COMPENSATING episode to terminal COMPENSATED")
         .isEqualTo(SagaStatus.COMPENSATED);

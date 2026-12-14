@@ -73,7 +73,7 @@ class SqliteSagaNamingQuarantineTest {
   static final AggregateType SHIPMENTS = AggregateType.of("nqs_shipment");
   static final AggregateType CUSTOMERS = AggregateType.of("nqs_customer");
   static final AggregateType PAYMENTS = AggregateType.of("nqs_payment");
-  static final SagaType SAGA_TYPE = SagaType.fromClass(FlowState.class);
+  static final SagaType SAGA_TYPE = SagaType.of("flow-state");
 
   /** The error types of the entries a hold writes behind a saga's poison. */
   static final Set<String> HOLD_ERROR_TYPES =
@@ -157,6 +157,11 @@ class SqliteSagaNamingQuarantineTest {
   }
 
   static final class Flow implements SagaOrchestrator<FlowState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("flow-state");
+    }
+
     @Override
     public Class<FlowState> stateType() {
       return FlowState.class;

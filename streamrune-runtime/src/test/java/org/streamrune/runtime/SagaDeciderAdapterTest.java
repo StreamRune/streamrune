@@ -21,6 +21,7 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
 import org.streamrune.core.saga.*;
 import org.streamrune.core.types.*;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 
@@ -51,6 +52,11 @@ class SagaDeciderAdapterTest {
 
   // ========== Test decider ==========
   static class OrderSagaDecider implements SagaDecider<OrderState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
     @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
@@ -167,8 +173,7 @@ class SagaDeciderAdapterTest {
     listener.onEvents(List.of(envelope(new OrderCreated("order-1"), "order-1")));
 
     // Verify saga created
-    var loaded =
-        store.load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class);
+    var loaded = store.load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class);
     assertTrue(loaded.isPresent());
     assertEquals(SagaStatus.STARTED, loaded.get().status());
 
@@ -196,6 +201,11 @@ class SagaDeciderAdapterTest {
   void adapterDelegatesCompensate() {
     var decider =
         new SagaDecider<OrderState>() {
+          @Override
+          public SagaType sagaType() {
+            return SagaType.of("order-state");
+          }
+
           @Override
           public Class<OrderState> stateType() {
             return OrderState.class;
@@ -245,6 +255,11 @@ class SagaDeciderAdapterTest {
     // the timeout path and must throw if reached.
     var decider =
         new SagaDecider<OrderState>() {
+          @Override
+          public SagaType sagaType() {
+            return SagaType.of("order-state");
+          }
+
           @Override
           public Class<OrderState> stateType() {
             return OrderState.class;
@@ -355,7 +370,7 @@ class SagaDeciderAdapterTest {
     assertEquals(
         SagaStatus.STARTED,
         store
-            .load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
             .orElseThrow()
             .status());
   }

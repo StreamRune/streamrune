@@ -155,6 +155,10 @@ class SagaMetricsEmissionTest {
    * otherwise emits one {@link DoWork} command.
    */
   static class FakeOrchestrator implements SagaOrchestrator<FakeState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
 
     SagaId handleThrowsFor;
 
@@ -302,9 +306,8 @@ class SagaMetricsEmissionTest {
     var runner = buildRunner();
     runner.asEventListener().onEvents(List.of(startEnvelope("A")));
 
-    assertThat(metrics.sagaQuarantined)
-        .containsExactly(SagaType.fromClass(FakeState.class).value());
-    assertThat(metrics.sagaFaulted).containsExactly(SagaType.fromClass(FakeState.class).value());
+    assertThat(metrics.sagaQuarantined).containsExactly(SagaType.of("fake-state").value());
+    assertThat(metrics.sagaFaulted).containsExactly(SagaType.of("fake-state").value());
   }
 
   @Test
@@ -338,17 +341,16 @@ class SagaMetricsEmissionTest {
     // A is FAULTED
     assertThat(
             sagaStore
-                .load(sagaIdA, SagaType.fromClass(FakeState.class), FakeState.class)
+                .load(sagaIdA, SagaType.of("fake-state"), FakeState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.FAULTED);
 
     // B was processed (no head-of-line block)
-    assertThat(sagaStore.load(sagaIdB, SagaType.fromClass(FakeState.class), FakeState.class))
-        .isPresent();
+    assertThat(sagaStore.load(sagaIdB, SagaType.of("fake-state"), FakeState.class)).isPresent();
     assertThat(
             sagaStore
-                .load(sagaIdB, SagaType.fromClass(FakeState.class), FakeState.class)
+                .load(sagaIdB, SagaType.of("fake-state"), FakeState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.RUNNING);
@@ -408,8 +410,7 @@ class SagaMetricsEmissionTest {
 
     runner.asEventListener().onEvents(List.of(startEnvelope("A")));
 
-    assertThat(metrics.sagaCompensationTypes)
-        .containsExactly(SagaType.fromClass(FakeState.class).value());
+    assertThat(metrics.sagaCompensationTypes).containsExactly(SagaType.of("fake-state").value());
     assertThat(metrics.sagaCompensationOutcomes).containsExactly(SagaStatus.COMPENSATED.name());
   }
 
@@ -461,8 +462,7 @@ class SagaMetricsEmissionTest {
 
     runner.asEventListener().onEvents(List.of(startEnvelope("A")));
 
-    assertThat(metrics.sagaCompensationTypes)
-        .containsExactly(SagaType.fromClass(FakeState.class).value());
+    assertThat(metrics.sagaCompensationTypes).containsExactly(SagaType.of("fake-state").value());
     assertThat(metrics.sagaCompensationOutcomes).containsExactly(SagaStatus.FAILED.name());
   }
 
@@ -577,6 +577,11 @@ class SagaMetricsEmissionTest {
 
   /** Orchestrator that correlates every event to a fixed saga id (no start events). */
   static class CorrelatingOrchestrator implements SagaOrchestrator<FakeState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
     private final SagaId fixedSagaId;
 
     CorrelatingOrchestrator(SagaId fixedSagaId) {
@@ -631,7 +636,7 @@ class SagaMetricsEmissionTest {
     var underlying = new InMemorySagaStore();
     underlying.create(
         sagaId,
-        SagaType.fromClass(FakeState.class),
+        SagaType.of("fake-state"),
         new FakeState(SagaStatus.RUNNING, "1"),
         SagaStatus.RUNNING);
     var conflictingStore = new CasConflictingSagaStore(underlying);
@@ -657,7 +662,7 @@ class SagaMetricsEmissionTest {
     assertThat(metrics.sagaCasConflict)
         .as("one sample per attempt: the conflict is counted where it happens")
         .hasSize(SagaRunner.MAX_DELIVERY_ATTEMPTS)
-        .containsOnly(SagaType.fromClass(FakeState.class).value());
+        .containsOnly(SagaType.of("fake-state").value());
   }
 
   @Test
@@ -666,7 +671,7 @@ class SagaMetricsEmissionTest {
     var underlying = new InMemorySagaStore();
     underlying.create(
         sagaId,
-        SagaType.fromClass(FakeState.class),
+        SagaType.of("fake-state"),
         new FakeState(SagaStatus.RUNNING, "1"),
         SagaStatus.RUNNING);
     var conflictingStore = new CasConflictingSagaStore(underlying);
@@ -802,6 +807,11 @@ class SagaMetricsEmissionTest {
 
   static class NoTimeoutOrchestrator implements org.streamrune.core.saga.SagaDecider<FakeState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-state");
+    }
+
+    @Override
     public Class<FakeState> stateType() {
       return FakeState.class;
     }
@@ -836,7 +846,7 @@ class SagaMetricsEmissionTest {
   @Test
   void timeoutClaimLost_recordsCasConflict() {
     SagaId sagaId = SagaId.of("saga-timeout-claim-loss");
-    SagaType sagaType = SagaType.fromClass(FakeState.class);
+    SagaType sagaType = SagaType.of("fake-state");
     var underlying = new InMemorySagaStore();
     underlying.create(sagaId, sagaType, new FakeState(SagaStatus.RUNNING, "1"), SagaStatus.RUNNING);
     var staleStore = new StaleClaimSagaStore(underlying);
@@ -847,7 +857,6 @@ class SagaMetricsEmissionTest {
             .decider(new NoTimeoutOrchestrator())
             .sagaStore(staleStore)
             .commandBus(commandBus)
-            .sagaType(sagaType)
             .metrics(metrics)
             .build();
 
@@ -857,8 +866,7 @@ class SagaMetricsEmissionTest {
     assertThat(commandBus.executed)
         .as("losing the claim CAS must prevent any compensation dispatch")
         .isEmpty();
-    assertThat(metrics.sagaCasConflict)
-        .containsExactly(SagaType.fromClass(FakeState.class).value());
+    assertThat(metrics.sagaCasConflict).containsExactly(SagaType.of("fake-state").value());
   }
 
   // ======================================================================

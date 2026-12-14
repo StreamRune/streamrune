@@ -23,18 +23,17 @@ import org.streamrune.test.InMemorySagaDeadLetterStore;
 import org.streamrune.test.InMemorySagaStore;
 
 /**
- * Two saga-state classes that share a simple name ({@code Fulfillment.OrderState} and {@code
+ * Two sagas whose state classes share a simple name ({@code Fulfillment.OrderState} and {@code
  * Refund.OrderState} here; {@code com.shop.fulfillment.OrderState} and {@code
- * com.shop.refund.OrderState} collide the same way) are two distinct saga types — {@link
- * SagaType#fromClass} derives the fully-qualified name, and the saga stores keep their rows apart.
- * Their background drivers must therefore report as two health components and two metric series.
+ * com.shop.refund.OrderState} alike) declare two saga type names, and the saga stores keep their
+ * rows apart. Their background drivers report as two health components and two metric series.
  *
- * <p>Keyed by the simple name, both timeout runners were {@code saga-timeout:OrderState}: the
+ * <p>Keyed by a name derived from the state class, both timeout runners would be one component: the
  * framework health indicators put each component's details under {@code "relay." + name}, so one
- * saga's dead driver hid behind the other's healthy entry; and both sweepers fed ONE {@code
- * streamrune.saga.compensating}/{@code streamrune.saga.timed_out} gauge per name, last write wins,
- * so the gauge flipped between the two sagas' backlogs each cycle. Health components and metric
- * tags are keyed by {@link SagaType#value()} — the same identity the stores persist.
+ * saga's dead driver would hide behind the other's healthy entry; and both sweepers would feed ONE
+ * {@code streamrune.saga.compensating}/{@code streamrune.saga.timed_out} gauge per name, last write
+ * wins. Health components and metric tags are keyed by {@link SagaType#value()} — the name the saga
+ * declares, which the stores persist.
  */
 class SagaSameSimpleNameObservabilityTest {
 
@@ -52,9 +51,13 @@ class SagaSameSimpleNameObservabilityTest {
     record OrderState(SagaStatus status) implements SagaState {}
   }
 
-  private static final String FULFILLMENT_TYPE =
-      SagaType.fromClass(Fulfillment.OrderState.class).value();
-  private static final String REFUND_TYPE = SagaType.fromClass(Refund.OrderState.class).value();
+  private static final String FULFILLMENT_TYPE = "fulfillment";
+  private static final String REFUND_TYPE = "refund";
+
+  /** The name each saga declares. */
+  private static SagaType typeOf(Class<? extends SagaState> stateType) {
+    return SagaType.of(stateType == Fulfillment.OrderState.class ? FULFILLMENT_TYPE : REFUND_TYPE);
+  }
 
   @Test
   void theTwoStateClassesShareASimpleNameButNotASagaType() {
@@ -135,7 +138,7 @@ class SagaSameSimpleNameObservabilityTest {
     for (int i = 0; i < count; i++) {
       store.create(
           SagaId.of(stateType.getName() + "-" + status + "-" + i),
-          SagaType.fromClass(stateType),
+          typeOf(stateType),
           newState(stateType, status),
           status);
     }
@@ -153,10 +156,9 @@ class SagaSameSimpleNameObservabilityTest {
       Class<S> stateType, InMemorySagaStore store, StreamRuneMetrics metrics) {
     return SagaTimeoutRunner.<S>builder()
         .stepLock(new SagaStepLock())
-        .decider(new MinimalDecider<>(stateType))
+        .decider(new MinimalDecider<>(typeOf(stateType), stateType))
         .sagaStore(store)
         .commandBus(new UnusedCommandBus())
-        .sagaType(SagaType.fromClass(stateType))
         .metrics(metrics)
         .build();
   }
@@ -168,7 +170,7 @@ class SagaSameSimpleNameObservabilityTest {
       boolean compensationRetryEnabled) {
     SagaRunner<S> runner =
         SagaRunner.<S>builder()
-            .decider(new MinimalDecider<>(stateType))
+            .decider(new MinimalDecider<>(typeOf(stateType), stateType))
             .startWhen(event -> false)
             .extractSagaId(event -> SagaId.of("unused"))
             .sagaStore(store)
@@ -187,7 +189,8 @@ class SagaSameSimpleNameObservabilityTest {
   }
 
   /** A decider no test here feeds an event to; only its state type and timeout matter. */
-  private record MinimalDecider<S extends SagaState>(Class<S> stateType) implements SagaDecider<S> {
+  private record MinimalDecider<S extends SagaState>(SagaType sagaType, Class<S> stateType)
+      implements SagaDecider<S> {
     @Override
     public S initialState(SagaId sagaId) {
       return newState(stateType, SagaStatus.STARTED);

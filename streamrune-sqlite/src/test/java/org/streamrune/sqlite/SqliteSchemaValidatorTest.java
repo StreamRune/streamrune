@@ -166,6 +166,24 @@ class SqliteSchemaValidatorTest {
         .hasSize(2);
   }
 
+  /** A saga table created without the CHECK on its saga type column is an error naming it. */
+  @Test
+  void aSagaTableWithoutTheSagaTypeCheckIsAnError() throws Exception {
+    db.migrate(SqliteSchemaSeries.EVENT_STORE);
+    execute(ds, "ALTER TABLE saga_dead_letters RENAME TO saga_dead_letters_checked");
+    execute(ds, "CREATE TABLE saga_dead_letters AS SELECT * FROM saga_dead_letters_checked");
+
+    assertThat(validate())
+        .singleElement()
+        .satisfies(
+            issue -> {
+              assertThat(issue.severity()).isEqualTo(Severity.ERROR);
+              assertThat(issue.table()).isEqualTo("saga_dead_letters");
+              assertThat(issue.message())
+                  .startsWith("Missing CHECK constraint saga_dead_letters_saga_type_syntax");
+            });
+  }
+
   @Test
   void aCounterBehindTheEventsIsAnError() throws Exception {
     db.migrate(SqliteSchemaSeries.EVENT_STORE);

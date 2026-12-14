@@ -159,9 +159,9 @@ class PostgresEventAuditStoreTest {
 
   @Test
   void savePersistsTheReservedCorrelationIdOfTheLongestSagaId() throws Exception {
-    // event_audit_log.correlation_id is TEXT: the 271 characters of a saga-caused event of a saga
-    // whose id is at its 255-character bound are stored whole.
-    String reserved = "streamrune:saga:" + "s".repeat(255);
+    // event_audit_log.correlation_id is TEXT: the 372 characters of a saga-caused event of a saga
+    // whose type and id are at their bounds are stored whole.
+    String reserved = "streamrune:saga:" + "t".repeat(100) + ":" + "s".repeat(255);
     store.save(
         new EventAuditEntry(
             EventId.of("evt-longest-saga"),

@@ -12,8 +12,11 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -361,6 +364,11 @@ public final class PostgresSagaStore implements SagaStore {
   // idx_saga_type_status (saga_type, status).
   private static final String COUNT_BY_STATUS =
       "SELECT COUNT(*) FROM saga_state WHERE saga_type = ? AND status = ?";
+
+  // Every stored saga type with its row count per status: the startup check for saga types no
+  // runner drives. Served by idx_saga_type_status_updated's leading columns.
+  private static final String STORED_SAGA_TYPES =
+      "SELECT saga_type, status, COUNT(*) FROM saga_state GROUP BY saga_type, status";
 
   // COMPENSATING sagas due for a compensation re-drive by SagaCompensationRetrySweeper.
   // status = 'COMPENSATING' exactly (never STARTED/RUNNING/halted) + an updated_at age cutoff, so a
@@ -1156,6 +1164,29 @@ public final class PostgresSagaStore implements SagaStore {
       // store cannot count" and switches its gauges off; one the driver raises is a failure of the
       // storage.
       throw new EventStoreException("Failed to count sagas by status", e);
+    }
+  }
+
+  @Override
+  public Map<String, Map<SagaStatus, Long>> storedSagaTypes() {
+    try (Connection conn = Connections.borrow(dataSource);
+        PreparedStatement ps = conn.prepareStatement(STORED_SAGA_TYPES);
+        ResultSet rs = ps.executeQuery()) {
+      Map<String, Map<SagaStatus, Long>> types = new TreeMap<>();
+      while (rs.next()) {
+        String status = rs.getString(2);
+        types
+            .computeIfAbsent(rs.getString(1), _ -> new EnumMap<>(SagaStatus.class))
+            .put(
+                StoredValues.decode(
+                    "Failed to decode a saga status", () -> SagaStatus.valueOf(status)),
+                rs.getLong(3));
+      }
+      return types;
+    } catch (SQLException | UnsupportedOperationException e) {
+      // An UnsupportedOperationException reads as "this store cannot report its saga types" and
+      // skips the startup check; one the driver raises is a failure of the storage.
+      throw new EventStoreException("Failed to read the stored saga types", e);
     }
   }
 

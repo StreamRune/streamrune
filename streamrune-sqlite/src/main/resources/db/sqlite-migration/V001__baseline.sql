@@ -355,7 +355,8 @@ CREATE UNIQUE INDEX ux_outbox_one_inflight_per_stream ON outbox_events (aggregat
 -- ===========================================================================================
 CREATE TABLE saga_state (
     saga_id              TEXT    NOT NULL PRIMARY KEY CHECK (length(saga_id) <= 255),
-    saga_type            TEXT    NOT NULL CHECK (length(saga_type) <= 255),
+    -- The name the saga declares (sagaType()): the syntax SagaType applies.
+    saga_type            TEXT    NOT NULL,
     status               TEXT    NOT NULL CHECK (length(status) <= 50),   -- SagaStatus
     state_json           TEXT    NOT NULL CHECK (json_valid(state_json)),
     version              INTEGER NOT NULL DEFAULT 1,   -- compare-and-set version
@@ -390,7 +391,10 @@ CREATE TABLE saga_state (
         AND (episode_version IS NOT NULL
              OR (status <> 'COMPENSATING' AND pre_fault_status IS NOT 'COMPENSATING'))
         AND (episode_cause_event_id IS NULL OR episode_version IS NOT NULL)
-    )
+    ),
+    CONSTRAINT saga_state_saga_type_syntax CHECK (
+        saga_type GLOB '[a-z]*' AND saga_type NOT GLOB '*[^a-z0-9._-]*'
+        AND length(saga_type) <= 100)
 ) STRICT;
 
 -- Lookups by status, and by type and status.
@@ -412,7 +416,7 @@ CREATE INDEX idx_saga_state_deadline_timeout
 -- ===========================================================================================
 CREATE TABLE saga_dead_letters (
     saga_id                 TEXT    CHECK (length(saga_id) <= 255),   -- NULL when the event could not be routed
-    saga_type               TEXT    NOT NULL CHECK (length(saga_type) <= 255),
+    saga_type               TEXT    NOT NULL,   -- the quarantining runner's saga type
     event_offset            INTEGER NOT NULL,
     event_type              TEXT    NOT NULL CHECK (length(event_type) <= 255),
     error_type              TEXT    NOT NULL,
@@ -430,7 +434,10 @@ CREATE TABLE saga_dead_letters (
     -- Idempotent re-quarantine upsert key. The saga type is part of it: two saga types deriving the
     -- same saga id keep one entry each at an offset. NULL semantics as in Postgres: null-saga rows
     -- at one offset are distinct.
-    CONSTRAINT saga_dead_letters_uniq UNIQUE (saga_id, saga_type, event_offset)
+    CONSTRAINT saga_dead_letters_uniq UNIQUE (saga_id, saga_type, event_offset),
+    CONSTRAINT saga_dead_letters_saga_type_syntax CHECK (
+        saga_type GLOB '[a-z]*' AND saga_type NOT GLOB '*[^a-z0-9._-]*'
+        AND length(saga_type) <= 100)
 ) STRICT;
 
 CREATE INDEX idx_saga_dead_letters_saga

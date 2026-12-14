@@ -16,15 +16,18 @@ import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import javax.sql.DataSource;
+import org.streamrune.core.types.SagaType;
 
 /**
  * Checks that a SQLite database holds a schema series: the tables and the columns the runtime reads
  * and writes, the global-offset counter row, and the version recorded in the series' history table.
  * The checks and their messages are those of the Postgres {@code SchemaValidator}.
  *
- * <p>Column types are not checked, as on Postgres: a column is required by name. A table the
- * application provisioned without {@code STRICT} therefore passes, and loses only SQLite's type
- * enforcement. Table and column names match case-insensitively, as SQLite resolves identifiers.
+ * <p>Column types are not checked: a column is required by name. A table the application
+ * provisioned without {@code STRICT} therefore passes, and loses only SQLite's type enforcement.
+ * The one constraint checked is the CHECK that holds {@code saga_type} of {@code saga_state} and
+ * {@code saga_dead_letters} to the saga type syntax. Table and column names match
+ * case-insensitively, as SQLite resolves identifiers.
  *
  * <p>Issues come in a fixed order: tables in name order, each table's columns in name order, then
  * the counter row, then the version.
@@ -255,6 +258,21 @@ final class SqliteSchemaValidator {
           }
         }
       }
+      if (series == SqliteSchemaSeries.EVENT_STORE) {
+        for (String table : SAGA_TYPE_TABLES) {
+          if (tableExists(connection, table) && !sagaTypeCheckExists(connection, table)) {
+            issues.add(
+                new Issue(
+                    Severity.ERROR,
+                    table,
+                    "Missing CHECK constraint "
+                        + table
+                        + "_saga_type_syntax: saga_type must match "
+                        + SagaType.SYNTAX.pattern()
+                        + " — re-create the table from db/sqlite-migration/V001__baseline.sql"));
+          }
+        }
+      }
       String history = series.historyTable();
       if (tableExists(connection, history)) {
         checkVersion(connection, history, series.expectedVersion(), issues);
@@ -321,6 +339,30 @@ final class SqliteSchemaValidator {
       }
     }
     return message.toString();
+  }
+
+  /** The tables whose {@code saga_type} column holds a saga type name. */
+  private static final List<String> SAGA_TYPE_TABLES = List.of("saga_state", "saga_dead_letters");
+
+  /**
+   * Whether {@code table} was created with the constraint {@code <table>_saga_type_syntax}, which
+   * applies the saga type syntax to {@code saga_type}. SQLite keeps a table's constraints only in
+   * the text of its {@code CREATE TABLE}.
+   */
+  private static boolean sagaTypeCheckExists(Connection connection, String table)
+      throws SQLException {
+    try (PreparedStatement ps =
+        connection.prepareStatement(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ? COLLATE NOCASE")) {
+      ps.setString(1, table);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next()
+            && rs.getString(1) != null
+            && rs.getString(1)
+                .toLowerCase(Locale.ROOT)
+                .contains("constraint " + table + "_saga_type_syntax check");
+      }
+    }
   }
 
   private static boolean triggerExists(Connection connection, String trigger) throws SQLException {

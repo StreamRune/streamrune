@@ -333,6 +333,11 @@ final class SagaParallelPostgresCrashPoints {
     }
 
     @Override
+    public java.util.Map<String, java.util.Map<SagaStatus, Long>> storedSagaTypes() {
+      return call("storedSagaTypes", null, super::storedSagaTypes);
+    }
+
+    @Override
     public List<CompensatingSaga> findCompensating(
         SagaType sagaType, Instant updatedBefore, int limit) {
       return call(
@@ -435,6 +440,11 @@ final class SagaParallelPostgresCrashPoints {
     @Override
     public long countFaultedBacklog() {
       return call("countFaultedBacklog", null, super::countFaultedBacklog);
+    }
+
+    @Override
+    public java.util.Map<String, Long> storedSagaTypes() {
+      return call("storedSagaTypes", null, super::storedSagaTypes);
     }
   }
 

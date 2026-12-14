@@ -2,6 +2,7 @@ package org.streamrune.postgres;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -224,6 +225,28 @@ class LeaseBasedLeadershipTest {
         "second holder must not steal a live lease");
     assertEquals(1L, a.current(SubscriptionName.of("p2")).orElseThrow().epoch());
     assertTrue(b.current(SubscriptionName.of("p2")).isEmpty());
+  }
+
+  /**
+   * Another holder's live lease is what a startup check reads to tell a saga type a live process of
+   * another release drives from one nobody drives: the lease of this instance, an expired lease and
+   * no lease are not another holder's live one.
+   */
+  @Test
+  void heldByAnother_isALiveLeaseOfAnotherHolderOnly() throws Exception {
+    var a = leadership(Duration.ofSeconds(30));
+    var b = leadership(Duration.ofSeconds(30));
+    SubscriptionName name = SubscriptionName.of("saga:refund");
+
+    assertFalse(b.heldByAnother(name), "no lease");
+    a.tryAcquire(name).orElseThrow();
+    assertTrue(b.heldByAnother(name), "a's live lease, seen by b");
+    assertFalse(a.heldByAnother(name), "a's own lease is not another holder's");
+
+    a.close(); // expires the lease on the database clock
+    Thread.sleep(10);
+    assertFalse(b.heldByAnother(name), "an expired lease is not live");
+    assertFalse(SubscriptionLeadership.NOOP.heldByAnother(name));
   }
 
   @Test

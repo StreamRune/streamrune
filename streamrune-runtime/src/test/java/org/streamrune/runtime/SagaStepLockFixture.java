@@ -109,7 +109,7 @@ final class SagaStepLockFixture implements AutoCloseable {
 
   record State(SagaStatus status, String orderId) implements SagaState {}
 
-  static final SagaType TYPE = SagaType.fromClass(State.class);
+  static final SagaType TYPE = SagaType.of("state");
   static final Duration TIMEOUT = Duration.ofMinutes(5);
 
   /** The bound of every wait a test makes for another thread. */
@@ -162,6 +162,11 @@ final class SagaStepLockFixture implements AutoCloseable {
    * and a refund.
    */
   static final class OrderSaga implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     volatile boolean startAlsoShips;
 
     /** While set, {@code evolve} throws: the event is poison on its next evolve. */
@@ -521,7 +526,6 @@ final class SagaStepLockFixture implements AutoCloseable {
             .decider(saga)
             .sagaStore(sagaStore)
             .commandBus(bus)
-            .sagaType(TYPE)
             .clock(clock)
             .sagaRunner(runner)
             .claimWait(claimWait)

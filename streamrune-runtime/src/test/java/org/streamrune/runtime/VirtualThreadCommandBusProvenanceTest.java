@@ -390,10 +390,14 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
                   + REFUSAL
                   + ". Read bound on virtual thread saga-poll: a request context, a dispatch cause"
                   + " of saga "
+                  + ORIGIN.sagaType().value()
+                  + ":"
                   + ORIGIN.sagaId().value()
                   // The saga marker belongs to the command that takes a saga's dispatch; this one,
                   // bound with no dispatch handed to the bus, is not a saga's.
-                  + ", not a saga's dispatch, a correlation id of saga another-saga"),
+                  + ", not a saga's dispatch, a correlation id of saga "
+                  + ORIGIN.sagaType().value()
+                  + ":another-saga"),
           warnings);
     }
   }
@@ -662,7 +666,7 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
             ORIGIN,
             EventId.of("evt-trigger"),
             new Mark("outer-1"),
-            new IdempotencyKey("saga:order-saga-42:7:0"),
+            new IdempotencyKey("saga:test-saga:order-saga-42:7:0"),
             false);
       }
       return new NestedRun(
@@ -767,7 +771,7 @@ class VirtualThreadCommandBusProvenanceTest extends CommandBusProvenanceContract
           ORIGIN,
           EventId.of("evt-trigger"),
           new Mark("outer-2"),
-          new IdempotencyKey("saga:order-saga-42:8:0"),
+          new IdempotencyKey("saga:test-saga:order-saga-42:8:0"),
           false);
     }
 

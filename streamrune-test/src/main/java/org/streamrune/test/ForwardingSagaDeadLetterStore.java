@@ -2,6 +2,7 @@ package org.streamrune.test;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -123,6 +124,11 @@ public class ForwardingSagaDeadLetterStore implements SagaDeadLetterStore {
   @Override
   public int deleteOlderThan(Instant cutoff, StopSignal stop) {
     return schedule.call("deleteOlderThan", () -> delegate.deleteOlderThan(cutoff, stop));
+  }
+
+  @Override
+  public Map<String, Long> storedSagaTypes() {
+    return schedule.call("storedSagaTypes", delegate::storedSagaTypes);
   }
 
   @Override

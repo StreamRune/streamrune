@@ -129,7 +129,7 @@ class DeadLetterRecordsToStringTest {
     var entry =
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             SagaId.of("saga-1"),
-            SagaType.of("Fulfillment"),
+            SagaType.of("fulfillment"),
             GlobalOffset.of(7),
             new EventType("Order\nPlaced"),
             "java.lang.IllegalStateException",
@@ -141,7 +141,7 @@ class DeadLetterRecordsToStringTest {
 
     assertThat(entry)
         .hasToString(
-            "SagaDeadLetterEntry[sagaId=saga-1, sagaType=Fulfillment, eventOffset="
+            "SagaDeadLetterEntry[sagaId=saga-1, sagaType=fulfillment, eventOffset="
                 + GlobalOffset.of(7)
                 + ", eventType=Order Placed, errorType=java.lang.IllegalStateException,"
                 + " faultedAt=2026-01-01T00:00:00Z, firstFaultedAt=2026-01-01T00:00:01Z,"

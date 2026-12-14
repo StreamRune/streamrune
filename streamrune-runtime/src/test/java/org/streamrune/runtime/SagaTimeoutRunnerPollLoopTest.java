@@ -30,7 +30,7 @@ import org.streamrune.test.InMemorySagaStore;
  */
 class SagaTimeoutRunnerPollLoopTest {
 
-  private static final SagaType ORDER = SagaType.fromClass(OrderState.class);
+  private static final SagaType ORDER = SagaType.of("order-state");
 
   /** A decider that declares no timeout: the runner has nothing to compare a saga's age against. */
   static class NoTimeoutDecider extends TimeoutDecider {
@@ -46,7 +46,6 @@ class SagaTimeoutRunnerPollLoopTest {
         .decider(new TimeoutDecider())
         .sagaStore(store)
         .commandBus(new CapturingCommandBus())
-        .sagaType(ORDER)
         .pollInterval(interval);
   }
 
@@ -204,8 +203,7 @@ class SagaTimeoutRunnerPollLoopTest {
             .stepLock(new SagaStepLock())
             .decider(new NoTimeoutDecider())
             .sagaStore(new InMemorySagaStore())
-            .commandBus(new CapturingCommandBus())
-            .sagaType(ORDER);
+            .commandBus(new CapturingCommandBus());
 
     var e = assertThrows(IllegalArgumentException.class, builder::build);
 

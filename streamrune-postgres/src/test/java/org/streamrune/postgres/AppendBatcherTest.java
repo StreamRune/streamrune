@@ -243,7 +243,7 @@ class AppendBatcherTest {
           }
           return new Sent(decided, total == 0 ? OptionalLong.empty() : OptionalLong.of(100));
         };
-    SagaOrigin saga = SagaOrigin.dispatchedBy(SagaType.of("t.Saga"), SagaId.of("s"));
+    SagaOrigin saga = SagaOrigin.dispatchedBy(SagaType.of("t.saga"), SagaId.of("s"));
     List<Input> items =
         List.of(
             plain("stored", 0, 3),
@@ -708,7 +708,7 @@ class AppendBatcherTest {
   /** A keyed or fenced append never follows, and a keyed leader takes no followers. */
   @Test
   void keyedOrFenced_neverFollows() throws Exception {
-    SagaOrigin saga = SagaOrigin.dispatchedBy(SagaType.of("t.Saga"), SagaId.of("s"));
+    SagaOrigin saga = SagaOrigin.dispatchedBy(SagaType.of("t.saga"), SagaId.of("s"));
     Input plainLeader = plain("h", 0, 1);
     Input keyedLeader = keyed("g", "kg", 1);
     Input keyed = keyed("h", "kh", 1);

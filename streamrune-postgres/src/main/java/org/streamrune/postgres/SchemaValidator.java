@@ -9,12 +9,14 @@ import java.util.Map;
 import java.util.Set;
 import javax.sql.DataSource;
 import org.streamrune.core.types.LogSanitizer;
+import org.streamrune.core.types.SagaType;
 
 /**
  * Validates that the database schema matches the expected StreamRune schema. Checks required
- * tables, critical columns, the row of the global write lane and the privileges an append needs on
- * it, the {@code streamrune_take_offsets} and {@code streamrune_raise} functions and their EXECUTE
- * privilege, that no checkpoint is above the highest stored offset, and Flyway migration version.
+ * tables, critical columns, the width and the syntax CHECK of the saga type columns, the row of the
+ * global write lane and the privileges an append needs on it, the {@code streamrune_take_offsets}
+ * and {@code streamrune_raise} functions and their EXECUTE privilege, that no checkpoint is above
+ * the highest stored offset, and Flyway migration version.
  */
 public final class SchemaValidator {
 
@@ -308,6 +310,15 @@ public final class SchemaValidator {
             issues.add(
                 new SchemaIssue(SchemaIssue.Severity.ERROR, table, "Missing column: " + col));
           }
+        }
+      }
+
+      // The saga type columns hold a saga's declared name: VARCHAR(100) and the CHECK that applies
+      // the SagaType syntax, so a row a hand-written statement or an older schema could store and
+      // no saga type could read is refused by the database.
+      for (String table : SAGA_TYPE_TABLES) {
+        if (tableExists(meta, schema, table)) {
+          checkSagaTypeColumn(conn, meta, schema, table, issues);
         }
       }
 
@@ -680,6 +691,60 @@ public final class SchemaValidator {
               + rs.getString(4);
         }
         return null;
+      }
+    }
+  }
+
+  /** The tables whose {@code saga_type} column holds a saga type name. */
+  private static final List<String> SAGA_TYPE_TABLES = List.of("saga_state", "saga_dead_letters");
+
+  private static final String SAGA_TYPE_CHECK_SQL =
+      "SELECT 1 FROM pg_constraint c JOIN pg_class t ON c.conrelid = t.oid"
+          + " JOIN pg_namespace n ON t.relnamespace = n.oid"
+          + " WHERE n.nspname = ? AND t.relname = ? AND c.contype = 'c' AND c.conname = ?";
+
+  /**
+   * Checks that {@code table.saga_type} is {@code VARCHAR(}{@value SagaType#MAX_LENGTH}{@code )}
+   * and carries the CHECK {@code <table>_saga_type_syntax} that applies {@link SagaType#SYNTAX}.
+   */
+  private static void checkSagaTypeColumn(
+      java.sql.Connection conn,
+      DatabaseMetaData meta,
+      String schema,
+      String table,
+      List<SchemaIssue> issues)
+      throws SQLException {
+    try (ResultSet rs = meta.getColumns(null, schema, table, "saga_type")) {
+      if (rs.next() && rs.getInt("COLUMN_SIZE") != SagaType.MAX_LENGTH) {
+        issues.add(
+            new SchemaIssue(
+                SchemaIssue.Severity.ERROR,
+                table,
+                "Column saga_type is "
+                    + rs.getString("TYPE_NAME")
+                    + "("
+                    + rs.getInt("COLUMN_SIZE")
+                    + "); a saga type name is VARCHAR("
+                    + SagaType.MAX_LENGTH
+                    + ")"));
+      }
+    }
+    String constraint = table + "_saga_type_syntax";
+    try (var ps = conn.prepareStatement(SAGA_TYPE_CHECK_SQL)) {
+      ps.setString(1, schema);
+      ps.setString(2, table);
+      ps.setString(3, constraint);
+      try (ResultSet rs = ps.executeQuery()) {
+        if (!rs.next()) {
+          issues.add(
+              new SchemaIssue(
+                  SchemaIssue.Severity.ERROR,
+                  table,
+                  "Missing CHECK constraint "
+                      + constraint
+                      + ": saga_type must match "
+                      + SagaType.SYNTAX.pattern()));
+        }
       }
     }
   }

@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
@@ -22,6 +23,7 @@ import org.streamrune.core.saga.SagaStateSerializationException;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.saga.SagaStore.AppliedEvent;
+import org.streamrune.core.saga.SagaTypeCollisionException;
 import org.streamrune.core.saga.SagaUnstampedCompensationEpisodeException;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.EventId;
@@ -197,6 +199,10 @@ final class SagaStepExecutor<S extends SagaState> {
   private static final Logger LOG = LoggerFactory.getLogger(SagaStepExecutor.class);
 
   private final SagaOrchestrator<S> orchestrator;
+
+  /** The saga's name, read once by the runner that built this executor. */
+  private final SagaType sagaType;
+
   private final SagaStore sagaStore;
   private final CommandBus commandBus;
   private final StreamRuneMetrics metrics;
@@ -254,7 +260,15 @@ final class SagaStepExecutor<S extends SagaState> {
       CommandBus commandBus,
       StreamRuneMetrics metrics,
       StreamRuneTracing tracing) {
-    this(orchestrator, sagaStore, commandBus, metrics, null, Clock.systemUTC(), tracing);
+    this(
+        orchestrator,
+        SagaNames.declaredBy(orchestrator),
+        sagaStore,
+        commandBus,
+        metrics,
+        null,
+        Clock.systemUTC(),
+        tracing);
   }
 
   SagaStepExecutor(
@@ -266,6 +280,7 @@ final class SagaStepExecutor<S extends SagaState> {
       Clock clock) {
     this(
         orchestrator,
+        SagaNames.declaredBy(orchestrator),
         sagaStore,
         commandBus,
         metrics,
@@ -274,8 +289,13 @@ final class SagaStepExecutor<S extends SagaState> {
         StreamRuneTracing.NOOP);
   }
 
+  /**
+   * The constructor of the runners, with the saga type each read once from the saga ({@link
+   * SagaNames}).
+   */
   SagaStepExecutor(
       SagaOrchestrator<S> orchestrator,
+      SagaType sagaType,
       SagaStore sagaStore,
       CommandBus commandBus,
       StreamRuneMetrics metrics,
@@ -284,6 +304,7 @@ final class SagaStepExecutor<S extends SagaState> {
       StreamRuneTracing tracing) {
     this.tracing = GuardedTracing.of(tracing, metrics);
     this.orchestrator = orchestrator;
+    this.sagaType = Objects.requireNonNull(sagaType, "sagaType");
     this.sagaStore = sagaStore;
     this.commandBus = commandBus;
     this.metrics = GuardedMetrics.of(metrics, "SagaRunner[" + sagaTypeTag() + "]");
@@ -426,7 +447,7 @@ final class SagaStepExecutor<S extends SagaState> {
    */
   private StepOutcome claimFreshEpisodeAndCompensate(
       SagaId sagaId, LoadedSaga<S> loaded, Throwable cause, SagaStepLock.Hold claimHold) {
-    SagaType type = SagaType.fromClass(orchestrator.stateType());
+    SagaType type = sagaType;
     long baseVersion = loaded.version();
     S state = loaded.state();
     try {
@@ -484,7 +505,7 @@ final class SagaStepExecutor<S extends SagaState> {
 
   private StepOutcome forwardStep(
       SagaId sagaId, Optional<LoadedSaga<S>> loaded, SagaTrigger.ForwardStep fs) {
-    SagaType type = SagaType.fromClass(orchestrator.stateType());
+    SagaType type = sagaType;
     if (loaded.isPresent()) {
       LoadedSaga<S> row = loaded.get();
       if (row.status().isTerminal()) {
@@ -628,6 +649,8 @@ final class SagaStepExecutor<S extends SagaState> {
         sagaStore.create(sagaId, type, state, evolvedStatus, fs.sagaOwnsDeadLetterRecord());
       } catch (SagaStateSerializationException conversionFailed) {
         throw SagaStateConversion.classify(sagaId, conversionFailed);
+      } catch (SagaTypeCollisionException collision) {
+        throw genesisCollision(collision);
       } catch (OptimisticLockException _) {
         recordCasConflict(); // a concurrent deliverer created it: dedup
       }
@@ -656,6 +679,8 @@ final class SagaStepExecutor<S extends SagaState> {
         rowVersion = 1L;
       } catch (SagaStateSerializationException conversionFailed) {
         throw SagaStateConversion.classify(sagaId, conversionFailed);
+      } catch (SagaTypeCollisionException collision) {
+        throw genesisCollision(collision);
       } catch (OptimisticLockException concurrentlyCreated) {
         recordCasConflict();
         Optional<LoadedSaga<S>> reloaded = reload(sagaId, type);
@@ -696,6 +721,30 @@ final class SagaStepExecutor<S extends SagaState> {
         dispatched.executedCommands(),
         !commands.isEmpty());
     return StepOutcome.FORWARD_PROGRESSED;
+  }
+
+  /**
+   * The {@code ERROR} line of a start event quarantined over a row of another saga type: the
+   * collision's message, then this saga's type. Quoted by the type names guide page.
+   */
+  static final String GENESIS_COLLISION_LOG =
+      "{} The start event is quarantined as a null-saga dead-letter entry of the saga type {} and"
+          + " the subscription goes on. Retype or delete the other saga type's row (the"
+          + " drain-and-switch of the type names guide page), then replay the entry with"
+          + " SagaDeadLetterReplayer.replay(null, offset).";
+
+  /**
+   * A start event whose saga id is held by a row of another saga type: a saga that ended under a
+   * former name and was not retyped (a skipped step of the drain-and-switch), or two saga types
+   * that derive one saga id. Nothing was written and nothing dispatched. The event is quarantined
+   * as a null-saga entry of this saga type at its offset — the exception names the colliding id and
+   * the other type — and the subscription moves on: the store would refuse the same create on every
+   * redelivery. Once the other type's row is retyped (or deleted), a replay of the entry finds the
+   * row of its own type and completes or discards it ({@link SagaRunner#feedReplay}).
+   */
+  private SagaPoisonException genesisCollision(SagaTypeCollisionException collision) {
+    LOG.error(GENESIS_COLLISION_LOG, collision.getMessage(), sagaType.value());
+    return new SagaPoisonException(null, collision);
   }
 
   /** A correlated event advances the already-loaded state (never {@code initialState}). */
@@ -770,7 +819,7 @@ final class SagaStepExecutor<S extends SagaState> {
                 origin,
                 fs.event().metadata().eventId(),
                 sagaCommand.command(),
-                SagaCommandDispatch.forwardKey(sagaId, triggerOffset, index),
+                SagaCommandDispatch.forwardKey(sagaType, sagaId, triggerOffset, index),
                 forwardFence);
         if (executed) {
           executedCommands++;
@@ -1535,7 +1584,7 @@ final class SagaStepExecutor<S extends SagaState> {
       Throwable cause,
       SagaCommand failedCommand,
       boolean catchPoison) {
-    SagaType type = SagaType.fromClass(orchestrator.stateType());
+    SagaType type = sagaType;
     SagaOrigin origin = origin(sagaId);
     List<SagaCommand> compensations;
     try {
@@ -1554,7 +1603,7 @@ final class SagaStepExecutor<S extends SagaState> {
             commandBus,
             origin,
             episode.causeEventId(),
-            i -> SagaCommandDispatch.episodeCompensationKey(sagaId, episode.version(), i),
+            i -> SagaCommandDispatch.episodeCompensationKey(sagaType, sagaId, episode.version(), i),
             LOG,
             tracing);
     recordCompensation(outcome.name());
@@ -1595,7 +1644,7 @@ final class SagaStepExecutor<S extends SagaState> {
    * give-up branch ({@code SagaRunner.faultStuckCompensation}).
    */
   private StepOutcome faultEpisode(SagaId sagaId, long version, Throwable cause) {
-    SagaType type = SagaType.fromClass(orchestrator.stateType());
+    SagaType type = sagaType;
     LOG.warn(
         "Compensation threw while resuming saga {}; marking FAULTED — fix the orchestrator, then"
             + " resume the episode with"
@@ -1705,16 +1754,12 @@ final class SagaStepExecutor<S extends SagaState> {
    * origin.
    */
   private SagaOrigin origin(SagaId sagaId) {
-    return SagaOrigin.dispatchedBy(SagaType.fromClass(orchestrator.stateType()), sagaId);
+    return SagaOrigin.dispatchedBy(sagaType, sagaId);
   }
 
-  /**
-   * The {@code saga.type} metric tag: {@link SagaType#value()}, the saga state's fully-qualified
-   * class name. Never the simple class name — two saga-state classes may share one across packages,
-   * and their series would merge.
-   */
+  /** The {@code saga.type} metric tag: the saga type name ({@link SagaType#value()}). */
   private String sagaTypeTag() {
-    return SagaType.fromClass(orchestrator.stateType()).value();
+    return sagaType.value();
   }
 
   private void recordCasConflict() {

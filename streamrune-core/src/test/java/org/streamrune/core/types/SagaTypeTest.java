@@ -1,26 +1,26 @@
 package org.streamrune.core.types;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.lang.classfile.ClassFile;
-import java.lang.constant.ClassDesc;
-import java.lang.invoke.MethodHandles;
+import com.fasterxml.jackson.databind.exc.ValueInstantiationException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SagaTypeTest {
 
   @Test
   void constructsWithValue() {
-    assertEquals("OrderFulfillmentSaga", new SagaType("OrderFulfillmentSaga").value());
+    assertEquals("order-fulfillment", new SagaType("order-fulfillment").value());
   }
 
   @Test
-  void ofIsAlias() {
-    assertEquals(SagaType.of("OrderFulfillmentSaga"), new SagaType("OrderFulfillmentSaga"));
+  void ofIsTheConstructor() {
+    assertEquals(SagaType.of("order-fulfillment"), new SagaType("order-fulfillment"));
   }
 
   @Test
@@ -28,70 +28,78 @@ class SagaTypeTest {
     assertThrows(IllegalArgumentException.class, () -> new SagaType(null));
   }
 
-  @Test
-  void rejectsBlank() {
-    assertThrows(IllegalArgumentException.class, () -> new SagaType(""));
-    assertThrows(IllegalArgumentException.class, () -> new SagaType("   "));
+  @ParameterizedTest
+  @ValueSource(strings = {"a", "order-fulfillment", "billing.refund", "refund_v2", "a.b-c_d.9"})
+  void acceptsNamesInTheSyntax(String name) {
+    assertEquals(name, SagaType.of(name).value());
+    assertTrue(SagaType.SYNTAX.matcher(name).matches());
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        " ",
+        "Order",
+        "order Fulfillment",
+        "orderFulfillment",
+        "9lives",
+        "-order",
+        ".order",
+        "_order",
+        "order:fulfillment",
+        "order/fulfillment",
+        "org.shop.Sagas$OrderState",
+        "zażółć",
+        "order\u0000",
+        "order​",
+        "order\n",
+      })
+  void refusesNamesOutsideTheSyntax(String name) {
+    var thrown = assertThrows(IllegalArgumentException.class, () -> SagaType.of(name));
+    assertTrue(thrown.getMessage().contains(SagaType.SYNTAX.pattern()), thrown.getMessage());
+    if (!name.isBlank()) {
+      assertFalse(thrown.getMessage().contains(name), "the message does not echo the value");
+    }
   }
 
   @Test
-  void fromClassUsesTheFullyQualifiedName() {
+  void theLongestNameIsOneHundredCharacters() {
+    assertEquals(100, SagaType.MAX_LENGTH);
+    String longest = "a" + "b".repeat(99);
+    assertEquals(longest, SagaType.of(longest).value());
+    var thrown = assertThrows(IllegalArgumentException.class, () -> SagaType.of(longest + "c"));
+    assertTrue(thrown.getMessage().contains("at most 100"), thrown.getMessage());
+  }
+
+  @Test
+  void everyLeaseNameOfTheLongestNameFitsASubscriptionName() {
+    String longest = "a".repeat(SagaType.MAX_LENGTH);
     assertEquals(
-        SagaType.of("org.streamrune.core.types.SagaTypeTest"),
-        SagaType.fromClass(SagaTypeTest.class));
-  }
-
-  // Two saga-state classes with the SAME simple name in different scopes. Distinct
-  // holders give two nested classes the same innermost simple name, reproducing the cross-package
-  // case.
-  static final class Fulfillment {
-    record OrderSagaState() {}
-  }
-
-  static final class Refund {
-    record OrderSagaState() {}
-  }
-
-  @Test
-  void fromClass_sameSimpleNameDifferentScopes_deriveDistinctTypes() {
-    assertEquals("OrderSagaState", Fulfillment.OrderSagaState.class.getSimpleName());
-    assertEquals("OrderSagaState", Refund.OrderSagaState.class.getSimpleName());
-    assertNotEquals(
-        SagaType.fromClass(Fulfillment.OrderSagaState.class),
-        SagaType.fromClass(Refund.OrderSagaState.class));
-  }
-
-  @Test
-  void fromClass_nestedClass_rendersWithDollar() {
-    assertEquals(
-        "org.streamrune.core.types.SagaTypeTest$Fulfillment$OrderSagaState",
-        SagaType.fromClass(Fulfillment.OrderSagaState.class).value());
-  }
-
-  @Test
-  void fromClass_rejectsANameTheSagaTypeColumnCannotHold() throws Exception {
-    // saga_type is VARCHAR(255): a longer derived name is refused at derivation, not at the first
-    // INSERT. A hidden class defined in this package carries the long name.
-    byte[] bytes =
-        ClassFile.of()
-            .build(ClassDesc.of("org.streamrune.core.types." + "L".repeat(240)), cb -> {});
-    Class<?> longNamed = MethodHandles.lookup().defineHiddenClass(bytes, false).lookupClass();
-    assertTrue(longNamed.getName().length() > 255);
-    var thrown = assertThrows(IllegalArgumentException.class, () -> SagaType.fromClass(longNamed));
-    assertTrue(thrown.getMessage().contains("at most 255"));
+        "saga-compensation-retry:" + longest,
+        SubscriptionName.of("saga-compensation-retry:" + longest).value());
   }
 
   @Test
   void toStringReturnsValue() {
-    assertEquals("PaymentSaga", SagaType.of("PaymentSaga").toString());
+    assertEquals("payment", SagaType.of("payment").toString());
   }
 
   @Test
   void serializesAsPlainStringAndRoundTrips() throws Exception {
     var mapper = new ObjectMapper();
-    var type = SagaType.of("OrderFulfillmentSaga");
-    assertEquals("OrderFulfillmentSaga", type.toString());
-    assertEquals("\"OrderFulfillmentSaga\"", mapper.writeValueAsString(type));
-    assertEquals(type, mapper.readValue("\"OrderFulfillmentSaga\"", SagaType.class));
+    var type = SagaType.of("order-fulfillment");
+    assertEquals("\"order-fulfillment\"", mapper.writeValueAsString(type));
+    assertEquals(type, mapper.readValue("\"order-fulfillment\"", SagaType.class));
+  }
+
+  @Test
+  void theJsonDecodeAppliesTheSyntax() {
+    var mapper = new ObjectMapper();
+    var thrown =
+        assertThrows(
+            ValueInstantiationException.class,
+            () -> mapper.readValue("\"org.shop.OrderState\"", SagaType.class));
+    assertTrue(thrown.getMessage().contains(SagaType.SYNTAX.pattern()), thrown.getMessage());
   }
 }

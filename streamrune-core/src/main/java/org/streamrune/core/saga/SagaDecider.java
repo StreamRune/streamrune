@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.types.SagaType;
 
 /**
  * Pure domain logic for saga orchestration, separated from event routing concerns. Unlike {@link
@@ -35,6 +36,15 @@ import org.streamrune.core.EventEnvelope;
  * @param <S> the saga state type
  */
 public interface SagaDecider<S extends SagaState> {
+
+  /**
+   * The name of this saga type, as {@link SagaOrchestrator#sagaType()} describes it. A {@code
+   * SagaRunner} and a {@code SagaTimeoutRunner} of one saga must be built from logic that returns
+   * the same name. Return a constant: the runners read it once, when they are built.
+   *
+   * @return the saga type name, never {@code null}
+   */
+  SagaType sagaType();
 
   /** Java type of the saga state; required for deserialization from storage. */
   Class<S> stateType();

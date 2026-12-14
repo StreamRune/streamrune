@@ -369,7 +369,7 @@ class AutoCommitDisabledPoolTest {
   void sagaStore_everyWriteIsDurable() {
     var store = new PostgresSagaStore(pool, objectMapper);
     var id = SagaId.of("saga-ac-1");
-    var type = SagaType.of("OrderFulfillment");
+    var type = SagaType.of("order-fulfillment");
     var state = new TestSagaState("order-1");
 
     store.create(id, type, state, SagaStatus.RUNNING);
@@ -405,7 +405,7 @@ class AutoCommitDisabledPoolTest {
   @Test
   void sagaDeadLetterStore_everyWriteIsDurable() {
     var store = new PostgresSagaDeadLetterStore(pool);
-    var type = SagaType.of("OrderFulfillment");
+    var type = SagaType.of("order-fulfillment");
     var named = SagaId.of("saga-dl-1");
 
     store.publish(sagaDeadLetter(named, type, 10));

@@ -606,6 +606,7 @@ public final class org.streamrune.runtime.SagaRunner<S extends org.streamrune.co
   public int parallelism()
   public java.util.List<org.streamrune.core.types.SubscriptionName> boundSubscriptionNames()
   public org.streamrune.core.subscription.EventListener asEventListener()
+  public org.streamrune.core.types.SagaType sagaType()
   public org.streamrune.runtime.SubscriptionLease lease()
   public static <S extends org.streamrune.core.saga.SagaState> org.streamrune.runtime.SagaRunner$Builder<S> builder()
   public static final int DEFAULT_PARALLELISM = 4
@@ -664,12 +665,14 @@ public static final class org.streamrune.runtime.SagaTimeoutRunner$Builder<S ext
   public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> pollInterval(java.time.Duration)
   public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> sagaRunner(org.streamrune.runtime.SagaRunner<?>)
   public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> sagaStore(org.streamrune.core.saga.SagaStore)
-  public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> sagaType(org.streamrune.core.types.SagaType)
   public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> stepLock(org.streamrune.runtime.SagaStepLock)
   public org.streamrune.runtime.SagaTimeoutRunner$Builder<S> tracing(org.streamrune.core.tracing.StreamRuneTracing)
   public org.streamrune.runtime.SagaTimeoutRunner<S> build()
 
 public final class org.streamrune.runtime.SagaTypeOwnership
+  public static final java.lang.String OTHER_SERVICE_TYPES_PROPERTY = "streamrune.saga.other-service-types"
+  public static java.util.List<java.lang.String> reportTimeoutRunnersWithoutASagaRunner(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>)
+  public static void requireNoUnclaimedRows(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>, org.streamrune.core.saga.SagaStore, org.streamrune.core.saga.SagaDeadLetterStore, org.streamrune.core.subscription.SubscriptionLeadership, java.util.Collection<java.lang.String>)
   public static void requireOneRunnerPerSagaType(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>)
 
 public final class org.streamrune.runtime.ScheduledProjectionRunner implements java.lang.AutoCloseable

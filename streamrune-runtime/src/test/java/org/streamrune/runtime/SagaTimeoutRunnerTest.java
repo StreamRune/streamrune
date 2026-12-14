@@ -31,6 +31,7 @@ import org.streamrune.core.CommandBus;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.saga.*;
 import org.streamrune.core.types.*;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.test.InMemorySagaStore;
 import org.streamrune.test.MutableClock;
 
@@ -49,6 +50,11 @@ class SagaTimeoutRunnerTest {
   record CancelOrder(String orderId) implements Command {}
 
   static class TimeoutDecider implements SagaDecider<OrderState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
     @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
@@ -132,7 +138,7 @@ class SagaTimeoutRunnerTest {
     // Save saga in RUNNING state
     store.create(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
 
@@ -142,7 +148,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(bus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .build();
 
     // Process batch — saga was saved "just now" so cutoff must be in future
@@ -153,8 +158,7 @@ class SagaTimeoutRunnerTest {
     assertInstanceOf(CancelOrder.class, bus.dispatched.getFirst());
 
     // Saga state updated to FAILED (no compensation evolve, so stays as-is in store)
-    var loaded =
-        store.load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class);
+    var loaded = store.load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class);
     assertTrue(loaded.isPresent());
   }
 
@@ -173,7 +177,7 @@ class SagaTimeoutRunnerTest {
     // A foreign saga type owns this sagaId, already COMPENSATING (the un-contained resume path).
     store.create(
         SagaId.of("order-1"),
-        SagaType.of("ForeignSaga"),
+        SagaType.of("foreign-saga"),
         new OrderState(SagaId.of("order-1"), SagaStatus.COMPENSATING),
         SagaStatus.COMPENSATING);
 
@@ -183,14 +187,13 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(bus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .build();
 
     runner.processTimedOutSaga(SagaId.of("order-1"));
 
     // Cross-type row must not be loaded, compensated, or mutated.
     assertTrue(bus.dispatched.isEmpty());
-    var foreign = store.load(SagaId.of("order-1"), SagaType.of("ForeignSaga"), OrderState.class);
+    var foreign = store.load(SagaId.of("order-1"), SagaType.of("foreign-saga"), OrderState.class);
     assertTrue(foreign.isPresent());
     assertEquals(SagaStatus.COMPENSATING, foreign.orElseThrow().status());
   }
@@ -203,7 +206,7 @@ class SagaTimeoutRunnerTest {
 
     store.create(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.COMPLETED),
         SagaStatus.COMPLETED);
 
@@ -213,7 +216,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(bus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .build();
 
     runner.pollCycle(Instant.now().plusSeconds(600));
@@ -234,7 +236,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(bus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .build();
 
     runner.pollCycle(Instant.now().plusSeconds(600));
@@ -267,7 +268,7 @@ class SagaTimeoutRunnerTest {
 
     store.create(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
 
@@ -277,7 +278,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(failingBus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .build();
 
     // Should not throw
@@ -323,7 +323,6 @@ class SagaTimeoutRunnerTest {
                     .decider(decider)
                     .sagaStore(store)
                     .commandBus(noInboxBus)
-                    .sagaType(SagaType.fromClass(OrderState.class))
                     .build());
     assertTrue(ex.getMessage().contains("idempotent"));
   }
@@ -374,7 +373,7 @@ class SagaTimeoutRunnerTest {
 
     store.create(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
 
@@ -384,7 +383,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(flakyBus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .build();
 
     // First attempt: claim COMPENSATING, dispatch CancelOrder → transient failure. The saga must be
@@ -393,7 +391,7 @@ class SagaTimeoutRunnerTest {
     assertEquals(
         SagaStatus.COMPENSATING,
         store
-            .load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
             .orElseThrow()
             .status(),
         "a transient compensation failure must NOT force-terminalize the saga FAILED");
@@ -404,7 +402,7 @@ class SagaTimeoutRunnerTest {
     assertEquals(
         SagaStatus.COMPENSATED,
         store
-            .load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
             .orElseThrow()
             .status(),
         "the undo must be delivered on resume, ending COMPENSATED — not abandoned as FAILED");
@@ -449,7 +447,7 @@ class SagaTimeoutRunnerTest {
     // A COMPENSATING episode claimed at T0 (updated_at = claim instant).
     store.create(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.COMPENSATING),
         SagaStatus.COMPENSATING);
     clock.advance(Duration.ofHours(2)); // stuck COMPENSATING for 2h
@@ -460,7 +458,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(alwaysFailingBus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .clock(clock)
             .maxCompensatingDwell(Duration.ofHours(1))
             .build();
@@ -470,7 +467,7 @@ class SagaTimeoutRunnerTest {
     assertEquals(
         SagaStatus.FAULTED,
         store
-            .load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
             .orElseThrow()
             .status(),
         "a COMPENSATING episode past the dwell bound with a still-failing compensation must be"
@@ -478,7 +475,7 @@ class SagaTimeoutRunnerTest {
     assertEquals(
         SagaStatus.COMPENSATING,
         store
-            .load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
             .orElseThrow()
             .preFaultStatus(),
         "a give-up fault records what it replaced");
@@ -522,7 +519,7 @@ class SagaTimeoutRunnerTest {
         };
     inner.create(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.COMPENSATING),
         SagaStatus.COMPENSATING);
     clock.advance(Duration.ofHours(2)); // stuck COMPENSATING past the 1h dwell bound
@@ -533,7 +530,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(conflicting)
             .commandBus(alwaysFailingBus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .clock(clock)
             .maxCompensatingDwell(Duration.ofHours(1))
             .metrics(metrics)
@@ -543,7 +539,7 @@ class SagaTimeoutRunnerTest {
 
     var row =
         inner
-            .load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
             .orElseThrow();
     assertEquals(SagaStatus.COMPENSATING, row.status(), "the row is left to the concurrent winner");
     assertEquals(1L, row.version(), "no write landed");
@@ -582,7 +578,7 @@ class SagaTimeoutRunnerTest {
 
     store.create(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.COMPENSATING),
         SagaStatus.COMPENSATING);
     clock.advance(Duration.ofHours(2)); // stuck COMPENSATING for 2h
@@ -593,7 +589,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(alwaysFailingBus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .clock(clock)
             .maxCompensatingDwell(Duration.ofHours(1))
             .metrics(metrics)
@@ -603,7 +598,7 @@ class SagaTimeoutRunnerTest {
     assertEquals(
         SagaStatus.FAULTED,
         store
-            .load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
             .orElseThrow()
             .status());
 
@@ -644,7 +639,7 @@ class SagaTimeoutRunnerTest {
 
     store.create(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.COMPENSATING),
         SagaStatus.COMPENSATING);
     clock.advance(Duration.ofMinutes(10)); // well within the 1h dwell bound
@@ -655,7 +650,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(failingBus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .clock(clock)
             .maxCompensatingDwell(Duration.ofHours(1))
             .build();
@@ -665,7 +659,7 @@ class SagaTimeoutRunnerTest {
     assertEquals(
         SagaStatus.COMPENSATING,
         store
-            .load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
             .orElseThrow()
             .status(),
         "within the dwell bound a transient failure must leave the episode COMPENSATING");
@@ -707,12 +701,12 @@ class SagaTimeoutRunnerTest {
     // Episode claimed at T0: the durable claim stamps episode_claimed_at = T0.
     store.create(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
     store.claimCompensating(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.COMPENSATING),
         1L);
 
@@ -721,7 +715,7 @@ class SagaTimeoutRunnerTest {
     clock.advance(Duration.ofHours(2));
     store.update(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.COMPENSATING),
         SagaStatus.COMPENSATING,
         2L);
@@ -733,7 +727,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(alwaysFailingBus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .clock(clock)
             .maxCompensatingDwell(Duration.ofHours(1))
             .build();
@@ -743,7 +736,7 @@ class SagaTimeoutRunnerTest {
     assertEquals(
         SagaStatus.FAULTED,
         store
-            .load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
             .orElseThrow()
             .status(),
         "the dwell bound must anchor on the immutable episode claim (T0, 2h1m ago > 1h) — a"
@@ -761,14 +754,13 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(new InMemorySagaStore())
             .commandBus(new CapturingCommandBus())
-            .sagaType(SagaType.fromClass(OrderState.class))
             .pollInterval(Duration.ofMillis(50))
             .build();
 
     assertFalse(runner.isStarted(), "not started yet");
     assertFalse(runner.isAlive(), "no thread yet");
     assertEquals(0, runner.consecutiveFailures());
-    assertEquals(SagaType.fromClass(OrderState.class).value(), runner.sagaTypeName());
+    assertEquals(SagaType.of("order-state").value(), runner.sagaTypeName());
 
     runner.start();
     assertTrue(runner.isStarted(), "started");
@@ -786,7 +778,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(new InMemorySagaStore())
             .commandBus(new CapturingCommandBus())
-            .sagaType(SagaType.fromClass(OrderState.class))
             .build();
     assertDoesNotThrow(neverStarted::close, "closing a runner never started does nothing");
 
@@ -797,7 +788,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(new InMemorySagaStore())
             .commandBus(new CapturingCommandBus())
-            .sagaType(SagaType.fromClass(OrderState.class))
             .pollInterval(Duration.ofMillis(50))
             .build()) {
       runner = closed;
@@ -819,7 +809,7 @@ class SagaTimeoutRunnerTest {
     for (int i = 0; i < 3; i++) {
       store.create(
           SagaId.of("order-" + i),
-          SagaType.fromClass(OrderState.class),
+          SagaType.of("order-state"),
           new OrderState(SagaId.of("order-" + i), SagaStatus.RUNNING),
           SagaStatus.RUNNING);
     }
@@ -830,7 +820,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(store)
             .commandBus(new CapturingCommandBus())
-            .sagaType(SagaType.fromClass(OrderState.class))
             .metrics(metrics)
             .build();
 
@@ -838,7 +827,7 @@ class SagaTimeoutRunnerTest {
 
     assertEquals(
         3L,
-        metrics.sagaTimedOutBacklog(SagaType.fromClass(OrderState.class).value()),
+        metrics.sagaTimedOutBacklog(SagaType.of("order-state").value()),
         "the timed-out backlog gauge must reflect the sagas picked up this cycle");
   }
 
@@ -851,7 +840,6 @@ class SagaTimeoutRunnerTest {
                 .stepLock(new SagaStepLock())
                 .sagaStore(new InMemorySagaStore())
                 .commandBus(new CapturingCommandBus())
-                .sagaType(SagaType.of("T"))
                 .build());
   }
 
@@ -868,31 +856,23 @@ class SagaTimeoutRunnerTest {
                       .decider(new TimeoutDecider())
                       .sagaStore(new InMemorySagaStore())
                       .commandBus(new CapturingCommandBus())
-                      .sagaType(SagaType.fromClass(OrderState.class))
                       .batchSize(batchSize)
                       .build());
       assertTrue(ex.getMessage().contains("batchSize"), ex.getMessage());
     }
   }
 
+  /** The runner claims the sagas of the name its decider declares, read when it is built. */
   @Test
-  void builderRejectsSagaTypeMismatchedWithDeciderStateType() {
-    // Saga rows are created with SagaType.fromClass(stateType); a mismatched injected sagaType
-    // makes findTimedOut() match nothing, leaving the runner silently inert (forward timeouts
-    // never fire, no alert). The builder must fail fast instead of shipping a dead runner.
-    var ex =
-        assertThrows(
-            IllegalArgumentException.class,
-            () ->
-                SagaTimeoutRunner.<OrderState>builder()
-                    .stepLock(new SagaStepLock())
-                    .decider(new TimeoutDecider())
-                    .sagaStore(new InMemorySagaStore())
-                    .commandBus(new CapturingCommandBus())
-                    .sagaType(SagaType.of("WrongLabel"))
-                    .build());
-    assertTrue(ex.getMessage().contains("WrongLabel"));
-    assertTrue(ex.getMessage().contains("OrderState"));
+  void theRunnerPollsTheSagaTypeItsDeciderDeclares() {
+    var runner =
+        SagaTimeoutRunner.<OrderState>builder()
+            .stepLock(new SagaStepLock())
+            .decider(new TimeoutDecider())
+            .sagaStore(new InMemorySagaStore())
+            .commandBus(new CapturingCommandBus())
+            .build();
+    assertEquals(new TimeoutDecider().sagaType().value(), runner.sagaTypeName());
   }
 
   @Test
@@ -1000,7 +980,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(capturingStore)
             .commandBus(new CapturingCommandBus())
-            .sagaType(SagaType.fromClass(OrderState.class))
             .clock(Clock.fixed(fixedNow, ZoneOffset.UTC))
             .build();
 
@@ -1020,7 +999,6 @@ class SagaTimeoutRunnerTest {
                 .decider(new TimeoutDecider())
                 .sagaStore(new InMemorySagaStore())
                 .commandBus(new CapturingCommandBus())
-                .sagaType(SagaType.fromClass(OrderState.class))
                 .clock(null)
                 .build());
   }
@@ -1037,7 +1015,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(bus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .pollInterval(Duration.ofMillis(50))
             .build();
 
@@ -1151,7 +1128,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(countingStore)
             .commandBus(new CapturingCommandBus())
-            .sagaType(SagaType.fromClass(OrderState.class))
             .pollInterval(Duration.ofMillis(20))
             .build();
 
@@ -1276,7 +1252,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(countingStore)
             .commandBus(new CapturingCommandBus())
-            .sagaType(SagaType.fromClass(OrderState.class))
             .pollInterval(Duration.ofMillis(20))
             .build();
 
@@ -1308,7 +1283,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(blockingStore)
             .commandBus(mockBus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .pollInterval(Duration.ofSeconds(1))
             .build();
     runner.start();
@@ -1341,7 +1315,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(blockingStore)
             .commandBus(mockBus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .pollInterval(Duration.ofSeconds(1))
             .build();
     runner.stopJoinTimeoutMs(20);
@@ -1384,7 +1357,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(blockingStore)
             .commandBus(mockBus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .pollInterval(Duration.ofSeconds(1))
             .build();
     runner.stopJoinTimeoutMs(300);
@@ -1439,7 +1411,7 @@ class SagaTimeoutRunnerTest {
 
     store.create(
         SagaId.of("order-1"),
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(SagaId.of("order-1"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
 
@@ -1449,7 +1421,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(bus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .build();
 
     runner.pollCycle(Instant.now().plusSeconds(600));
@@ -1457,7 +1428,7 @@ class SagaTimeoutRunnerTest {
     assertEquals(1, bus.dispatched.size(), "the compensation was dispatched (and vetoed)");
     var loaded =
         store
-            .load(SagaId.of("order-1"), SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(SagaId.of("order-1"), SagaType.of("order-state"), OrderState.class)
             .orElseThrow();
     assertEquals(
         SagaStatus.COMPENSATING,
@@ -1489,14 +1460,11 @@ class SagaTimeoutRunnerTest {
     // Claim-first on an existing row, v2/episode 2
     store.create(
         sagaId,
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(sagaId, SagaStatus.COMPENSATING),
         SagaStatus.RUNNING);
     store.claimCompensating(
-        sagaId,
-        SagaType.fromClass(OrderState.class),
-        new OrderState(sagaId, SagaStatus.COMPENSATING),
-        1L);
+        sagaId, SagaType.of("order-state"), new OrderState(sagaId, SagaStatus.COMPENSATING), 1L);
     clock.advance(Duration.ofDays(8));
 
     var runner =
@@ -1505,7 +1473,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(bus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .clock(clock)
             .inboxRetentionMaxAge(Duration.ofDays(7))
             .build();
@@ -1519,16 +1486,13 @@ class SagaTimeoutRunnerTest {
             + " already-succeeded compensation (double refund)");
     assertEquals(
         SagaStatus.FAULTED,
-        store
-            .load(sagaId, SagaType.fromClass(OrderState.class), OrderState.class)
-            .orElseThrow()
-            .status(),
+        store.load(sagaId, SagaType.of("order-state"), OrderState.class).orElseThrow().status(),
         "the stale episode is quarantined FAULTED (operator-visible), the same remedy as the"
             + " replayer's STALE_COMPENSATION_BLOCKED");
     assertEquals(
         SagaStatus.COMPENSATING,
         store
-            .load(sagaId, SagaType.fromClass(OrderState.class), OrderState.class)
+            .load(sagaId, SagaType.of("order-state"), OrderState.class)
             .orElseThrow()
             .preFaultStatus(),
         "a give-up fault records what it replaced");
@@ -1547,14 +1511,11 @@ class SagaTimeoutRunnerTest {
     // Claim-first on an existing row, v2/episode 2
     store.create(
         sagaId,
-        SagaType.fromClass(OrderState.class),
+        SagaType.of("order-state"),
         new OrderState(sagaId, SagaStatus.COMPENSATING),
         SagaStatus.RUNNING);
     store.claimCompensating(
-        sagaId,
-        SagaType.fromClass(OrderState.class),
-        new OrderState(sagaId, SagaStatus.COMPENSATING),
-        1L);
+        sagaId, SagaType.of("order-state"), new OrderState(sagaId, SagaStatus.COMPENSATING), 1L);
     clock.advance(Duration.ofHours(1)); // well within the 7d window
 
     var runner =
@@ -1563,7 +1524,6 @@ class SagaTimeoutRunnerTest {
             .decider(decider)
             .sagaStore(store)
             .commandBus(bus)
-            .sagaType(SagaType.fromClass(OrderState.class))
             .clock(clock)
             .inboxRetentionMaxAge(Duration.ofDays(7))
             .build();
@@ -1574,10 +1534,7 @@ class SagaTimeoutRunnerTest {
     assertInstanceOf(CancelOrder.class, bus.dispatched.getFirst());
     assertEquals(
         SagaStatus.COMPENSATED,
-        store
-            .load(sagaId, SagaType.fromClass(OrderState.class), OrderState.class)
-            .orElseThrow()
-            .status());
+        store.load(sagaId, SagaType.of("order-state"), OrderState.class).orElseThrow().status());
   }
 
   /**
@@ -1618,7 +1575,7 @@ class SagaTimeoutRunnerTest {
         };
     var bus = new CapturingCommandBus();
     var sagaId = SagaId.of("order-1");
-    var type = SagaType.fromClass(OrderState.class);
+    var type = SagaType.of("order-state");
     store.create(sagaId, type, new OrderState(sagaId, SagaStatus.RUNNING), SagaStatus.RUNNING);
     store.claimCompensating(sagaId, type, new OrderState(sagaId, SagaStatus.COMPENSATING), 1L);
     assertNotNull(
@@ -1632,7 +1589,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(unstamping)
             .commandBus(bus)
-            .sagaType(type)
             .clock(clock)
             .maxCompensatingDwell(Duration.ofHours(1))
             .inboxRetentionMaxAge(Duration.ofDays(7))
@@ -1658,7 +1614,7 @@ class SagaTimeoutRunnerTest {
   void aFullBatchOfStuckCompensations_doesNotStarveAForwardTimeout() {
     var clock = MutableClock.startingAt(Instant.parse("2026-01-01T00:00:00Z"));
     var store = new InMemorySagaStore(clock);
-    var type = SagaType.fromClass(OrderState.class);
+    var type = SagaType.of("order-state");
     List<Object> attempted = new ArrayList<>();
     var outageBus =
         new CommandBus() {
@@ -1695,7 +1651,6 @@ class SagaTimeoutRunnerTest {
             .decider(new TimeoutDecider())
             .sagaStore(store)
             .commandBus(outageBus)
-            .sagaType(type)
             .clock(clock)
             .build(); // default batch size: 50
 

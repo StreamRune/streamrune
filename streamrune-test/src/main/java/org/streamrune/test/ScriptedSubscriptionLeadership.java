@@ -1,9 +1,11 @@
 package org.streamrune.test;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.SubscriptionName;
@@ -31,7 +33,9 @@ import org.streamrune.core.types.SubscriptionName;
  * handing out leases and leaves the held ones held; a held lease is renewed under it as well.
  * {@link #revoke()} drops every held lease — the next {@link #current} of each name reports none —
  * and denies, as when another replica takes over. {@link #resign} and {@link #close()} release what
- * this process holds. The scripting calls apply to every consumer name.
+ * this process holds. The scripting calls apply to every consumer name, except {@link
+ * #heldElsewhere} and {@link #expireElsewhere}, which script {@link #heldByAnother} for one name: a
+ * live lease of another process, as a startup check sees it.
  *
  * <p>Thread-safe: runners call it from their own threads.
  */
@@ -39,6 +43,7 @@ public class ScriptedSubscriptionLeadership implements SubscriptionLeadership {
 
   private final ReentrantLock lock = new ReentrantLock();
   private final Map<SubscriptionName, Lease> held = new HashMap<>();
+  private final Set<SubscriptionName> heldElsewhere = new HashSet<>();
   private boolean granting;
   private long lastEpoch;
   private int attempts;
@@ -103,6 +108,52 @@ public class ScriptedSubscriptionLeadership implements SubscriptionLeadership {
       held.clear();
       granting = false;
       return this;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * From now on {@link #heldByAnother} answers {@code true} for {@code consumerName}: another
+   * process holds a live lease for it.
+   *
+   * @param consumerName the lease name
+   * @return this leadership
+   */
+  public ScriptedSubscriptionLeadership heldElsewhere(SubscriptionName consumerName) {
+    Objects.requireNonNull(consumerName, "consumerName is required");
+    lock.lock();
+    try {
+      heldElsewhere.add(consumerName);
+      return this;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * From now on {@link #heldByAnother} answers {@code false} for {@code consumerName}: the other
+   * process's lease expired.
+   *
+   * @param consumerName the lease name
+   * @return this leadership
+   */
+  public ScriptedSubscriptionLeadership expireElsewhere(SubscriptionName consumerName) {
+    Objects.requireNonNull(consumerName, "consumerName is required");
+    lock.lock();
+    try {
+      heldElsewhere.remove(consumerName);
+      return this;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  @Override
+  public boolean heldByAnother(SubscriptionName consumerName) {
+    lock.lock();
+    try {
+      return heldElsewhere.contains(consumerName);
     } finally {
       lock.unlock();
     }

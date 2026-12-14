@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,12 +17,15 @@ import org.streamrune.core.CommandTypeRegistry;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.UnknownEventTypeException;
 import org.streamrune.core.UnregisteredEventClassException;
+import org.streamrune.core.saga.SagaDecider;
+import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.types.EventType;
+import org.streamrune.core.types.SagaType;
 
 /**
- * Compares the names an application stores its commands, events and snapshot states under with a
- * names file the application commits, so that a rename that would change a stored name fails a test
- * instead of a deployment.
+ * Compares the names an application stores its commands, events, snapshot states and sagas under
+ * with a names file the application commits, so that a rename that would change a stored name fails
+ * a test instead of a deployment.
  *
  * <pre>{@code
  * @Test
@@ -29,13 +33,15 @@ import org.streamrune.core.types.EventType;
  *   StoredNamesAssertion.of(Path.of("src/test/resources/stored-names.txt"))
  *       .commands(commandBus.commandTypes())
  *       .events(eventTypeRegistry)
+ *       .sagas(List.of(new OrderFulfillmentSaga()))
  *       .assertMatches();
  * }
  * }</pre>
  *
  * <p>The file holds one name per line, prefixed by its kind: {@code command <name>}, {@code event
- * <name>} or {@code state <name>}; blank lines and lines starting with {@code #} are ignored.
- * {@link #render()} writes the file for the registries as they are, for the first commit.
+ * <name>}, {@code state <name>} or {@code saga <name>}; blank lines and lines starting with {@code
+ * #} are ignored. {@link #render()} writes the file for the registries as they are, for the first
+ * commit.
  *
  * <p>{@link #assertMatches()} fails, naming every mismatch and the line that fixes it, when:
  *
@@ -44,7 +50,9 @@ import org.streamrune.core.types.EventType;
  *       Rows and entries stored under it would not be read. A class renamed without its stored name
  *       kept is the usual cause: pin the stored name ({@code CommandNames.name} or {@code
  *       registerCommand(name, Class)} for a command, {@code registerEvent(name, Class)} for an
- *       event) or keep it as an alias;
+ *       event) or keep it as an alias. A saga name has no alias: a saga whose {@code sagaType()}
+ *       changed returns the stored name again, or its sagas are drained and its rows retyped first
+ *       (the drain-and-switch of the type names guide page);
  *   <li>a canonical name the registry writes is not in the file: a name is new. Add its line when
  *       the class is new; when it was renamed, the other mismatch of the same kind names the stored
  *       name to pin.
@@ -57,10 +65,12 @@ public final class StoredNamesAssertion {
   private static final String COMMAND = "command";
   private static final String EVENT = "event";
   private static final String STATE = "state";
+  private static final String SAGA = "saga";
 
   private final Path namesFile;
   private CommandTypeRegistry commands;
   private EventTypeRegistry events;
+  private Map<String, String> sagas;
 
   private StoredNamesAssertion(Path namesFile) {
     this.namesFile = Objects.requireNonNull(namesFile, "namesFile is required");
@@ -96,6 +106,36 @@ public final class StoredNamesAssertion {
    */
   public StoredNamesAssertion events(EventTypeRegistry eventTypes) {
     this.events = Objects.requireNonNull(eventTypes, "eventTypes is required");
+    return this;
+  }
+
+  /**
+   * Compares the saga names: the {@code sagaType()} of each saga.
+   *
+   * @param sagas the application's sagas, each a {@link SagaOrchestrator} or a {@link SagaDecider}
+   * @return this assertion
+   * @throws IllegalArgumentException if an element is neither, or two sagas declare one name
+   */
+  public StoredNamesAssertion sagas(Collection<?> sagas) {
+    Objects.requireNonNull(sagas, "sagas is required");
+    var names = new TreeMap<String, String>();
+    for (Object saga : sagas) {
+      SagaType name =
+          switch (saga) {
+            case SagaOrchestrator<?> orchestrator -> orchestrator.sagaType();
+            case SagaDecider<?> decider -> decider.sagaType();
+            case null, default ->
+                throw new IllegalArgumentException(
+                    "A saga is a SagaOrchestrator or a SagaDecider: " + saga);
+          };
+      String previous = names.put(name.value(), classLiteral(saga.getClass()));
+      if (previous != null) {
+        throw new IllegalArgumentException(
+            "Two sagas declare the saga name '%s': %s and %s"
+                .formatted(name.value(), previous, classLiteral(saga.getClass())));
+      }
+    }
+    this.sagas = names;
     return this;
   }
 
@@ -145,8 +185,9 @@ public final class StoredNamesAssertion {
    * @throws IllegalStateException if no registry was given
    */
   public void assertMatches() {
-    if (commands == null && events == null) {
-      throw new IllegalStateException("Give the registries to compare: commands(...), events(...)");
+    if (commands == null && events == null && sagas == null) {
+      throw new IllegalStateException(
+          "Give the registries to compare: commands(...), events(...), sagas(...)");
     }
     Map<String, List<String>> stored = read();
     Map<String, Map<String, String>> current = current();
@@ -163,11 +204,17 @@ public final class StoredNamesAssertion {
                     ? pinLine(kind, name, unlisted.getFirst().getValue())
                     : pinLine(kind, name, "<the class>");
             problems.add(
-                ("%s name '%s' is in the names file and no registered class answers to it: what"
-                        + " is stored under it would not be read. If its class was renamed, keep"
-                        + " the stored name: %s. If the name was retired on purpose (an alias"
-                        + " dropped once nothing stored under it remains, a removed command),"
-                        + " delete its line")
+                (kind.equals(SAGA)
+                        ? "%s name '%s' is in the names file and no saga declares it: its rows and"
+                            + " dead letters would not be found. If the saga's sagaType() changed,"
+                            + " return the stored name again (%s), or drain the saga and retype its"
+                            + " rows first. If the saga was removed after its drain, delete its"
+                            + " line"
+                        : "%s name '%s' is in the names file and no registered class answers to"
+                            + " it: what is stored under it would not be read. If its class was"
+                            + " renamed, keep the stored name: %s. If the name was retired on"
+                            + " purpose (an alias dropped once nothing stored under it remains, a"
+                            + " removed command), delete its line")
                     .formatted(capitalized(kind), name, fix));
           }
           for (var e : unlisted) {
@@ -217,9 +264,9 @@ public final class StoredNamesAssertion {
       }
       // The name is the rest of the line: an event or state name may hold a space.
       String[] parts = line.split("\\s+", 2);
-      if (parts.length != 2 || !List.of(COMMAND, EVENT, STATE).contains(parts[0])) {
+      if (parts.length != 2 || !List.of(COMMAND, EVENT, STATE, SAGA).contains(parts[0])) {
         throw new AssertionError(
-            "Line %d of %s is not '<command|event|state> <name>': %s"
+            "Line %d of %s is not '<command|event|state|saga> <name>': %s"
                 .formatted(number, namesFile, line));
       }
       stored.computeIfAbsent(parts[0], _ -> new ArrayList<>()).add(parts[1]);
@@ -250,6 +297,9 @@ public final class StoredNamesAssertion {
       current.put(EVENT, eventNames);
       current.put(STATE, stateNames);
     }
+    if (sagas != null) {
+      current.put(SAGA, sagas);
+    }
     return current;
   }
 
@@ -258,6 +308,7 @@ public final class StoredNamesAssertion {
       return switch (kind) {
         case COMMAND -> commands.resolveCommandType(name).isPresent();
         case EVENT -> events.resolveEventType(new EventType(name)) != null;
+        case SAGA -> sagas.containsKey(name);
         default -> events.resolveStateType(name) != null;
       };
     } catch (UnknownEventTypeException unknown) {
@@ -273,6 +324,7 @@ public final class StoredNamesAssertion {
       case EVENT ->
           "registerEvent(\"%s\", %s), or registerEventAlias(\"%s\", %s) beside its new name"
               .formatted(name, classLiteral, name, classLiteral);
+      case SAGA -> "sagaType() of %s returning SagaType.of(\"%s\")".formatted(classLiteral, name);
       default -> "registerState(\"%s\", %s)".formatted(name, classLiteral);
     };
   }

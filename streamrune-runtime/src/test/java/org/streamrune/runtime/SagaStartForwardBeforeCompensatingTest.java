@@ -61,7 +61,7 @@ class SagaStartForwardBeforeCompensatingTest {
 
   private static final String ORDER = "42";
   private static final SagaId SAGA = SagaId.of("order-saga-" + ORDER);
-  private static final SagaType TYPE = SagaType.fromClass(State.class);
+  private static final SagaType TYPE = SagaType.of("state");
   private static final Duration TIMEOUT = Duration.ofMinutes(5);
   private static final Duration RETRY_INTERVAL = Duration.ofSeconds(30);
 
@@ -618,8 +618,8 @@ class SagaStartForwardBeforeCompensatingTest {
       assertThat(h.row().status()).isEqualTo(SagaStatus.COMPENSATED);
       assertThat(h.bus.keys)
           .containsExactly(
-              "Release saga:order-saga-42:episode:1:comp:0",
-              "Refund saga:order-saga-42:episode:1:comp:1");
+              "Release saga:state:order-saga-42:episode:1:comp:0",
+              "Refund saga:state:order-saga-42:episode:1:comp:1");
       assertThat(h.compensationCauses()).containsExactly(h.causeOfTheRowsEpisode());
       assertThat(h.row().episodeCauseEventId()).isEqualTo(EventId.of("evt-of-the-insert"));
     }

@@ -830,9 +830,8 @@ public final class MetricNames {
   public static final String TAG_QUERY_TYPE = "query.type";
 
   /**
-   * Bounded: the saga type, {@link org.streamrune.core.types.SagaType#value()} — the saga state's
-   * fully-qualified class name. Not the simple class name: two saga-state classes sharing one
-   * across packages are two saga types, and a simple-name tag merged their series.
+   * Bounded: the saga type, {@link org.streamrune.core.types.SagaType#value()} — the name the saga
+   * declares ({@code sagaType()}), one series per saga.
    */
   public static final String TAG_SAGA_TYPE = "saga.type";
 

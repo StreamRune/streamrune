@@ -51,7 +51,7 @@ class SagaRunnerRoutingTest {
 
   private static final AggregateType TYPE = AggregateType.of("routing");
   private static final StreamId STREAM = StreamId.of(TYPE, AggregateId.of("order-1"));
-  private static final SagaType OWN_TYPE = SagaType.fromClass(RouteState.class);
+  private static final SagaType OWN_TYPE = SagaType.of("route-state");
 
   /** The saga a client names in its correlation id; no event of this class may reach it. */
   private static final SagaId NAMED_BY_CORRELATION_ID = SagaId.of("saga-victim");
@@ -64,6 +64,11 @@ class SagaRunnerRoutingTest {
 
   /** A saga that overrides no routing hook for non-start events. */
   static class DefaultRoutingSaga implements SagaOrchestrator<RouteState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("route-state");
+    }
+
     @Override
     public Class<RouteState> stateType() {
       return RouteState.class;
@@ -122,6 +127,11 @@ class SagaRunnerRoutingTest {
 
   /** The decider form of {@link DefaultRoutingSaga}. */
   static final class RouteDecider implements SagaDecider<RouteState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("route-state");
+    }
+
     @Override
     public Class<RouteState> stateType() {
       return RouteState.class;
@@ -264,7 +274,7 @@ class SagaRunnerRoutingTest {
         envelope(
             2L,
             new Replied("a"),
-            SagaOrigin.dispatchedBy(SagaType.of("other.State"), SagaId.of("saga-a")));
+            SagaOrigin.dispatchedBy(SagaType.of("other.state"), SagaId.of("saga-a")));
 
     assertThat(runner.resolveTarget(reply))
         .contains(new SagaRunner.ReplayTarget(SagaId.of("saga-h"), false));
@@ -283,9 +293,9 @@ class SagaRunnerRoutingTest {
     var shorter =
         SagaOrigin.dispatchedBy(
             SagaType.of(own.substring(0, own.length() - 1)), SagaId.of("saga-a"));
-    var otherCase = SagaOrigin.dispatchedBy(SagaType.of(own.toUpperCase()), SagaId.of("saga-a"));
+    var qualified = SagaOrigin.dispatchedBy(SagaType.of("app." + own), SagaId.of("saga-a"));
 
-    for (SagaOrigin origin : List.of(longer, shorter, otherCase)) {
+    for (SagaOrigin origin : List.of(longer, shorter, qualified)) {
       var reply = envelope(2L, new Replied("a"), origin);
       assertThat(runner.resolveTarget(reply)).as("origin %s", origin).isEmpty();
       runner.asEventListener().onEvents(List.of(reply));

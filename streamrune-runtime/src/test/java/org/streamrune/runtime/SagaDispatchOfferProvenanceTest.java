@@ -46,7 +46,7 @@ class SagaDispatchOfferProvenanceTest {
               "ShipmentState", VirtualThreadCommandBusForwardFenceTest.ShipmentState.class)
           .build();
 
-  private static final SagaType SAGA = SagaType.of("org.example.FulfilmentState");
+  private static final SagaType SAGA = SagaType.of("org.example.fulfilment-state");
   private static final SagaOrigin HANDED = SagaOrigin.dispatchedBy(SAGA, SagaId.of("handed"));
   private static final SagaOrigin OTHER = SagaOrigin.dispatchedBy(SAGA, SagaId.of("other"));
   private static final CausationId HANDED_CAUSE = CausationId.of("evt-handed");

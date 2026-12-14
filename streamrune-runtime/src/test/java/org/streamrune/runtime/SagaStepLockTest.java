@@ -26,8 +26,8 @@ class SagaStepLockTest {
 
   record PaymentState() {}
 
-  private static final SagaType ORDERS = SagaType.fromClass(OrderState.class);
-  private static final SagaType PAYMENTS = SagaType.fromClass(PaymentState.class);
+  private static final SagaType ORDERS = SagaType.of("order-state");
+  private static final SagaType PAYMENTS = SagaType.of("payment-state");
   private static final SagaId SAGA = SagaId.of("saga-1");
   private static final Duration LONG = Duration.ofSeconds(SagaStepLockFixture.PATIENCE_SECONDS);
 

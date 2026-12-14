@@ -77,6 +77,11 @@ class SagaEventPathStaleEpisodeTest {
 
   static class OrderSaga implements SagaOrchestrator<OrderState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
+    @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
     }
@@ -141,7 +146,7 @@ class SagaEventPathStaleEpisodeTest {
     }
   }
 
-  static final SagaType TYPE = SagaType.fromClass(OrderState.class);
+  static final SagaType TYPE = SagaType.of("order-state");
   static final SagaId SAGA = SagaId.of("saga-order-1");
   static final Duration INBOX_RETENTION = Duration.ofDays(7);
 
@@ -188,7 +193,7 @@ class SagaEventPathStaleEpisodeTest {
         Version.initial(),
         new EventType(payload.getClass().getSimpleName()),
         payload,
-        SagaEnvelopes.metadataCausedBy(OrderState.class, SAGA));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("order-state"), SAGA));
   }
 
   // ========== Tests ==========
@@ -213,7 +218,7 @@ class SagaEventPathStaleEpisodeTest {
         .isEmpty();
     assertThat(
             sagaStore
-                .load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class)
+                .load(SAGA, SagaType.of("order-state"), OrderState.class)
                 .orElseThrow()
                 .status())
         .as("the stale episode is quarantined for operator reconciliation")
@@ -240,7 +245,7 @@ class SagaEventPathStaleEpisodeTest {
         .isEqualTo(SagaStaleCompensationEpisodeException.class.getName());
     assertThat(
             sagaStore
-                .load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class)
+                .load(SAGA, SagaType.of("order-state"), OrderState.class)
                 .orElseThrow()
                 .preFaultStatus())
         .as("the row records what the fault replaced; the entry copy mirrors it")
@@ -262,7 +267,7 @@ class SagaEventPathStaleEpisodeTest {
         .allMatch(RefundPayment.class::isInstance);
     assertThat(
             sagaStore
-                .load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class)
+                .load(SAGA, SagaType.of("order-state"), OrderState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -294,7 +299,7 @@ class SagaEventPathStaleEpisodeTest {
     assertThat(commandBus.dispatched).isEmpty();
     assertThat(
             sagaStore
-                .load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class)
+                .load(SAGA, SagaType.of("order-state"), OrderState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.FAULTED);
@@ -536,8 +541,7 @@ class SagaEventPathStaleEpisodeTest {
                 assertThat(
                         executor.execute(
                             forgedId,
-                            sagaStore.load(
-                                forgedId, SagaType.fromClass(OrderState.class), OrderState.class),
+                            sagaStore.load(forgedId, SagaType.of("order-state"), OrderState.class),
                             new SagaTrigger.ForwardStep(
                                 event(new ShipmentCancelled("order-1"), 140L),
                                 false,
@@ -549,11 +553,11 @@ class SagaEventPathStaleEpisodeTest {
     assertThat(commandBus.dispatched).singleElement().isInstanceOf(RefundPayment.class);
     assertThat(
             sagaStore
-                .load(forgedId, SagaType.fromClass(OrderState.class), OrderState.class)
+                .load(forgedId, SagaType.of("order-state"), OrderState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
-    assertThat(forced).containsExactly(SagaType.fromClass(OrderState.class).value());
+    assertThat(forced).containsExactly(SagaType.of("order-state").value());
     assertThat(warnings)
         .filteredOn(w -> w.contains("forced"))
         .singleElement()
@@ -576,7 +580,7 @@ class SagaEventPathStaleEpisodeTest {
             () ->
                 executor.execute(
                     SAGA,
-                    sagaStore.load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class),
+                    sagaStore.load(SAGA, SagaType.of("order-state"), OrderState.class),
                     new SagaTrigger.ForwardStep(
                         event(new ShipmentCancelled("order-1"), 140L), false, true)))
         .isInstanceOf(SagaPoisonException.class)
@@ -606,8 +610,7 @@ class SagaEventPathStaleEpisodeTest {
                 assertThat(
                         executor.execute(
                             SAGA,
-                            sagaStore.load(
-                                SAGA, SagaType.fromClass(OrderState.class), OrderState.class),
+                            sagaStore.load(SAGA, SagaType.of("order-state"), OrderState.class),
                             new SagaTrigger.ForwardStep(
                                 event(new ShipmentCancelled("order-1"), 140L),
                                 false,
@@ -637,7 +640,7 @@ class SagaEventPathStaleEpisodeTest {
     assertThat(
             executor.execute(
                 SAGA,
-                sagaStore.load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class),
+                sagaStore.load(SAGA, SagaType.of("order-state"), OrderState.class),
                 new SagaTrigger.ForwardStep(
                     event(new ShipmentCancelled("order-1"), 140L), false, true, true, true)))
         .isEqualTo(StepOutcome.COMPENSATED);

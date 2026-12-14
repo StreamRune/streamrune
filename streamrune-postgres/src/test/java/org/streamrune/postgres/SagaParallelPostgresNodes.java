@@ -127,7 +127,7 @@ final class SagaParallelPostgresNodes {
   static final AggregateType SOURCE = AggregateType.of("par_source");
   static final AggregateType STEPS = AggregateType.of("par_step");
   static final AggregateType UNDOS = AggregateType.of("par_undo");
-  static final SagaType SAGA_TYPE = SagaType.fromClass(ParState.class);
+  static final SagaType SAGA_TYPE = SagaType.of("par-state");
 
   /** Every node's subscription: the nodes share its checkpoint. */
   static final SubscriptionName SUBSCRIPTION = SubscriptionName.of("par-crash-pg");
@@ -196,6 +196,11 @@ final class SagaParallelPostgresNodes {
     int stepsToComplete = shape.stepsToComplete();
     return new SagaOrchestrator<>() {
       @Override
+      public SagaType sagaType() {
+        return SagaType.of("par-state");
+      }
+
+      @Override
       public Class<ParState> stateType() {
         return ParState.class;
       }
@@ -261,6 +266,11 @@ final class SagaParallelPostgresNodes {
   /** {@code saga} as a decider with the deadline {@code timeout}, for a timeout runner. */
   static SagaDecider<ParState> withDeadline(SagaOrchestrator<ParState> saga, Duration timeout) {
     return new SagaDecider<>() {
+      @Override
+      public SagaType sagaType() {
+        return saga.sagaType();
+      }
+
       @Override
       public Class<ParState> stateType() {
         return saga.stateType();
@@ -721,7 +731,6 @@ final class SagaParallelPostgresNodes {
               .decider(withDeadline(saga, options.deadline()))
               .sagaStore(sagaStore)
               .commandBus(bus)
-              .sagaType(SAGA_TYPE)
               .clock(options.timeoutClock() != null ? options.timeoutClock() : clock)
               .pollInterval(options.timeoutPollInterval())
               .metrics(options.metrics())

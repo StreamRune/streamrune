@@ -32,6 +32,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.IdempotencyKey;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.test.InMemoryCommandInbox;
@@ -165,7 +166,7 @@ class SagaCompensationAuthzTest {
     var bus = buildBus(decider);
     EventEnvelope reply =
         SagaEnvelopes.causedBy(
-            FulfillmentState.class,
+            SagaType.of("fulfillment-state"),
             SagaId.of("saga-order-1"),
             StreamId.of(TYPE, AggregateId.of("order-1")),
             new PaymentRefunded("order-1"));
@@ -189,7 +190,8 @@ class SagaCompensationAuthzTest {
             Instant.now(),
             Map.of("role", "payments:refund"),
             new UserAuthority(Set.of("payments:refund"), Set.of()));
-    assertEquals("streamrune:saga:saga-order-1", privileged.correlationId().value());
+    assertEquals(
+        "streamrune:saga:fulfillment-state:saga-order-1", privileged.correlationId().value());
     ScopedValue.where(StreamRuneContext.CURRENT, privileged)
         .where(StreamRuneContext.SAGA_OWNED, Boolean.TRUE)
         .where(StreamRuneContext.CAUSE, new StreamRuneContext.DispatchCause(null, origin))

@@ -135,10 +135,7 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
 
   private static final Logger LOG = LoggerFactory.getLogger(SagaCompensationRetrySweeper.class);
 
-  /**
-   * Single-active-consumer name prefix; the saga type ({@code SagaType.fromClass}: the state
-   * class's fully-qualified name) is appended.
-   */
+  /** Single-active-consumer name prefix; the saga type name of the runner is appended. */
   static final String CONSUMER_NAME_PREFIX = "saga-compensation-retry:";
 
   private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
@@ -240,7 +237,7 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     this.compensationRetryEnabled = b.compensationRetryEnabled;
     this.sagaRunner = b.sagaRunner;
     this.sagaStore = b.sagaStore;
-    this.sagaType = SagaType.fromClass(b.sagaRunner.stateType());
+    this.sagaType = b.sagaRunner.sagaType();
     // The health component and metric tag key is the saga type itself, never the simple class
     // name — two saga-state classes may share a simple name across packages.
     this.sagaTypeName = sagaType.value();
@@ -478,12 +475,11 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
   }
 
   /**
-   * The saga type this sweeper drives, as {@link SagaType#value()} — the saga state's
-   * fully-qualified class name, the value the saga store persists in {@code saga_type}. It keys the
-   * sweeper's health component ({@code saga-compensation-retry:<saga type>}) and is the {@code
-   * saga.type} tag of its metrics: unlike the simple class name it is unique, so two saga-state
-   * classes sharing a simple name in different packages report two components and two series
-   * instead of hiding one behind the other.
+   * The saga type this sweeper drives, as {@link SagaType#value()} — the name its runner's saga
+   * declares, the value the saga store persists in {@code saga_type}. It keys the sweeper's health
+   * component ({@code saga-compensation-retry:<saga type>}) and is the {@code saga.type} tag of its
+   * metrics, so two sagas report two components and two series instead of hiding one behind the
+   * other.
    */
   public String sagaTypeName() {
     return sagaTypeName;

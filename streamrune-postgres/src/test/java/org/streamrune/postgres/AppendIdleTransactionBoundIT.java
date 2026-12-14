@@ -100,7 +100,7 @@ class AppendIdleTransactionBoundIT {
           .dependsOn(PG)
           .waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofSeconds(120)));
 
-  private static final SagaType TYPE = SagaType.of("bound.IdleSaga");
+  private static final SagaType TYPE = SagaType.of("bound.idle-saga");
   private static final SagaId ID = SagaId.of("idle-saga-1");
 
   /** The idle bound the raw methods set, and the slack a test allows on top of it. */
@@ -197,7 +197,7 @@ class AppendIdleTransactionBoundIT {
     closeables.add(proxy);
     PostgresEventStore silentNode = eventStore(through(proxy), Duration.ofSeconds(1));
     PostgresEventStore otherNode = eventStore(direct, StatementTimeout.DEFAULT);
-    IdempotencyKey key = IdempotencyKey.of("saga:" + ID.value() + ":1:0");
+    IdempotencyKey key = IdempotencyKey.of("saga:" + TYPE.value() + ":" + ID.value() + ":1:0");
 
     CompletableFuture<IdempotentAppendResult> silent =
         CompletableFuture.supplyAsync(

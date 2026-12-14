@@ -69,6 +69,11 @@ class SagaFaultedWindowSkipTest {
 
   static class OrderSaga implements SagaOrchestrator<OrderState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
+    @Override
     public Class<OrderState> stateType() {
       return OrderState.class;
     }
@@ -173,7 +178,7 @@ class SagaFaultedWindowSkipTest {
   CountingMetrics metrics;
   SagaRunner<OrderState> runner;
 
-  static final SagaType TYPE = SagaType.fromClass(OrderState.class);
+  static final SagaType TYPE = SagaType.of("order-state");
   static final SagaId SAGA = SagaId.of("saga-order-1");
 
   @BeforeEach
@@ -202,7 +207,7 @@ class SagaFaultedWindowSkipTest {
         Version.initial(),
         new EventType(event.getClass().getSimpleName()),
         event,
-        SagaEnvelopes.metadataCausedBy(OrderState.class, SAGA));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("order-state"), SAGA));
   }
 
   // ========== Tests ==========
@@ -211,10 +216,7 @@ class SagaFaultedWindowSkipTest {
   void correlatedEventsDuringTheFaultedWindow_areQuarantined_inOffsetOrder_withoutTouchingTheRow() {
     sagaStore.create(SAGA, TYPE, new OrderState(SagaStatus.RUNNING, "order-1"), SagaStatus.FAULTED);
     long versionBefore =
-        sagaStore
-            .load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class)
-            .orElseThrow()
-            .version();
+        sagaStore.load(SAGA, SagaType.of("order-state"), OrderState.class).orElseThrow().version();
 
     var payment = correlated(new PaymentCaptured("order-1"), 140L);
     var stock = correlated(new PaymentCaptured("order-1"), 175L);
@@ -230,8 +232,7 @@ class SagaFaultedWindowSkipTest {
     // The skip path is record-only: it must NOT re-write the saga row (a version bump here would
     // invalidate the CAS token every concurrent re-driver — the replayer's un-fault, the sweeper,
     // the timeout runner — is holding, and re-FAULTing an already-FAULTED row buys nothing).
-    var after =
-        sagaStore.load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class).orElseThrow();
+    var after = sagaStore.load(SAGA, SagaType.of("order-state"), OrderState.class).orElseThrow();
     assertThat(after.status()).isEqualTo(SagaStatus.FAULTED);
     assertThat(after.version()).isEqualTo(versionBefore);
 
@@ -263,9 +264,7 @@ class SagaFaultedWindowSkipTest {
         .isEqualTo(2);
     assertThat(metrics.skippedTags)
         .as("tagged by saga type, like every other saga counter")
-        .containsExactly(
-            SagaType.fromClass(OrderState.class).value(),
-            SagaType.fromClass(OrderState.class).value());
+        .containsExactly(SagaType.of("order-state").value(), SagaType.of("order-state").value());
     assertThat(metrics.quarantined)
         .as("still counted as a quarantine — an entry really was written")
         .isEqualTo(2);
@@ -356,8 +355,7 @@ class SagaFaultedWindowSkipTest {
     // A forward command failed: the episode was CAS-claimed COMPENSATING (stamping episodeVersion +
     // episodeClaimedAt), then compensate() poisoned and the runner marked the row FAULTED.
     sagaStore.claimCompensating(SAGA, TYPE, new OrderState(SagaStatus.COMPENSATING, "order-1"), 1L);
-    var claimed =
-        sagaStore.load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class).orElseThrow();
+    var claimed = sagaStore.load(SAGA, SagaType.of("order-state"), OrderState.class).orElseThrow();
     assertThat(claimed.episodeVersion()).isNotNull();
     sagaStore.markFaulted(SAGA, TYPE, claimed.version()); // the only fault write
 
@@ -366,7 +364,7 @@ class SagaFaultedWindowSkipTest {
     assertThat(dlq.findBySaga(SAGA)).hasSize(1);
     assertThat(
             sagaStore
-                .load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class)
+                .load(SAGA, SagaType.of("order-state"), OrderState.class)
                 .orElseThrow()
                 .preFaultStatus())
         .as("the row records what the fault replaced")
@@ -383,7 +381,7 @@ class SagaFaultedWindowSkipTest {
 
     assertThat(
             sagaStore
-                .load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class)
+                .load(SAGA, SagaType.of("order-state"), OrderState.class)
                 .orElseThrow()
                 .preFaultStatus())
         .as("the row records what the fault replaced")
@@ -426,7 +424,7 @@ class SagaFaultedWindowSkipTest {
     genesisPoisonRunner
         .asEventListener()
         .onEvents(List.of(correlated(new OrderPlaced("order-1"), 100L)));
-    assertThat(sagaStore.load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class))
+    assertThat(sagaStore.load(SAGA, SagaType.of("order-state"), OrderState.class))
         .as("precondition: initialState-throwing poison leaves NO saga row")
         .isEmpty();
     assertThat(dlq.findBySaga(SAGA))
@@ -461,7 +459,7 @@ class SagaFaultedWindowSkipTest {
     assertThat(metrics.quarantined - quarantinedBefore)
         .as("still counted as a quarantine — an entry really was written")
         .isEqualTo(1);
-    assertThat(sagaStore.load(SAGA, SagaType.fromClass(OrderState.class), OrderState.class))
+    assertThat(sagaStore.load(SAGA, SagaType.of("order-state"), OrderState.class))
         .as("the skip path is record-only: it must not invent a saga row")
         .isEmpty();
     assertThat(commandBus.dispatched).as("a FAULTED saga still dispatches nothing").isEmpty();
@@ -519,7 +517,7 @@ class SagaFaultedWindowSkipTest {
     dlq.publish(
         new org.streamrune.core.saga.SagaDeadLetterStore.SagaDeadLetterEntry(
             SAGA,
-            SagaType.of("OtherState"),
+            SagaType.of("other-state"),
             GlobalOffset.of(90L),
             new EventType("SomethingElse"),
             "com.example.SomeError",

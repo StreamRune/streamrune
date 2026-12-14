@@ -76,7 +76,7 @@ final class SagaParallelFixtures {
 
   static final AggregateType SOURCE = AggregateType.of("par_source");
   static final AggregateType STEPS = AggregateType.of("par_step");
-  static final SagaType SAGA_TYPE = SagaType.fromClass(ParState.class);
+  static final SagaType SAGA_TYPE = SagaType.of("par-state");
 
   /** The key of the null-saga entries in {@link EndState#deadLettersBySaga()}. */
   static final String NULL_SAGA = "<null-saga>";
@@ -123,6 +123,11 @@ final class SagaParallelFixtures {
    */
   static SagaOrchestrator<ParState> orchestrator() {
     return new SagaOrchestrator<>() {
+      @Override
+      public SagaType sagaType() {
+        return SagaType.of("par-state");
+      }
+
       @Override
       public Class<ParState> stateType() {
         return ParState.class;
@@ -671,6 +676,11 @@ final class SagaParallelFixtures {
 
   /** Delegates everything to the saga it wraps; a test overrides the method it changes. */
   static class Delegating implements SagaOrchestrator<ParState> {
+    @Override
+    public SagaType sagaType() {
+      return delegate.sagaType();
+    }
+
     final SagaOrchestrator<ParState> delegate;
 
     Delegating(SagaOrchestrator<ParState> delegate) {

@@ -6,11 +6,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -557,6 +559,17 @@ public final class InMemorySagaStore implements SagaStore {
         .filter(e -> e.sagaType().equals(sagaType))
         .filter(e -> e.status() == status)
         .count();
+  }
+
+  @Override
+  public Map<String, Map<SagaStatus, Long>> storedSagaTypes() {
+    Map<String, Map<SagaStatus, Long>> types = new TreeMap<>();
+    for (var entry : store.values()) {
+      types
+          .computeIfAbsent(entry.sagaType().value(), _ -> new EnumMap<>(SagaStatus.class))
+          .merge(entry.status(), 1L, Long::sum);
+    }
+    return types;
   }
 
   @Override

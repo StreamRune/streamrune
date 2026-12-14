@@ -143,7 +143,7 @@ class SqliteStoreFailureOriginTest {
     var deadLetters = new SqliteDeadLetterQueue(database);
     var id = OutboxEntryId.of("origin-1");
     var sagaId = SagaId.of("origin-saga-1");
-    var type = SagaType.of("Origin");
+    var type = SagaType.of("origin");
     var bug = new IllegalStateException("a bug in the statement layer");
     statements.set(() -> bug);
 
@@ -216,7 +216,7 @@ class SqliteStoreFailureOriginTest {
     Map<String, Runnable> calls = new LinkedHashMap<>();
     calls.put("outbox count", () -> outbox.countByStatus(OutboxStatus.PENDING));
     calls.put("outbox blockage", outbox::sampleBlockage);
-    calls.put("saga count", () -> sagas.countByStatus(SagaType.of("Origin"), SagaStatus.FAULTED));
+    calls.put("saga count", () -> sagas.countByStatus(SagaType.of("origin"), SagaStatus.FAULTED));
     calls.put("dead letter count", deadLetters::countPending);
     calls.put(
         "dead letter by key", () -> deadLetters.findByIdempotencyKey(IdempotencyKey.of("k-1")));
@@ -242,7 +242,7 @@ class SqliteStoreFailureOriginTest {
     statements.set(() -> refused);
 
     assertThatThrownBy(
-            () -> sagaDeadLetters.clearShieldIfDrained(SagaId.of("s-1"), SagaType.of("Origin")))
+            () -> sagaDeadLetters.clearShieldIfDrained(SagaId.of("s-1"), SagaType.of("origin")))
         .isExactlyInstanceOf(EventStoreException.class)
         .cause()
         .isSameAs(refused);
@@ -265,11 +265,11 @@ class SqliteStoreFailureOriginTest {
     execute(
         database,
         "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at, updated_at,"
-            + " deadline_from) VALUES ('corrupt-saga-1', 'Corrupt', 'NOT_A_STATUS', '{}', 0, 0, 0)");
+            + " deadline_from) VALUES ('corrupt-saga-1', 'corrupt', 'NOT_A_STATUS', '{}', 0, 0, 0)");
     execute(
         database,
         "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at, updated_at,"
-            + " deadline_from) VALUES ('', 'Corrupt', 'RUNNING', '{}', 0, 0, 0)");
+            + " deadline_from) VALUES ('', 'corrupt', 'RUNNING', '{}', 0, 0, 0)");
     execute(
         database,
         "INSERT INTO dead_letter_queue (command_id, command_type, payload, error_type, attempts,"
@@ -287,7 +287,7 @@ class SqliteStoreFailureOriginTest {
     var outbox = new SqliteOutboxStore(database);
     var sagas = new SqliteSagaStore(database, new ObjectMapper());
     var corruptSaga = SagaId.of("corrupt-saga-1");
-    var corruptType = SagaType.of("Corrupt");
+    var corruptType = SagaType.of("corrupt");
     Map<String, Runnable> calls = new LinkedHashMap<>();
     calls.put("outbox find", () -> outbox.findById(OutboxEntryId.of("corrupt-1")));
     calls.put("outbox find by status", () -> outbox.findByStatus(OutboxStatus.PENDING, 100));

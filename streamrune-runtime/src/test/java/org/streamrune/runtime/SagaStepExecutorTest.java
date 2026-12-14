@@ -92,9 +92,7 @@ class SagaStepExecutorTest {
 
     assertThat(outcome).isEqualTo(StepOutcome.FORWARD_PROGRESSED);
     var saved =
-        store
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saved.status()).isEqualTo(SagaStatus.RUNNING);
     // createGenesisPending at v1 BEFORE the first dispatch, applyEvent commits the
     // genesis at v2.
@@ -111,10 +109,10 @@ class SagaStepExecutorTest {
     var sagaId = SagaId.of("saga-x");
     store.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING);
-    var loaded = store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class);
+    var loaded = store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class);
 
     StepOutcome outcome =
         exec.execute(
@@ -140,11 +138,11 @@ class SagaStepExecutorTest {
     // Seed a genesis-pending RUNNING row whose state has advanced past initialState (counter=5).
     store.createGenesisPending(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value(), 5),
         SagaStatus.RUNNING,
         false);
-    var loaded = store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class);
+    var loaded = store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class);
 
     StepOutcome outcome =
         exec.execute(
@@ -152,9 +150,7 @@ class SagaStepExecutorTest {
 
     assertThat(outcome).isEqualTo(StepOutcome.FORWARD_PROGRESSED);
     var saved =
-        store
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saved.status()).isEqualTo(SagaStatus.RUNNING);
     // Correct (evolve from initialState counter=0 -> 1); the pre-fix bug evolves from the loaded
     // state counter=5 -> 6.
@@ -169,10 +165,10 @@ class SagaStepExecutorTest {
     var sagaId = SagaId.of("saga-x");
     store.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.COMPLETED, sagaId.value()),
         SagaStatus.COMPLETED);
-    var loaded = store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class);
+    var loaded = store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class);
 
     StepOutcome outcome =
         exec.execute(
@@ -192,7 +188,7 @@ class SagaStepExecutorTest {
     // seed a RUNNING saga at v1 so this is the correlated path (loaded present, startPath=false)
     store.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING);
     bus.failTransientlyNTimes("do-2", 1); // Reserve fails -> compensate
@@ -202,13 +198,13 @@ class SagaStepExecutorTest {
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ForwardStep(evt, false, false));
 
     assertThat(outcome).isEqualTo(StepOutcome.COMPENSATED);
     assertThat(
             store
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -223,14 +219,14 @@ class SagaStepExecutorTest {
     var sagaId = SagaId.of("saga-x");
     store.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.COMPENSATING); // claimed at v1
 
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ForwardStep(startEnvelope("x", 0L), true, false));
 
     assertThat(outcome).isEqualTo(StepOutcome.COMPENSATED); // resumed to terminal
@@ -248,16 +244,15 @@ class SagaStepExecutorTest {
     var sagaId = SagaId.of("saga-x");
     store.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING);
     var stale =
-        store.load(
-            sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class); // version 1
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class); // version 1
     // advance the row so the claim CAS at v1 will lose
     store.update(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING,
         1L); // now v2
@@ -281,7 +276,7 @@ class SagaStepExecutorTest {
     var bus = new DedupingCommandBus();
     var exec = newExecutor(store, bus);
     var sagaId = SagaId.of("saga-x");
-    var type = SagaType.fromClass(FakeSagaState.class);
+    var type = SagaType.of("fake-saga-state");
     store.createGenesisPending(
         sagaId,
         type,
@@ -311,7 +306,7 @@ class SagaStepExecutorTest {
     var bus = new DedupingCommandBus();
     var exec = newExecutor(store, bus);
     var sagaId = SagaId.of("saga-x");
-    var type = SagaType.fromClass(FakeSagaState.class);
+    var type = SagaType.of("fake-saga-state");
     store.createGenesisPending(
         sagaId,
         type,
@@ -340,14 +335,14 @@ class SagaStepExecutorTest {
     var sagaId = SagaId.of("saga-x");
     store.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.COMPENSATING);
 
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ResumeCompensation(new SagaCompensationResumeException()));
 
     assertThat(outcome).isEqualTo(StepOutcome.COMPENSATED);
@@ -362,14 +357,14 @@ class SagaStepExecutorTest {
     var sagaId = SagaId.of("saga-x");
     store.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING);
 
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ResumeCompensation(new SagaCompensationResumeException()));
 
     assertThat(outcome).isEqualTo(StepOutcome.NOT_COMPENSATING);
@@ -385,20 +380,20 @@ class SagaStepExecutorTest {
     var sagaId = SagaId.of("saga-x");
     store.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.COMPENSATING);
 
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ResumeCompensation(new SagaCompensationResumeException()));
 
     assertThat(outcome).isEqualTo(StepOutcome.FAULTED);
     assertThat(
             store
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.FAULTED);
@@ -414,22 +409,20 @@ class SagaStepExecutorTest {
     var sagaId = SagaId.of("saga-x");
     store.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING); // v1
 
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ClaimTimeout(
                 new SagaTimeoutException(sagaId, java.time.Duration.ofSeconds(1))));
 
     assertThat(outcome).isEqualTo(StepOutcome.COMPENSATED);
     var saved =
-        store
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saved.status()).isEqualTo(SagaStatus.COMPENSATED);
     assertThat(saved.version()).isEqualTo(3L); // claim (v2) + terminal (v3)
     assertThat(bus.execCount("undo-1")).isEqualTo(1);
@@ -443,14 +436,13 @@ class SagaStepExecutorTest {
     var sagaId = SagaId.of("saga-x");
     store.create(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING);
-    var stale =
-        store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class); // v1
+    var stale = store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class); // v1
     store.update(
         sagaId,
-        SagaType.fromClass(FakeSagaState.class),
+        SagaType.of("fake-saga-state"),
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING,
         1L); // now v2
@@ -499,6 +491,11 @@ class SagaStepExecutorTest {
   }
 
   static class FakeOrchestrator implements SagaOrchestrator<FakeSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-saga-state");
+    }
+
     @Override
     public Class<FakeSagaState> stateType() {
       return FakeSagaState.class;
@@ -622,6 +619,6 @@ class SagaStepExecutorTest {
         Version.initial(),
         new EventType("Poke"),
         new Poke("poke"),
-        SagaEnvelopes.metadataCausedBy(FakeSagaState.class, SagaId.of(sagaId)));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("fake-saga-state"), SagaId.of(sagaId)));
   }
 }

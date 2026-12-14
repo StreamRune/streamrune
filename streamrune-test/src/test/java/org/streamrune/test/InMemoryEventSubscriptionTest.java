@@ -192,7 +192,8 @@ class InMemoryEventSubscriptionTest {
     var cause =
         new StreamRuneContext.DispatchCause(
             CausationId.of("evt-trigger"),
-            new SagaOrigin(SagaType.of("com.shop.OrderSaga$State"), SagaId.of("order-saga-42"), 0));
+            new SagaOrigin(
+                SagaType.of("com.shop.order-saga.state"), SagaId.of("order-saga-42"), 0));
     return ScopedValue.where(StreamRuneContext.CURRENT, context)
         .where(StreamRuneContext.SAGA_OWNED, Boolean.TRUE)
         .where(StreamRuneContext.CAUSE, cause);

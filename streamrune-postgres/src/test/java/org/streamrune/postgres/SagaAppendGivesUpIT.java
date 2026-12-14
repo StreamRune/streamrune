@@ -204,6 +204,8 @@ class SagaAppendGivesUpIT {
   /** The key of the step's one command. */
   private static String keyOf(EventEnvelope opened) {
     return "saga:"
+        + SagaFenceNodes.TYPE.value()
+        + ":"
         + SagaFenceNodes.sagaOf(ORDER).value()
         + ":"
         + opened.globalOffset().value()

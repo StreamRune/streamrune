@@ -17,6 +17,12 @@ import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleCommandTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.saga.SagaCommand;
+import org.streamrune.core.saga.SagaDecider;
+import org.streamrune.core.saga.SagaId;
+import org.streamrune.core.saga.SagaState;
+import org.streamrune.core.saga.SagaStatus;
+import org.streamrune.core.types.SagaType;
 
 class StoredNamesAssertionTest {
 
@@ -31,6 +37,33 @@ class StoredNamesAssertionTest {
   record ParcelSent(String id) implements DomainEvent {}
 
   record OrderState(int n) implements AggregateState {}
+
+  record FulfillmentState(SagaStatus status) implements SagaState {}
+
+  /** A saga that declares {@code name}. */
+  record NamedSaga(SagaType sagaType) implements SagaDecider<FulfillmentState> {
+    @Override
+    public Class<FulfillmentState> stateType() {
+      return FulfillmentState.class;
+    }
+
+    @Override
+    public FulfillmentState initialState(SagaId sagaId) {
+      return new FulfillmentState(SagaStatus.STARTED);
+    }
+
+    @Override
+    public FulfillmentState evolve(
+        FulfillmentState state, org.streamrune.core.EventEnvelope event) {
+      return state;
+    }
+
+    @Override
+    public java.util.List<SagaCommand> handle(
+        FulfillmentState state, org.streamrune.core.EventEnvelope event) {
+      return java.util.List.of();
+    }
+  }
 
   @TempDir Path dir;
 
@@ -238,5 +271,54 @@ class StoredNamesAssertionTest {
     Path names = file("command ShipOrder\nevent SomethingElse\n");
 
     assertDoesNotThrow(() -> StoredNamesAssertion.of(names).commands(RELEASE_N).assertMatches());
+  }
+
+  @Test
+  void theSagaNamesAreRenderedAndMatched() throws IOException {
+    var sagas = java.util.List.of(new NamedSaga(SagaType.of("order-fulfillment")));
+    String rendered = StoredNamesAssertion.of(dir.resolve("x")).sagas(sagas).render();
+
+    assertEquals(
+        "# Stored names: a line per name this application writes.\n" + "saga order-fulfillment\n",
+        rendered);
+    Path names = file(rendered);
+    assertDoesNotThrow(() -> StoredNamesAssertion.of(names).sagas(sagas).assertMatches());
+  }
+
+  /** A saga whose sagaType() changed fails, naming the stored name to return again. */
+  @Test
+  void aChangedSagaNameFailsNamingTheStoredName() throws IOException {
+    Path names = file("saga order-fulfillment\n");
+
+    var failure =
+        assertThrows(
+            AssertionError.class,
+            () ->
+                StoredNamesAssertion.of(names)
+                    .sagas(java.util.List.of(new NamedSaga(SagaType.of("fulfillment"))))
+                    .assertMatches());
+
+    assertTrue(
+        failure
+            .getMessage()
+            .contains("Saga name 'order-fulfillment' is in the names file and no saga declares it"),
+        failure.getMessage());
+    assertTrue(
+        failure.getMessage().contains("returning SagaType.of(\"order-fulfillment\")"),
+        failure.getMessage());
+    assertTrue(failure.getMessage().contains("Saga name 'fulfillment' of "), failure.getMessage());
+  }
+
+  @Test
+  void twoSagasOfOneNameAndAnObjectThatIsNoSagaAreRefused() {
+    var assertion = StoredNamesAssertion.of(dir.resolve("x"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            assertion.sagas(
+                java.util.List.of(
+                    new NamedSaga(SagaType.of("a")), new NamedSaga(SagaType.of("a")))));
+    assertThrows(
+        IllegalArgumentException.class, () -> assertion.sagas(java.util.List.of("not a saga")));
   }
 }

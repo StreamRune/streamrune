@@ -17,13 +17,13 @@ class ForwardingSagaStoreTest {
 
   record State(SagaStatus status) implements SagaState {}
 
-  private static final SagaType TYPE = SagaType.fromClass(State.class);
+  private static final SagaType TYPE = SagaType.of("state");
   private static final SagaId SAGA = SagaId.of("order-saga-1");
 
   @Test
   void everyMethodOfTheInterfaceIsOverridden_theDefaultsIncluded() {
     ForwardingDecoratorChecks.assertEveryMethodOverridden(
-        SagaStore.class, ForwardingSagaStore.class, 20);
+        SagaStore.class, ForwardingSagaStore.class, 21);
   }
 
   @Test

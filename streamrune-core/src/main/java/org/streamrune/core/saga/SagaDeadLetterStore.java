@@ -2,6 +2,7 @@ package org.streamrune.core.saga;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import org.streamrune.core.StopSignal;
@@ -582,6 +583,25 @@ public interface SagaDeadLetterStore {
     throw new UnsupportedOperationException(
         "This SagaDeadLetterStore does not support countFaultedBacklog — override it to enable the"
             + " streamrune.saga.faulted_backlog gauge.");
+  }
+
+  /**
+   * The saga types this store holds entries of, as stored, with the number of entries of each
+   * (named and null-saga entries alike). A startup check reads it to find saga dead letters under a
+   * saga type no runner of the process drives ({@code SagaTypeOwnership.requireNoUnclaimedRows}).
+   * The keys are the raw {@code saga_type} values.
+   *
+   * <p>Optional capability: the default throws {@link UnsupportedOperationException}, and the check
+   * is then skipped with a WARN. The framework's PostgreSQL, SQLite and in-memory stores override
+   * it; a store that wraps another forwards it.
+   *
+   * @return every saga type with at least one entry, and its entry count
+   * @throws UnsupportedOperationException if the store does not report its saga types
+   */
+  default Map<String, Long> storedSagaTypes() {
+    throw new UnsupportedOperationException(
+        "storedSagaTypes is not implemented by this SagaDeadLetterStore; the startup check for"
+            + " saga types no runner drives is skipped");
   }
 
   /**

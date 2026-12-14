@@ -519,7 +519,7 @@ class EventAppendSupportTest {
 
     tracing.clear();
     var fenced =
-        new SagaForwardFencedException(new SagaOrigin(SagaType.of("Order"), SagaId.of("s-1"), 0));
+        new SagaForwardFencedException(new SagaOrigin(SagaType.of("order"), SagaId.of("s-1"), 0));
     assertSame(
         fenced,
         assertThrows(

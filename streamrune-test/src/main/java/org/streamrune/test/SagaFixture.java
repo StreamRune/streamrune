@@ -122,7 +122,6 @@ public final class SagaFixture<S extends SagaState> {
 
   private SagaFixture(Class<S> stateType, Consumer<SagaRunner.Builder<S>> runner) {
     this.stateType = Objects.requireNonNull(stateType, "stateType is required");
-    this.sagaType = SagaType.fromClass(stateType);
     SagaRunner.Builder<S> builder =
         SagaRunner.<S>builder()
             .sagaStore(sagaStore)
@@ -133,6 +132,7 @@ public final class SagaFixture<S extends SagaState> {
             .parallelism(1);
     Objects.requireNonNull(runner, "runner is required").accept(builder);
     this.runner = builder.build();
+    this.sagaType = this.runner.sagaType();
   }
 
   /**
@@ -152,8 +152,9 @@ public final class SagaFixture<S extends SagaState> {
 
   /**
    * Builds the timeout runner {@link #runTimeouts()} polls with: the fixture names the saga store,
-   * the bus, the saga type, the clock and the saga runner; {@code timeoutRunner} adds the decider
-   * whose {@code timeout()} the runner compares a saga's age with.
+   * the bus, the clock and the saga runner; {@code timeoutRunner} adds the decider whose {@code
+   * timeout()} the runner compares a saga's age with, and whose {@code sagaType()} must be the saga
+   * runner's.
    *
    * @param timeoutRunner adds {@code decider(...)} and any other setting to the builder
    * @return this fixture
@@ -163,7 +164,6 @@ public final class SagaFixture<S extends SagaState> {
         SagaTimeoutRunner.<S>builder()
             .sagaStore(sagaStore)
             .commandBus(bus)
-            .sagaType(sagaType)
             .clock(clock)
             .sagaRunner(runner);
     Objects.requireNonNull(timeoutRunner, "timeoutRunner is required").accept(builder);
@@ -357,8 +357,9 @@ public final class SagaFixture<S extends SagaState> {
   }
 
   /**
-   * The reply to a command the saga {@code sagaId} dispatched: {@link SagaEnvelopes#causedBy(Class,
-   * SagaId, StreamId, DomainEvent)}, at the initial offset, which a step replaces.
+   * The reply to a command the saga {@code sagaId} dispatched: {@link
+   * SagaEnvelopes#causedBy(SagaType, SagaId, StreamId, DomainEvent)}, at the initial offset, which
+   * a step replaces.
    *
    * @param sagaId the saga whose command the event replies to
    * @param streamId the stream the reply belongs to
@@ -366,7 +367,7 @@ public final class SagaFixture<S extends SagaState> {
    * @return the envelope
    */
   public EventEnvelope reply(SagaId sagaId, StreamId streamId, DomainEvent event) {
-    return SagaEnvelopes.causedBy(stateType, sagaId, streamId, event);
+    return SagaEnvelopes.causedBy(sagaType, sagaId, streamId, event);
   }
 
   // ==================== Expectations ====================

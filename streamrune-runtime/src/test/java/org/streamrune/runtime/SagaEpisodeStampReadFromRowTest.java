@@ -129,7 +129,7 @@ class SagaEpisodeStampReadFromRowTest {
 
   private static final String ORDER = "42";
   private static final SagaId SAGA = SagaId.of("order-saga-" + ORDER);
-  private static final SagaType TYPE = SagaType.fromClass(State.class);
+  private static final SagaType TYPE = SagaType.of("state");
   private static final Duration TIMEOUT = Duration.ofMinutes(5);
   private static final Duration RETRY_INTERVAL = Duration.ofSeconds(30);
   private static final Duration WINDOW = Duration.ofDays(7);
@@ -173,6 +173,11 @@ class SagaEpisodeStampReadFromRowTest {
    * {@link Ship} and evolves to COMPENSATING. Compensation is a release and a refund.
    */
   static final class OrderSaga implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     private final boolean bornCompensating;
     volatile boolean poisonAdvanced;
 
@@ -483,7 +488,6 @@ class SagaEpisodeStampReadFromRowTest {
               .decider(saga)
               .sagaStore(sagaStore)
               .commandBus(bus)
-              .sagaType(TYPE)
               .clock(clock)
               .build();
       sweeper =
@@ -570,7 +574,7 @@ class SagaEpisodeStampReadFromRowTest {
 
     /** The two compensation keys the row's stamp gives, in dispatch order. */
     List<String> keysOfTheRowsEpisode() {
-      String scope = "saga:" + SAGA.value() + ":episode:" + row().episodeVersion() + ":comp:";
+      String scope = "saga:state:" + SAGA.value() + ":episode:" + row().episodeVersion() + ":comp:";
       return List.of("Release " + scope + 0, "Refund " + scope + 1);
     }
 

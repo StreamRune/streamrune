@@ -60,7 +60,7 @@ class SqliteSagaStoreTest {
     }
   }
 
-  private static final SagaType TYPE = SagaType.fromClass(StepState.class);
+  private static final SagaType TYPE = SagaType.of("step-state");
   private static final SagaId ID = SagaId.of("sqlite-saga-1");
   private static final StepState RUNNING = new StepState(SagaStatus.RUNNING, "running");
   private static final StepState COMPENSATING =

@@ -24,6 +24,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.GlobalOffset;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.test.SagaFixture;
@@ -57,6 +58,10 @@ class SagaGuideQuickExampleTest {
 
   /** The quick example of the saga guide. */
   public static class OrderSaga implements SagaOrchestrator<OrderSaga.State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
 
     public record State(SagaStatus status, String orderId) implements SagaState {}
 
@@ -129,6 +134,11 @@ class SagaGuideQuickExampleTest {
 
   /** The logic of {@link OrderSaga} without its routing: the guide's decider form. */
   static final class OrderSagaDecider implements SagaDecider<OrderSaga.State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     private final OrderSaga saga = new OrderSaga();
 
     @Override

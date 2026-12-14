@@ -34,6 +34,7 @@ import org.streamrune.core.saga.SagaState;
 import org.streamrune.core.saga.SagaStateSerializationException;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
+import org.streamrune.core.saga.SagaTypeCollisionException;
 import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.SubscriptionLeadership;
@@ -330,8 +331,8 @@ public final class SagaRunner<S extends SagaState> {
   private final SagaOrchestrator<S> orchestrator;
 
   /**
-   * This runner's saga type: the saga state's fully-qualified class name. An event's saga origin
-   * belongs to this runner only when its saga type equals this value exactly.
+   * This runner's saga type: the name its saga declares, read once when the runner is built. An
+   * event's saga origin belongs to this runner only when its saga type equals this value exactly.
    */
   private final SagaType sagaType;
 
@@ -435,10 +436,10 @@ public final class SagaRunner<S extends SagaState> {
    */
   private final SagaSlots slots = new SagaSlots(this::budgetedSteps);
 
-  private SagaRunner(Builder<S> builder) {
+  private SagaRunner(Builder<S> builder, SagaType sagaType) {
     this.builderParallelism = builder.parallelism;
     this.orchestrator = builder.orchestrator;
-    this.sagaType = SagaType.fromClass(builder.orchestrator.stateType());
+    this.sagaType = sagaType;
     this.snapshot = resolveParallelism(List.of(), null);
     this.tracing = GuardedTracing.of(builder.tracing, builder.metrics);
     this.traced = tracing.enabled(TracingArea.SAGA);
@@ -452,6 +453,7 @@ public final class SagaRunner<S extends SagaState> {
     this.executor =
         new SagaStepExecutor<>(
             orchestrator,
+            sagaType,
             sagaStore,
             commandBus,
             metrics,
@@ -735,12 +737,19 @@ public final class SagaRunner<S extends SagaState> {
     return orchestrator.stateType();
   }
 
-  /** This runner's saga type. Package-private; read through {@link SagaTypeOwnership}. */
-  SagaType sagaType() {
+  /**
+   * This runner's saga type: the name its orchestrator or decider declared, read once when the
+   * runner was built.
+   *
+   * @return the saga type name
+   */
+  public SagaType sagaType() {
     return sagaType;
   }
 
-  /** The store this runner keeps its sagas in. Package-private, as {@link #sagaType()}. */
+  /**
+   * The store this runner keeps its sagas in. Package-private; read by {@link SagaTypeOwnership}.
+   */
   SagaStore sagaStore() {
     return sagaStore;
   }
@@ -763,13 +772,9 @@ public final class SagaRunner<S extends SagaState> {
         : "the orchestrator " + orchestrator.getClass().getName();
   }
 
-  /**
-   * The {@code saga.type} metric tag: {@link SagaType#value()}, the saga state's fully-qualified
-   * class name. Never the simple class name — two saga-state classes may share one across packages,
-   * and their series would merge.
-   */
+  /** The {@code saga.type} metric tag: the saga type name ({@link SagaType#value()}). */
   private String sagaTypeTag() {
-    return SagaType.fromClass(orchestrator.stateType()).value();
+    return sagaType.value();
   }
 
   /** Where an event routes: the saga and whether it is that saga's start event. */
@@ -1253,6 +1258,18 @@ public final class SagaRunner<S extends SagaState> {
         }
       }
     } catch (SagaPoisonException poison) {
+      if (poison.sagaId() == null && poison.getCause() instanceof SagaTypeCollisionException) {
+        // The start event still meets another saga type's row: the null-saga entry it was
+        // quarantined as is refreshed, and no named entry is written — it would have no row of this
+        // type, never be pruned, and hold this type's events for the id.
+        quarantine(null, event, poison.getCause(), false);
+        LOG.warn(
+            "Replayed start event at offset {} still meets a row of another saga type under saga"
+                + " id {}; the null-saga entry was refreshed",
+            event.globalOffset().value(),
+            LogSanitizer.sanitizeForLog(sagaId.value()));
+        return StepOutcome.FAULTED;
+      }
       recordPoison(sagaId, event, poison.getCause(), poison.afterDispatch());
       LOG.warn(
           "Replayed saga event is still poison (saga={}, offset={}); the entry was refreshed and"
@@ -1479,8 +1496,7 @@ public final class SagaRunner<S extends SagaState> {
    * that breaks that rule.
    */
   private boolean isUnfinishedPoison(SagaDeadLetterStore.SagaDeadLetterEntry kept) {
-    return SagaType.fromClass(orchestrator.stateType()).equals(kept.sagaType())
-        && !HOLD_ERROR_TYPES.contains(kept.errorType());
+    return sagaType.equals(kept.sagaType()) && !HOLD_ERROR_TYPES.contains(kept.errorType());
   }
 
   /**
@@ -1500,7 +1516,7 @@ public final class SagaRunner<S extends SagaState> {
    * path wrote makes it a kept hold, a claim resumes the episode, a terminal row drops it.
    */
   private void completeInterruptedFault(SagaId sagaId, EventEnvelope event, LoadedSaga<S> row) {
-    SagaType type = SagaType.fromClass(orchestrator.stateType());
+    SagaType type = sagaType;
     try {
       if (sagaStore.markFaulted(sagaId, type, row.version())) {
         recordFaultedMetric();
@@ -1570,7 +1586,7 @@ public final class SagaRunner<S extends SagaState> {
       quarantine(null, event, cause, afterDispatch);
       return;
     }
-    SagaType type = SagaType.fromClass(orchestrator.stateType());
+    SagaType type = sagaType;
     Optional<LoadedSaga<S>> row;
     boolean rowUnreadable = false;
     try {
@@ -1681,6 +1697,17 @@ public final class SagaRunner<S extends SagaState> {
     try {
       sagaStore.createFaulted(sagaId, type, initial);
       recordFaultedMetric();
+    } catch (SagaTypeCollisionException collision) {
+      // A row of another saga type holds the id: the saga stays row-less for this type, the
+      // residual shape, with the entry already written; the page goes on.
+      LOG.error(
+          "{} The poison event of saga {} is recorded in the dead-letter store and the saga stays"
+              + " row-less for saga type {}; retype or delete the other type's row (see the"
+              + " section \"Changing a stored name\" of the type names guide page), then replay"
+              + " the entry.",
+          collision.getMessage(),
+          LogSanitizer.sanitizeForLog(sagaId.value()),
+          type.value());
     } catch (SagaStateSerializationException conversionFailed) {
       if (!SagaStateConversion.isDeterministic(conversionFailed)) {
         throw conversionFailed;
@@ -1774,10 +1801,7 @@ public final class SagaRunner<S extends SagaState> {
    */
   StepOutcome sweepCompensation(SagaId sagaId, boolean giveUp) {
     var existing =
-        sagaStore.load(
-            sagaId,
-            SagaType.fromClass(orchestrator.stateType()),
-            orchestrator.stateType()); // INFRA load → propagates
+        sagaStore.load(sagaId, sagaType, orchestrator.stateType()); // INFRA load → propagates
     if (existing.isEmpty() || existing.get().status() != SagaStatus.COMPENSATING) {
       return StepOutcome.NOT_COMPENSATING;
     }
@@ -1809,10 +1833,7 @@ public final class SagaRunner<S extends SagaState> {
   StepOutcome resumeFaultedEpisode(SagaId sagaId, boolean operatorForced) {
     Objects.requireNonNull(sagaId, SAGA_ID_REQUIRED);
     var existing =
-        sagaStore.load(
-            sagaId,
-            SagaType.fromClass(orchestrator.stateType()),
-            orchestrator.stateType()); // INFRA load → propagates
+        sagaStore.load(sagaId, sagaType, orchestrator.stateType()); // INFRA load → propagates
     return executor.execute(sagaId, existing, new SagaTrigger.ResumeFaultedEpisode(operatorForced));
   }
 
@@ -1841,10 +1862,7 @@ public final class SagaRunner<S extends SagaState> {
     }
     try {
       var existing =
-          sagaStore.load(
-              sagaId,
-              SagaType.fromClass(orchestrator.stateType()),
-              orchestrator.stateType()); // INFRA load → propagates
+          sagaStore.load(sagaId, sagaType, orchestrator.stateType()); // INFRA load → propagates
       return executor.execute(sagaId, existing, new SagaTrigger.CompensateForwardFault(claimHold));
     } finally {
       claimHold.close(); // every exit on which the executor did not reach its claim
@@ -1860,7 +1878,7 @@ public final class SagaRunner<S extends SagaState> {
    * the conflict is recorded and swallowed rather than propagated.
    */
   private void faultStuckCompensation(SagaId sagaId, long version) {
-    SagaType type = SagaType.fromClass(orchestrator.stateType());
+    SagaType type = sagaType;
     try {
       if (sagaStore.markFaulted(sagaId, type, version)) {
         recordFaultedMetric();
@@ -1916,14 +1934,40 @@ public final class SagaRunner<S extends SagaState> {
   }
 
   /**
-   * The error types of the entries a hold writes — the class names of the two hold causes. They are
-   * persisted and documented values: an entry with any other error type was written by the poison
-   * handler ({@link #isUnfinishedPoison}), and {@link #recordHold} refuses a cause outside this
-   * set, so a hold cause added later is classified as a hold only once it is listed here.
+   * The error type of the entry a held event writes. A persisted, documented value, pinned as text:
+   * it equals the class name of {@link SagaEventHeldException} today, and moving or renaming that
+   * class changes nothing stored.
+   */
+  static final String HELD_ERROR_TYPE = "org.streamrune.runtime.SagaEventHeldException";
+
+  /**
+   * The error type of the entry an event skipped while its saga is {@code FAULTED} writes. Pinned
+   * as text, as {@link #HELD_ERROR_TYPE}.
+   */
+  static final String SKIPPED_WHILE_FAULTED_ERROR_TYPE =
+      "org.streamrune.runtime.SagaSkippedWhileFaultedException";
+
+  /**
+   * The error types of the entries a hold writes: {@link #HELD_ERROR_TYPE} and {@link
+   * #SKIPPED_WHILE_FAULTED_ERROR_TYPE}. An entry with any other error type was written by the
+   * poison handler ({@link #isUnfinishedPoison}), and {@link #recordHold} refuses a cause outside
+   * the two hold causes, so a hold cause added later is classified as a hold only once it is listed
+   * here.
    */
   static final Set<String> HOLD_ERROR_TYPES =
-      Set.of(
-          SagaEventHeldException.class.getName(), SagaSkippedWhileFaultedException.class.getName());
+      Set.of(HELD_ERROR_TYPE, SKIPPED_WHILE_FAULTED_ERROR_TYPE);
+
+  /**
+   * The stored error type of a failure: the pinned text for the two hold causes, the class name for
+   * anything else.
+   */
+  static String errorTypeOf(Throwable cause) {
+    return switch (cause) {
+      case SagaEventHeldException _ -> HELD_ERROR_TYPE;
+      case SagaSkippedWhileFaultedException _ -> SKIPPED_WHILE_FAULTED_ERROR_TYPE;
+      default -> cause.getClass().getName();
+    };
+  }
 
   /**
    * Records a held event ({@link SagaDeadLetterStore#publishShieldedIfAbsent}): its entry and the
@@ -1960,13 +2004,14 @@ public final class SagaRunner<S extends SagaState> {
   }
 
   /**
-   * Refuses a hold cause whose class is not one of {@link #HOLD_ERROR_TYPES}: its entries would be
-   * taken for a poison's.
+   * Refuses a hold cause that is not one of the two whose entries carry {@link #HOLD_ERROR_TYPES}:
+   * its entries would be taken for a poison's.
    *
    * @throws IllegalArgumentException if {@code holdCause}'s class is not a hold cause
    */
   static void requireHoldCause(Throwable holdCause) {
-    if (!HOLD_ERROR_TYPES.contains(holdCause.getClass().getName())) {
+    if (!(holdCause instanceof SagaEventHeldException
+        || holdCause instanceof SagaSkippedWhileFaultedException)) {
       throw new IllegalArgumentException(
           holdCause.getClass().getName() + " is not a hold cause: " + HOLD_ERROR_TYPES);
     }
@@ -1986,10 +2031,10 @@ public final class SagaRunner<S extends SagaState> {
     Instant now = clock.instant();
     return new SagaDeadLetterStore.SagaDeadLetterEntry(
         sagaId,
-        SagaType.fromClass(orchestrator.stateType()),
+        sagaType,
         event.globalOffset(),
         event.eventType(),
-        cause.getClass().getName(),
+        errorTypeOf(cause),
         // Persisted free text, sanitized at this sink. A pure function of the cause, so a
         // re-quarantine of the same event (rerun, redelivery) writes the same text.
         LogSanitizer.sanitizeFreeText(cause.getMessage()),
@@ -2016,7 +2061,7 @@ public final class SagaRunner<S extends SagaState> {
    * replayer applies.
    */
   private boolean hasOwnDeadLetterRecord(SagaId sagaId) {
-    SagaType type = SagaType.fromClass(orchestrator.stateType());
+    SagaType type = sagaType;
     for (SagaDeadLetterStore.SagaDeadLetterEntry entry : sagaDeadLetterStore.findBySaga(sagaId)) {
       if (type.equals(entry.sagaType())) {
         return true;
@@ -2040,8 +2085,7 @@ public final class SagaRunner<S extends SagaState> {
    */
   private Optional<LoadedSaga<S>> loadForDelivery(SagaId sagaId) {
     try {
-      return sagaStore.load(
-          sagaId, SagaType.fromClass(orchestrator.stateType()), orchestrator.stateType());
+      return sagaStore.load(sagaId, sagaType, orchestrator.stateType());
     } catch (SagaStateSerializationException conversionFailed) {
       throw SagaStateConversion.classify(sagaId, conversionFailed);
     }
@@ -2374,10 +2418,10 @@ public final class SagaRunner<S extends SagaState> {
       if (orchestrator == null) {
         throw new IllegalStateException("orchestrator is required");
       }
-      // Refuse a state class whose fully-qualified name the saga_type column cannot
-      // hold at wiring, not on the first delivered event (where every batch would fail again).
-      // The SagaDeadLetterReplayer takes a built runner, so it inherits this check.
-      SagaType.fromClass(orchestrator.stateType());
+      // The saga's name is read once, here: a saga that declares none is refused at wiring, not
+      // on the first delivered event. The SagaDeadLetterReplayer takes a built runner, so it
+      // inherits this check.
+      SagaType sagaType = SagaNames.declaredBy(orchestrator);
       if (sagaStore == null) {
         throw new IllegalStateException("sagaStore is required");
       }
@@ -2393,10 +2437,10 @@ public final class SagaRunner<S extends SagaState> {
       // detectable here, so fail fast rather than silently at runtime.
       requireIdempotentDispatch(commandBus);
       if (!Boolean.FALSE.equals(forwardFence)) {
-        requireAFencingBus(SagaType.fromClass(orchestrator.stateType()).value());
+        requireAFencingBus(sagaType.value());
       }
       Objects.requireNonNull(sagaDeadLetterStore, "sagaDeadLetterStore is required");
-      return new SagaRunner<>(this);
+      return new SagaRunner<>(this, sagaType);
     }
 
     /**

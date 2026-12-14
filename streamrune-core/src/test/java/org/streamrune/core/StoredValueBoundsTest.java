@@ -41,7 +41,6 @@ class StoredValueBoundsTest {
             SubscriptionName.MAX_LENGTH,
             "subscriptionName",
             SubscriptionName::of),
-        bound("SagaType", SagaType.MAX_LENGTH, "SagaType value", SagaType::of),
         bound("OutboxEntryId", OutboxEntryId.MAX_LENGTH, "OutboxEntryId value", OutboxEntryId::of),
         bound(
             "OutboxEntry.payloadType",
@@ -100,6 +99,21 @@ class StoredValueBoundsTest {
         assertThrows(
             IllegalArgumentException.class, () -> build.accept(SUPPLEMENTARY.repeat(max) + "x"));
     assertFalse(supplementary.getMessage().contains(SUPPLEMENTARY));
+  }
+
+  /**
+   * A saga type name is at most 100 characters of the saga type syntax, which admits no character
+   * outside ASCII: the width of the two saga type columns.
+   */
+  @Test
+  void aSagaTypeIsAtMostTheWidthOfItsColumns() {
+    assertEquals(100, SagaType.MAX_LENGTH);
+    SagaType.of("v".repeat(SagaType.MAX_LENGTH));
+    var longer =
+        assertThrows(
+            IllegalArgumentException.class, () -> SagaType.of("q".repeat(SagaType.MAX_LENGTH + 1)));
+    assertEquals("SagaType value is 101 characters; at most 100", longer.getMessage());
+    assertThrows(IllegalArgumentException.class, () -> SagaType.of(SUPPLEMENTARY));
   }
 
   @Test

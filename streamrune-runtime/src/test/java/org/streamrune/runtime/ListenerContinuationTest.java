@@ -130,7 +130,7 @@ class ListenerContinuationTest {
   private static final AggregateType ORDER = AggregateType.of("order");
   private static final SagaId SAGA_ID = SagaId.of("order-saga-42");
   private static final SagaOrigin ONE_HOP_FROM_THE_SAGA =
-      new SagaOrigin(SagaType.fromClass(FulfillmentState.class), SAGA_ID, 1);
+      new SagaOrigin(SagaType.of("fulfillment-state"), SAGA_ID, 1);
   private static final String SUBSCRIPTION = "payment-process-manager";
 
   /** The correlation id of a command the listener dispatches outside the continuation. */
@@ -215,7 +215,7 @@ class ListenerContinuationTest {
       StreamId stream = StreamId.of(ORDER, AggregateId.of("o-1"));
       return append(
           SagaEnvelopes.causedBy(
-              FulfillmentState.class, SAGA_ID, stream, new PaymentInitiated("pay-1")));
+              SagaType.of("fulfillment-state"), SAGA_ID, stream, new PaymentInitiated("pay-1")));
     }
 
     /** Stores an event a user's request caused: a user, a trace, a client's correlation id. */

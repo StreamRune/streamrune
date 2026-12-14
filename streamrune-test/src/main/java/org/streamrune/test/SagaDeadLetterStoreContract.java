@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -82,7 +83,7 @@ public abstract class SagaDeadLetterStoreContract {
   }
 
   protected static final SagaType TYPE = SagaStoreContract.TYPE;
-  protected static final SagaType OTHER = SagaType.of("Other");
+  protected static final SagaType OTHER = SagaType.of("other");
   protected static final SagaId A = SagaId.of("dl-saga-a");
   protected static final Instant T0 = Instant.parse("2026-09-10T00:00:00Z");
 
@@ -108,6 +109,32 @@ public abstract class SagaDeadLetterStoreContract {
 
   protected void row(SagaId id, SagaStatus status) {
     sagaStore.create(id, TYPE, new ContractState(status, "m"), status);
+  }
+
+  /**
+   * The store reports every saga type it holds entries of, named and null-saga entries alike, with
+   * their count, for the startup check that refuses entries under a saga type no runner drives.
+   */
+  @Test
+  public void storedSagaTypes_reportsEveryTypeWithItsEntryCount() {
+    assertEquals(Map.of(), store.storedSagaTypes());
+    store.publish(entry(A, 10L, T0));
+    store.publish(entry(A, 11L, T0));
+    store.publish(entry(null, 12L, T0));
+    store.publish(
+        new SagaDeadLetterEntry(
+            null,
+            OTHER,
+            GlobalOffset.of(13L),
+            EventType.of("Evt"),
+            "java.lang.RuntimeException",
+            "boom",
+            T0));
+
+    assertEquals(Map.of(TYPE.value(), 3L, OTHER.value(), 1L), store.storedSagaTypes());
+
+    assertTrue(store.discard(null, OTHER, GlobalOffset.of(13L)));
+    assertEquals(Map.of(TYPE.value(), 3L), store.storedSagaTypes());
   }
 
   @Test
@@ -228,7 +255,7 @@ public abstract class SagaDeadLetterStoreContract {
   @Test
   public void anEntryWithTheLongestNamesAndALongErrorType_isStoredFoundAndDiscarded() {
     SagaId longestId = SagaId.of("i".repeat(SagaId.MAX_LENGTH));
-    SagaType longestType = SagaType.of("\uD83D\uDE00".repeat(SagaType.MAX_LENGTH));
+    SagaType longestType = SagaType.of("t".repeat(SagaType.MAX_LENGTH));
     EventType longestEvent = EventType.of("e".repeat(EventType.MAX_LENGTH));
     // The error type is diagnostic data with no length limit.
     String longErrorType = "com.example." + "x".repeat(1000);
@@ -248,7 +275,7 @@ public abstract class SagaDeadLetterStoreContract {
   @Test
   public void discard_typed_removesOnlyTheMatchingType() {
     store.publish(entry(A, 10L, T0));
-    assertFalse(store.discard(A, SagaType.of("Other"), GlobalOffset.of(10L)));
+    assertFalse(store.discard(A, SagaType.of("other"), GlobalOffset.of(10L)));
     assertTrue(store.discard(A, TYPE, GlobalOffset.of(10L)));
     assertTrue(store.findBySaga(A).isEmpty());
   }
@@ -479,7 +506,7 @@ public abstract class SagaDeadLetterStoreContract {
     store.publish(
         new SagaDeadLetterEntry(
             A,
-            SagaType.of("Other"),
+            SagaType.of("other"),
             GlobalOffset.of(12L),
             EventType.of("Evt"),
             "java.lang.RuntimeException",

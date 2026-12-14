@@ -192,7 +192,7 @@ class VirtualThreadCommandBusUnboundRequestContextTest {
   // ---- saga dispatch: the operator of a replay run from a request ----
 
   private static final SagaOrigin ORIGIN =
-      new SagaOrigin(SagaType.of("com.shop.OrderSaga$State"), SagaId.of("saga-1"), 0);
+      new SagaOrigin(SagaType.of("com.shop.order-saga.state"), SagaId.of("saga-1"), 0);
 
   @Test
   void aSagaDispatchOnAnUnboundThreadTakesItsAmbientUserFromTheSource() {

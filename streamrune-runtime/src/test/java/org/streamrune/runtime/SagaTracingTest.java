@@ -83,10 +83,15 @@ class SagaTracingTest {
 
   record CancelOrder(String orderId) implements Command {}
 
-  private static final SagaType TYPE = SagaType.fromClass(OrderState.class);
+  private static final SagaType TYPE = SagaType.of("order-state");
 
   /** Reserves stock for a placed order, cancels the order to compensate, times out after 5m. */
   static final class OrderSaga implements SagaDecider<OrderState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-state");
+    }
+
     @Override
     public Class<OrderState> stateType() {
       return OrderState.class;

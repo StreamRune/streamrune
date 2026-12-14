@@ -540,6 +540,11 @@ class SagaBindingRefusalTest {
    */
   static final class FulfilmentSaga implements SagaOrchestrator<OrderSagaState> {
     @Override
+    public SagaType sagaType() {
+      return SagaType.of("order-saga-state");
+    }
+
+    @Override
     public Class<OrderSagaState> stateType() {
       return OrderSagaState.class;
     }
@@ -646,8 +651,7 @@ class SagaBindingRefusalTest {
     @Override
     public <C extends Command> CommandResult execute(C command, IdempotencyKey key) {
       SagaOrigin another =
-          SagaOrigin.dispatchedBy(
-              SagaType.fromClass(OrderSagaState.class), sagaIdOf("another-order"));
+          SagaOrigin.dispatchedBy(SagaType.of("order-saga-state"), sagaIdOf("another-order"));
       StreamRuneContext.RequestContext anotherSagas =
           new StreamRuneContext.RequestContext(
               null, null, another.correlationId(), Instant.now(), Map.of());
@@ -738,7 +742,7 @@ class SagaBindingRefusalTest {
     }
 
     SagaOrigin originOf(String orderId) {
-      return SagaOrigin.dispatchedBy(SagaType.fromClass(OrderSagaState.class), sagaIdOf(orderId));
+      return SagaOrigin.dispatchedBy(SagaType.of("order-saga-state"), sagaIdOf(orderId));
     }
 
     EventEnvelope storeOrderPlaced(String orderId) {
@@ -790,7 +794,7 @@ class SagaBindingRefusalTest {
 
     LoadedSaga<OrderSagaState> saga(String orderId) {
       return sagaStore
-          .load(sagaIdOf(orderId), SagaType.fromClass(OrderSagaState.class), OrderSagaState.class)
+          .load(sagaIdOf(orderId), SagaType.of("order-saga-state"), OrderSagaState.class)
           .orElseThrow();
     }
   }

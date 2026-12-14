@@ -81,7 +81,7 @@ class SagaStepInvariantTest {
 
   private static final AggregateType TYPE = AggregateType.of("test");
 
-  private static final SagaType FAKE_TYPE = SagaType.fromClass(FakeSagaState.class);
+  private static final SagaType FAKE_TYPE = SagaType.of("fake-saga-state");
 
   /** A trigger case that drives the SAME (seeded) episode from a given starting row. */
   record TriggerCase(String name, SagaStatus seedStatus, Supplier<SagaTrigger> build) {
@@ -132,7 +132,7 @@ class SagaStepInvariantTest {
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             tc.build().get());
 
     assertThat(outcome).isEqualTo(StepOutcome.COMPENSATED);
@@ -141,9 +141,7 @@ class SagaStepInvariantTest {
         .as("forward step NEVER re-runs on a COMPENSATING episode")
         .isZero();
     var saved =
-        store
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saved.status()).isEqualTo(SagaStatus.COMPENSATED);
     // One terminal CAS-write only (v1 -> v2). No re-claim (that would be v3): pins "no version
     // bump".
@@ -167,7 +165,7 @@ class SagaStepInvariantTest {
     var snapshot =
         store.load(
             sagaId,
-            SagaType.fromClass(FakeSagaState.class),
+            SagaType.of("fake-saga-state"),
             FakeSagaState.class); // both drivers hold the same v1 view
 
     exec.execute(sagaId, snapshot, tc.build().get()); // driver A wins the terminal CAS
@@ -177,9 +175,7 @@ class SagaStepInvariantTest {
     assertThat(b)
         .isIn(StepOutcome.COMPENSATED, StepOutcome.NOT_COMPENSATING); // benign CAS-conflict skip
     var saved =
-        store
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saved.status()).isEqualTo(SagaStatus.COMPENSATED);
     // Exactly one terminal write across both drivers (v1 -> v2). A second write would be v3.
     assertThat(saved.version()).as("driver B's terminal CAS lost benignly").isEqualTo(2L);
@@ -209,7 +205,7 @@ class SagaStepInvariantTest {
     var snapshot =
         store.load(
             sagaId,
-            SagaType.fromClass(FakeSagaState.class),
+            SagaType.of("fake-saga-state"),
             FakeSagaState.class); // both drivers hold the same v1 view
 
     // Driver A: a redelivered correlated event resumes the claimed episode.
@@ -235,9 +231,7 @@ class SagaStepInvariantTest {
         .as("second (racing) driver's outcome is benign")
         .isIn(StepOutcome.COMPENSATED, StepOutcome.NOT_COMPENSATING);
     var saved =
-        store
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saved.status()).isEqualTo(SagaStatus.COMPENSATED);
     // Exactly one terminal write across both drivers (v1 -> v2). A second write would be v3.
     assertThat(saved.version()).as("the losing driver's terminal CAS lost benignly").isEqualTo(2L);
@@ -265,7 +259,7 @@ class SagaStepInvariantTest {
     StepOutcome first =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ResumeCompensation(new SagaCompensationResumeException()));
     assertThat(first)
         .as("transient compensation failure leaves COMPENSATING")
@@ -275,7 +269,7 @@ class SagaStepInvariantTest {
         .isZero();
     assertThat(
             store
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -285,7 +279,7 @@ class SagaStepInvariantTest {
     StepOutcome resumed =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             tc.build().get());
 
     assertThat(resumed).isEqualTo(StepOutcome.COMPENSATED);
@@ -295,7 +289,7 @@ class SagaStepInvariantTest {
     assertThat(bus.execCount("do-2")).as("forward never re-runs while resuming").isZero();
     assertThat(
             store
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -318,14 +312,12 @@ class SagaStepInvariantTest {
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ClaimTimeout(new SagaTimeoutException(sagaId, Duration.ofSeconds(1))));
 
     assertThat(outcome).isEqualTo(StepOutcome.COMPENSATED);
     var saved =
-        store
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saved.status()).isEqualTo(SagaStatus.COMPENSATED);
     assertThat(saved.version()).as("claim (v2) + terminal (v3)").isEqualTo(3L);
     assertThat(bus.execCount("undo-1")).isEqualTo(1);
@@ -342,8 +334,7 @@ class SagaStepInvariantTest {
         FAKE_TYPE,
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING);
-    var stale =
-        store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class); // v1
+    var stale = store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class); // v1
     store.update(
         sagaId,
         FAKE_TYPE,
@@ -396,7 +387,7 @@ class SagaStepInvariantTest {
         .isZero();
     assertThat(
             store
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .version())
         .as("the owner's row is untouched")
@@ -423,7 +414,7 @@ class SagaStepInvariantTest {
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING,
         false); // v1, genesis pending
-    var stale = store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class);
+    var stale = store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class);
     store.claimCompensating(
         sagaId, FAKE_TYPE, new FakeSagaState(SagaStatus.RUNNING, sagaId.value()), 1L); // v2
 
@@ -439,9 +430,7 @@ class SagaStepInvariantTest {
         .as("the forward charge ran before the failure, as expected")
         .isEqualTo(1);
     var saved =
-        store
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saved.status())
         .as("the concurrent claim survives untouched")
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -459,8 +448,7 @@ class SagaStepInvariantTest {
         FAKE_TYPE,
         new FakeSagaState(SagaStatus.RUNNING, sagaId.value()),
         SagaStatus.RUNNING);
-    var stale =
-        store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class); // v1
+    var stale = store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class); // v1
     store.update(
         sagaId,
         FAKE_TYPE,
@@ -504,16 +492,13 @@ class SagaStepInvariantTest {
             () ->
                 exec.execute(
                     sagaId,
-                    backing.load(
-                        sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+                    backing.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
                     new SagaTrigger.ClaimTimeout(
                         new SagaTimeoutException(sagaId, Duration.ofSeconds(1)))))
         .isInstanceOf(EventStoreException.class);
 
     var afterCrash =
-        backing
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        backing.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(afterCrash.status())
         .as("claim durably written before the crash")
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -524,13 +509,13 @@ class SagaStepInvariantTest {
     StepOutcome resumed =
         exec.execute(
             sagaId,
-            backing.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            backing.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ForwardStep(pokeEnvelope("saga-x", 7L), false, false));
 
     assertThat(resumed).isEqualTo(StepOutcome.COMPENSATED);
     assertThat(
             backing
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -561,15 +546,12 @@ class SagaStepInvariantTest {
             () ->
                 exec.execute(
                     sagaId,
-                    backing.load(
-                        sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+                    backing.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
                     new SagaTrigger.ResumeCompensation(new SagaCompensationResumeException())))
         .isInstanceOf(EventStoreException.class);
 
     var afterCrash =
-        backing
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        backing.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(afterCrash.status())
         .as("terminal write lost — still recoverable COMPENSATING")
         .isEqualTo(SagaStatus.COMPENSATING);
@@ -582,13 +564,13 @@ class SagaStepInvariantTest {
     StepOutcome resumed =
         exec.execute(
             sagaId,
-            backing.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            backing.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ResumeCompensation(new SagaCompensationResumeException()));
 
     assertThat(resumed).isEqualTo(StepOutcome.COMPENSATED);
     assertThat(
             backing
-                .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
+                .load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.COMPENSATED);
@@ -624,7 +606,7 @@ class SagaStepInvariantTest {
     StepOutcome live =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ForwardStep(pokeEnvelope("saga-x", 3L), false, false));
     assertThat(live).isEqualTo(StepOutcome.SKIPPED_HALTED);
     assertThat(bus.execCount("undo-1")).isZero();
@@ -632,16 +614,14 @@ class SagaStepInvariantTest {
     StepOutcome replay =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ForwardStep(pokeEnvelope("saga-x", 3L), false, true));
     assertThat(replay).isEqualTo(StepOutcome.COMPENSATED);
     assertThat(bus.execCount("undo-1"))
         .as("the recorded pre-fault status COMPENSATING resumes the episode exactly once")
         .isEqualTo(1);
     var saved =
-        store
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(saved.status()).isEqualTo(SagaStatus.COMPENSATED);
     assertThat(saved.preFaultStatus()).isNull();
   }
@@ -674,6 +654,11 @@ class SagaStepInvariantTest {
   }
 
   static class FakeOrchestrator implements SagaOrchestrator<FakeSagaState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fake-saga-state");
+    }
+
     @Override
     public Class<FakeSagaState> stateType() {
       return FakeSagaState.class;
@@ -946,7 +931,7 @@ class SagaStepInvariantTest {
         Version.initial(),
         new EventType("Poke"),
         new Poke("poke"),
-        SagaEnvelopes.metadataCausedBy(FakeSagaState.class, SagaId.of(sagaId)));
+        SagaEnvelopes.metadataCausedBy(SagaType.of("fake-saga-state"), SagaId.of(sagaId)));
   }
 
   // ==== The compensation key is scoped to the DURABLE episode, on the resume paths ====
@@ -1043,9 +1028,7 @@ class SagaStepInvariantTest {
         SagaStatus.COMPENSATING,
         3L);
     var loaded =
-        store
-            .load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class)
-            .orElseThrow();
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class).orElseThrow();
     assertThat(loaded.version())
         .as("the row version moved with the fault/replay cycle")
         .isEqualTo(4L);
@@ -1066,13 +1049,13 @@ class SagaStepInvariantTest {
     StepOutcome outcome =
         exec.execute(
             sagaId,
-            store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+            store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
             new SagaTrigger.ResumeCompensation(new SagaCompensationResumeException()));
 
     assertThat(outcome).isEqualTo(StepOutcome.COMPENSATED);
     assertThat(bus.keys)
         .as("the compensation key must be scoped to episode 2 (stamped), never row version 4")
-        .containsExactly("saga:saga-x:episode:2:comp:0");
+        .containsExactly("saga:fake-saga-state:saga-x:episode:2:comp:0");
   }
 
   @Test
@@ -1084,13 +1067,13 @@ class SagaStepInvariantTest {
     var clock = MutableClock.startingAt(Instant.parse("2026-01-01T00:00:00Z"));
     var store = new InMemorySagaStore(clock);
     var bus = new KeyRecordingBus();
-    bus.preCommit("saga:saga-x:episode:2:comp:0");
+    bus.preCommit("saga:fake-saga-state:saga-x:episode:2:comp:0");
     var exec = newExecutorWith(store, bus);
     var sagaId = seedDivergedEpisode(store);
 
     exec.execute(
         sagaId,
-        store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
         new SagaTrigger.ResumeCompensation(new SagaCompensationResumeException()));
 
     assertThat(bus.execCount("undo-1"))
@@ -1110,11 +1093,11 @@ class SagaStepInvariantTest {
 
     exec.execute(
         sagaId,
-        store.load(sagaId, SagaType.fromClass(FakeSagaState.class), FakeSagaState.class),
+        store.load(sagaId, SagaType.of("fake-saga-state"), FakeSagaState.class),
         new SagaTrigger.ResumeCompensation(
             new SagaTimeoutException(sagaId, Duration.ofSeconds(1))));
 
-    assertThat(bus.keys).containsExactly("saga:saga-x:episode:2:comp:0");
+    assertThat(bus.keys).containsExactly("saga:fake-saga-state:saga-x:episode:2:comp:0");
   }
 
   private SagaStepExecutor<FakeSagaState> newExecutorWith(SagaStore store, CommandBus bus) {

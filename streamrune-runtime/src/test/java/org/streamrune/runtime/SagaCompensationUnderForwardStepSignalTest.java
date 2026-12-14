@@ -88,7 +88,7 @@ class SagaCompensationUnderForwardStepSignalTest {
 
   private static final String ORDER = "42";
   private static final SagaId SAGA = SagaId.of("order-saga-" + ORDER);
-  private static final SagaType TYPE = SagaType.fromClass(State.class);
+  private static final SagaType TYPE = SagaType.of("state");
   private static final Duration TIMEOUT = Duration.ofMinutes(5);
 
   /** The death of the process: an {@link Error}, which no saga code catches. */
@@ -219,7 +219,6 @@ class SagaCompensationUnderForwardStepSignalTest {
               .decider(saga)
               .sagaStore(sagaStore)
               .commandBus(bus)
-              .sagaType(TYPE)
               .clock(clock)
               .metrics(metrics)
               // A lock of its own: this timeout runner stands for one on another node, whose

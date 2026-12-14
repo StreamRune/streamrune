@@ -68,11 +68,16 @@ class SagaForwardFenceRoutingTest {
 
   private static final String ORDER = "7";
   private static final SagaId SAGA = SagaId.of("order-saga-7");
-  private static final SagaType TYPE = SagaType.fromClass(State.class);
+  private static final SagaType TYPE = SagaType.of("state");
   private static final long OFFSET = 41L;
 
   /** Every event issues a reservation and a shipment; compensation releases and refunds. */
   static final class OrderSaga implements SagaOrchestrator<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     @Override
     public Class<State> stateType() {
       return State.class;
@@ -255,10 +260,10 @@ class SagaForwardFenceRoutingTest {
     assertThat(row().episodeVersion()).isEqualTo(2L);
     assertThat(bus.of(Release.class))
         .extracting(Dispatch::key)
-        .containsExactly(new IdempotencyKey("saga:order-saga-7:episode:2:comp:0"));
+        .containsExactly(new IdempotencyKey("saga:state:order-saga-7:episode:2:comp:0"));
     assertThat(bus.of(Refund.class))
         .extracting(Dispatch::key)
-        .containsExactly(new IdempotencyKey("saga:order-saga-7:episode:2:comp:1"));
+        .containsExactly(new IdempotencyKey("saga:state:order-saga-7:episode:2:comp:1"));
     assertThat(row().status()).isEqualTo(SagaStatus.COMPENSATED);
   }
 
@@ -416,7 +421,7 @@ class SagaForwardFenceRoutingTest {
 
     assertThat(bus.of(Release.class))
         .extracting(Dispatch::key)
-        .containsExactly(new IdempotencyKey("saga:order-saga-7:episode:2:comp:0"));
+        .containsExactly(new IdempotencyKey("saga:state:order-saga-7:episode:2:comp:0"));
     assertThat(store.claims).hasValue(0);
   }
 

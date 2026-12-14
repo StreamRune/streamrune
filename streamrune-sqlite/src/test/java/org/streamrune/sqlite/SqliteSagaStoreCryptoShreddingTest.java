@@ -56,7 +56,7 @@ class SqliteSagaStoreCryptoShreddingTest {
     }
   }
 
-  private static final SagaType TYPE = SagaType.of("CustomerSaga");
+  private static final SagaType TYPE = SagaType.of("customer-saga");
 
   @TempDir Path dir;
 

@@ -150,6 +150,10 @@ class PostgresNullSagaDeadLetterReplayTest {
    * executor's create path.
    */
   static class RouterToggleStartOrchestrator implements SagaOrchestrator<FulfillState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("fulfill-state");
+    }
 
     volatile boolean extractPoisoned = true;
 
@@ -445,8 +449,7 @@ class PostgresNullSagaDeadLetterReplayTest {
     runner.asEventListener().onEvents(List.of(event));
     assertThat(dlq.findAll(10)).hasSize(1);
     assertThat(dlq.findAll(10).getFirst().sagaId()).isNull();
-    assertThat(sagaStore.load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class))
-        .isEmpty();
+    assertThat(sagaStore.load(sagaId, SagaType.of("fulfill-state"), FulfillState.class)).isEmpty();
 
     // Attempt 1 (t1): router fix ships. The replay establishes R1's immutable anchor, resolves and
     // shields the target, and the feed takes the create-first genesis path: genesis-pending row
@@ -463,9 +466,7 @@ class PostgresNullSagaDeadLetterReplayTest {
         .hasSize(1);
     assertThat(dlq.findAll(10).getFirst().firstReplayStartedAt()).isEqualTo(t1);
     var genesisPending =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fulfill-state"), FulfillState.class).orElseThrow();
     assertThat(genesisPending.genesisApplied())
         .as("the crash landed after the dispatch loop, before the genesis CAS — create-first row")
         .isFalse();
@@ -520,9 +521,7 @@ class PostgresNullSagaDeadLetterReplayTest {
               assertThat(e.firstReplayStartedAt()).isEqualTo(t1);
             });
     var refused =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fulfill-state"), FulfillState.class).orElseThrow();
     assertThat(refused.version()).as("the refused replay dispatches nothing").isEqualTo(1L);
     assertThat(refused.genesisApplied()).isFalse();
     assertThat(refused.deadLetterPending())
@@ -540,9 +539,7 @@ class PostgresNullSagaDeadLetterReplayTest {
         .hasSize(2);
     assertThat(dlq.findAll(10)).as("discard removes every row of the null-saga set").isEmpty();
     var converged =
-        sagaStore
-            .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
-            .orElseThrow();
+        sagaStore.load(sagaId, SagaType.of("fulfill-state"), FulfillState.class).orElseThrow();
     assertThat(converged.status()).isEqualTo(SagaStatus.RUNNING);
     assertThat(converged.version()).as("genesis-pending v1 + the genesis CAS").isEqualTo(2L);
     assertThat(converged.genesisApplied()).isTrue();
@@ -630,7 +627,7 @@ class PostgresNullSagaDeadLetterReplayTest {
         .allSatisfy(e -> assertThat(e.firstReplayStartedAt()).isEqualTo(t1));
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
+                .load(sagaId, SagaType.of("fulfill-state"), FulfillState.class)
                 .orElseThrow()
                 .deadLetterPending())
         .as("the genesis-pending target row is shielded")
@@ -646,7 +643,7 @@ class PostgresNullSagaDeadLetterReplayTest {
     assertThat(dlq.findAll(10)).isEmpty();
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
+                .load(sagaId, SagaType.of("fulfill-state"), FulfillState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.RUNNING);
@@ -679,7 +676,7 @@ class PostgresNullSagaDeadLetterReplayTest {
         .hasSize(1);
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
+                .load(sagaId, SagaType.of("fulfill-state"), FulfillState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.RUNNING);
@@ -712,7 +709,7 @@ class PostgresNullSagaDeadLetterReplayTest {
         .hasSize(1);
     assertThat(
             sagaStore
-                .load(sagaId, SagaType.fromClass(FulfillState.class), FulfillState.class)
+                .load(sagaId, SagaType.of("fulfill-state"), FulfillState.class)
                 .orElseThrow()
                 .status())
         .isEqualTo(SagaStatus.RUNNING);

@@ -93,7 +93,7 @@ class SagaForwardFenceDispatchTest {
 
   private static final String ORDER = "42";
   private static final SagaId SAGA = SagaId.of("order-saga-" + ORDER);
-  private static final SagaType TYPE = SagaType.fromClass(State.class);
+  private static final SagaType TYPE = SagaType.of("state");
   private static final SagaOrigin ORIGIN = new SagaOrigin(TYPE, SAGA, 0);
   private static final Duration TIMEOUT = Duration.ofMinutes(5);
   private static final Duration RETRY_INTERVAL = Duration.ofSeconds(30);
@@ -175,6 +175,11 @@ class SagaForwardFenceDispatchTest {
 
   /** Reserve on the start event, ship on the correlated event, release to compensate. */
   static final class OrderSagaDecider implements SagaDecider<State> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("state");
+    }
+
     volatile boolean poisonAdvanced;
 
     @Override
@@ -339,7 +344,7 @@ class SagaForwardFenceDispatchTest {
 
   private static IdempotencyKey forwardKey(EventEnvelope trigger, int index) {
     return new IdempotencyKey(
-        "saga:" + SAGA.value() + ":" + trigger.globalOffset().value() + ":" + index);
+        "saga:state:" + SAGA.value() + ":" + trigger.globalOffset().value() + ":" + index);
   }
 
   /** The command carried the marker of its own forward key. */
@@ -434,7 +439,6 @@ class SagaForwardFenceDispatchTest {
               .decider(h.saga)
               .sagaStore(h.sagaStore)
               .commandBus(h.bus)
-              .sagaType(TYPE)
               .clock(h.clock)
               .build();
       h.clock.advance(TIMEOUT.plusSeconds(1));

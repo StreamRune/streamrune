@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
 import org.streamrune.core.crypto.CryptoEngine;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.crypto.CachedCryptoEngine;
 import org.streamrune.crypto.CryptoForgetSignal;
 import org.streamrune.runtime.BackgroundRelayHealthContributor.Status;
@@ -252,7 +253,6 @@ class BackgroundRelayHealthContributorTest {
             .decider(new TinyDecider())
             .sagaStore(new org.streamrune.test.InMemorySagaStore())
             .commandBus(new NoOpCommandBus())
-            .sagaType(org.streamrune.core.types.SagaType.fromClass(TinyState.class))
             .build();
     contributor.registerSagaTimeoutRunner(runner);
     contributor.registerSagaTimeoutRunner(null); // null is ignored
@@ -261,7 +261,7 @@ class BackgroundRelayHealthContributorTest {
     assertEquals(1, contributor.components().size());
     var health = contributor.components().getFirst();
     assertEquals(
-        "saga-timeout:" + org.streamrune.core.types.SagaType.fromClass(TinyState.class).value(),
+        "saga-timeout:" + org.streamrune.core.types.SagaType.of("tiny-state").value(),
         health.name());
     assertFalse(health.started());
     assertEquals(Status.UP, contributor.overallStatus());
@@ -271,6 +271,11 @@ class BackgroundRelayHealthContributorTest {
       implements org.streamrune.core.saga.SagaState {}
 
   static final class TinyDecider implements org.streamrune.core.saga.SagaDecider<TinyState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("tiny-state");
+    }
+
     @Override
     public Class<TinyState> stateType() {
       return TinyState.class;

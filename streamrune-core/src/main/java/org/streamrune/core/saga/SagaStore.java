@@ -2,6 +2,7 @@ package org.streamrune.core.saga;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.streamrune.core.ConnectionFailureClassifier;
 import org.streamrune.core.OptimisticLockException;
@@ -20,14 +21,14 @@ import org.streamrune.core.types.SagaType;
  * kinds. Three are short forms that delegate to an abstract method: the four-argument {@code
  * create} (no shield), the five-argument {@code createGenesisPending} and the four-argument {@code
  * claimCompensating} (both: an episode opened with no event in hand, so no cause to record). A
- * store implements the long forms and inherits the short ones. The other two, {@link
- * #countByStatus} and {@link #findCompensating}, back optional features (the saga backlog gauges
- * and the compensation-retry sweeper) and throw {@link UnsupportedOperationException} unless a
- * store supports them.
+ * store implements the long forms and inherits the short ones. The other three, {@link
+ * #countByStatus}, {@link #findCompensating} and {@link #storedSagaTypes}, back optional features
+ * (the saga backlog gauges, the compensation-retry sweeper and the startup check for saga types no
+ * runner drives) and throw {@link UnsupportedOperationException} unless a store supports them.
  *
  * <p><b>Type-scoped, with no untyped mode.</b> The store is keyed by {@code saga_id} alone, and
  * every operation that takes a {@link SagaType} is scoped to it. A {@code null} saga type is a
- * caller bug: every such operation (the two optional defaults included) rejects it with {@link
+ * caller bug: every such operation (the optional defaults included) rejects it with {@link
  * IllegalArgumentException} before any I/O — never reading it as "any type" (an untyped delete or
  * CAS would reach a colliding foreign type's row) and never letting it surface as a storage
  * failure, which the saga runtime retries as infrastructure forever. A {@code null} {@link SagaId}
@@ -122,8 +123,7 @@ public interface SagaStore {
    * <p>The deadline start ({@link LoadedSaga#deadlineFrom()}) is the insert's instant.
    *
    * @param sagaId the saga identifier
-   * @param sagaType the saga type (the framework derives it from the saga state's fully-qualified
-   *     class name via {@link SagaType#fromClass(Class)})
+   * @param sagaType the saga type (the name the saga declares, {@code SagaOrchestrator.sagaType()})
    * @param state the current saga state to persist
    * @param status the framework-owned authoritative lifecycle status to persist
    * @param deadLetterPending the shield the row is born with ({@code true} when the saga already
@@ -697,6 +697,26 @@ public interface SagaStore {
     throw new UnsupportedOperationException(
         "countByStatus is not implemented by this SagaStore; the saga backlog gauge "
             + "(streamrune.saga.compensating) is unavailable.");
+  }
+
+  /**
+   * The saga types this store holds rows of, as stored, with the number of rows per status. A
+   * startup check reads it to find rows under a saga type no runner of the process drives ({@code
+   * SagaTypeOwnership.requireNoUnclaimedRows}). The keys are the raw {@code saga_type} values, not
+   * parsed into {@link SagaType}, so a value outside the saga type syntax is still reported.
+   *
+   * <p>Optional capability: the default throws {@link UnsupportedOperationException}, and the check
+   * is then skipped with a WARN. The framework's PostgreSQL, SQLite and in-memory stores override
+   * it; a store that wraps another forwards it.
+   *
+   * @return every stored saga type, each with its row count per status; a status with no row is
+   *     absent from its map
+   * @throws UnsupportedOperationException if the store does not report its saga types
+   */
+  default Map<String, Map<SagaStatus, Long>> storedSagaTypes() {
+    throw new UnsupportedOperationException(
+        "storedSagaTypes is not implemented by this SagaStore; the startup check for saga types"
+            + " no runner drives is skipped");
   }
 
   /**

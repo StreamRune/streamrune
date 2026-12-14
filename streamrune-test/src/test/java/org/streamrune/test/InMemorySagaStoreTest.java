@@ -32,7 +32,7 @@ class InMemorySagaStoreTest {
 
   InMemorySagaStore store;
   SagaId casId = SagaId.of("saga-1");
-  SagaType casType = SagaType.of("TestSaga");
+  SagaType casType = SagaType.of("test-saga");
   TestState casState = new TestState(SagaStatus.RUNNING, "data");
 
   @BeforeEach
@@ -106,7 +106,7 @@ class InMemorySagaStoreTest {
   void create_then_load_returns_state() {
     var state = new TestState(SagaStatus.RUNNING, "some-data");
 
-    store.create(casId, SagaType.of("TestSaga"), state, SagaStatus.RUNNING);
+    store.create(casId, SagaType.of("test-saga"), state, SagaStatus.RUNNING);
 
     Optional<LoadedSaga<TestState>> loaded = store.load(casId, casType, TestState.class);
     assertTrue(loaded.isPresent());
@@ -118,12 +118,12 @@ class InMemorySagaStoreTest {
   void update_overwrites() {
     store.create(
         casId,
-        SagaType.of("TestSaga"),
+        SagaType.of("test-saga"),
         new TestState(SagaStatus.STARTED, "v1"),
         SagaStatus.STARTED);
     store.update(
         casId,
-        SagaType.of("TestSaga"),
+        SagaType.of("test-saga"),
         new TestState(SagaStatus.RUNNING, "v2"),
         SagaStatus.RUNNING,
         1L);
@@ -144,14 +144,17 @@ class InMemorySagaStoreTest {
   @Test
   void delete_removes_saga() {
     store.create(
-        casId, SagaType.of("TestSaga"), new TestState(SagaStatus.RUNNING, "d"), SagaStatus.RUNNING);
-    store.delete(casId, SagaType.of("TestSaga"));
+        casId,
+        SagaType.of("test-saga"),
+        new TestState(SagaStatus.RUNNING, "d"),
+        SagaStatus.RUNNING);
+    store.delete(casId, SagaType.of("test-saga"));
     assertTrue(store.load(casId, casType, TestState.class).isEmpty());
   }
 
   @Test
   void delete_nonexistent_is_noop() {
-    assertDoesNotThrow(() -> store.delete(SagaId.of("never-saved"), SagaType.of("TestSaga")));
+    assertDoesNotThrow(() -> store.delete(SagaId.of("never-saved"), SagaType.of("test-saga")));
   }
 
   @Test
@@ -159,28 +162,28 @@ class InMemorySagaStoreTest {
     var s = new InMemorySagaStore();
     s.create(
         SagaId.of("s1"),
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(SagaId.of("s1"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
     s.create(
         SagaId.of("s2"),
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(SagaId.of("s2"), SagaStatus.COMPLETED),
         SagaStatus.COMPLETED);
     s.create(
         SagaId.of("s3"),
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(SagaId.of("s3"), SagaStatus.STARTED),
         SagaStatus.STARTED);
     s.create(
         SagaId.of("s4"),
-        SagaType.of("PaymentSaga"),
+        SagaType.of("payment-saga"),
         new TimedState(SagaId.of("s4"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
 
     // All saved "just now" — cutoff in future catches them all
     List<SagaId> timedOut =
-        s.findTimedOut(SagaType.of("OrderSaga"), Instant.now().plusSeconds(60), 10);
+        s.findTimedOut(SagaType.of("order-saga"), Instant.now().plusSeconds(60), 10);
 
     // s2 is COMPLETED (terminal) → excluded; s4 is different type → excluded
     assertEquals(2, timedOut.size());
@@ -193,22 +196,22 @@ class InMemorySagaStoreTest {
     var s = new InMemorySagaStore();
     s.create(
         SagaId.of("s1"),
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(SagaId.of("s1"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
     s.create(
         SagaId.of("s2"),
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(SagaId.of("s2"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
     s.create(
         SagaId.of("s3"),
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(SagaId.of("s3"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
 
     List<SagaId> timedOut =
-        s.findTimedOut(SagaType.of("OrderSaga"), Instant.now().plusSeconds(60), 2);
+        s.findTimedOut(SagaType.of("order-saga"), Instant.now().plusSeconds(60), 2);
     assertEquals(2, timedOut.size());
   }
 
@@ -217,21 +220,21 @@ class InMemorySagaStoreTest {
     var s = new InMemorySagaStore();
     s.create(
         SagaId.of("s1"),
-        SagaType.of("Saga"),
+        SagaType.of("saga"),
         new TimedState(SagaId.of("s1"), SagaStatus.COMPLETED),
         SagaStatus.COMPLETED);
     s.create(
         SagaId.of("s2"),
-        SagaType.of("Saga"),
+        SagaType.of("saga"),
         new TimedState(SagaId.of("s2"), SagaStatus.COMPENSATED),
         SagaStatus.COMPENSATED);
     s.create(
         SagaId.of("s3"),
-        SagaType.of("Saga"),
+        SagaType.of("saga"),
         new TimedState(SagaId.of("s3"), SagaStatus.FAILED),
         SagaStatus.FAILED);
 
-    List<SagaId> timedOut = s.findTimedOut(SagaType.of("Saga"), Instant.now().plusSeconds(60), 10);
+    List<SagaId> timedOut = s.findTimedOut(SagaType.of("saga"), Instant.now().plusSeconds(60), 10);
     assertTrue(timedOut.isEmpty());
   }
 
@@ -242,7 +245,7 @@ class InMemorySagaStoreTest {
         () ->
             store.create(
                 null,
-                SagaType.of("TestSaga"),
+                SagaType.of("test-saga"),
                 new TestState(SagaStatus.RUNNING, "data"),
                 SagaStatus.RUNNING));
   }
@@ -251,7 +254,8 @@ class InMemorySagaStoreTest {
   void create_rejects_null_state() {
     assertThrows(
         IllegalArgumentException.class,
-        () -> store.create(SagaId.of("saga-1"), SagaType.of("TestSaga"), null, SagaStatus.RUNNING));
+        () ->
+            store.create(SagaId.of("saga-1"), SagaType.of("test-saga"), null, SagaStatus.RUNNING));
   }
 
   @Test
@@ -261,7 +265,7 @@ class InMemorySagaStoreTest {
         () ->
             store.create(
                 SagaId.of("saga-1"),
-                SagaType.of("TestSaga"),
+                SagaType.of("test-saga"),
                 new TestState(SagaStatus.RUNNING, "data"),
                 null));
   }
@@ -277,20 +281,21 @@ class InMemorySagaStoreTest {
     var s = new InMemorySagaStore(clock);
     s.create(
         SagaId.of("stale"),
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(SagaId.of("stale"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
     clock.advance(Duration.ofMinutes(31));
     s.create(
         SagaId.of("fresh"),
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(SagaId.of("fresh"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
 
     // Runner-style cutoff: now minus a 30-minute timeout. Only the saga last
     // updated before the cutoff has timed out.
     Instant cutoff = clock.instant().minus(Duration.ofMinutes(30));
-    assertEquals(List.of(SagaId.of("stale")), s.findTimedOut(SagaType.of("OrderSaga"), cutoff, 10));
+    assertEquals(
+        List.of(SagaId.of("stale")), s.findTimedOut(SagaType.of("order-saga"), cutoff, 10));
   }
 
   @Test
@@ -304,17 +309,17 @@ class InMemorySagaStoreTest {
     var s = new InMemorySagaStore(clock);
     var id = SagaId.of("active");
     s.create(
-        id, SagaType.of("OrderSaga"), new TimedState(id, SagaStatus.RUNNING), SagaStatus.RUNNING);
+        id, SagaType.of("order-saga"), new TimedState(id, SagaStatus.RUNNING), SagaStatus.RUNNING);
     clock.advance(Duration.ofMinutes(31));
     s.update(
         id,
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(id, SagaStatus.RUNNING),
         SagaStatus.RUNNING,
         1L); // progress → updatedAt now, but the deadline start is unchanged
 
     Instant cutoff = clock.instant().minus(Duration.ofMinutes(30));
-    assertEquals(List.of(id), s.findTimedOut(SagaType.of("OrderSaga"), cutoff, 10));
+    assertEquals(List.of(id), s.findTimedOut(SagaType.of("order-saga"), cutoff, 10));
   }
 
   @Test
@@ -327,25 +332,25 @@ class InMemorySagaStoreTest {
     var id = SagaId.of("compensating");
     s.create(
         id,
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(id, SagaStatus.COMPENSATING),
         SagaStatus.COMPENSATING);
     clock.advance(Duration.ofMinutes(31));
     s.update(
         id,
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(id, SagaStatus.COMPENSATING),
         SagaStatus.COMPENSATING,
         1L); // a claim/resave bumps updated_at to T0+31m
 
     // Freshly resaved (updated_at T0+31m) → NOT due at a 30m cutoff (T0+1m).
     Instant cutoff = clock.instant().minus(Duration.ofMinutes(30));
-    assertTrue(s.findTimedOut(SagaType.of("OrderSaga"), cutoff, 10).isEmpty());
+    assertTrue(s.findTimedOut(SagaType.of("order-saga"), cutoff, 10).isEmpty());
 
     // Once it ages (advance so updated_at is older than the cutoff) it IS re-picked.
     clock.advance(Duration.ofMinutes(31));
     Instant laterCutoff = clock.instant().minus(Duration.ofMinutes(30));
-    assertEquals(List.of(id), s.findTimedOut(SagaType.of("OrderSaga"), laterCutoff, 10));
+    assertEquals(List.of(id), s.findTimedOut(SagaType.of("order-saga"), laterCutoff, 10));
   }
 
   @Test
@@ -360,18 +365,18 @@ class InMemorySagaStoreTest {
     var s = new InMemorySagaStore(clock);
     var id = SagaId.of("multistep");
     s.create(
-        id, SagaType.of("OrderSaga"), new TimedState(id, SagaStatus.RUNNING), SagaStatus.RUNNING);
+        id, SagaType.of("order-saga"), new TimedState(id, SagaStatus.RUNNING), SagaStatus.RUNNING);
     clock.advance(Duration.ofMinutes(45));
     s.update(
         id,
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(id, SagaStatus.RUNNING),
         SagaStatus.RUNNING,
         1L); // a correlated event bumps updated_at to T0+45m
     clock.advance(Duration.ofMinutes(45)); // now = T0+90m
 
     Instant cutoff = clock.instant().minus(Duration.ofMinutes(60));
-    assertEquals(List.of(id), s.findTimedOut(SagaType.of("OrderSaga"), cutoff, 10));
+    assertEquals(List.of(id), s.findTimedOut(SagaType.of("order-saga"), cutoff, 10));
   }
 
   @Test
@@ -379,16 +384,16 @@ class InMemorySagaStoreTest {
     var s = new InMemorySagaStore();
     s.create(
         SagaId.of("running"),
-        SagaType.of("Saga"),
+        SagaType.of("saga"),
         new TimedState(SagaId.of("running"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
     s.create(
         SagaId.of("faulted"),
-        SagaType.of("Saga"),
+        SagaType.of("saga"),
         new TimedState(SagaId.of("faulted"), SagaStatus.RUNNING),
         SagaStatus.FAULTED);
 
-    List<SagaId> timedOut = s.findTimedOut(SagaType.of("Saga"), Instant.now().plusSeconds(60), 10);
+    List<SagaId> timedOut = s.findTimedOut(SagaType.of("saga"), Instant.now().plusSeconds(60), 10);
 
     // FAULTED is halted (not timed-out-eligible) — only the RUNNING saga returned
     assertEquals(List.of(SagaId.of("running")), timedOut);
@@ -397,7 +402,7 @@ class InMemorySagaStoreTest {
   @Test
   void load_returns_persisted_status_even_when_it_differs_from_state_status() {
     var id = SagaId.of("saga-status-divergence");
-    var type = SagaType.of("TestSaga");
+    var type = SagaType.of("test-saga");
     // State says RUNNING; we persist COMPENSATED (framework override)
     var runningState = new TestState(SagaStatus.RUNNING, "data");
     store.create(id, type, runningState, SagaStatus.COMPENSATED);
@@ -416,8 +421,8 @@ class InMemorySagaStoreTest {
   void findByStatus_filtersTypeAndStatus_newestFirst_limited() {
     var clock = MutableClock.startingAt(Instant.parse("2026-01-01T00:00:00Z"));
     var s = new InMemorySagaStore(clock);
-    var type = SagaType.of("OrderSaga");
-    var otherType = SagaType.of("PaymentSaga");
+    var type = SagaType.of("order-saga");
+    var otherType = SagaType.of("payment-saga");
 
     var oldest = SagaId.of("faulted-oldest");
     s.create(oldest, type, new TimedState(oldest, SagaStatus.FAULTED), SagaStatus.FAULTED);
@@ -451,11 +456,11 @@ class InMemorySagaStoreTest {
     var s = new InMemorySagaStore();
     s.create(
         SagaId.of("running-1"),
-        SagaType.of("OrderSaga"),
+        SagaType.of("order-saga"),
         new TimedState(SagaId.of("running-1"), SagaStatus.RUNNING),
         SagaStatus.RUNNING);
 
-    assertTrue(s.findByStatus(SagaType.of("OrderSaga"), SagaStatus.FAULTED, 10).isEmpty());
+    assertTrue(s.findByStatus(SagaType.of("order-saga"), SagaStatus.FAULTED, 10).isEmpty());
   }
 
   // --- Cross-type SagaId collision -------------------------------------------------
@@ -468,8 +473,8 @@ class InMemorySagaStoreTest {
   @Test
   void create_whenSameIdOwnedByDifferentType_throwsLoudCollision_notSilentOptimisticLock() {
     var sagaId = SagaId.of("order-collision-1");
-    var fulfillmentType = SagaType.fromClass(FulfillmentState.class);
-    var refundType = SagaType.fromClass(RefundState.class);
+    var fulfillmentType = SagaType.of("fulfillment-state");
+    var refundType = SagaType.of("refund-state");
     store.create(
         sagaId,
         fulfillmentType,
@@ -486,8 +491,8 @@ class InMemorySagaStoreTest {
   @Test
   void typeScopedLoad_ofAForeignType_returnsEmpty() {
     var sagaId = SagaId.of("order-collision-2");
-    var fulfillmentType = SagaType.fromClass(FulfillmentState.class);
-    var refundType = SagaType.fromClass(RefundState.class);
+    var fulfillmentType = SagaType.of("fulfillment-state");
+    var refundType = SagaType.of("refund-state");
     store.create(
         sagaId,
         fulfillmentType,
@@ -501,8 +506,8 @@ class InMemorySagaStoreTest {
   @Test
   void typeScopedDelete_ofAForeignType_isNoOp_ownerTypeRemoves() {
     var sagaId = SagaId.of("order-collision-4");
-    var fulfillmentType = SagaType.fromClass(FulfillmentState.class);
-    var refundType = SagaType.fromClass(RefundState.class);
+    var fulfillmentType = SagaType.of("fulfillment-state");
+    var refundType = SagaType.of("refund-state");
     store.create(
         sagaId,
         fulfillmentType,
@@ -521,8 +526,8 @@ class InMemorySagaStoreTest {
   @Test
   void update_ofAForeignType_isRejected() {
     var sagaId = SagaId.of("order-collision-3");
-    var fulfillmentType = SagaType.fromClass(FulfillmentState.class);
-    var refundType = SagaType.fromClass(RefundState.class);
+    var fulfillmentType = SagaType.of("fulfillment-state");
+    var refundType = SagaType.of("refund-state");
     store.create(
         sagaId,
         fulfillmentType,

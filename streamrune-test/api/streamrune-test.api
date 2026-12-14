@@ -677,6 +677,7 @@ public class org.streamrune.test.ForwardingSagaDeadLetterStore implements org.st
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findAll(int)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findBySaga(org.streamrune.core.saga.SagaId)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntriesByResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId)
+  public java.util.Map<java.lang.String, java.lang.Long> storedSagaTypes()
   public java.util.Optional<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntry(org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset)
   public long countFaultedBacklog()
   public org.streamrune.core.saga.SagaDeadLetterStore$HoldResult publishShieldedIfAbsent(org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry)
@@ -696,6 +697,7 @@ public class org.streamrune.test.ForwardingSagaStore implements org.streamrune.c
   public java.util.List<org.streamrune.core.saga.SagaId> findByStatus(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaStatus, int)
   public java.util.List<org.streamrune.core.saga.SagaId> findTimedOut(org.streamrune.core.types.SagaType, java.time.Instant, int)
   public java.util.List<org.streamrune.core.saga.SagaStore$CompensatingSaga> findCompensating(org.streamrune.core.types.SagaType, java.time.Instant, int)
+  public java.util.Map<java.lang.String, java.util.Map<org.streamrune.core.saga.SagaStatus, java.lang.Long>> storedSagaTypes()
   public java.util.Optional<org.streamrune.core.saga.SagaStore$RowFacts> loadRowFacts(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType)
   public long countByStatus(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaStatus)
   public org.streamrune.core.ConnectionFailureClassifier connectionFailureClassifier()
@@ -896,6 +898,7 @@ public final class org.streamrune.test.InMemorySagaDeadLetterStore implements or
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findAll(int)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findBySaga(org.streamrune.core.saga.SagaId)
   public java.util.List<org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry> findNullSagaEntriesByResolvedTarget(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId)
+  public java.util.Map<java.lang.String, java.lang.Long> storedSagaTypes()
   public long countFaultedBacklog()
   public org.streamrune.core.saga.SagaDeadLetterStore$HoldResult publishShieldedIfAbsent(org.streamrune.core.saga.SagaDeadLetterStore$SagaDeadLetterEntry)
   public void establishFirstReplayAnchor(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.types.GlobalOffset, java.time.Instant)
@@ -911,6 +914,7 @@ public final class org.streamrune.test.InMemorySagaStore implements org.streamru
   public java.util.List<org.streamrune.core.saga.SagaId> findByStatus(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaStatus, int)
   public java.util.List<org.streamrune.core.saga.SagaId> findTimedOut(org.streamrune.core.types.SagaType, java.time.Instant, int)
   public java.util.List<org.streamrune.core.saga.SagaStore$CompensatingSaga> findCompensating(org.streamrune.core.types.SagaType, java.time.Instant, int)
+  public java.util.Map<java.lang.String, java.util.Map<org.streamrune.core.saga.SagaStatus, java.lang.Long>> storedSagaTypes()
   public java.util.Optional<org.streamrune.core.saga.SagaStore$RowFacts> loadRowFacts(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType)
   public java.util.Set<org.streamrune.core.saga.SagaId> all()
   public long countByStatus(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaStatus)
@@ -1322,12 +1326,13 @@ public abstract class org.streamrune.test.SagaDeadLetterStoreContract
   public void publish_storesAPublishedAnchorOnTheFirstInsert()
   public void publish_twoTypesAtTheSameSagaAndOffset_keepTwoEntries_aRefreshTouchesOnlyItsOwn()
   public void setResolvedTarget_rejectsANullSagaType_andWritesNothing()
+  public void storedSagaTypes_reportsEveryTypeWithItsEntryCount()
 
 public final class org.streamrune.test.SagaEnvelopes
-  public static org.streamrune.core.EventEnvelope causedBy(java.lang.Class<? extends org.streamrune.core.saga.SagaState>, org.streamrune.core.saga.SagaId, int, org.streamrune.core.types.StreamId, org.streamrune.core.DomainEvent)
-  public static org.streamrune.core.EventEnvelope causedBy(java.lang.Class<? extends org.streamrune.core.saga.SagaState>, org.streamrune.core.saga.SagaId, org.streamrune.core.types.StreamId, org.streamrune.core.DomainEvent)
+  public static org.streamrune.core.EventEnvelope causedBy(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId, int, org.streamrune.core.types.StreamId, org.streamrune.core.DomainEvent)
+  public static org.streamrune.core.EventEnvelope causedBy(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId, org.streamrune.core.types.StreamId, org.streamrune.core.DomainEvent)
   public static org.streamrune.core.EventEnvelope continuationOf(org.streamrune.core.EventEnvelope, org.streamrune.core.types.StreamId, org.streamrune.core.DomainEvent)
-  public static org.streamrune.core.EventMetadata metadataCausedBy(java.lang.Class<? extends org.streamrune.core.saga.SagaState>, org.streamrune.core.saga.SagaId)
+  public static org.streamrune.core.EventMetadata metadataCausedBy(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaId)
   public static org.streamrune.core.EventMetadata metadataOfContinuation(org.streamrune.core.EventEnvelope)
 
 public final class org.streamrune.test.SagaFixture<S extends org.streamrune.core.saga.SagaState>
@@ -1370,7 +1375,6 @@ public abstract class org.streamrune.test.SagaForwardFenceContract
   protected static final java.lang.String COMMAND_TYPE = "FenceCommand"
   protected static final org.streamrune.core.saga.SagaId ID
   protected static final org.streamrune.core.saga.SagaOrigin FORWARD_OF
-  protected static final org.streamrune.core.types.SagaType TYPE
   protected static final org.streamrune.core.types.StreamId TARGET
   protected static org.streamrune.core.EventEnvelope event(org.streamrune.core.types.StreamId, long)
   protected static org.streamrune.core.saga.SagaOrigin forwardOf(org.streamrune.core.saga.SagaId)
@@ -1378,6 +1382,7 @@ public abstract class org.streamrune.test.SagaForwardFenceContract
   protected void stampedRow(org.streamrune.core.saga.SagaId)
   public <init>()
   public static final org.streamrune.core.types.EventType EVENT_TYPE
+  public static final org.streamrune.core.types.SagaType TYPE
   public void aCommandWithoutAForwardOriginIsNotFenced()
   public void aFaultedRowWithoutAStampAcceptsTheCommand()
   public void aForwardRowAcceptsTheCommand()
@@ -1479,6 +1484,7 @@ public abstract class org.streamrune.test.SagaStoreContract
   public void setDeadLetterPending_isAFlagWrite_noVersionBump_absentRowIsANoop()
   public void setDeadLetterPending_rejectsANullSagaType_andWritesNothing()
   public void storageIdentity_isStable_andNeverNull()
+  public void storedSagaTypes_reportsEveryTypeWithItsRowCountPerStatus()
   public void update_clearsPreFault_keepsGenesisAndOffsets()
   public void update_landingCompensating_stampsTheEpisode()
   public void writesThatLandAnyOtherStatus_neverStamp()
@@ -1493,13 +1499,16 @@ public static final record org.streamrune.test.SagaStoreContract$ContractState i
 
 public class org.streamrune.test.ScriptedSubscriptionLeadership implements org.streamrune.core.subscription.SubscriptionLeadership
   public <init>()
+  public boolean heldByAnother(org.streamrune.core.types.SubscriptionName)
   public int acquisitions()
   public int attempts()
   public int resignations()
   public java.util.Optional<org.streamrune.core.subscription.SubscriptionLeadership$Lease> current(org.streamrune.core.types.SubscriptionName)
   public java.util.Optional<org.streamrune.core.subscription.SubscriptionLeadership$Lease> tryAcquire(org.streamrune.core.types.SubscriptionName)
   public org.streamrune.test.ScriptedSubscriptionLeadership deny()
+  public org.streamrune.test.ScriptedSubscriptionLeadership expireElsewhere(org.streamrune.core.types.SubscriptionName)
   public org.streamrune.test.ScriptedSubscriptionLeadership grant()
+  public org.streamrune.test.ScriptedSubscriptionLeadership heldElsewhere(org.streamrune.core.types.SubscriptionName)
   public org.streamrune.test.ScriptedSubscriptionLeadership revoke()
   public static org.streamrune.test.ScriptedSubscriptionLeadership granting()
   public void close()
@@ -1522,6 +1531,7 @@ public final class org.streamrune.test.StoredNamesAssertion
   public java.lang.String render()
   public org.streamrune.test.StoredNamesAssertion commands(org.streamrune.core.CommandTypeRegistry)
   public org.streamrune.test.StoredNamesAssertion events(org.streamrune.core.EventTypeRegistry)
+  public org.streamrune.test.StoredNamesAssertion sagas(java.util.Collection<?>)
   public static org.streamrune.test.StoredNamesAssertion of(java.nio.file.Path)
   public void assertMatches()
 

@@ -46,7 +46,7 @@ class SagaForwardFenceCostMeasurement {
 
   private static final int WARM_UP = 500;
   private static final int MEASURED = 2000;
-  private static final SagaType TYPE = SagaType.of("fence.CostSaga");
+  private static final SagaType TYPE = SagaType.of("fence.cost-saga");
   private static final SagaId ID = SagaId.of("cost-saga-1");
 
   private record Run(String name, double p50Ms, double p99Ms, double walBytesPerAppend) {}

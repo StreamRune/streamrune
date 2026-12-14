@@ -111,11 +111,12 @@ final class BoundCorrelationId {
    * <p>A saga dispatch binds the context, the cause and the saga marker together, in one carrier,
    * so a line that names a saga's dispatch with no cause, or a cause and a correlation id of
    * different sagas, shows that the bindings read are not the ones the dispatch made. To tell
-   * which, the line names the saga of the cause's origin and the saga the bound correlation id
-   * names when it has the saga form ({@link SagaOrigin#correlationId()}) — the latter only when a
-   * saga origin is bound or the dispatch is a saga's: the framework bound those values from saga
-   * ids. A reserved correlation id bound with neither is not named, since a request may have
-   * supplied it. Every value passes {@link LogSanitizer#sanitizeForLog}.
+   * which, the line names the saga of the cause's origin ({@code <sagaType>:<sagaId>}) and the saga
+   * the bound correlation id names when it has the saga form ({@link SagaOrigin#correlationId()},
+   * the same {@code <sagaType>:<sagaId>}) — the latter only when a saga origin is bound or the
+   * dispatch is a saga's: the framework bound those values from saga types and saga ids. A reserved
+   * correlation id bound with neither is not named, since a request may have supplied it. Every
+   * value passes {@link LogSanitizer#sanitizeForLog}.
    *
    * @return the description, starting with the thread
    */
@@ -136,7 +137,7 @@ final class BoundCorrelationId {
     } else if (origin == null) {
       line.append(", a dispatch cause without a saga origin");
     } else {
-      line.append(", a dispatch cause of saga ").append(sagaIdOf(origin));
+      line.append(", a dispatch cause of saga ").append(sagaOf(origin));
     }
     line.append(sagaDispatch ? ", a saga's dispatch" : ", not a saga's dispatch");
     if (context != null && (origin != null || sagaDispatch)) {
@@ -150,7 +151,8 @@ final class BoundCorrelationId {
     return line.toString();
   }
 
-  private static String sagaIdOf(SagaOrigin origin) {
-    return LogSanitizer.sanitizeForLog(origin.sagaId().value());
+  /** The saga of an origin as the saga form of the correlation id names it: type and id. */
+  private static String sagaOf(SagaOrigin origin) {
+    return LogSanitizer.sanitizeForLog(origin.sagaType().value() + ":" + origin.sagaId().value());
   }
 }

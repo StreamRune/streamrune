@@ -67,7 +67,7 @@ class CommandFailureClassificationTest {
     // so the same command is refused on every retry and every replay.
     var refusal =
         new SagaForwardFencedException(
-            SagaOrigin.dispatchedBy(SagaType.of("orders.Fulfillment"), SagaId.of("saga-1")));
+            SagaOrigin.dispatchedBy(SagaType.of("orders.fulfillment"), SagaId.of("saga-1")));
 
     assertTrue(CommandFailureClassification.PERMANENT_REJECTION.test(refusal));
     assertFalse(CommandFailureClassification.DLQ_ELIGIBLE.test(refusal));

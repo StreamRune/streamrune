@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Optional;
 import org.streamrune.core.DomainEvent;
 import org.streamrune.core.EventEnvelope;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 
 /**
@@ -100,6 +101,20 @@ import org.streamrune.core.types.StreamId;
  * @param <S> the saga state type
  */
 public interface SagaOrchestrator<S extends SagaState> {
+
+  /**
+   * The name of this saga type: the {@code saga_type} of its rows and saga dead-letter entries, the
+   * saga type of the origin written into the metadata of every event its commands produce, part of
+   * its idempotency keys, its correlation id, its lease name ({@code saga:<name>}), its metric tag
+   * and its health components. Return a constant ({@code SagaType.of("order-fulfillment")}): the
+   * runners read it once, when they are built.
+   *
+   * <p>The name is independent of the state class, which may be renamed or moved freely. Changing
+   * the name of a saga with stored rows is a drain-and-switch: see the type names guide page.
+   *
+   * @return the saga type name, never {@code null}
+   */
+  SagaType sagaType();
 
   /** Java type of the saga state; required for deserialization from storage. */
   Class<S> stateType();

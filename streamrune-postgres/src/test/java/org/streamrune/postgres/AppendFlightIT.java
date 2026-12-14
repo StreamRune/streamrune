@@ -96,7 +96,7 @@ class AppendFlightIT {
   private static final Shape PLAIN = new Shape(false, false, true, false, false);
   private static final Shape ALL = new Shape(true, true, true, true, true);
 
-  private static final SagaType SAGA_TYPE = SagaType.of("flight.Saga");
+  private static final SagaType SAGA_TYPE = SagaType.of("flight.saga");
 
   private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -638,12 +638,12 @@ class AppendFlightIT {
 
   @ParameterizedTest
   @CsvSource({
-    "COMPLETED, false, flight.Saga",
-    "COMPENSATED, false, flight.Saga",
-    "FAILED, false, flight.Saga",
-    "COMPENSATING, true, flight.Saga",
-    "RUNNING, true, flight.Saga",
-    "RUNNING, false, flight.Other"
+    "COMPLETED, false, flight.saga",
+    "COMPENSATED, false, flight.saga",
+    "FAILED, false, flight.saga",
+    "COMPENSATING, true, flight.saga",
+    "RUNNING, true, flight.saga",
+    "RUNNING, false, flight.other"
   })
   void sagaNotForward(String status, boolean episode, String type) throws SQLException {
     Input in = input(ALL);

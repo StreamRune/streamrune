@@ -16,6 +16,7 @@ import java.util.function.LongSupplier;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.EventStoreException;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.SubscriptionName;
 
@@ -142,6 +143,12 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       UPDATE subscription_leases
          SET lease_until = now()
        WHERE consumer_name = ? AND holder_id = ?
+      """;
+
+  private static final String HELD_BY_ANOTHER_SQL =
+      """
+      SELECT 1 FROM subscription_leases
+       WHERE consumer_name = ? AND holder_id <> ? AND lease_until > clock_timestamp()
       """;
 
   private final DataSource dataSource;
@@ -285,6 +292,32 @@ public final class LeaseBasedLeadership implements SubscriptionLeadership {
       }
       LOG.warn("tryAcquire('{}') failed; skipping this tick", consumerName, e);
       return Optional.empty();
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Reads the lease row on the database clock: a row for the name whose holder is not this
+   * instance and whose {@code lease_until} has not passed.
+   *
+   * @throws EventStoreException if the row cannot be read
+   */
+  @Override
+  public boolean heldByAnother(SubscriptionName consumerName) {
+    if (consumerName == null) {
+      throw new IllegalArgumentException("consumerName must not be null");
+    }
+    try (Connection conn = dataSource.getConnection();
+        PreparedStatement ps = conn.prepareStatement(HELD_BY_ANOTHER_SQL)) {
+      ps.setString(1, consumerName.value());
+      ps.setString(2, holderId);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    } catch (SQLException e) {
+      throw new EventStoreException(
+          "Failed to read whether another holder holds the lease " + consumerName.value(), e);
     }
   }
 

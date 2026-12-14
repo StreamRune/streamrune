@@ -68,7 +68,7 @@ final class NamingQuarantineFixtures {
   static final AggregateType CUSTOMERS = AggregateType.of("nq_customer");
   static final AggregateType PAYMENTS = AggregateType.of("nq_payment");
 
-  static final SagaType SAGA_TYPE = SagaType.fromClass(FlowState.class);
+  static final SagaType SAGA_TYPE = SagaType.of("flow-state");
 
   record PlaceOrder(String id, boolean express) implements Command {}
 
@@ -267,6 +267,10 @@ final class NamingQuarantineFixtures {
 
   /** The saga, as an orchestrator for its runner and as a decider for its timeout runner. */
   static class Flow implements SagaOrchestrator<FlowState>, SagaDecider<FlowState> {
+    @Override
+    public SagaType sagaType() {
+      return SagaType.of("flow-state");
+    }
 
     /** When set, {@code handle} throws it for the start event: an orchestrator poison. */
     volatile RuntimeException handleFailure;
@@ -449,7 +453,6 @@ final class NamingQuarantineFixtures {
               .decider(flow)
               .sagaStore(timeoutStore)
               .commandBus(sagaBus)
-              .sagaType(SAGA_TYPE)
               .stepLock(new SagaStepLock())
               .clock(clock)
               .build();
