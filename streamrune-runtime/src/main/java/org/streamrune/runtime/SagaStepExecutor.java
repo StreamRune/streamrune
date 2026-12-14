@@ -728,19 +728,21 @@ final class SagaStepExecutor<S extends SagaState> {
    * collision's message, then this saga's type. Quoted by the type names guide page.
    */
   static final String GENESIS_COLLISION_LOG =
-      "{} The start event is quarantined as a null-saga dead-letter entry of the saga type {} and"
-          + " the subscription goes on. Retype or delete the other saga type's row (the"
-          + " drain-and-switch of the type names guide page), then replay the entry with"
-          + " SagaDeadLetterReplayer.replay(null, offset).";
+      "{} The start event is quarantined as a null-saga dead-letter entry of the saga type {},"
+          + " with the saga id as its target, so retention keeps it and the faulted backlog gauge"
+          + " counts it, and the subscription goes on. Retype or delete the other saga type's row"
+          + " (the drain-and-switch of the type names guide page), or give the two sagas distinct"
+          + " saga ids, then replay the entry with SagaDeadLetterReplayer.replay(null, offset).";
 
   /**
    * A start event whose saga id is held by a row of another saga type: a saga that ended under a
    * former name and was not retyped (a skipped step of the drain-and-switch), or two saga types
    * that derive one saga id. Nothing was written and nothing dispatched. The event is quarantined
-   * as a null-saga entry of this saga type at its offset — the exception names the colliding id and
-   * the other type — and the subscription moves on: the store would refuse the same create on every
-   * redelivery. Once the other type's row is retyped (or deleted), a replay of the entry finds the
-   * row of its own type and completes or discards it ({@link SagaRunner#feedReplay}).
+   * as a null-saga entry of this saga type at its offset, its target the colliding saga id, so
+   * retention keeps it — the exception names the colliding id and the other type — and the
+   * subscription moves on: the store would refuse the same create on every redelivery. Once the
+   * other type's row is retyped (or deleted), a replay of the entry finds the row of its own type
+   * and completes or discards it ({@link SagaRunner#feedReplay}).
    */
   private SagaPoisonException genesisCollision(SagaTypeCollisionException collision) {
     LOG.error(GENESIS_COLLISION_LOG, collision.getMessage(), sagaType.value());
@@ -994,10 +996,10 @@ final class SagaStepExecutor<S extends SagaState> {
    * the same event is redelivered; the executor re-loads the row, re-evolves to the same state (a
    * start event always evolves from genesis, and the row's recorded {@code genesis_applied = FALSE}
    * bypasses the start dedup), re-handles to the same command list, and re-dispatches under the
-   * SAME deterministic forward keys {@code saga:<id>:<triggerOffset>:<index>} ({@link
-   * SagaCommandDispatch#forwardKey}) — the indices that already committed dedup in the command
-   * inbox and only the failed index re-runs. Returning a "skipped" outcome instead would let the
-   * checkpoint advance past the event and lose it outright, which is the lost-event class.
+   * SAME deterministic forward keys {@code saga:<sagaType>:<sagaId>:<triggerOffset>:<index>}
+   * ({@link SagaCommandDispatch#forwardKey}) — the indices that already committed dedup in the
+   * command inbox and only the failed index re-runs. Returning a "skipped" outcome instead would
+   * let the checkpoint advance past the event and lose it outright, which is the lost-event class.
    *
    * <p><b>Why the saga is deliberately left {@code RUNNING} rather than quarantined.</b> The
    * failure carries retry-later evidence, not a defect of this saga: it clears without the saga

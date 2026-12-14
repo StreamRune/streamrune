@@ -224,6 +224,7 @@ class SagaTypeCollisionRunnerTest {
         .satisfies(
             e -> {
               assertThat(e.sagaId()).as("a null-saga entry").isNull();
+              assertThat(e.targetSagaId()).as("its target, stamped").isEqualTo(SHARED);
               assertThat(e.sagaType()).isEqualTo(FULFILLMENT);
               assertThat(e.eventOffset()).isEqualTo(start.globalOffset());
               assertThat(e.errorType()).isEqualTo(SagaTypeCollisionException.class.getName());
@@ -395,5 +396,111 @@ class SagaTypeCollisionRunnerTest {
     assertThat(p.sagaStore.load(SHARED, FULFILLMENT, State.class)).isEmpty();
     assertThat(p.sagaStore.load(SHARED, FORMER, State.class).orElseThrow().status())
         .isEqualTo(SagaStatus.COMPLETED);
+  }
+
+  /**
+   * The collision entry names its target: retention keeps it and the faulted backlog gauge counts
+   * it, like the entry of any saga that waits for an operator, from the first delivery on.
+   */
+  @Test
+  void theCollisionEntryIsKeptByRetention_andCountedByTheFaultedBacklog() {
+    var p = new Process(SagaStatus.RUNNING).withAnEndedSagaOfTheFormerName();
+    EventEnvelope colliding = p.start("x");
+    p.deliver(colliding);
+
+    assertThat(p.deadLetters.countFaultedBacklog()).isEqualTo(1);
+    int deleted =
+        p.deadLetters.deleteOlderThan(
+            Instant.now().plus(java.time.Duration.ofDays(30)),
+            org.streamrune.core.StopSignal.NEVER);
+    assertThat(deleted).isZero();
+    assertTheCollisionEntry(p, colliding);
+  }
+
+  /**
+   * A named entry of a poison start over another type's row, replayed once the poison is fixed and
+   * before the row is repaired: the replay records the collision on that entry and writes no
+   * null-saga twin.
+   */
+  @Test
+  void aNamedEntryReplayedOverTheCollision_recordsTheCollisionOnThatEntry_andWritesNoTwin() {
+    var p = new Process(SagaStatus.RUNNING).withAnEndedSagaOfTheFormerName();
+    p.saga.poison.set(true);
+    EventEnvelope colliding = p.start("x");
+    p.deliver(colliding);
+    p.saga.poison.set(false);
+
+    assertThat(p.replayer.replay(SHARED, colliding.globalOffset()))
+        .isEqualTo(SagaDeadLetterReplayer.ReplayOutcome.STILL_POISON);
+
+    assertThat(p.entries())
+        .singleElement()
+        .satisfies(
+            e -> {
+              assertThat(e.sagaId()).isEqualTo(SHARED);
+              assertThat(e.errorType()).isEqualTo(SagaTypeCollisionException.class.getName());
+            });
+  }
+
+  /** Another saga's state class. */
+  record OtherState(SagaStatus status, int attempts) implements SagaState {}
+
+  /** Another saga's decider that declares the runner's name over its own state class. */
+  static final class OtherDecider implements org.streamrune.core.saga.SagaDecider<OtherState> {
+    @Override
+    public SagaType sagaType() {
+      return FULFILLMENT;
+    }
+
+    @Override
+    public Class<OtherState> stateType() {
+      return OtherState.class;
+    }
+
+    @Override
+    public OtherState initialState(SagaId sagaId) {
+      return new OtherState(SagaStatus.STARTED, 0);
+    }
+
+    @Override
+    public OtherState evolve(OtherState state, EventEnvelope event) {
+      return state;
+    }
+
+    @Override
+    public List<SagaCommand> handle(OtherState state, EventEnvelope event) {
+      return List.of();
+    }
+
+    @Override
+    public java.util.Optional<java.time.Duration> timeout() {
+      return java.util.Optional.of(java.time.Duration.ofSeconds(1));
+    }
+  }
+
+  /**
+   * A timeout runner built from another saga's decider that declares the runner's name is refused
+   * at build: it would claim the runner's sagas and apply its own timeout and compensation to them.
+   * The saga is left as it was.
+   */
+  @Test
+  void aTimeoutRunnerOfAnotherStateClassUnderTheRunnersName_isRefusedAtBuild() {
+    var p = new Process(SagaStatus.RUNNING);
+    p.deliver(p.start("x"));
+
+    var builder =
+        SagaTimeoutRunner.<OtherState>builder()
+            .decider(new OtherDecider())
+            .sagaStore(p.sagaStore)
+            .commandBus(new NoopBus())
+            .sagaRunner(p.runner);
+
+    assertThat(org.assertj.core.api.Assertions.catchThrowable(builder::build))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("over the state class " + State.class.getName())
+        .hasMessageContaining("over the state class " + OtherState.class.getName())
+        .hasMessageContaining("A saga type name belongs to one saga");
+    assertThat(p.sagaStore.load(SHARED, FULFILLMENT, State.class).orElseThrow().status())
+        .isEqualTo(SagaStatus.RUNNING);
   }
 }

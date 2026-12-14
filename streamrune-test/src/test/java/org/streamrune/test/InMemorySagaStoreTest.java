@@ -48,6 +48,22 @@ class InMemorySagaStoreTest {
     assertEquals(1L, store.load(casId, casType, TestState.class).orElseThrow().version());
   }
 
+  /**
+   * A load through another state class fails as the JSON binding of the database stores fails: one
+   * saga type name read through two state classes is a mistake a test sees.
+   */
+  @Test
+  void load_throughAnotherStateClass_failsAsTheBindingOfADatabaseStoreFails() {
+    store.create(casId, casType, casState, SagaStatus.RUNNING);
+    var failure =
+        assertThrows(
+            org.streamrune.core.saga.SagaStateSerializationException.class,
+            () -> store.load(casId, casType, TimedState.class));
+    assertTrue(failure.getMessage().contains(TimedState.class.getName()), failure.getMessage());
+    assertTrue(failure.getCause() instanceof java.io.IOException);
+    assertEquals(casState, store.load(casId, casType, SagaState.class).orElseThrow().state());
+  }
+
   @Test
   void create_whenAlreadyExists_throwsOptimisticLock() {
     store.create(casId, casType, casState, SagaStatus.RUNNING);

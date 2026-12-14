@@ -387,8 +387,8 @@ CREATE TABLE saga_dead_letters (
     -- First quarantine of this (saga_id, saga_type, event_offset): kept by the re-quarantine
     -- upsert; anchors retention.
     first_faulted_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    -- Resolved target saga of a null-saga entry, stamped by the replayer; lets retention protect
-    -- the entry while that saga is still FAULTED. Kept by the re-quarantine upsert.
+    -- Resolved target saga of a null-saga entry, stamped by the replayer or, for a start that met
+    -- another saga type's row, by the runner; lets retention protect the entry. Kept by the re-quarantine upsert.
     target_saga_id          VARCHAR(255),
     -- The earliest instant a forward command of the triggering event can have been keyed: the
     -- event's timestamp for a poison raised after the step dispatched, else the first replay
@@ -397,7 +397,9 @@ CREATE TABLE saga_dead_letters (
     first_replay_started_at TIMESTAMPTZ,
     -- Idempotent re-quarantine upsert key. The saga type is part of it: two saga types deriving the
     -- same saga id keep one entry each at an offset. SQL NULL semantics: null-saga rows at one
-    -- offset are distinct (an accepted edge case for rare routing failures).
+    -- offset are distinct, so a re-quarantine of a router's poison adds a row of the same entry
+    -- (the reads treat them as one). A start that meets another saga type's row is recorded once:
+    -- the runner looks for its entry before it writes one.
     CONSTRAINT saga_dead_letters_uniq UNIQUE (saga_id, saga_type, event_offset),
     CONSTRAINT saga_dead_letters_saga_type_syntax CHECK (saga_type ~ '^[a-z][a-z0-9._-]{0,99}$')
 );

@@ -392,9 +392,11 @@ CREATE TABLE saga_state (
              OR (status <> 'COMPENSATING' AND pre_fault_status IS NOT 'COMPENSATING'))
         AND (episode_cause_event_id IS NULL OR episode_version IS NOT NULL)
     ),
+    -- The saga name syntax. GLOB and length() stop at a NUL; the byte length does not.
     CONSTRAINT saga_state_saga_type_syntax CHECK (
         saga_type GLOB '[a-z]*' AND saga_type NOT GLOB '*[^a-z0-9._-]*'
-        AND length(saga_type) <= 100)
+        AND length(saga_type) <= 100
+        AND length(CAST(saga_type AS BLOB)) = length(saga_type))
 ) STRICT;
 
 -- Lookups by status, and by type and status.
@@ -425,7 +427,8 @@ CREATE TABLE saga_dead_letters (
     -- First quarantine of this (saga_id, saga_type, event_offset): kept by the re-quarantine
     -- upsert; anchors retention.
     first_faulted_at        INTEGER NOT NULL,
-    -- Resolved target saga of a null-saga entry, stamped by the replayer. Kept by the upsert.
+    -- Resolved target saga of a null-saga entry, stamped by the replayer or, for a start that met
+    -- another saga type's row, by the runner. Kept by the upsert.
     target_saga_id          TEXT    CHECK (length(target_saga_id) <= 255),
     -- The earliest instant a forward command of the triggering event can have been keyed: the
     -- event's timestamp for a poison raised after the step dispatched, else the first replay
@@ -435,9 +438,11 @@ CREATE TABLE saga_dead_letters (
     -- same saga id keep one entry each at an offset. NULL semantics as in Postgres: null-saga rows
     -- at one offset are distinct.
     CONSTRAINT saga_dead_letters_uniq UNIQUE (saga_id, saga_type, event_offset),
+    -- The saga name syntax. GLOB and length() stop at a NUL; the byte length does not.
     CONSTRAINT saga_dead_letters_saga_type_syntax CHECK (
         saga_type GLOB '[a-z]*' AND saga_type NOT GLOB '*[^a-z0-9._-]*'
-        AND length(saga_type) <= 100)
+        AND length(saga_type) <= 100
+        AND length(CAST(saga_type AS BLOB)) = length(saga_type))
 ) STRICT;
 
 CREATE INDEX idx_saga_dead_letters_saga

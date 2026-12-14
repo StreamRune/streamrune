@@ -34,6 +34,7 @@ public class org.streamrune.runtime.BackgroundRelayHealthContributor
   public void registerRetentionSweeper(org.streamrune.runtime.RetentionSweeper)
   public void registerSagaCompensationRetrySweeper(org.streamrune.runtime.SagaCompensationRetrySweeper<?>)
   public void registerSagaTimeoutRunner(org.streamrune.runtime.SagaTimeoutRunner<?>)
+  public void registerSagaTypeWatch(org.streamrune.runtime.SagaTypeWatch)
   public void registerSseEventFeed(org.streamrune.runtime.SseEventFeed)
 
 public static final record org.streamrune.runtime.BackgroundRelayHealthContributor$ComponentHealth
@@ -507,6 +508,7 @@ public final class org.streamrune.runtime.SagaCompensationRetrySweeper<S extends
   public boolean leaseUnanchored()
   public int consecutiveFailures()
   public java.lang.String sagaTypeName()
+  public org.streamrune.core.types.SagaType sagaType()
   public static <S extends org.streamrune.core.saga.SagaState> org.streamrune.runtime.SagaCompensationRetrySweeper$Builder<S> builder()
   public void close()
   public void start()
@@ -648,6 +650,7 @@ public final class org.streamrune.runtime.SagaTimeoutRunner<S extends org.stream
   public int claimsDeferredPastTheWait()
   public int consecutiveFailures()
   public java.lang.String sagaTypeName()
+  public org.streamrune.core.types.SagaType sagaType()
   public static <S extends org.streamrune.core.saga.SagaState> org.streamrune.runtime.SagaTimeoutRunner$Builder<S> builder()
   public void close()
   public void pollOnce()
@@ -672,8 +675,15 @@ public static final class org.streamrune.runtime.SagaTimeoutRunner$Builder<S ext
 public final class org.streamrune.runtime.SagaTypeOwnership
   public static final java.lang.String OTHER_SERVICE_TYPES_PROPERTY = "streamrune.saga.other-service-types"
   public static java.util.List<java.lang.String> reportTimeoutRunnersWithoutASagaRunner(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>)
+  public static org.streamrune.runtime.SagaTypeWatch watchUnclaimedRows(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>, org.streamrune.core.saga.SagaStore, org.streamrune.core.saga.SagaDeadLetterStore, org.streamrune.core.subscription.SubscriptionLeadership, java.util.Collection<java.lang.String>)
   public static void requireNoUnclaimedRows(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>, java.util.Collection<? extends org.streamrune.runtime.SagaTimeoutRunner<?>>, org.streamrune.core.saga.SagaStore, org.streamrune.core.saga.SagaDeadLetterStore, org.streamrune.core.subscription.SubscriptionLeadership, java.util.Collection<java.lang.String>)
   public static void requireOneRunnerPerSagaType(java.util.Collection<? extends org.streamrune.runtime.SagaRunner<?>>)
+
+public final class org.streamrune.runtime.SagaTypeWatch
+  public int consecutiveFailures()
+  public java.util.Set<java.lang.String> stranded()
+  public static final java.time.Duration INTERVAL
+  public void refreshIfDue()
 
 public final class org.streamrune.runtime.ScheduledProjectionRunner implements java.lang.AutoCloseable
   public java.util.Map<org.streamrune.core.types.ProjectionName, org.streamrune.runtime.ScheduledProjectionStatus> status()
@@ -1058,6 +1068,7 @@ public final class org.streamrune.runtime.health.RelayComponentNames
   public static final java.lang.String SAGA_COMPENSATION_RETRY_PREFIX = "saga-compensation-retry:"
   public static final java.lang.String SAGA_DEAD_LETTER_RETENTION_SWEEPER = "saga-dead-letter-retention-sweeper"
   public static final java.lang.String SAGA_TIMEOUT_PREFIX = "saga-timeout:"
+  public static final java.lang.String SAGA_TYPES = "saga-types"
   public static final java.lang.String SAMPLING_ONLY_SUFFIX = ":sampling-only"
   public static final java.lang.String SSE_EVENT_FEED = "sse-event-feed"
   public static java.lang.String sagaCompensationRetry(java.lang.String)

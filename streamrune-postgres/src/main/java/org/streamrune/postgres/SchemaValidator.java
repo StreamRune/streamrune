@@ -699,13 +699,15 @@ public final class SchemaValidator {
   private static final List<String> SAGA_TYPE_TABLES = List.of("saga_state", "saga_dead_letters");
 
   private static final String SAGA_TYPE_CHECK_SQL =
-      "SELECT 1 FROM pg_constraint c JOIN pg_class t ON c.conrelid = t.oid"
+      "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON c.conrelid = t.oid"
           + " JOIN pg_namespace n ON t.relnamespace = n.oid"
           + " WHERE n.nspname = ? AND t.relname = ? AND c.contype = 'c' AND c.conname = ?";
 
   /**
    * Checks that {@code table.saga_type} is {@code VARCHAR(}{@value SagaType#MAX_LENGTH}{@code )}
-   * and carries the CHECK {@code <table>_saga_type_syntax} that applies {@link SagaType#SYNTAX}.
+   * and carries the CHECK {@code <table>_saga_type_syntax} that applies {@link SagaType#SYNTAX}: a
+   * constraint of that name whose definition is not a match of {@code saga_type} against that
+   * pattern is reported as well.
    */
   private static void checkSagaTypeColumn(
       java.sql.Connection conn,
@@ -744,9 +746,34 @@ public final class SchemaValidator {
                       + constraint
                       + ": saga_type must match "
                       + SagaType.SYNTAX.pattern()));
+        } else if (!appliesTheSagaTypeSyntax(rs.getString(1))) {
+          issues.add(
+              new SchemaIssue(
+                  SchemaIssue.Severity.ERROR,
+                  table,
+                  "CHECK constraint "
+                      + constraint
+                      + " is "
+                      + rs.getString(1)
+                      + "; it must be a match of saga_type against "
+                      + SagaType.SYNTAX.pattern()));
         }
       }
     }
+  }
+
+  /**
+   * Whether a CHECK definition, as {@code pg_get_constraintdef} renders it ({@code CHECK
+   * (((saga_type)::text ~ '<pattern>'::text))}), is the regular-expression match of {@code
+   * saga_type} against {@link SagaType#SYNTAX} and nothing else.
+   */
+  static boolean appliesTheSagaTypeSyntax(String definition) {
+    if (definition == null) {
+      return false;
+    }
+    String compact = definition.replaceAll("\\s+", "").replace("::text", "").replace("(", "");
+    compact = compact.replace(")", "");
+    return compact.equals("CHECKsaga_type~'" + SagaType.SYNTAX.pattern() + "'");
   }
 
   private static boolean tableExists(DatabaseMetaData meta, String schema, String table)

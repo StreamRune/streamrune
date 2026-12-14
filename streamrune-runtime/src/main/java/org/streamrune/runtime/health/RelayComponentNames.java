@@ -65,6 +65,13 @@ public final class RelayComponentNames {
   /** The feed of the Server-Sent Events endpoint, {@link org.streamrune.runtime.SseEventFeed}. */
   public static final String SSE_EVENT_FEED = "sse-event-feed";
 
+  /**
+   * The watch over the saga types the stores hold, {@link org.streamrune.runtime.SagaTypeWatch}:
+   * {@code DEGRADED} while sagas that are not over, or saga dead letters, wait under a saga type
+   * nothing drives.
+   */
+  public static final String SAGA_TYPES = "saga-types";
+
   private RelayComponentNames() {}
 
   /**

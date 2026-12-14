@@ -238,8 +238,7 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
     this.sagaRunner = b.sagaRunner;
     this.sagaStore = b.sagaStore;
     this.sagaType = b.sagaRunner.sagaType();
-    // The health component and metric tag key is the saga type itself, never the simple class
-    // name — two saga-state classes may share a simple name across packages.
+    // The health component and metric tag key is the saga type: the name the saga declares.
     this.sagaTypeName = sagaType.value();
     this.consumerName = SubscriptionName.of(CONSUMER_NAME_PREFIX + sagaType.value());
     this.leadership = b.leadership;
@@ -483,6 +482,14 @@ public final class SagaCompensationRetrySweeper<S extends SagaState> implements 
    */
   public String sagaTypeName() {
     return sagaTypeName;
+  }
+
+  /**
+   * The saga type this sweeper re-drives: the name its runner's saga declares, as every saga driver
+   * reports it ({@link SagaRunner#sagaType()}, {@link SagaTimeoutRunner#sagaType()}).
+   */
+  public SagaType sagaType() {
+    return sagaType;
   }
 
   /**

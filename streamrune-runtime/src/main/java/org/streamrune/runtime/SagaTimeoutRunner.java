@@ -602,9 +602,26 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
     return sagaType.value();
   }
 
-  /** The saga type this runner polls. Package-private; read through {@link SagaTypeOwnership}. */
-  SagaType sagaType() {
+  /**
+   * The saga type this runner polls: the name its decider declares, as every saga driver reports it
+   * ({@link SagaRunner#sagaType()}, {@link SagaCompensationRetrySweeper#sagaType()}).
+   */
+  public SagaType sagaType() {
     return sagaType;
+  }
+
+  /**
+   * The state class of the saga this runner claims: its decider's {@code stateType()}.
+   * Package-private; read through {@link SagaTypeOwnership}, which refuses two drivers of one saga
+   * type name over two state classes.
+   */
+  Class<S> stateType() {
+    return decider.stateType();
+  }
+
+  /** The class name of this runner's decider, for the refusals of {@link SagaTypeOwnership}. */
+  String deciderName() {
+    return decider.getClass().getName();
   }
 
   /**
@@ -1834,6 +1851,22 @@ public final class SagaTimeoutRunner<S extends SagaState> implements AutoCloseab
                 + " pass the SagaRunner of this saga type, built over this store; when the two"
                 + " stores are different objects that keep the same rows, share one"
                 + " SagaStepLock through stepLock(...) on both builders instead.");
+      }
+      // One name is one saga: a decider of another saga that declares the runner's name would
+      // claim the runner's rows and apply its own timeout() and compensate() to them.
+      if (sagaRunner != null && !sagaRunner.stateType().equals(decider.stateType())) {
+        throw new IllegalArgumentException(
+            "sagaRunner drives the saga type '"
+                + sagaType.value()
+                + "' over the state class "
+                + sagaRunner.stateType().getName()
+                + ", and the decider of this timeout runner, "
+                + decider.getClass().getName()
+                + ", declares the same name over the state class "
+                + decider.stateType().getName()
+                + ". A saga type name belongs to one saga: its timeout runner claims that saga's"
+                + " rows. Build the timeout runner from the decider of the saga the runner drives,"
+                + " or give the other saga a name of its own in sagaType().");
       }
       if (sagaRunner == null && stepLock == null) {
         throw new IllegalStateException(

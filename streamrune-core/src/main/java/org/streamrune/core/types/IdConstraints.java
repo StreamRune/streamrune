@@ -88,8 +88,8 @@ package org.streamrune.core.types;
  * orphan the replayed command from the events it already produced.
  *
  * <p><b>The reserved prefix.</b> A correlation id that starts with {@value #RESERVED_PREFIX} is one
- * the framework itself binds: saga dispatch binds {@code streamrune:saga:<sagaId>} ({@code
- * SagaOrigin.correlationId()}) around every command a saga sends, and {@code
+ * the framework itself binds: saga dispatch binds {@code streamrune:saga:<sagaType>:<sagaId>}
+ * ({@code SagaOrigin.correlationId()}) around every command a saga sends, and {@code
  * StreamRuneContext.continuing} inherits it from a saga-caused event. The ingress door refuses the
  * prefix in a correlation id ({@link #isReserved(String)}, beside the length and charset rules), so
  * a value in that form never comes from a request, and the shipped command and query buses refuse a
@@ -159,8 +159,8 @@ public final class IdConstraints {
 
   /**
    * Prefix of every correlation id the framework itself binds; a request may not carry it. Saga
-   * dispatch binds {@code streamrune:saga:<sagaId>}; the whole prefix is reserved, whatever follows
-   * it.
+   * dispatch binds {@code streamrune:saga:<sagaType>:<sagaId>}; the whole prefix is reserved,
+   * whatever follows it.
    */
   public static final String RESERVED_PREFIX = "streamrune:";
 

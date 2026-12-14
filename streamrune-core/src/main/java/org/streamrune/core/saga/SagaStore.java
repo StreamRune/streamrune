@@ -2,8 +2,8 @@ package org.streamrune.core.saga;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.streamrune.core.ConnectionFailureClassifier;
 import org.streamrune.core.OptimisticLockException;
 import org.streamrune.core.types.EventId;
@@ -700,20 +700,25 @@ public interface SagaStore {
   }
 
   /**
-   * The saga types this store holds rows of, as stored, with the number of rows per status. A
-   * startup check reads it to find rows under a saga type no runner of the process drives ({@code
-   * SagaTypeOwnership.requireNoUnclaimedRows}). The keys are the raw {@code saga_type} values, not
-   * parsed into {@link SagaType}, so a value outside the saga type syntax is still reported.
+   * The saga types this store holds rows of, as stored, whatever their status. A startup check
+   * reads it to find rows under a saga type no runner of the process drives ({@code
+   * SagaTypeOwnership.requireNoUnclaimedRows}), and asks {@link #countByStatus} only for those
+   * types. The values are the raw {@code saga_type} values, not parsed into {@link SagaType}, so a
+   * value outside the saga type syntax is still reported.
+   *
+   * <p>The answer is read on every start and by a health check, so it should cost what the number
+   * of types costs, not what the number of rows costs: the PostgreSQL and SQLite stores walk the
+   * index on {@code (saga_type, status)} one type at a time. A store that implements it implements
+   * {@link #countByStatus} too.
    *
    * <p>Optional capability: the default throws {@link UnsupportedOperationException}, and the check
    * is then skipped with a WARN. The framework's PostgreSQL, SQLite and in-memory stores override
    * it; a store that wraps another forwards it.
    *
-   * @return every stored saga type, each with its row count per status; a status with no row is
-   *     absent from its map
+   * @return every saga type with at least one row
    * @throws UnsupportedOperationException if the store does not report its saga types
    */
-  default Map<String, Map<SagaStatus, Long>> storedSagaTypes() {
+  default Set<String> storedSagaTypes() {
     throw new UnsupportedOperationException(
         "storedSagaTypes is not implemented by this SagaStore; the startup check for saga types"
             + " no runner drives is skipped");

@@ -1,11 +1,13 @@
 package org.streamrune.runtime;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.EnumSet;
+import java.util.EnumMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -18,6 +20,7 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.SubscriptionName;
+import org.streamrune.runtime.health.RelayComponentNames;
 
 /**
  * Startup guards over the saga types of an application: a saga type has one {@link SagaRunner} over
@@ -73,11 +76,6 @@ public final class SagaTypeOwnership {
   /** Where the drain-and-switch and the rules for adding and removing a saga type are written. */
   static final String RUNBOOK =
       "the section \"Changing a stored name\" of docs/guide/advanced/type-names.md";
-
-  /** The statuses of a saga that is not over: such a row needs a runner of its type. */
-  private static final Set<SagaStatus> NOT_OVER =
-      EnumSet.of(
-          SagaStatus.STARTED, SagaStatus.RUNNING, SagaStatus.COMPENSATING, SagaStatus.FAULTED);
 
   private SagaTypeOwnership() {}
 
@@ -140,9 +138,10 @@ public final class SagaTypeOwnership {
   }
 
   /**
-   * Refuses a start while the saga store holds a saga that is not over ({@code STARTED}, {@code
-   * RUNNING}, {@code COMPENSATING} or {@code FAULTED}), or the saga dead-letter store an entry,
-   * under a saga type that:
+   * Refuses a start while the saga store holds a saga that is not over (a status that is not
+   * {@linkplain SagaStatus#isTerminal() terminal}: {@code STARTED}, {@code RUNNING}, {@code
+   * COMPENSATING} or {@code FAULTED}), or the saga dead-letter store an entry, under a saga type
+   * that:
    *
    * <ul>
    *   <li>no driver of the process drives — a {@link SagaRunner} of that type; in a process with no
@@ -152,19 +151,28 @@ public final class SagaTypeOwnership {
    *       holds live ({@link SubscriptionLeadership#heldByAnother}).
    * </ul>
    *
+   * <p>The reads are bounded by what the check needs: the stored saga types ({@link
+   * SagaStore#storedSagaTypes()}, {@link SagaDeadLetterStore#storedSagaTypes()}), and, for a type
+   * no driver drives and the list leaves out, the count of each status that is not over ({@link
+   * SagaStore#countByStatus}). A stored value outside the saga name syntax names a type no runner
+   * can drive, and is refused.
+   *
    * <p>A type whose lease another holder holds live is driven by a live process of another release
-   * (a replica of the previous release restarting while the next one leads the type, or the next
-   * release starting while the previous one still leads a type it removed): it is logged at WARN
-   * and the start goes on. A type with only terminal rows is logged at WARN with the runbook. A
+   * (a replica of the previous release restarting while the next one leads the type, or a replica
+   * of the next release starting while one of the previous release still leads a type the next
+   * release removed or renamed): it is logged at WARN and the start goes on. When that process
+   * stops, nothing drives the type: {@link #watchUnclaimedRows} reports it, and the next start of
+   * the process is refused. A type with only ended sagas is logged at WARN with the runbook. A
    * store that cannot report its saga types ({@link UnsupportedOperationException}, an optional
    * capability) skips its part of the check with a WARN. A store whose saga types cannot be read
    * (an unreachable database, a missing schema) refuses the start: call the check after the schema
    * migration.
    *
-   * <p>The refusal names each type with its row count per status and its dead letters, the runbook,
-   * and the property line that lifts it — {@value #OTHER_SERVICE_TYPES_PROPERTY} merged with {@code
-   * otherServiceTypes} — ready to paste; a hand-wired application passes the same list as {@code
-   * otherServiceTypes}.
+   * <p>The refusal names each type with its count per status that is not over and its dead letters,
+   * the runbook, and the property line that lifts it — {@value #OTHER_SERVICE_TYPES_PROPERTY}
+   * merged with {@code otherServiceTypes} — ready to paste; a hand-wired application passes the
+   * same list as {@code otherServiceTypes}. One call checks one saga store and one dead-letter
+   * store: an application with two calls the check once for each.
    *
    * @param sagaRunners the process's saga runners; {@code null} elements are skipped
    * @param timeoutRunners the process's saga timeout runners; {@code null} elements are skipped
@@ -185,49 +193,77 @@ public final class SagaTypeOwnership {
     if (sagaStore == null) {
       return;
     }
+    Assessment found =
+        assess(
+            drivenTypes(sagaRunners, timeoutRunners),
+            listed(otherServiceTypes),
+            sagaStore,
+            deadLetterStore,
+            leadership,
+            true);
+    for (String type : found.endedOnly()) {
+      LOG.warn(
+          "The saga store holds only ended sagas of the saga type {}, which no SagaRunner of this"
+              + " application drives: a saga type that was renamed or removed. They are kept;"
+              + " retype or delete them as {} says.",
+          type,
+          RUNBOOK);
+    }
+    found
+        .ledElsewhere()
+        .forEach(
+            (type, held) ->
+                LOG.warn(
+                    "The saga store holds sagas ({}) of the saga type {}, which no SagaRunner of"
+                        + " this application drives. Another process holds the lease {}{} live"
+                        + " and drives them, so the start goes on. When that process stops,"
+                        + " nothing drives them: the health component {} reports DEGRADED and the"
+                        + " next start of this application is refused. Drain them with the"
+                        + " release that drives them, or list the type in {}; see {}.",
+                    held,
+                    type,
+                    SagaRunner.LEASE_NAME_PREFIX,
+                    type,
+                    RelayComponentNames.SAGA_TYPES,
+                    OTHER_SERVICE_TYPES_PROPERTY,
+                    RUNBOOK));
+    if (!found.refused().isEmpty()) {
+      throw new IllegalStateException(refusal(found.refused(), otherServiceTypes, leadership));
+    }
+  }
+
+  /**
+   * A watch over the same rows {@link #requireNoUnclaimedRows} checks at startup, for a process
+   * that keeps running: {@link SagaTypeWatch#stranded()} names the saga types whose sagas that are
+   * not over, or saga dead letters, wait while no driver of the process drives them, the list
+   * leaves them out and no other holder holds their lease live — a type a process of another
+   * release drove when this one started, after that process stopped. The integrations register it
+   * as the health component {@value RelayComponentNames#SAGA_TYPES}, {@code DEGRADED} while a type
+   * is stranded or the stores cannot be read. It reads what the startup check reads, at most once
+   * per {@link SagaTypeWatch#INTERVAL}.
+   *
+   * @param sagaRunners the process's saga runners; {@code null} elements are skipped
+   * @param timeoutRunners the process's saga timeout runners; {@code null} elements are skipped
+   * @param sagaStore the saga store (required)
+   * @param deadLetterStore the saga dead-letter store; {@code null} watches the saga store alone
+   * @param leadership the process's leadership; {@code null} grants no exemption
+   * @param otherServiceTypes the saga types another service drives; {@code null} is none
+   * @return the watch, which reads nothing until it is asked
+   */
+  public static SagaTypeWatch watchUnclaimedRows(
+      Collection<? extends SagaRunner<?>> sagaRunners,
+      Collection<? extends SagaTimeoutRunner<?>> timeoutRunners,
+      SagaStore sagaStore,
+      SagaDeadLetterStore deadLetterStore,
+      SubscriptionLeadership leadership,
+      Collection<String> otherServiceTypes) {
+    Objects.requireNonNull(sagaStore, "sagaStore");
     Set<String> driven = drivenTypes(sagaRunners, timeoutRunners);
     Set<String> listed = listed(otherServiceTypes);
-    Map<String, Map<SagaStatus, Long>> rows = rowsOf(sagaStore);
-    Map<String, Long> deadLetters = deadLettersOf(deadLetterStore);
-    Set<String> stored = new TreeSet<>(rows.keySet());
-    stored.addAll(deadLetters.keySet());
-    Map<String, String> refused = new TreeMap<>();
-    for (String type : stored) {
-      if (driven.contains(type) || listed.contains(type)) {
-        continue;
-      }
-      Map<SagaStatus, Long> counts = rows.getOrDefault(type, Map.of());
-      long entries = deadLetters.getOrDefault(type, 0L);
-      boolean waiting = entries > 0 || counts.keySet().stream().anyMatch(NOT_OVER::contains);
-      if (!waiting) {
-        LOG.warn(
-            "The saga store holds ended sagas ({}) of the saga type {}, which no SagaRunner of this"
-                + " application drives: a saga type that was renamed or removed. They are kept;"
-                + " retype or delete them as {} says.",
-            describe(counts),
-            type,
-            RUNBOOK);
-        continue;
-      }
-      if (leadElsewhere(leadership, type)) {
-        LOG.warn(
-            "The saga store holds sagas ({}; saga dead letters: {}) of the saga type {}, which no"
-                + " SagaRunner of this application drives. Another process holds the lease {}{}"
-                + " live, so it drives them: the start goes on. A rollout that adds or removes a"
-                + " saga type passes through this state; see {}.",
-            describe(counts),
-            entries,
-            type,
-            SagaRunner.LEASE_NAME_PREFIX,
-            type,
-            RUNBOOK);
-        continue;
-      }
-      refused.put(type, describe(counts) + "; saga dead letters: " + entries);
-    }
-    if (!refused.isEmpty()) {
-      throw new IllegalStateException(refusal(refused, otherServiceTypes));
-    }
+    return new SagaTypeWatch(
+        () -> assess(driven, listed, sagaStore, deadLetterStore, leadership, false).refused(),
+        Clock.systemUTC(),
+        SagaTypeWatch.INTERVAL);
   }
 
   /**
@@ -237,19 +273,59 @@ public final class SagaTypeOwnership {
    * deadlines, with {@code stepLock(...)}). A timeout runner built with {@code sagaRunner(...)}
    * always matches: its builder refuses another type.
    *
+   * <p>Refuses a timeout runner whose saga type name is a saga runner's, or another timeout
+   * runner's, over another state class: a name belongs to one saga, and the timeout runner would
+   * claim the other saga's rows and apply its own {@code timeout()} and {@code compensate()} to
+   * them.
+   *
    * @param sagaRunners the process's saga runners; {@code null} elements are skipped
    * @param timeoutRunners the process's saga timeout runners; {@code null} elements are skipped
    * @return the saga types of the timeout runners no saga runner drives, in name order
+   * @throws IllegalStateException if two of them declare one name over two state classes
    */
   public static List<String> reportTimeoutRunnersWithoutASagaRunner(
       Collection<? extends SagaRunner<?>> sagaRunners,
       Collection<? extends SagaTimeoutRunner<?>> timeoutRunners) {
-    Set<String> runnerTypes = typesOf(sagaRunners);
+    Map<String, Class<?>> stateClasses = new TreeMap<>();
+    Map<String, String> drivers = new TreeMap<>();
+    if (sagaRunners != null) {
+      for (SagaRunner<?> runner : sagaRunners) {
+        if (runner != null) {
+          stateClasses.putIfAbsent(runner.sagaType().value(), runner.stateType());
+          drivers.putIfAbsent(
+              runner.sagaType().value(), "the SagaRunner of " + runner.sagaLogicName());
+        }
+      }
+    }
+    Set<String> runnerTypes = new TreeSet<>(stateClasses.keySet());
     Set<String> unmatched = new TreeSet<>();
     if (timeoutRunners != null) {
       for (SagaTimeoutRunner<?> timeoutRunner : timeoutRunners) {
-        if (timeoutRunner != null && !runnerTypes.contains(timeoutRunner.sagaType().value())) {
-          unmatched.add(timeoutRunner.sagaType().value());
+        if (timeoutRunner == null) {
+          continue;
+        }
+        String type = timeoutRunner.sagaType().value();
+        Class<?> known = stateClasses.putIfAbsent(type, timeoutRunner.stateType());
+        String driver = "the SagaTimeoutRunner of " + timeoutRunner.deciderName();
+        if (known != null && !known.equals(timeoutRunner.stateType())) {
+          throw new IllegalStateException(
+              "The saga type "
+                  + type
+                  + " is declared over two state classes: by "
+                  + drivers.get(type)
+                  + " (state "
+                  + known.getName()
+                  + ") and by "
+                  + driver
+                  + " (state "
+                  + timeoutRunner.stateType().getName()
+                  + "). A saga type name belongs to one saga: a timeout runner claims the rows of"
+                  + " its name. Build the timeout runner from the decider of that saga, or give the"
+                  + " other saga a name of its own in sagaType().");
+        }
+        drivers.putIfAbsent(type, driver);
+        if (!runnerTypes.contains(type)) {
+          unmatched.add(type);
         }
       }
     }
@@ -327,31 +403,125 @@ public final class SagaTypeOwnership {
     return listed;
   }
 
-  private static Map<String, Map<SagaStatus, Long>> rowsOf(SagaStore sagaStore) {
+  /**
+   * What the stores hold under the saga types no driver drives and the list leaves out.
+   *
+   * @param refused each type that refuses a start, with what waits under it
+   * @param ledElsewhere each type whose lease another holder holds live, with what waits under it
+   * @param endedOnly the types with ended sagas only
+   */
+  record Assessment(
+      Map<String, String> refused, Map<String, String> ledElsewhere, Set<String> endedOnly) {}
+
+  /**
+   * Reads the stored saga types, and for each one no driver drives and the list leaves out, the
+   * counts of the statuses that are not over, its dead letters and its lease.
+   *
+   * @param logSkips whether a store that cannot report its saga types is logged (the startup check)
+   *     or skipped in silence (the watch, which runs again)
+   */
+  static Assessment assess(
+      Set<String> driven,
+      Set<String> listed,
+      SagaStore sagaStore,
+      SagaDeadLetterStore deadLetterStore,
+      SubscriptionLeadership leadership,
+      boolean logSkips) {
+    Set<String> stored = new TreeSet<>(storedTypesOf(sagaStore, logSkips));
+    Map<String, Long> deadLetters = deadLettersOf(deadLetterStore, logSkips);
+    stored.addAll(deadLetters.keySet());
+    Map<String, String> refused = new TreeMap<>();
+    Map<String, String> ledElsewhere = new TreeMap<>();
+    Set<String> endedOnly = new TreeSet<>();
+    for (String type : stored) {
+      if (driven.contains(type) || listed.contains(type)) {
+        continue;
+      }
+      if (type == null || !SagaType.SYNTAX.matcher(type).matches()) {
+        refused.put(
+            String.valueOf(type),
+            "not a saga type name ("
+                + SagaType.SYNTAX.pattern()
+                + "), so no SagaRunner can drive it");
+        continue;
+      }
+      Map<SagaStatus, Long> notOver = notOverCounts(sagaStore, SagaType.of(type));
+      long entries = deadLetters.getOrDefault(type, 0L);
+      if (notOver.isEmpty() && entries == 0) {
+        endedOnly.add(type);
+        continue;
+      }
+      String waiting = describe(notOver) + "; saga dead letters: " + entries;
+      if (leadElsewhere(leadership, type)) {
+        ledElsewhere.put(type, waiting);
+      } else {
+        refused.put(type, waiting);
+      }
+    }
+    return new Assessment(refused, ledElsewhere, endedOnly);
+  }
+
+  private static Set<String> storedTypesOf(SagaStore sagaStore, boolean logSkips) {
     try {
       return sagaStore.storedSagaTypes();
     } catch (UnsupportedOperationException e) {
-      LOG.warn(
-          "{} cannot report its saga types; the startup check for sagas of a saga type no"
-              + " SagaRunner drives is skipped for the saga store",
-          sagaStore.getClass().getName());
-      return Map.of();
+      if (logSkips) {
+        LOG.warn(
+            "{} cannot report its saga types; the startup check for sagas of a saga type no"
+                + " SagaRunner drives is skipped for the saga store",
+            sagaStore.getClass().getName());
+      }
+      return Set.of();
     } catch (RuntimeException unreadable) {
       throw unreadable(sagaStore, unreadable);
     }
   }
 
-  private static Map<String, Long> deadLettersOf(SagaDeadLetterStore deadLetterStore) {
+  /** The count of each status that is not over, for the statuses with at least one saga. */
+  private static Map<SagaStatus, Long> notOverCounts(SagaStore sagaStore, SagaType type) {
+    Map<SagaStatus, Long> counts = new EnumMap<>(SagaStatus.class);
+    for (SagaStatus status : SagaStatus.values()) {
+      if (status.isTerminal()) {
+        continue;
+      }
+      long count;
+      try {
+        count = sagaStore.countByStatus(type, status);
+      } catch (RuntimeException unreadable) {
+        // A store that reports its saga types and cannot count them cannot tell an ended saga
+        // from one that waits: the check fails closed.
+        throw unreadable(sagaStore, unreadable);
+      }
+      if (count > 0) {
+        counts.put(status, count);
+      }
+    }
+    return counts;
+  }
+
+  private static Map<String, Long> deadLettersOf(
+      SagaDeadLetterStore deadLetterStore, boolean logSkips) {
     if (deadLetterStore == null) {
       return Map.of();
     }
     try {
-      return deadLetterStore.storedSagaTypes();
+      Map<String, Long> entries = new TreeMap<>();
+      deadLetterStore
+          .storedSagaTypes()
+          .forEach(
+              (type, count) -> {
+                if (count != null && count > 0) {
+                  entries.put(type, count);
+                }
+              });
+      return entries;
     } catch (UnsupportedOperationException e) {
-      LOG.warn(
-          "{} cannot report its saga types; the startup check for saga dead letters of a saga type"
-              + " no SagaRunner drives is skipped",
-          deadLetterStore.getClass().getName());
+      if (logSkips) {
+        LOG.warn(
+            "{} cannot report its saga types; the startup check for saga dead letters of a saga"
+                + " type no SagaRunner drives is skipped",
+            deadLetterStore.getClass().getName());
+      }
       return Map.of();
     } catch (RuntimeException unreadable) {
       throw unreadable(deadLetterStore, unreadable);
@@ -376,12 +546,9 @@ public final class SagaTypeOwnership {
         cause);
   }
 
-  /**
-   * Whether another holder holds the type's lease live. A stored value outside the saga type syntax
-   * names no lease any runner could hold.
-   */
+  /** Whether another holder holds the type's lease live. */
   private static boolean leadElsewhere(SubscriptionLeadership leadership, String type) {
-    if (leadership == null || !SagaType.SYNTAX.matcher(type).matches()) {
+    if (leadership == null) {
       return false;
     }
     return leadership.heldByAnother(SubscriptionName.of(SagaRunner.LEASE_NAME_PREFIX + type));
@@ -389,15 +556,17 @@ public final class SagaTypeOwnership {
 
   private static String describe(Map<SagaStatus, Long> counts) {
     if (counts.isEmpty()) {
-      return "no saga rows";
+      return "no saga that is not over";
     }
-    return new TreeMap<>(counts)
-        .entrySet().stream()
-            .map(e -> e.getKey().name() + "=" + e.getValue())
-            .collect(Collectors.joining(", "));
+    return counts.entrySet().stream()
+        .map(e -> e.getKey().name() + "=" + e.getValue())
+        .collect(Collectors.joining(", "));
   }
 
-  private static String refusal(Map<String, String> refused, Collection<String> otherServiceTypes) {
+  private static String refusal(
+      Map<String, String> refused,
+      Collection<String> otherServiceTypes,
+      SubscriptionLeadership leadership) {
     Set<String> merged = listed(otherServiceTypes);
     merged.addAll(refused.keySet());
     String list = String.join(",", merged);
@@ -408,10 +577,15 @@ public final class SagaTypeOwnership {
     refused.forEach(
         (type, counts) -> message.append("\n  ").append(type).append(": ").append(counts));
     message
+        .append('\n')
         .append(
-            "\nNothing in this application would deliver their replies, time them out, compensate"
-                + " them or replay their dead letters. If a saga was renamed or removed, drain it"
-                + " first with the release that drives it: see ")
+            leadership == null || leadership == SubscriptionLeadership.NOOP
+                ? "No leadership is configured, so no lease of these types was asked for."
+                : "No other process holds the lease saga:<type> of these types live.")
+        .append(
+            " No SagaRunner of this application delivers their replies, compensates them or"
+                + " replays their dead letters. If a saga was renamed or removed, drain it first"
+                + " with the release that drives it: see ")
         .append(RUNBOOK)
         .append(
             ". If another service, or another release during a rollout or a rollback, drives these"

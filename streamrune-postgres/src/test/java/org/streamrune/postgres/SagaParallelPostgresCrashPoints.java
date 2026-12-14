@@ -333,7 +333,7 @@ final class SagaParallelPostgresCrashPoints {
     }
 
     @Override
-    public java.util.Map<String, java.util.Map<SagaStatus, Long>> storedSagaTypes() {
+    public java.util.Set<String> storedSagaTypes() {
       return call("storedSagaTypes", null, super::storedSagaTypes);
     }
 

@@ -110,30 +110,41 @@ public final class StoredNamesAssertion {
   }
 
   /**
-   * Compares the saga names: the {@code sagaType()} of each saga.
+   * Compares the saga names: the {@code sagaType()} of each saga. The orchestrator and the timeout
+   * decider of one saga may both be listed: one name over one state class is one saga.
    *
    * @param sagas the application's sagas, each a {@link SagaOrchestrator} or a {@link SagaDecider}
    * @return this assertion
-   * @throws IllegalArgumentException if an element is neither, or two sagas declare one name
+   * @throws IllegalArgumentException if an element is neither, or two sagas declare one name over
+   *     two state classes
    */
   public StoredNamesAssertion sagas(Collection<?> sagas) {
     Objects.requireNonNull(sagas, "sagas is required");
     var names = new TreeMap<String, String>();
+    var stateClasses = new TreeMap<String, Class<?>>();
     for (Object saga : sagas) {
-      SagaType name =
-          switch (saga) {
-            case SagaOrchestrator<?> orchestrator -> orchestrator.sagaType();
-            case SagaDecider<?> decider -> decider.sagaType();
-            case null, default ->
-                throw new IllegalArgumentException(
-                    "A saga is a SagaOrchestrator or a SagaDecider: " + saga);
-          };
-      String previous = names.put(name.value(), classLiteral(saga.getClass()));
-      if (previous != null) {
-        throw new IllegalArgumentException(
-            "Two sagas declare the saga name '%s': %s and %s"
-                .formatted(name.value(), previous, classLiteral(saga.getClass())));
+      SagaType name;
+      Class<?> stateClass;
+      switch (saga) {
+        case SagaOrchestrator<?> orchestrator -> {
+          name = orchestrator.sagaType();
+          stateClass = orchestrator.stateType();
+        }
+        case SagaDecider<?> decider -> {
+          name = decider.sagaType();
+          stateClass = decider.stateType();
+        }
+        case null, default ->
+            throw new IllegalArgumentException(
+                "A saga is a SagaOrchestrator or a SagaDecider: " + saga);
       }
+      Class<?> known = stateClasses.putIfAbsent(name.value(), stateClass);
+      if (known != null && !known.equals(stateClass)) {
+        throw new IllegalArgumentException(
+            "Two sagas declare the saga name '%s' over two state classes: %s and %s"
+                .formatted(name.value(), names.get(name.value()), classLiteral(saga.getClass())));
+      }
+      names.putIfAbsent(name.value(), classLiteral(saga.getClass()));
     }
     this.sagas = names;
     return this;

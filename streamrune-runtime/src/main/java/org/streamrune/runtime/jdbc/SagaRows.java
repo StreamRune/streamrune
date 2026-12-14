@@ -293,8 +293,8 @@ public final class SagaRows {
    * The refusal of a create whose insert hit a conflict; the store calls it only then. With no
    * stored type (the conflicting row is gone by the time its type is read) and with the same type,
    * the create is the benign concurrent-create dedup; with another type, it is a loud cross-type
-   * collision. The stored type is a stored value: one {@link SagaType#of} refuses (a blank one) is
-   * corrupt data, reported as a store failure ({@link StoredValues}).
+   * collision. The stored type is a stored value: one {@link SagaType#of} refuses (a value outside
+   * the saga name syntax) is corrupt data, reported as a store failure ({@link StoredValues}).
    *
    * @param sagaId the saga id
    * @param sagaType the type the create was for

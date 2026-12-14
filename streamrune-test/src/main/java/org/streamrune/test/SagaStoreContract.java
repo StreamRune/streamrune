@@ -17,7 +17,6 @@ import java.sql.SQLTransientConnectionException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -118,13 +117,13 @@ public abstract class SagaStoreContract {
   }
 
   /**
-   * The store reports every saga type it holds rows of, with the row count per status, for the
-   * startup check that refuses rows under a saga type no runner drives. A type whose rows are gone
-   * is not reported.
+   * The store reports every saga type it holds rows of, whatever their status, for the startup
+   * check that refuses rows under a saga type no runner drives; that check counts the statuses of a
+   * reported type with {@code countByStatus}. A type whose rows are gone is not reported.
    */
   @Test
-  public void storedSagaTypes_reportsEveryTypeWithItsRowCountPerStatus() {
-    assertEquals(Map.of(), store.storedSagaTypes());
+  public void storedSagaTypes_reportsEveryTypeItHoldsRowsOf() {
+    assertEquals(Set.of(), store.storedSagaTypes());
     SagaType other = SagaType.of("contract.other-type");
     store.create(ID, TYPE, INITIAL, SagaStatus.STARTED);
     store.create(SagaId.of("contract-saga-2"), TYPE, EVOLVED, SagaStatus.RUNNING);
@@ -134,17 +133,13 @@ public abstract class SagaStoreContract {
     store.create(SagaId.of("contract-saga-5"), other, EVOLVED, SagaStatus.RUNNING);
     assertTrue(store.markFaulted(SagaId.of("contract-saga-5"), other, 1L));
 
-    assertEquals(
-        Map.of(
-            TYPE.value(),
-            Map.of(SagaStatus.STARTED, 1L, SagaStatus.RUNNING, 2L),
-            other.value(),
-            Map.of(SagaStatus.COMPLETED, 1L, SagaStatus.FAULTED, 1L)),
-        store.storedSagaTypes());
+    assertEquals(Set.of(TYPE.value(), other.value()), store.storedSagaTypes());
+    assertEquals(2L, store.countByStatus(TYPE, SagaStatus.RUNNING));
+    assertEquals(1L, store.countByStatus(other, SagaStatus.FAULTED));
 
     store.delete(SagaId.of("contract-saga-4"), other);
     store.delete(SagaId.of("contract-saga-5"), other);
-    assertEquals(Set.of(TYPE.value()), store.storedSagaTypes().keySet());
+    assertEquals(Set.of(TYPE.value()), store.storedSagaTypes());
   }
 
   /**

@@ -29,7 +29,8 @@ import org.streamrune.core.types.LogSanitizer;
 final class BoundCorrelationId {
 
   /**
-   * The form {@link SagaOrigin#correlationId()} gives a saga's correlation id, up to its saga id.
+   * The start of the form {@link SagaOrigin#correlationId()} gives a saga's correlation id, {@code
+   * streamrune:saga:<sagaType>:<sagaId>}: everything before the saga type.
    */
   private static final String SAGA_CORRELATION_PREFIX = IdConstraints.RESERVED_PREFIX + "saga:";
 

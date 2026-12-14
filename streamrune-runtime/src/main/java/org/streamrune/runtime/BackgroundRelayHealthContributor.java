@@ -35,7 +35,9 @@ import org.streamrune.runtime.health.RelayComponentNames;
  *       saga's deadline is not enforced because a step of that saga has not returned; or, for a
  *       saga timeout runner or compensation-retry sweeper that follows its runner's lease, running
  *       past the anchor grace in a process where no subscription ever anchored that lease; or, for
- *       the crypto forget channel, subscribed while this replica does not hear peers' forgets.
+ *       the crypto forget channel, subscribed while this replica does not hear peers' forgets; or,
+ *       for the watch over the stored saga types ({@code saga-types}), while sagas that are not
+ *       over wait under a saga type nothing drives.
  *   <li><b>UP</b> — running with no consecutive failures, or not started (nothing to be unhealthy
  *       about).
  * </ul>
@@ -75,6 +77,9 @@ public class BackgroundRelayHealthContributor {
     boolean alive();
 
     int consecutiveFailures();
+
+    /** Brings the readings up to date before they are read; most sources read fields only. */
+    default void refresh() {}
 
     /**
      * Whether the relay, alive and with no failed cycle, is leaving work undone that it reports
@@ -253,6 +258,52 @@ public class BackgroundRelayHealthContributor {
           @Override
           public boolean leavingWorkUndone() {
             return runner.claimsDeferredPastTheWait() > 0 || runner.leaseUnanchored();
+          }
+        });
+  }
+
+  /**
+   * Registers the watch over the saga types the stores hold ({@link SagaTypeWatch}), as the
+   * component {@value RelayComponentNames#SAGA_TYPES}. A {@code null} is ignored. The component is
+   * DEGRADED while a saga type is stranded — sagas that are not over, or saga dead letters, of a
+   * type no driver of the process drives, no other holder leads and the list of other services'
+   * types leaves out — or while the latest read of the stores failed; UP otherwise. Reading the
+   * component reads the stores at most once per {@link SagaTypeWatch#INTERVAL}.
+   */
+  public void registerSagaTypeWatch(SagaTypeWatch watch) {
+    if (watch == null) {
+      return;
+    }
+    register(
+        new RelayStatusSource() {
+          @Override
+          public String name() {
+            return RelayComponentNames.SAGA_TYPES;
+          }
+
+          @Override
+          public void refresh() {
+            watch.refreshIfDue();
+          }
+
+          @Override
+          public boolean started() {
+            return true;
+          }
+
+          @Override
+          public boolean alive() {
+            return true;
+          }
+
+          @Override
+          public int consecutiveFailures() {
+            return watch.consecutiveFailures();
+          }
+
+          @Override
+          public boolean leavingWorkUndone() {
+            return !watch.stranded().isEmpty();
           }
         });
   }
@@ -479,6 +530,7 @@ public class BackgroundRelayHealthContributor {
   public List<ComponentHealth> components() {
     var components = new ArrayList<ComponentHealth>(sources.size());
     for (RelayStatusSource s : sources) {
+      s.refresh();
       boolean started = s.started();
       boolean alive = s.alive();
       int failures = s.consecutiveFailures();

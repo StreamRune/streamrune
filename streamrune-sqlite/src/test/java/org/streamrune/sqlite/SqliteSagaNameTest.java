@@ -240,7 +240,87 @@ class SqliteSagaNameTest {
               assertThat(e.errorType()).isEqualTo(SagaTypeCollisionException.class.getName());
             });
     assertThat(deadLetters.storedSagaTypes()).isEqualTo(Map.of("order-fulfillment", 1L));
-    assertThat(sagaStore.storedSagaTypes())
-        .isEqualTo(Map.of("orders", Map.of(SagaStatus.COMPLETED, 1L)));
+    assertThat(sagaStore.storedSagaTypes()).containsExactly("orders");
+  }
+
+  /**
+   * The collision cases over the SQLite stores, where a null-saga entry is a new row on every
+   * publish: a start over a former name's row is recorded once however often it is delivered, with
+   * its target, kept by retention and counted by the faulted backlog; a replay before the repair
+   * adds no row; after the retype the replay discards the entry.
+   */
+  @Test
+  void aStartOverAnotherTypesRow_isRecordedOnce_keptByRetention_andDiscardedAfterTheRetype() {
+    SagaId shared = SagaId.of("saga-o-1");
+    sagaStore.create(
+        shared,
+        SagaType.of("orders"),
+        new OrderState(SagaStatus.COMPLETED, "o-1"),
+        SagaStatus.COMPLETED);
+    var events =
+        new org.streamrune.test.InMemoryEventStore(
+            org.streamrune.core.SimpleEventTypeRegistry.builder()
+                .registerEvent(Placed.class)
+                .build());
+    var stream = StreamId.of(ORDER, AggregateId.of("o-1"));
+    events.append(stream, List.of(event(0L, new Placed("o-1"), null)), Version.initial());
+    EventEnvelope start = events.readGlobalStream(GlobalOffset.initial(), 1).getFirst();
+    var runner = runner(new Saga<>(OrderState.class, OrderState::new));
+    var replayer =
+        org.streamrune.runtime.SagaDeadLetterReplayer.builder()
+            .sagaDeadLetterStore(deadLetters)
+            .sagaStore(sagaStore)
+            .eventStore(events)
+            .sagaRunner(runner)
+            .build();
+
+    for (int delivery = 0; delivery < 3; delivery++) {
+      runner.asEventListener().onEvents(List.of(start));
+    }
+
+    assertThat(deadLetters.findAll(10))
+        .singleElement()
+        .satisfies(
+            (SagaDeadLetterEntry e) -> {
+              assertThat(e.sagaId()).isNull();
+              assertThat(e.targetSagaId()).isEqualTo(shared);
+              assertThat(e.errorType()).isEqualTo(SagaTypeCollisionException.class.getName());
+            });
+    assertThat(deadLetters.countFaultedBacklog()).isEqualTo(1);
+    assertThat(
+            deadLetters.deleteOlderThan(
+                Instant.now().plus(java.time.Duration.ofDays(30)),
+                org.streamrune.core.StopSignal.NEVER))
+        .isZero();
+
+    assertThat(replayer.replay(null, start.globalOffset()))
+        .isEqualTo(org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome.STILL_POISON);
+    assertThat(deadLetters.findAll(10)).hasSize(1);
+
+    sagaStore.delete(shared, SagaType.of("orders"));
+    sagaStore.create(
+        shared, NAME, new OrderState(SagaStatus.COMPLETED, "o-1"), SagaStatus.COMPLETED);
+    assertThat(replayer.replay(null, start.globalOffset()))
+        .isEqualTo(org.streamrune.runtime.SagaDeadLetterReplayer.ReplayOutcome.REPLAYED);
+    assertThat(deadLetters.findAll(10)).isEmpty();
+  }
+
+  /**
+   * The CHECK of the saga type columns refuses a value with an embedded NUL, which GLOB and {@code
+   * length} read only up to the NUL.
+   */
+  @Test
+  void theSagaTypeCheckRefusesAnEmbeddedNul() throws Exception {
+    try (var connection = db.dataSource().getConnection();
+        var statement = connection.createStatement()) {
+      assertThatThrownBy(
+              () ->
+                  statement.execute(
+                      "INSERT INTO saga_state (saga_id, saga_type, status, state_json, created_at,"
+                          + " deadline_from, updated_at) VALUES ('s-nul', 'a' || char(0) || 'b',"
+                          + " 'RUNNING', '{}', 0, 0, 0)"))
+          .isInstanceOf(java.sql.SQLException.class)
+          .hasMessageContaining("CHECK constraint failed");
+    }
   }
 }

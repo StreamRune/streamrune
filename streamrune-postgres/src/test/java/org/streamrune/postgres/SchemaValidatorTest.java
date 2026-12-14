@@ -443,6 +443,29 @@ class SchemaValidatorTest {
   }
 
   @Test
+  void aSagaTypeCheckOfTheNameWithAnotherDefinition_isReported() throws Exception {
+    var ds = migratedSchema("saga_type_other_check", "saga_type_other_check");
+    executeSql(
+        ds,
+        "ALTER TABLE saga_state DROP CONSTRAINT saga_state_saga_type_syntax",
+        "ALTER TABLE saga_state ADD CONSTRAINT saga_state_saga_type_syntax"
+            + " CHECK (length(saga_type) > 0)");
+
+    assertIssue(ds, "saga_state", "CHECK constraint saga_state_saga_type_syntax is CHECK");
+  }
+
+  @Test
+  void theSagaTypeCheckDefinitionIsReadAsTheBaselineWritesIt() {
+    assertTrue(
+        SchemaValidator.appliesTheSagaTypeSyntax(
+            "CHECK (((saga_type)::text ~ '^[a-z][a-z0-9._-]{0,99}$'::text))"));
+    assertFalse(
+        SchemaValidator.appliesTheSagaTypeSyntax(
+            "CHECK (((saga_type)::text ~ '^[a-z][a-z0-9._-]{0,254}$'::text))"));
+    assertFalse(SchemaValidator.appliesTheSagaTypeSyntax(null));
+  }
+
+  @Test
   void aSagaTypeColumnOfAnotherWidth_isReported() throws Exception {
     var ds = migratedSchema("saga_type_wide", "saga_type_wide");
     executeSql(ds, "ALTER TABLE saga_dead_letters ALTER COLUMN saga_type TYPE VARCHAR(255)");

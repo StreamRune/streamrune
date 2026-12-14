@@ -288,7 +288,12 @@ class TypeNamesDocLintTest {
             refusal(
                     () ->
                         SagaTypeOwnership.requireNoUnclaimedRows(
-                            List.of(), List.of(), store, null, null, List.of("billing")))
+                            List.of(),
+                            List.of(),
+                            store,
+                            null,
+                            new org.streamrune.test.ScriptedSubscriptionLeadership(),
+                            List.of("billing")))
                 .split("\n")));
     messages.add(
         SagaStepExecutor.GENESIS_COLLISION_LOG
@@ -429,6 +434,8 @@ class TypeNamesDocLintTest {
     Pattern meter = Pattern.compile("streamrune\\.[a-z0-9_]+(?:\\.[a-z0-9_]+)*");
     Set<String> properties = configurationKeys();
     Set<String> sagaForms = sagaForms();
+    Set<String> relayComponents = relayComponents();
+    Pattern tableName = Pattern.compile("[a-z][a-z0-9]*(?:_[a-z0-9]+)+");
     String baseline = String.join("\n", read(BASELINE));
     for (String name : spans) {
       Matcher m;
@@ -479,6 +486,11 @@ class TypeNamesDocLintTest {
             .find()) {
           problems.add("no column " + name + " in " + BASELINE);
         }
+      } else if (relayComponents.contains(name)) {
+        // a health component of RelayComponentNames
+      } else if (tableName.matcher(name).matches()
+          && baseline.contains("CREATE TABLE " + name + " (")) {
+        // a table of the baseline
       } else if (sagaForms.contains(PLACEHOLDER.matcher(name).replaceAll("<>"))) {
         // a saga's key, correlation id or lease name, in the form the code builds
       } else if (name.startsWith(SagaRunner.LEASE_NAME_PREFIX)
@@ -680,6 +692,24 @@ class TypeNamesDocLintTest {
           SagaTimeoutRunner.Builder.class,
           org.streamrune.core.DeadLetterRetryPolicy.class);
 
+  /** The health components of {@code RelayComponentNames} that are whole names. */
+  private static Set<String> relayComponents() {
+    Set<String> names = new TreeSet<>();
+    for (java.lang.reflect.Field field :
+        org.streamrune.runtime.health.RelayComponentNames.class.getFields()) {
+      if (field.getType() == String.class
+          && !field.getName().endsWith("_PREFIX")
+          && !field.getName().endsWith("_SUFFIX")) {
+        try {
+          names.add((String) field.get(null));
+        } catch (IllegalAccessException e) {
+          throw new IllegalStateException(e);
+        }
+      }
+    }
+    return names;
+  }
+
   /**
    * The forms the page writes a saga's stored names in, each built by the code and with its parts
    * as {@code <placeholder>}s: the forward and the compensation idempotency key, the reserved
@@ -745,6 +775,7 @@ class TypeNamesDocLintTest {
             SagaDeadLetterReplayer.ReplayOutcome.class,
             SagaDeadLetterReplayer.ResumeOutcome.class,
             IdempotencyKeyConflictException.RecordedName.class,
+            BackgroundRelayHealthContributor.Status.class,
             org.slf4j.event.Level.class)) {
       for (Enum<?> value : type.getEnumConstants()) {
         if (value.name().equals(name)) {

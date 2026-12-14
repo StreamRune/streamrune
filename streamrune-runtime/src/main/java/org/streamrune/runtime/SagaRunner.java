@@ -1052,7 +1052,11 @@ public final class SagaRunner<S extends SagaState> {
   /** The single poison handler of the event path, and its WARN. */
   private void quarantinePoisonAndWarn(SagaPoisonException poison, EventEnvelope event) {
     SagaId poisonSagaId = poison.sagaId();
-    recordPoison(poisonSagaId, event, poison.getCause(), poison.afterDispatch());
+    if (poisonSagaId == null && poison.getCause() instanceof SagaTypeCollisionException collision) {
+      quarantineCollision(collision, event);
+    } else {
+      recordPoison(poisonSagaId, event, poison.getCause(), poison.afterDispatch());
+    }
     LOG.warn(
         "Saga poison event quarantined (saga={}, offset={})",
         (poisonSagaId == null ? "<null>" : LogSanitizer.sanitizeForLog(poisonSagaId.value())),
@@ -1216,15 +1220,30 @@ public final class SagaRunner<S extends SagaState> {
    */
   StepOutcome feedReplay(
       SagaId sagaId, EventEnvelope event, boolean startPath, boolean operatorForced) {
+    return feedReplay(sagaId, event, startPath, operatorForced, false);
+  }
+
+  /**
+   * {@link #feedReplay(SagaId, EventEnvelope, boolean, boolean)} for the entry the replayer feeds:
+   * {@code nullSagaEntry} says whether it is a null-saga entry. A start event that still meets
+   * another saga type's row under its saga id refreshes that entry — the null-saga entry, or the
+   * named one — and writes no other.
+   */
+  StepOutcome feedReplay(
+      SagaId sagaId,
+      EventEnvelope event,
+      boolean startPath,
+      boolean operatorForced,
+      boolean nullSagaEntry) {
     Objects.requireNonNull(sagaId, SAGA_ID_REQUIRED);
     if (!traced) {
-      return feedReplayStep(sagaId, event, startPath, operatorForced);
+      return feedReplayStep(sagaId, event, startPath, operatorForced, nullSagaEntry);
     }
     // The replayer's feed is a step of its saga like a live delivery: the same span, whose
     // outcome is FAULTED where the poison handler swallows the event's poison.
     TraceScope scope = startStepSpan(sagaId, event);
     try {
-      StepOutcome outcome = feedReplayStep(sagaId, event, startPath, operatorForced);
+      StepOutcome outcome = feedReplayStep(sagaId, event, startPath, operatorForced, nullSagaEntry);
       scope.setAttribute(TraceAttributes.SAGA_STEP_OUTCOME, stepOutcome(outcome));
       scope.recordSuccess();
       return outcome;
@@ -1240,7 +1259,11 @@ public final class SagaRunner<S extends SagaState> {
   }
 
   private StepOutcome feedReplayStep(
-      SagaId sagaId, EventEnvelope event, boolean startPath, boolean operatorForced) {
+      SagaId sagaId,
+      EventEnvelope event,
+      boolean startPath,
+      boolean operatorForced,
+      boolean nullSagaEntry) {
     try (var _ = stepLock.enterStep(sagaType, sagaId)) {
       for (int attempt = 1; ; attempt++) {
         try {
@@ -1258,14 +1281,19 @@ public final class SagaRunner<S extends SagaState> {
         }
       }
     } catch (SagaPoisonException poison) {
-      if (poison.sagaId() == null && poison.getCause() instanceof SagaTypeCollisionException) {
-        // The start event still meets another saga type's row: the null-saga entry it was
-        // quarantined as is refreshed, and no named entry is written — it would have no row of this
-        // type, never be pruned, and hold this type's events for the id.
-        quarantine(null, event, poison.getCause(), false);
+      if (poison.sagaId() == null
+          && poison.getCause() instanceof SagaTypeCollisionException collision) {
+        // The start event still meets another saga type's row. The entry being replayed is
+        // refreshed and no other is written: a null-saga entry keeps its one row and its target,
+        // a named entry (a poison start over such a row) records the collision as its cause.
+        if (nullSagaEntry) {
+          quarantineCollision(collision, event);
+        } else {
+          recordPoison(sagaId, event, collision, false);
+        }
         LOG.warn(
             "Replayed start event at offset {} still meets a row of another saga type under saga"
-                + " id {}; the null-saga entry was refreshed",
+                + " id {}; the dead-letter entry was refreshed",
             event.globalOffset().value(),
             LogSanitizer.sanitizeForLog(sagaId.value()));
         return StepOutcome.FAULTED;
@@ -1934,6 +1962,27 @@ public final class SagaRunner<S extends SagaState> {
   }
 
   /**
+   * Quarantines a start event whose saga id is held by a row of another saga type ({@link
+   * SagaTypeCollisionException}) as a null-saga entry of this runner's type, its target stamped
+   * with that saga id: a stamped null-saga entry is kept by retention and counted by the faulted
+   * backlog gauge, like the entry of any saga that waits for an operator, and {@code
+   * replayAll(sagaId)} folds it in. The event is recorded once: a redelivery, and a replay before
+   * the repair, find the entry at the event's offset and write no second row (a PostgreSQL or
+   * SQLite null-saga entry is a new row on every publish).
+   */
+  private void quarantineCollision(SagaTypeCollisionException collision, EventEnvelope event) {
+    var recorded = sagaDeadLetterStore.findNullSagaEntry(sagaType, event.globalOffset());
+    if (recorded.isPresent()) {
+      if (!collision.sagaId().equals(recorded.get().targetSagaId())) {
+        sagaDeadLetterStore.setResolvedTarget(sagaType, event.globalOffset(), collision.sagaId());
+      }
+      return;
+    }
+    sagaDeadLetterStore.publish(entryOf(null, event, collision, false, collision.sagaId()));
+    metrics.recordSagaQuarantined(sagaTypeTag());
+  }
+
+  /**
    * The error type of the entry a held event writes. A persisted, documented value, pinned as text:
    * it equals the class name of {@link SagaEventHeldException} today, and moving or renaming that
    * class changes nothing stored.
@@ -2028,6 +2077,16 @@ public final class SagaRunner<S extends SagaState> {
    */
   private SagaDeadLetterStore.SagaDeadLetterEntry entryOf(
       SagaId sagaId, EventEnvelope event, Throwable cause, boolean afterDispatch) {
+    return entryOf(sagaId, event, cause, afterDispatch, null);
+  }
+
+  /** {@link #entryOf(SagaId, EventEnvelope, Throwable, boolean)} with the entry's target. */
+  private SagaDeadLetterStore.SagaDeadLetterEntry entryOf(
+      SagaId sagaId,
+      EventEnvelope event,
+      Throwable cause,
+      boolean afterDispatch,
+      SagaId targetSagaId) {
     Instant now = clock.instant();
     return new SagaDeadLetterStore.SagaDeadLetterEntry(
         sagaId,
@@ -2041,7 +2100,7 @@ public final class SagaRunner<S extends SagaState> {
         now,
         now,
         afterDispatch ? earliest(event.metadata().timestamp(), now) : null,
-        null);
+        targetSagaId);
   }
 
   /** The earlier of two instants. */

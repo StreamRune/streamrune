@@ -1583,7 +1583,7 @@ public interface org.streamrune.core.saga.SagaStore
   public abstract void update(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaState, org.streamrune.core.saga.SagaStatus, long)
   public default java.lang.Object storageIdentity()
   public default java.util.List<org.streamrune.core.saga.SagaStore$CompensatingSaga> findCompensating(org.streamrune.core.types.SagaType, java.time.Instant, int)
-  public default java.util.Map<java.lang.String, java.util.Map<org.streamrune.core.saga.SagaStatus, java.lang.Long>> storedSagaTypes()
+  public default java.util.Set<java.lang.String> storedSagaTypes()
   public default long countByStatus(org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaStatus)
   public default org.streamrune.core.ConnectionFailureClassifier connectionFailureClassifier()
   public default void claimCompensating(org.streamrune.core.saga.SagaId, org.streamrune.core.types.SagaType, org.streamrune.core.saga.SagaState, long)

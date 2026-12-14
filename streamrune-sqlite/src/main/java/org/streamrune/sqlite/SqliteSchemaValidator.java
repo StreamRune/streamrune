@@ -346,9 +346,20 @@ final class SqliteSchemaValidator {
 
   /**
    * Whether {@code table} was created with the constraint {@code <table>_saga_type_syntax}, which
-   * applies the saga type syntax to {@code saga_type}. SQLite keeps a table's constraints only in
-   * the text of its {@code CREATE TABLE}.
+   * applies the saga type syntax to {@code saga_type} with the baseline's definition. SQLite keeps
+   * a table's constraints only in the text of its {@code CREATE TABLE}; it is compared with the
+   * whitespace taken out, so a table formatted otherwise passes and one whose constraint of that
+   * name says something else does not.
    */
+  /**
+   * The baseline's definition of the saga type CHECK, lower case and without whitespace: the
+   * pattern as GLOBs, the length, and a text with no NUL (GLOB and {@code length} stop at a NUL,
+   * the byte length does not).
+   */
+  private static final String SAGA_TYPE_CHECK =
+      "(saga_typeglob'[a-z]*'andsaga_typenotglob'*[^a-z0-9._-]*'andlength(saga_type)<=100"
+          + "andlength(cast(saga_typeasblob))=length(saga_type))";
+
   private static boolean sagaTypeCheckExists(Connection connection, String table)
       throws SQLException {
     try (PreparedStatement ps =
@@ -360,7 +371,8 @@ final class SqliteSchemaValidator {
             && rs.getString(1) != null
             && rs.getString(1)
                 .toLowerCase(Locale.ROOT)
-                .contains("constraint " + table + "_saga_type_syntax check");
+                .replaceAll("\\s+", "")
+                .contains("constraint" + table + "_saga_type_syntaxcheck" + SAGA_TYPE_CHECK);
       }
     }
   }

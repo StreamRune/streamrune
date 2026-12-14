@@ -12,11 +12,10 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.TreeMap;
+import java.util.Set;
+import java.util.TreeSet;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -365,10 +364,16 @@ public final class PostgresSagaStore implements SagaStore {
   private static final String COUNT_BY_STATUS =
       "SELECT COUNT(*) FROM saga_state WHERE saga_type = ? AND status = ?";
 
-  // Every stored saga type with its row count per status: the startup check for saga types no
-  // runner drives. Served by idx_saga_type_status_updated's leading columns.
+  // Every stored saga type: the startup check for saga types no runner drives, and its health
+  // watch. A loose index scan, one index probe per type (the query a plain DISTINCT or GROUP BY
+  // would make costs every row of the table): served by the index on (saga_type, status).
   private static final String STORED_SAGA_TYPES =
-      "SELECT saga_type, status, COUNT(*) FROM saga_state GROUP BY saga_type, status";
+      "WITH RECURSIVE types(saga_type) AS ("
+          + "SELECT min(saga_type) FROM saga_state "
+          + "UNION ALL "
+          + "SELECT (SELECT min(s.saga_type) FROM saga_state s WHERE s.saga_type > t.saga_type) "
+          + "FROM types t WHERE t.saga_type IS NOT NULL) "
+          + "SELECT saga_type FROM types WHERE saga_type IS NOT NULL";
 
   // COMPENSATING sagas due for a compensation re-drive by SagaCompensationRetrySweeper.
   // status = 'COMPENSATING' exactly (never STARTED/RUNNING/halted) + an updated_at age cutoff, so a
@@ -1168,19 +1173,13 @@ public final class PostgresSagaStore implements SagaStore {
   }
 
   @Override
-  public Map<String, Map<SagaStatus, Long>> storedSagaTypes() {
+  public Set<String> storedSagaTypes() {
     try (Connection conn = Connections.borrow(dataSource);
         PreparedStatement ps = conn.prepareStatement(STORED_SAGA_TYPES);
         ResultSet rs = ps.executeQuery()) {
-      Map<String, Map<SagaStatus, Long>> types = new TreeMap<>();
+      Set<String> types = new TreeSet<>();
       while (rs.next()) {
-        String status = rs.getString(2);
-        types
-            .computeIfAbsent(rs.getString(1), _ -> new EnumMap<>(SagaStatus.class))
-            .put(
-                StoredValues.decode(
-                    "Failed to decode a saga status", () -> SagaStatus.valueOf(status)),
-                rs.getLong(3));
+        types.add(rs.getString(1));
       }
       return types;
     } catch (SQLException | UnsupportedOperationException e) {

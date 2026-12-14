@@ -2,7 +2,6 @@ package org.streamrune.test;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -197,7 +196,7 @@ public class ForwardingSagaStore implements SagaStore {
   }
 
   @Override
-  public Map<String, Map<SagaStatus, Long>> storedSagaTypes() {
+  public Set<String> storedSagaTypes() {
     return schedule.call("storedSagaTypes", delegate::storedSagaTypes);
   }
 
