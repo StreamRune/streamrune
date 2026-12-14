@@ -242,7 +242,15 @@ class InternalTrackerIdRatchetTest {
    * followed by code, rule, implementation or behaviour, "this fix", "as before" before a
    * punctuation mark, "this wave" (the unit of the work that changed the code), "before this"
    * followed by fix, change, release or rule, and "before this" or "exactly as before" closing a
-   * clause). Rejected outside test sources ({@link #isTestSource}) and outside code samples (a
+   * clause; the time before a part of the code existed ("until this hook existed", "before it
+   * existed", "before the backend existed"; not a run-time object such as "before the subscription
+   * existed"), "before this" followed by check, hook, guard, view or type and, within a few words,
+   * a past-tense verb ("before this check a conflict was detected"), "the old" followed by up to
+   * two modifiers and a replaced check, catch, binning or sentinel ("the old collision-scan check";
+   * not "the old value to check"), "the old" followed by a quoted value and sentinel, check,
+   * default or behaviour, "the original version" followed by a past-tense verb, "the original"
+   * followed by code or implementation, "once had", "change from the old", and "now driven" or "now
+   * one-shot"). Rejected outside test sources ({@link #isTestSource}) and outside code samples (a
    * fenced block of a guide, a {@code <pre>} block of a javadoc), which quote code as it is
    * written; read on into the next line ({@link #ruleBrokenBy}). Write the state as it is: "cannot"
    * or "is not" for a state that ends at run time, "the recorded result" for a result recorded
@@ -274,6 +282,17 @@ class InternalTrackerIdRatchetTest {
               + "|\\bthe (?:old|previous|earlier|former) (?:code|rule|implementation|behaviou?r)\\b"
               + "|(?<!\\b(?:is|are|was|were|be|been|being)(?: [a-z]{1,20})? )used to)\\b"
               + "|\\bbefore this,"
+              + "|\\b(?:until|before) (?:it|they|these|those) existed\\b"
+              + "|\\b(?:until|before) (?:this|that|the) (?:hook|view|backend|type|check|guard)"
+              + " existed\\b"
+              + "|\\bbefore this (?:check|hook|guard|view|type),? (?:[\\w-]+ ){1,4}?(?:was|were|had|did)\\b"
+              + "|\\bthe old (?:(?!(?:to|of|and|or|the|then|a|an|is|was|for|in|on|with|value|values"
+              + "|key|keys|head|one|ones|name|offset|version|row|rows|state|epoch)\\b)"
+              + "(?:[\\w/-]*\\{@code [^}]*\\}|[\\w/-]+) ){0,2}(?:check|catch|binning|sentinel)\\b"
+              + "|\\bthe original version (?:always|read|appended|did|used)\\b"
+              + "|\\bthe original (?:code|implementation)\\b"
+              + "|\\bthe old \"[^\"]{1,80}\" (?:sentinel|check|default|behaviou?r)\\b"
+              + "|\\bonce had\\b|\\bchange from the old\\b|\\bnow (?:driven|one-shot)\\b"
               + "|\\bexactly as before\\b"
               + "(?!\\s+(?:the|a|an|its|this|that|their|any|each|every)\\b)");
 
@@ -642,7 +661,27 @@ class InternalTrackerIdRatchetTest {
             "at the previous three-min" + "ute default",
             "the old binn" + "ing walked",
             "produced by the previous sha" + "pe",
-            "now li" + "ve in two places")) {
+            "now li" + "ve in two places",
+            "until this hook exi" + "sted both were unreachable",
+            "Until that hook exi" + "sted the version was pinned",
+            "before it exi" + "sted, the branch let it escape",
+            "built before the backend exi" + "sted, with the same arguments",
+            "before they exi" + "sted nothing registered them",
+            "Before this che" + "ck a conflict was detected late",
+            "the old collision-scan che" + "ck did",
+            "escaped the old cat" + "ch raw",
+            "the old null/negative/zero che" + "ck let through",
+            "the old TRANSPORT binn" + "ing risked duplicates",
+            "under the old bare-{@code RuntimeException} ENTRY binn" + "ing",
+            "never the old sentin" + "el",
+            "The original vers" + "ion always appended",
+            "the half-override the framework once h" + "ad to detect",
+            "the hole the FAILED sweep once h" + "ad",
+            "the behavior change from the o" + "ld halt-after-DLQ",
+            "the resume (now dri" + "ven by the executor)",
+            "the (now one-sh" + "ot-per-instance) probe",
+            "never the old \"0 = skip the check\" sentin" + "el",
+            "the old \"retry forever\" defa" + "ult")) {
       assertTrue(HISTORY_NARRATION.matcher(narration).find(), "the rule must reject: " + narration);
     }
     for (String roadmap :
@@ -711,6 +750,31 @@ class InternalTrackerIdRatchetTest {
         "docs/guide/x.md",
         "(the event store can no",
         "lo" + "nger read the entry's offset)");
+    assertWrapped(
+        "HISTORY_NARRATION",
+        "a/src/main/java/A.java",
+        "   * an Error: the thread dies. Until",
+        "   * this view exi" + "sted the sweepers exposed nothing.");
+    assertWrapped(
+        "HISTORY_NARRATION",
+        "a/src/main/java/A.java",
+        "    // the stream is unchanged. Before",
+        "    // this che" + "ck a conflict was detected late");
+    assertWrapped(
+        "HISTORY_NARRATION",
+        "docs/guide/x.md",
+        "the snapshot version cannot change, and until that hook",
+        "exi" + "sted it was pinned at 1.");
+    assertWrapped(
+        "HISTORY_NARRATION",
+        "a/src/main/java/A.java",
+        "   * a transient alarm counted (under the",
+        "   * old bare-{@code RuntimeException} ENTRY binn" + "ing, it was terminal)");
+    assertWrapped(
+        "HISTORY_NARRATION",
+        "a/src/main/java/A.java",
+        "    // never the old",
+        "    // \"0 = skip the check, use anything\" sentin" + "el: a snapshot");
     assertWrapped("ROADMAP", "docs/guide/x.md", "Envelope encryption is on the", "road" + "map.");
     assertWrapped(
         "STRAY_SPACE_BEFORE_PERIOD",
@@ -817,7 +881,31 @@ class InternalTrackerIdRatchetTest {
             "the prior {@code Event} in the stream",
             "JDKs earlier than 25 and earlier versions",
             "a value that originally came from the request",
-            "the pre-10 versions")) {
+            "the pre-10 versions",
+            "while the key existed",
+            "exactly as if no migration existed",
+            "false if no matching entry existed",
+            "when a key existed, records its generation",
+            "before this check runs",
+            "before this method returns",
+            "the old checkpoint row",
+            "still at the old checkpoint, reads the same batch",
+            "the old key is gone",
+            "the old name and the old one as an alias",
+            "the original request",
+            "the cutoff (now - lease)",
+            "the thread's (now empty) set",
+            "keep the old \"OrderPlaced\" name as an alias",
+            "events appended before the subscription existed are not replayed",
+            "returns empty until the stream existed",
+            "compares the old value to check against the stored one",
+            "the old head of the branch is returned",
+            "the old value of the branch",
+            "the old key and a prefix",
+            "the upcaster receives the original version of the payload",
+            "before this guard can fire",
+            "before this check, the bus rejects the command",
+            "before this check runs, the lock is taken")) {
       assertFalse(FORBIDDEN.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(CRASH_POINT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(SHORT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);

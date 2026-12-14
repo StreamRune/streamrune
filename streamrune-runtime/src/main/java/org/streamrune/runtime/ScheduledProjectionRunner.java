@@ -896,14 +896,15 @@ public final class ScheduledProjectionRunner implements AutoCloseable {
       int consecutiveTransientFailures) {
     switch (reg.errorStrategy()) {
       case HALT -> {
-        // Bounded backoff-retry parity with ContinuousProjectionRunner, which retries
-        // a HALT-strategy failure from the checkpoint up to MAX_CONSECUTIVE_ERRORS before halting.
-        // A single transient read-model blip must self-heal, not permanently halt the projection
-        // (the OLD branch halted on the FIRST failure). Retry the tick from the checkpoint —
-        // rethrow so drainWithRetry backs off and re-drains; the offset did not advance, so the
-        // SAME chunk is re-read with its carried per-chunk count — until maxTransientRetries
-        // consecutive failures OF THE SAME CHUNK, then HALT terminally. Unlike DLQ, HALT does not
-        // classify: every failure counts toward the bound, matching the CONTINUOUS HALT path.
+        // Bounded backoff-retry parity with ContinuousProjectionRunner, which retries a
+        // HALT-strategy failure from the checkpoint up to MAX_CONSECUTIVE_ERRORS before halting. A
+        // single transient read-model blip must self-heal, not permanently halt the projection
+        // (halting on the FIRST failure would make every blip terminal). Retry the tick from the
+        // checkpoint — rethrow so drainWithRetry backs off and re-drains; the offset did not
+        // advance, so the SAME chunk is re-read with its carried per-chunk count — until
+        // maxTransientRetries consecutive failures OF THE SAME CHUNK, then HALT terminally. Unlike
+        // DLQ, HALT does not classify: every failure counts toward the bound, matching the
+        // CONTINUOUS HALT path.
         if (consecutiveTransientFailures < maxTransientRetries) {
           logger.warn(
               "Projection '{}' HALT error (attempt {}/{}) — retrying the tick from the checkpoint,"

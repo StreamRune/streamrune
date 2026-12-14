@@ -30,14 +30,14 @@ import org.streamrune.core.types.SubscriptionName;
  * <p><b>The gap it closes.</b> When a saga's compensation command fails <em>transiently</em>,
  * {@link SagaRunner} correctly leaves it {@link org.streamrune.core.saga.SagaStatus#COMPENSATING}
  * (never force-{@code FAILED}) so the undo is not abandoned on a momentary blip — the episode is
- * meant to be re-driven "until it durably succeeds". But the two existing re-drive paths do not
- * fire for a saga with an empty {@link org.streamrune.core.saga.SagaDecider#timeout()}: there is no
- * {@link SagaTimeoutRunner} for it, and the correlated-event compensation resume (now driven by
- * {@link SagaStepExecutor}) only runs on a <em>redelivered</em> correlated event — which never
- * arrives, because the triggering event's offset already advanced when the transient failure
- * returned normally. Such a saga would otherwise stay {@code COMPENSATING} forever with the refund
- * never issued / the stock never released, and nothing alerts. This sweeper is the missing driver:
- * it periodically finds those sagas and re-drives their compensation until it completes.
+ * meant to be re-driven "until it durably succeeds". But the two other re-drive paths do not fire
+ * for a saga with an empty {@link org.streamrune.core.saga.SagaDecider#timeout()}: there is no
+ * {@link SagaTimeoutRunner} for it, and the correlated-event compensation resume (driven by {@link
+ * SagaStepExecutor}) only runs on a <em>redelivered</em> correlated event — which never arrives,
+ * because the triggering event's offset already advanced when the transient failure returned
+ * normally. Such a saga would otherwise stay {@code COMPENSATING} forever with the refund never
+ * issued / the stock never released, and nothing alerts. This sweeper is the missing driver: it
+ * periodically finds those sagas and re-drives their compensation until it completes.
  *
  * <p><b>How it re-drives (no double-dispatch, and no re-drive of the same episode missed across
  * concurrent drivers).</b> This is a race-coordination guarantee only — it does not make a

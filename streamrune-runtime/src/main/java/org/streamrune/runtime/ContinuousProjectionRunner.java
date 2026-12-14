@@ -1013,9 +1013,8 @@ public final class ContinuousProjectionRunner implements ProjectionRunner, AutoC
         // Poison-vs-transient. A TRANSIENT infra blip under the retry bound is retried
         // from the last committed checkpoint with the HALT-case capped-exponential backoff — no
         // dead-letter if it recovers. A POISON error (or a TRANSIENT that exhausted the bound) is
-        // dead-lettered and the runner CONTINUES past the range (no halt) — this is the behavior
-        // change from the old halt-after-DLQ, matching ScheduledProjectionRunner and the enum
-        // javadoc ("persist ... and continue").
+        // dead-lettered and the runner CONTINUES past the range (no halt after a dead-letter),
+        // matching ScheduledProjectionRunner and the enum javadoc ("persist ... and continue").
         ProjectionErrorClass errorClass = classifier.classify(e);
         if (errorClass == ProjectionErrorClass.TRANSIENT
             && consecutiveErrors < MAX_CONSECUTIVE_ERRORS) {

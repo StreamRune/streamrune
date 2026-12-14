@@ -221,10 +221,10 @@ public final class KafkaOutboxPublisher implements OutboxPublisher {
    *       SPI contract is explicit: an unprovable phase classifies {@code IN_FLIGHT}. The cost of
    *       that caution is bounded — a metadata outage parks the backlog on claim-lease cadence
    *       (visible on {@code streamrune.outbox.in_flight}) instead of the 60s-capped transport
-   *       cadence — whereas the old TRANSPORT binning risked duplicates. Splitting the phases at
-   *       the throw site (wrapping every future-surfaced failure in a marker type) was considered
-   *       and rejected: it rewrites the operator-visible {@code last_error} cause chains of every
-   *       async failure to buy back only that recovery latency.
+   *       cadence — whereas a TRANSPORT binning would risk duplicates. Splitting the phases at the
+   *       throw site (wrapping every future-surfaced failure in a marker type) was considered and
+   *       rejected: it rewrites the operator-visible {@code last_error} cause chains of every async
+   *       failure to buy back only that recovery latency.
    *   <li>{@link org.apache.kafka.common.errors.NetworkException} — the connection dropped after
    *       the produce request was sent; the broker may have processed it (Kafka's javadoc: the
    *       request "may or may not" have been acted on).

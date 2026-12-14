@@ -293,7 +293,7 @@ public final class PostgresEventStore implements EventStore, AutoCloseable {
           + " FROM snapshot_store WHERE aggregate_type = ? AND aggregate_id = ?";
 
   // Table-wide, not per-stream — the warning is about whether snapshot_store has ANY
-  // leftover row, not about the specific stream that happened to trigger the (now one-shot-per-
+  // leftover row, not about the specific stream that happened to trigger the (one-shot-per-
   // instance) probe. LIMIT 1: existence-only, deliberately NOT state_payload, so it never pulls
   // (and never needs to decrypt) the actual snapshot content.
   private static final String SNAPSHOT_STATE_TYPE_FOR_WARNING =

@@ -219,13 +219,13 @@ public final class RabbitMqOutboxPublisher implements OutboxPublisher {
    * UnroutableException}; an over-limit or malformed frame is a channel error). A distinct {@link
    * IOException} subtype so {@link #classifyFailure} can bin it {@link FailureKind#TRANSPORT}: the
    * nack asserts the message was NOT enqueued, so an immediate re-arm cannot duplicate, and — being
-   * broker-wide-transient shaped — it must never count toward terminal {@code FAILED} (under the
-   * old bare-{@code RuntimeException} ENTRY binning, a transient broker-wide alarm
-   * mass-terminal-FAILed the whole in-flight set in ~maxAttempts cycles: permanent gaps plus the
-   * {@code FAILED}-head same-aggregate reorder). The residual trade is a nack condition that never
-   * clears retrying forever — a loud stall (the poller's aggregated transport WARN fires every
-   * cycle), consistent with how {@code HttpOutboxPublisher} bins a 5xx/429 and {@code
-   * KafkaOutboxPublisher} a retriable broker error response.
+   * broker-wide-transient shaped — it must never count toward terminal {@code FAILED} (binned ENTRY
+   * like a bare {@code RuntimeException}, a transient broker-wide alarm would mass-terminal-FAIL
+   * the whole in-flight set in ~maxAttempts cycles: permanent gaps plus the {@code FAILED}-head
+   * same-aggregate reorder). The residual trade is a nack condition that never clears retrying
+   * forever — a loud stall (the poller's aggregated transport WARN fires every cycle), consistent
+   * with how {@code HttpOutboxPublisher} bins a 5xx/429 and {@code KafkaOutboxPublisher} a
+   * retriable broker error response.
    */
   static final class NackedPublishException extends IOException {
     NackedPublishException(String message) {

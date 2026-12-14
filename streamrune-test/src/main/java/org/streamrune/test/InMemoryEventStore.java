@@ -766,12 +766,12 @@ public final class InMemoryEventStore implements EventStore {
       // (held by both callers of this method) already serializes ALL appends, to every stream, so
       // by the time we reach here no concurrent append can be mid-flight and this read is
       // race-free. Guarded on !toAppend.isEmpty() so the documented zero-event no-op (see
-      // EventStore#append) is unchanged: it carries no events to order against the stream. Before
-      // this check a conflict was detected only when a computed version {@code expectedVersion + 1
-      // .. expectedVersion + n} already existed (the (aggregate_type, aggregate_id, version)
-      // unique-constraint model), so an expectedVersion BEYOND the current head passed silently
-      // and left a version gap; global vs per-stream replay order then diverged on a later, lower
-      // append.
+      // EventStore#append) is unchanged: it carries no events to order against the stream. A check
+      // that detects a conflict only when a computed version {@code expectedVersion + 1 ..
+      // expectedVersion + n} already exists (the (aggregate_type, aggregate_id, version)
+      // unique-constraint model) would let an expectedVersion BEYOND the current head pass silently
+      // and leave a version gap; global vs per-stream replay order would then diverge on a later,
+      // lower append.
       long actualHead = streamEvents.isEmpty() ? 0L : streamEvents.getLast().version().value();
       if (expectedVersion.value() != actualHead) {
         throw new OptimisticLockException(
@@ -1083,8 +1083,8 @@ public final class InMemoryEventStore implements EventStore {
       // USER upcaster code bare and binds its output via objectMapper.convertValue (unchecked
       // IllegalArgumentException), and a ROOT-level @Encrypted failure (bare
       // CryptoOperationException / CryptoMappingException from the tree-stage decrypt) propagates
-      // out of readValue unwrapped — all escaped the old catch raw, so a unit test against this
-      // double witnessed classification behavior production does not have.
+      // out of readValue unwrapped — a narrower catch would let all of them escape raw, so a unit
+      // test against this double would witness classification behavior production does not have.
       if (e instanceof EventStoreException ese) {
         // Already typed by the store itself (e.g. the fail-closed throw above) — never
         // double-wrap.
@@ -1284,11 +1284,11 @@ public final class InMemoryEventStore implements EventStore {
     } catch (IOException | RuntimeException e) {
       // Parity with PostgresEventStore: wider than JsonProcessingException, mirroring
       // PostgresEventStore's snapshot deserialize catch — a ROOT-level failure (corrupt @Encrypted
-      // Base64, a bare CryptoOperationException, or the deterministic CryptoMappingException from
-      // a constructor rejecting the post-forget [REDACTED] tombstone) propagates out of readValue
-      // unwrapped and escaped the old catch raw. The frame is typed with the same two-way crypto
-      // routing; propagate-vs-discard is decided by the caller (resolveSnapshot), which rethrows
-      // any crypto-caused EventStoreException (fail-closed) and discards the rest.
+      // Base64, a bare CryptoOperationException, or the deterministic CryptoMappingException from a
+      // constructor rejecting the post-forget [REDACTED] tombstone) propagates out of readValue
+      // unwrapped, which a narrower catch would let escape raw. The frame is typed with the same
+      // two-way crypto routing; propagate-vs-discard is decided by the caller (resolveSnapshot),
+      // which rethrows any crypto-caused EventStoreException (fail-closed) and discards the rest.
       if (hasTransientCryptoCause(e)) {
         throw new EventStoreException("Failed to deserialize snapshot state", e);
       }

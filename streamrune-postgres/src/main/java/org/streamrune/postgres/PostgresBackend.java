@@ -8,8 +8,8 @@ import org.streamrune.core.backend.StreamRuneBackend;
 /**
  * The PostgreSQL backend, selected by {@code streamrune.backend=postgres} (the default).
  *
- * <p>Its {@link BackendStores} build exactly what the Spring, Quarkus and Micronaut integrations
- * built before the backend existed, with the same arguments:
+ * <p>Its {@link BackendStores} are the Postgres stores the Spring, Quarkus and Micronaut
+ * integrations wire, built with these arguments:
  *
  * <ul>
  *   <li>{@link BackendStores#eventStoreFactory eventStoreFactory} returns a {@link
@@ -20,8 +20,7 @@ import org.streamrune.core.backend.StreamRuneBackend;
  *       migrations, statement timeout, limit of appends in flight and outbox, inbox and audit
  *       stores. The factory is memoized per equal options, and every {@link
  *       PostgresEventStoreFactory#create() create()} on it builds a new {@link PostgresEventStore},
- *       checking the server version and migrating and validating the schema again, as {@code
- *       PostgresEventStoreFactory} always did.
+ *       checking the server version and migrating and validating the schema again.
  *   <li>{@link BackendStores#sagaStore() sagaStore} is a {@link PostgresSagaStore} whose mapper is
  *       {@link PostgresSagaStore#createObjectMapper(org.streamrune.core.crypto.CryptoEngine,
  *       org.streamrune.core.StreamRuneMetrics)}, and {@link BackendStores#defaultReadModelStore()

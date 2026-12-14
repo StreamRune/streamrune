@@ -7,14 +7,15 @@ package org.streamrune.core;
  * deterministic mapping error. Retrying the read re-fails identically, forever — the store itself
  * is healthy; the defect is in the stored bytes (or in the code that must interpret them).
  *
- * <p><b>Why this type exists:</b> before it existed, the upcast read branch let Jackson's unchecked
- * {@code IllegalArgumentException} (from {@code convertValue} on a malformed upcaster output) and
- * any user-upcaster throw escape raw. A top-level {@code IllegalArgumentException} is classified as
- * a caller-input permanent rejection ({@link CommandFailureClassification#isPermanentRejection}),
- * so a stored-data defect was silently excluded from the dead letter queue and the circuit breaker,
- * and the caller saw an exception indistinguishable from their own bad input. Wrapping in this type
- * keeps the cause chain (the {@code IllegalArgumentException} is still there for diagnostics) while
- * giving every classifier a frame that says what actually happened.
+ * <p><b>Why this type exists:</b> on the upcast read branch, Jackson's unchecked {@code
+ * IllegalArgumentException} (from {@code convertValue} on a malformed upcaster output) and any
+ * user-upcaster throw arrive wrapped in this type. Raw, a top-level {@code
+ * IllegalArgumentException} would be classified as a caller-input permanent rejection ({@link
+ * CommandFailureClassification#isPermanentRejection}), so a stored-data defect would be silently
+ * excluded from the dead letter queue and the circuit breaker, and the caller would see an
+ * exception indistinguishable from their own bad input. Wrapping in this type keeps the cause chain
+ * (the {@code IllegalArgumentException} is still there for diagnostics) while giving every
+ * classifier a frame that says what actually happened.
  *
  * <p><b>Contract:</b> a throw site must only use this type for failures it has established are
  * deterministic. In particular, a bare {@link org.streamrune.core.crypto.CryptoOperationException}
