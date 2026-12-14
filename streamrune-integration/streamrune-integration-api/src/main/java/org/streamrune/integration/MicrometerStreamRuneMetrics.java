@@ -417,11 +417,11 @@ public final class MicrometerStreamRuneMetrics implements StreamRuneMetrics {
 
     // These four query meter names are registered eagerly for discoverability (matching
     // every other meter's "registered at construction" contract), but a BARE registration would
-    // clash with the query bus, which makes every sample query.type-tagged — so on a Prometheus
-    // registry the bare family won the scrape and every tagged sample was dropped: the queries.*
-    // series read zero forever while traffic flowed. The eager registration is kept (a
-    // counter family that exists from boot is what makes rate() and its alert evaluable before the
-    // first query) but registers it in the family's REAL shape, under the UNKNOWN sentinel. No
+    // clash with the query bus, which makes every sample query.type-tagged — on a Prometheus
+    // registry the bare family would win the scrape and every tagged sample would be dropped: the
+    // queries.* series would read zero forever while traffic flowed. The eager registration
+    // (a counter family that exists from boot is what makes rate() and its alert evaluable before
+    // the first query) therefore uses the family's REAL shape, under the UNKNOWN sentinel. No
     // field is kept: every real sample goes through the tagged registration in
     // recordQueryDispatched/Duration/CacheHit/CacheMiss below, and Counter/Timer are
     // registry-backed (not WeakReference-backed like the supplier gauges), so no strong reference

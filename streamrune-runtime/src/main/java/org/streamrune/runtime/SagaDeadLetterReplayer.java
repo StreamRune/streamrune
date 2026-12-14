@@ -1325,9 +1325,9 @@ public final class SagaDeadLetterReplayer {
    * forward path's own {@code applyEvent} after the step's forward loop (the episode stamp rule,
    * {@link SagaStore#claimCompensating}) — and a fault keeps the stamp, so a faulted compensation
    * episode without {@code episodeVersion} and {@code episodeClaimedAt} is a store contract
-   * violation. The old {@code updatedAt} fallback measured such an episode from its last write —
-   * the fault — and the executor keyed it by the row version, so a committed compensation
-   * re-executed after a fault→replay cycle. It is refused instead: thrown here, before any anchor,
+   * violation. An {@code updatedAt} fallback would measure such an episode from its last write —
+   * the fault — while the executor keys it by the row version, so a committed compensation would
+   * re-execute after a fault→replay cycle. It is refused instead: thrown here, before any anchor,
    * feed or write, and whatever {@code force} says.
    */
   private static Instant requireStampedClaim(SagaId sagaId, LoadedSaga<?> row) {

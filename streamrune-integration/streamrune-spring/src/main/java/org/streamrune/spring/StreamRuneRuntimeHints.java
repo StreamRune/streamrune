@@ -204,8 +204,8 @@ public class StreamRuneRuntimeHints implements RuntimeHintsRegistrar {
           SubscriptionLifecycleState.class,
           LeaseRole.class,
           // Top-level core enums/records that the exhaustive classpath scan in
-          // NativeReflectionTypes now demands. They were unregistered in all three registries and
-          // no test flagged them, because the expected set was seeded from the registry itself;
+          // NativeReflectionTypes demands, because the expected set is computed from the code and
+          // not seeded from the registry itself;
           // ProjectionDeliveryMode joins them as the mode @ProjectionConfig declares (8)
           LockMode.class,
           GdprAction.class,

@@ -262,6 +262,15 @@ class InternalTrackerIdRatchetTest {
               + "|\\bnow (?:refus|fail|reject|honou?r|mirror|re-read|report|appl|us|keep|treat|skip"
               + "|requir|detect|stop|cost|record|return|throw)(?:e[sd]?|s)?\\b"
               + "|\\bnow (?:takes|reads|applies)\\b"
+              + "|\\bnow (?:enforc|funnel|open|ask|push|mean|protect|demand|abstain|re-run|fold"
+              + "|classif|live)(?:e[sd]?|s)?\\b"
+              + "|\\bthat was (?:removed|renamed|replaced)\\b"
+              + "|\\b(?:as this|as it) once did\\b|\\boriginally (?:learned|waved|shipped|meant|did)\\b|\\bevery prior release\\b|\\bprior releases? (?:shipped|had|did)\\b"
+              + "|\\bearlier (?:review|regression test)\\b|\\bpre-1\\.0\\b"
+              + "|\\bthe (?:old|former) \\{@code"
+              + "|\\bprevious shape\\b"
+              + "|\\b(?:the )?(?:old|previous|earlier|former|prior) (?:unconditional|body"
+              + "|reasoning|default|fallback|remedy|binning|three-minute)\\b"
               + "|\\bthe (?:old|previous|earlier|former) (?:code|rule|implementation|behaviou?r)\\b"
               + "|(?<!\\b(?:is|are|was|were|be|been|being)(?: [a-z]{1,20})? )used to)\\b"
               + "|\\bbefore this,"
@@ -614,7 +623,26 @@ class InternalTrackerIdRatchetTest {
             "the previ" + "ous implementation blocked",
             "the earl" + "ier behaviour understated it",
             "the guard thi" + "s fix closes",
-            "runs without a context, as befo" + "re;")) {
+            "runs without a context, as befo" + "re;",
+            "the exact log storm that was remo" + "ved",
+            "as this on" + "ce did",
+            "the bus now enfo" + "rces a budget",
+            "every adapter now funn" + "els through it",
+            "the drain now fol" + "ds the sweep",
+            "the sweep now prote" + "cts those entries",
+            "now mea" + "ns an implementation claimed it",
+            "the scan now dem" + "ands the type",
+            "which only the first originally lea" + "rned",
+            "every pri" + "or release shipped unbounded",
+            "caught in an earl" + "ier review",
+            "(a pre-1" + ".0 leftover)",
+            "the old {@code ENT" + "RY} default",
+            "mirroring the old {@code matchIfMis" + "sing}",
+            "the previous unconditi" + "onal empty body",
+            "at the previous three-min" + "ute default",
+            "the old binn" + "ing walked",
+            "produced by the previous sha" + "pe",
+            "now li" + "ve in two places")) {
       assertTrue(HISTORY_NARRATION.matcher(narration).find(), "the rule must reject: " + narration);
     }
     for (String roadmap :
@@ -780,7 +808,16 @@ class InternalTrackerIdRatchetTest {
             "as before the restore",
             "as it was before the transaction",
             "each wave of concurrent appends",
-            "the third wave queues")) {
+            "the third wave queues",
+            "the entry is removed from the table",
+            "an originalLimit field",
+            "the old value of the offset",
+            "the release before the prior one",
+            "the previous {@code version} of the stream",
+            "the prior {@code Event} in the stream",
+            "JDKs earlier than 25 and earlier versions",
+            "a value that originally came from the request",
+            "the pre-10 versions")) {
       assertFalse(FORBIDDEN.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(CRASH_POINT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(SHORT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);

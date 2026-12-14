@@ -39,10 +39,10 @@ import org.streamrune.runtime.gdpr.ForgetResult;
  *       directory or jar. This is the exhaustive source and the only one that does not depend on
  *       what is already registered.
  *   <li>{@link #jsonValueTypesInCorePackage()} — every {@code @JsonValue} value-type record in
- *       {@code org.streamrune.core.types}, discovered by scanning the package on the classpath. Now
- *       a subset of the exhaustive scan; kept because it states the value-type invariant
- *       independently (the exact way {@code SubjectId}/{@code ProjectionName} etc. shipped
- *       unregistered).
+ *       {@code org.streamrune.core.types}, discovered by scanning the package on the classpath. A
+ *       subset of the exhaustive scan; kept because it states the value-type invariant
+ *       independently (a value type that no registry reaches is the case it guards, such as {@code
+ *       SubjectId} and {@code ProjectionName}).
  *   <li>Every GDPR result type — the public records and enums of {@code
  *       org.streamrune.runtime.gdpr}, nested ones included: what a controller returns to a data
  *       subject.
@@ -63,13 +63,13 @@ import org.streamrune.runtime.gdpr.ForgetResult;
  * jsonValueTypesInCorePackage() ∪ reachableSerializableTypes(roots)} where the callers pass <em>the
  * registry itself</em> as {@code roots} seeds the second source from the very thing it checks. A
  * new serialised DTO outside {@code org.streamrune.core.types} that no already-registered type
- * happens to reference was in neither source, {@code missing} came back empty, and all three parity
- * tests passed green while the type shipped unregistered and blew up in a native image on first
- * touch. That was not hypothetical: seven public core records/enums ({@code SagaStatus}, {@code
+ * happens to reference would be in neither source, {@code missing} would come back empty, and all
+ * three parity tests would pass green while the type shipped unregistered and blew up in a native
+ * image on first touch. Public core records and enums such as {@code SagaStatus}, {@code
  * LoadedSaga}, {@code LockMode}, {@code GdprAction}, {@code LateDataPolicy}, {@code
- * ProjectionErrorClass}, {@code ProjectionErrorStrategy}) were unregistered in all three registries
- * and no test flagged them. A self-seeded expectation can only ever prove the registry is closed
- * under reachability, never that it is complete.
+ * ProjectionErrorClass} and {@code ProjectionErrorStrategy} are exactly that case. A self-seeded
+ * expectation can only ever prove the registry is closed under reachability, never that it is
+ * complete.
  *
  * <p>There is deliberately <b>no opt-out list</b> (an explicit, code-reviewed list of types the
  * framework provably never JSON-serialises): an opt-out list is a second registry to keep in sync

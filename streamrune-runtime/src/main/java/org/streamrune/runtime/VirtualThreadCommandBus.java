@@ -3149,7 +3149,7 @@ public final class VirtualThreadCommandBus implements CommandBus, AsyncCommandBu
     /**
      * Default {@code executeAsync} in-flight budget. Chosen as a large number that a well-behaved
      * caller submitting bursts should never brush against in normal operation, while still being a
-     * REAL bound — every prior release shipped with no bound at all. Not a measured capacity number
+     * REAL bound, where an unbounded queue would grow without limit. Not a measured capacity number
      * for any deployment (see {@code Builder#maxInFlightAsyncCommands} and the production guide's
      * capacity section) — size it to your own measured profile if 10,000 is not appropriate.
      */

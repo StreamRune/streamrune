@@ -222,23 +222,23 @@ public interface OutboxPublisher {
    * <p><b>The default classifies every failure as {@link FailureKind#TRANSPORT}</b> — non-counting,
    * retried forever with capped backoff. A publisher wired as a lambda <em>cannot</em> override
    * this method ({@code @FunctionalInterface}), so the default governs every custom publisher that
-   * does not classify its own failures — and the old {@code ENTRY} default meant ANY repeated
-   * transport-ish exception (broker down, DNS failure, connection refused) burned the retry ladder
+   * does not classify its own failures — and a counting default would let ANY repeated
+   * transport-ish exception (broker down, DNS failure, connection refused) burn the retry ladder
    * and mass-terminal-{@code FAILED} the backlog: a permanent gap plus the silent same-aggregate
    * reorder a {@code FAILED} head causes once it stops gating its successors. The trade this
    * default accepts is a genuinely poisoned entry retrying indefinitely (and holding its
    * aggregate's head): a <em>loud, recoverable stall</em> — the entry's retry cadence escalates
    * toward the poller's 60s backoff cap on the entry's OWN transport streak, even while surrounding
-   * traffic confirms (the escalation once held only for broker-wide outages, and a poisoned entry
-   * amid healthy traffic re-published at {@code initialDelay} every ~1s forever), the poller's
-   * aggregated transport WARN fires on every cycle the entry fails, and the pending gauge holds the
-   * backlog — versus the silent loss and silent ordering break the counting default produced. That
-   * is the same call the shipped publishers make for fleet-wide non-retriable conditions. A custom
-   * publisher that CAN attribute failures to a message should override this and return {@link
-   * FailureKind#ENTRY} for them, restoring its terminal ladder; one whose transport can leave a
-   * hand-off unresolved after {@code publish} throws should return {@link FailureKind#IN_FLIGHT}
-   * for that phase AND override {@link #inFlightHorizon()} — the two are a contract pair (see
-   * there).
+   * traffic confirms (the escalation holds per entry, not only for broker-wide outages, so a
+   * poisoned entry amid healthy traffic does not re-publish at {@code initialDelay} every ~1s
+   * forever), the poller's aggregated transport WARN fires on every cycle the entry fails, and the
+   * pending gauge holds the backlog — versus the silent loss and silent ordering break a counting
+   * default would produce. That is the same call the shipped publishers make for fleet-wide
+   * non-retriable conditions. A custom publisher that CAN attribute failures to a message should
+   * override this and return {@link FailureKind#ENTRY} for them, restoring its terminal ladder; one
+   * whose transport can leave a hand-off unresolved after {@code publish} throws should return
+   * {@link FailureKind#IN_FLIGHT} for that phase AND override {@link #inFlightHorizon()} — the two
+   * are a contract pair (see there).
    *
    * <p>The shipped publishers override this with the full three-way split: {@code
    * KafkaOutboxPublisher} (a bounded {@code send().get()} {@code

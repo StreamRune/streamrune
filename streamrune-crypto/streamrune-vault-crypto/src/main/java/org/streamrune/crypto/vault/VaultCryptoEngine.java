@@ -1125,11 +1125,11 @@ public final class VaultCryptoEngine implements CryptoEngine {
   /**
    * Backoff before the given retry (1-based): {@code retryDelay * 2^(retry-1)}, capped at {@link
    * #MAX_RETRY_BACKOFF}. Computed on doubles in nanosecond precision, as {@code RetryPolicy} does,
-   * so it can neither overflow nor shift by a wrapped distance: the former {@code long} shift slept
-   * for years from about the 30th retry and, from about the 57th, overflowed to a negative delay or
-   * wrapped its shift distance back to a short one. A {@code retryDelay} at or above the cap is
-   * used as configured for every retry: the cap stops the doubling, it never shortens what the
-   * operator asked for.
+   * so it can neither overflow nor shift by a wrapped distance: a {@code long} shift would sleep
+   * for years from about the 30th retry and, from about the 57th, overflow to a negative delay or
+   * wrap its shift distance back to a short one. A {@code retryDelay} at or above the cap is used
+   * as configured for every retry: the cap stops the doubling, it never shortens what the operator
+   * asked for.
    */
   static Duration retryBackoff(Duration retryDelay, int retry) {
     if (retry < 1) {

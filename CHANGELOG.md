@@ -195,11 +195,11 @@ Unreleased changes to read-model storage:
   an offset store the factory captured. `SubscriptionHealthContributor#register(name, subscription)`
   keeps a checkpoint source the four-argument `register` gave the name, so a subscription that
   registers itself leaves a routed projection's lag on that projection's own checkpoint.
-- **Checkpoint split.** `projection_offset` is renamed `subscription_checkpoint`, and
+- **Checkpoint split.** The event-store checkpoint table is `subscription_checkpoint`, and
   `readmodel_checkpoint` (a separate Flyway series, `db/readmodel-migration`, history table
   `flyway_schema_history_readmodel`) holds the checkpoints of projections committed with their read
   model. `PostgresSubscriptionCheckpointProcessor` is the fencing at-least-once processor.
-- **Processor capabilities.** `AtomicBatchProcessor#supportsFencing()` is replaced by
+- **Processor capabilities.** `AtomicBatchProcessor` declares
   `transactional()` and `fencesCheckpoint()`; every registration under real leadership needs
   `fencesCheckpoint()`.
 - **Integrations.** The default store is named `postgres` (bean `streamRuneDefaultReadModelStore`)
@@ -210,7 +210,7 @@ Unreleased changes to read-model storage:
   (`ProjectionProcessorResolution`) and the factory's separate projection-repository method are
   removed.
 
-Unreleased changes to the schema: the event-store table `projection_offset` is renamed
+Schema: the event-store checkpoint table is
 `subscription_checkpoint`, and `streamrune-postgres` ships a separate read-model migration series
 (`classpath:db/readmodel-migration`, its own Flyway history) that creates `readmodel_checkpoint`.
 The unique key of `saga_dead_letters` is `(saga_id, saga_type, event_offset)`, and
@@ -218,7 +218,7 @@ The unique key of `saga_dead_letters` is `(saga_id, saga_type, event_offset)`, a
 `SagaId` keep one dead-letter entry each at an offset, so a hold or a poison record of one type
 never replaces the other type's entry, and `SagaDeadLetterStore.publishShieldedIfAbsent` keeps only
 an entry at its full key. On PostgreSQL a `command_inbox` row keeps the number of events its command
-appended (`event_count`, in place of `global_offsets`), `PostgresCommandInbox.find` reads their
+appended (`event_count`), `PostgresCommandInbox.find` reads their
 offsets from `event_stream`, and the class has no public `tryClaim` or `backfillOffsets`. The
 PostgreSQL event-store baseline creates the function `streamrune_raise(text, text, text)`, through
 which an append reports a failed check. `SchemaValidator` refuses a schema whose function is
@@ -233,7 +233,7 @@ Unreleased changes to the PostgreSQL append:
   local measurement (PostgreSQL 17 in Docker, a simulated round trip of about 0.35 ms, outbox and
   audit on) one store commits about 3,100 to 3,400 single-event appends per second with 8 to 128
   clients, against 450 to 480 with one round trip per statement; the disk's flush and the round trip
-  move the number. The SQLite backend keeps its write lock and is unchanged.
+  move the number. The SQLite backend keeps its write lock.
 - **Global write lane.** An append takes its offsets under a row lock: the baseline creates
   `global_offset_lock`, one row that every append locks (`SELECT ... FOR UPDATE`) and none updates,
   and the function `streamrune_take_offsets(integer)`, which takes the lock, reads
@@ -335,47 +335,47 @@ Unreleased changes to how the integrations open their stores (Changed):
   dead-letter store are one instance each, shared by every injection point.
 - **`ReadModelStore.DEFAULT`.** The default read-model store is named after the backend
   (`postgres`). `@ProjectionConfig(readModelStore = ReadModelStore.DEFAULT)`, the text `default`,
-  routes a projection to it whatever that name is, and no store may be named `default`. The
-  constant `ProjectionStoreRouting.DEFAULT_STORE` is removed: routing takes the default store's
+  routes a projection to it whatever that name is, and no store may be named `default`. There
+  is no constant `ProjectionStoreRouting.DEFAULT_STORE`: routing takes the default store's
   name from the backend.
 - **A store the event store cannot write in its append fails the start.** The event store writes
   the outbox, the command inbox and the event audit store in the transaction of its append, so an
   `OutboxStore` paired with an `OutboxEventMapper`, a `CommandInbox` or an `EventAuditStore` bean
   that is not the backend's own type fails when the framework's event store factory is built,
   with an `IllegalArgumentException` ending in `build it from this backend's BackendStores`. The
-  three integrations refuse it the same way, and `CommandInboxWiringValidator` is removed from
-  `streamrune-integration-api`.
+  three integrations refuse it the same way, and `streamrune-integration-api` has no
+  `CommandInboxWiringValidator`.
 - **The beans the event store takes are found by their interfaces.** The command bus and the event
   store take the same `CommandInbox` bean, so an application's `CommandInbox` bean of the backend's
   type is the event store's inbox too, whatever type its bean method declares. An application's
   `EventAuditStore` bean is wired into the event store whether or not `streamrune.event-audit-enabled`
-  is set. On Spring and Quarkus an outbox store bean declared as `OutboxStore` now reaches the event
+  is set. On Spring and Quarkus an outbox store bean declared as `OutboxStore` reaches the event
   store, not only one declared as `PostgresOutboxStore`.
 - **Retention sweepers follow the backend's stores.** The outbox retention sweeper runs for any
   `OutboxStore` bean on all three integrations, so an outbox store built with
-  `stores.outboxStore(...)` and declared as `OutboxStore` is pruned; on Spring and Quarkus it ran
-  only for a bean declared as `PostgresOutboxStore`. On Spring, as on Quarkus and Micronaut, the
+  `stores.outboxStore(...)` and declared as `OutboxStore` is pruned, as is one declared as
+  `PostgresOutboxStore`. On Spring, as on Quarkus and Micronaut, the
   inbox and saga dead-letter sweepers sweep an application bean declared as `PostgresCommandInbox`
   / `PostgresSagaDeadLetterStore`, and otherwise the backend's own store from `BackendStores`
   whenever a `DataSource` exists: an application bean that returns `stores.commandInbox()` keeps
   its sweeper, and an application store of another type is never swept. On Quarkus the WARN that
   no saga dead-letter sweeper exists fires only without a `DataSource`, and names that case.
 - **Two unqualified inboxes on Quarkus.** With two unqualified `CommandInbox` beans on
-  Quarkus, the event store gets no inbox, as the command bus already did, instead of the
+  Quarkus, the event store gets no inbox, as the command bus gets none, and not the
   framework's PostgreSQL inbox.
 - **`CryptoBackend` bean.** With a crypto engine enabled, each integration declares a
   `CryptoBackend` bean (`org.streamrune.crypto`) that builds the engine's stores for the selected
   backend. An application bean of that type makes the injection ambiguous.
 - **Micronaut eager singletons.** With `eagerInitSingletons`, creating the default read-model store
-  bean now opens the `BackendStores` bundle and creates the crypto engine; the store itself is still
+  bean opens the `BackendStores` bundle and creates the crypto engine; the store itself is still
   created only when the stores are selected, and opening the bundle touches no table.
 - **Outbox warning.** With only one of an `OutboxEventMapper` and an `OutboxStore` bean, the `WARN`
-  now asks for "an OutboxStore" (it named "a PostgresOutboxStore"), and on Spring and Quarkus it
-  also fires for an outbox store of another type without a mapper, which was silent.
+  asks for "an OutboxStore", and on Spring and Quarkus it
+  also fires for an outbox store of another type without a mapper.
 - **Crypto engine resolution.** Every framework store bean takes the `CryptoEngine` through the
   `BackendStores` bean. Several `CryptoEngine` beans with none marked primary fail once, when the
   bundle opens, with one message naming the event store, the saga store and the default read-model
-  store, in place of one message per store; the failure can surface through whichever store bean is
+  store, and not one message per store; the failure can surface through whichever store bean is
   created first, and on Quarkus through `StreamRuneConfigValidator`'s lookups at startup. On
   Micronaut, two engines fail the start also when the application supplies its own event store
   factory and command bus, because the retention sweepers open the bundle. An application
@@ -438,7 +438,7 @@ Added
   `streamrune.outbox.flush-interval`, which stays as the safety net. After a failed cycle, and after
   one that used its drain budget, the relay waits the whole interval, and after a failure of
   delivery it stays on its interval until a cycle delivers again (a failed claim, the store's
-  failure, does not keep it there); retry delays, backoff, leases and ordering are unchanged.
+  failure, does not keep it there); retry delays, backoff, leases and ordering are as configured.
 - **Native image registration.** The three integrations register the two SQLite backend classes for
   reflection, the SQLite schema scripts as resources and the instance guard's foreign downcalls;
   the Quarkus integration also registers the constructor of the driver class `org.sqlite.JDBC`,
@@ -496,9 +496,8 @@ Changed
 - **Spring health reads the head through the `EventStore` bean.** `StreamRuneHealthIndicator` reports
   `eventStore.lastGlobalOffset` from `EventStore.lastGlobalOffset()`, as the Quarkus and Micronaut
   checks do, instead of querying `event_stream` itself, so the detail is the same on every backend.
-  The detail `eventStore.lastEventTimestamp` is gone, on PostgreSQL too, and without an `EventStore`
-  bean the check reports no `eventStore.*` detail. The constructor that took the relay contributor
-  third takes the `EventStore` third and the relay contributor fourth.
+  The check reports no `eventStore.lastEventTimestamp` detail on any backend, and without an `EventStore`
+  bean the check reports no `eventStore.*` detail. The constructor takes the `EventStore` third and the relay contributor fourth.
 - **Backend-neutral messages.** The WARN of all three integrations when a cached crypto engine has
   no forget signal asks for "a DataSource on the selected backend's database"; the Quarkus failure
   to build the key-store engine names the backend ("Failed to build the postgres key-store
@@ -507,7 +506,7 @@ Changed
 - **Leadership default in the configuration metadata.** Spring's and Micronaut's metadata for
   `streamrune.subscription.single-active-consumer.enabled` declare no default, because it depends on
   the backend (`true` on `postgres`, `false` on `sqlite`); the value a PostgreSQL application gets is
-  unchanged.
+  `true`.
 - **`CachedCryptoEngine` waits at most 250 ms for a lock stripe on a cache miss.** Past that, the
   decrypt calls the engine without the stripe and caches nothing, instead of waiting without bound
   behind an erasure of a subject on the same stripe. An interrupted wait takes the same path. It
@@ -886,7 +885,7 @@ Unreleased fixes to projection discovery (Fixed):
   `getBeansOfType` does: a bean its factory disables is absent (when it was the only enabled one
   of its mode, the interceptor or runner is absent too), a `List<Projection>` bean gives its
   elements, and `@Order` or `Ordered` orders them. Its factory method,
-  `ProjectionFactory.inlineProjectionInterceptor`, takes the `ApplicationContext` in place of the
+  `ProjectionFactory.inlineProjectionInterceptor`, takes the `ApplicationContext`, not the
   list of projection beans.
 
 Unreleased changes to event, command and saga names (Changed):
@@ -1005,8 +1004,8 @@ Unreleased changes to event, command and saga names (Changed):
   on its own stream stamped `UNKNOWN` (a command class renamed without keeping its stored name)
   quarantines the saga as an event naming mistake does; a compensation command is re-driven and
   counted. A key conflict on another stream, or `KNOWN`, still compensates.
-- **The dead-letter runner reads the bus's registry.** `DeadLetterRetryRunner.Builder.registerCommand`
-  is removed: the runner takes the registry of the `VirtualThreadCommandBus` or `StreamRune` it
+- **The dead-letter runner reads the bus's registry.** `DeadLetterRetryRunner.Builder` has no
+  `registerCommand`: the runner takes the registry of the `VirtualThreadCommandBus` or `StreamRune` it
   replays on, and needs `commandTypeRegistry(...)` for any other `CommandBus` (refused when it
   disagrees with the bus's). An entry whose stored name no registered command answers to executes
   nothing and counts no attempt (`RetryOutcome.UNKNOWN_COMMAND_TYPE`, metric
@@ -1059,13 +1058,13 @@ Unreleased changes to event, command and saga names (Changed):
   abstract: a saga returns a constant `SagaType`, and its rows, its saga dead-letter entries, the
   origin of the events its commands produce (`EventMetadata.sagaOrigin().sagaType()`), its lease
   (`saga:<sagaType>`), its metric tag and its health components carry that name. Renaming or moving
-  the state class changes nothing stored. `SagaType.fromClass` and
-  `SagaTimeoutRunner.Builder.sagaType` are removed; each runner reads `sagaType()` once, when it is
+  the state class changes nothing stored. There is no `SagaType.fromClass` and no
+  `SagaTimeoutRunner.Builder.sagaType`; each runner reads `sagaType()` once, when it is
   built, refuses a saga that returns `null` or throws, and a timeout runner claims the sagas its
   decider names (`sagaRunner(...)` of another name or another state class is refused).
   `SagaRunner.sagaType()`, `SagaTimeoutRunner.sagaType()` and
-  `SagaCompensationRetrySweeper.sagaType()` are public; `SagaTimeoutRunner.sagaTypeName()` and
-  `SagaCompensationRetrySweeper.sagaTypeName()` are removed (`sagaType().value()`).
+  `SagaCompensationRetrySweeper.sagaType()` are public; there is no
+  `sagaTypeName()` on either (use `sagaType().value()`).
   A saga name matches `^[a-z][a-z0-9._-]{0,99}$` (`SagaType.SYNTAX`, `SagaType.MAX_LENGTH` = 100),
   applied by the `SagaType` constructor at every door (a declaration, an origin read from event
   metadata, a row read from a store); the PostgreSQL baseline declares `saga_state.saga_type` and
@@ -1136,8 +1135,8 @@ Unreleased changes to event, command and saga names (Changed):
   and `org.streamrune.runtime.SagaSkippedWhileFaultedException` as constants, and the entry of a
   start that met another saga type's row `org.streamrune.core.saga.SagaTypeCollisionException`, so
   moving any of the three classes changes nothing stored.
-- **`BaseProjection` takes its name.** The one-argument constructor, which derived the name of the
-  read models from the class name, is removed: every projection passes its name to
+- **`BaseProjection` takes its name.** There is no one-argument constructor that derives the name of the
+  read models from the class name: every projection passes its name to
   `BaseProjection(repository, projectionName)`, so renaming a projection class leaves its read
   models where they are.
 - **The documented query for the GDPR audit rows escapes its underscore.** In a `LIKE` pattern an
@@ -1179,7 +1178,7 @@ under `META-INF`, and sets `SPDX-License-Identifier: BUSL-1.1` in its manifest.
 | `streamrune-kafka-outbox` | `:streamrune-outbox:streamrune-kafka-outbox` | `org.streamrune.outbox.kafka` | `KafkaOutboxPublisher`. |
 | `streamrune-rabbitmq-outbox` | `:streamrune-outbox:streamrune-rabbitmq-outbox` | `org.streamrune.outbox.rabbitmq` | `RabbitMqOutboxPublisher` (publisher confirms). |
 
-The PostgreSQL event store module moved from `streamrune-eventstore/streamrune-postgres` to `streamrune-postgres` at the repository root, so its Gradle project is `:streamrune-postgres`; the artifact id `streamrune-postgres` and the package `org.streamrune.postgres` are unchanged.
+The PostgreSQL event store module lives at `streamrune-postgres` in the repository root, so its Gradle project is `:streamrune-postgres`; its artifact id is `streamrune-postgres` and its package `org.streamrune.postgres`.
 
 ### API stability
 

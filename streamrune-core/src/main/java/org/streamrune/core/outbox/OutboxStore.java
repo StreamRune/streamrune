@@ -399,11 +399,10 @@ public interface OutboxStore {
    * absolute instant.</b> The store sets {@code next_retry_at = }<i>storeNow</i>{@code + backoff}
    * using the SAME clock that {@link #loadPending} evaluates {@code next_retry_at} against (the
    * database {@code NOW()} for the Postgres store). Passing an instant computed on the relay JVM's
-   * wall clock — as this once did — lets a relay whose clock lags the store write an already-past
-   * {@code next_retry_at}, collapsing exponential backoff into a per-poll retry storm and
-   * exhausting the retry ladder prematurely under a broker outage. Passing a {@link Duration} keeps
-   * the backoff on one clock and immune to relay/store clock skew, mirroring the reclaim-lease
-   * cutoff.
+   * wall clock would let a relay whose clock lags the store write an already-past {@code
+   * next_retry_at}, collapsing exponential backoff into a per-poll retry storm and exhausting the
+   * retry ladder prematurely under a broker outage. Passing a {@link Duration} keeps the backoff on
+   * one clock and immune to relay/store clock skew, mirroring the reclaim-lease cutoff.
    *
    * @param id the entry to update
    * @param attempts total number of delivery attempts made so far

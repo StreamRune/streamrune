@@ -517,11 +517,11 @@ public final class SchemaValidator {
    * (a third-party engine's own tables), there is no basis for column claims and the check stays
    * presence-only rather than raising bogus errors.
    *
-   * <p>"The remaining name" is load-bearing and now enforced: the inference holds only when EXACTLY
-   * ONE reported name falls outside the fixed set. A set carrying a fourth table — a decorating
-   * {@code CryptoEngine} adding its own, which {@code CachedCryptoEngine} makes possible by passing
-   * the delegate's set straight through — would get the key-table columns applied to that table
-   * too, producing three bogus {@code Missing column} ERRORs and a boot abort on a schema that is
+   * <p>"The remaining name" is load-bearing and enforced: the inference holds only when EXACTLY ONE
+   * reported name falls outside the fixed set. A set carrying a fourth table — a decorating {@code
+   * CryptoEngine} adding its own, which {@code CachedCryptoEngine} makes possible by passing the
+   * delegate's set straight through — would get the key-table columns applied to that table too,
+   * producing three bogus {@code Missing column} ERRORs and a boot abort on a schema that is
    * actually complete. When the difference is ambiguous, every unknown name falls back to
    * presence-only: losing a column check in an exotic topology is strictly better than failing a
    * correct deployment's boot.

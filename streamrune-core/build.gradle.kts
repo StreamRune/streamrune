@@ -54,9 +54,9 @@ tasks.named("check") { dependsOn(verifyPublishedJackson) }
 // BUILD SUCCESSFUL, while the same tree with `--rerun` failed the ratchet.
 //
 // Declaring the scanned tree as an input makes the task re-run exactly when what it scans
-// changes. The cost is honest and bounded: a main-source edit in any module now re-runs core's
+// changes. The cost is honest and bounded: a main-source edit in any module re-runs core's
 // test suite. Editing a leaf module (say streamrune-quarkus) is the only case that pays anything
-// new — an edit to core/runtime already invalidated most of the repo's test tasks through the
+// extra — an edit to core/runtime already invalidates most of the repo's test tasks through the
 // ordinary dependency graph.
 //
 // THE NEXT DEFECT THIS COULD BECOME: these globs drifting away from the test's own

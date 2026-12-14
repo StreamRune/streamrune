@@ -89,15 +89,13 @@ public class ProjectionAutoConfig {
   private static final String INLINE_INTERCEPTOR = "streamRuneInlineProjectionInterceptor";
 
   /**
-   * {@code @ConditionalOnProperty(..., havingValue = "true")} required an EXACT {@code "true"}
-   * match, so a non-canonical truthy spelling ({@code on}, {@code yes}, {@code 1}) did not match
-   * {@code havingValue} and therefore silently DISABLED this whole auto-config — the opposite of
-   * the operator's intent, and inconsistent with Quarkus ({@code ProjectionProducer}, already
-   * routed through {@code RelaxedBoolean}) and Micronaut, whose {@code @Requires(notEquals =
-   * "false")} kept those same spellings ENABLED. Routes the property through the same {@code
-   * RelaxedBoolean} parser every other StreamRune boolean knob uses, so all three runtimes agree on
-   * every spelling. Absent (or blank) defaults to enabled, mirroring the old {@code matchIfMissing
-   * = true}.
+   * Routes the property through the same {@code RelaxedBoolean} parser every other StreamRune
+   * boolean knob uses, so all three runtimes agree on every spelling. A plain
+   * {@code @ConditionalOnProperty(..., havingValue = "true")} would require an EXACT {@code "true"}
+   * match, so a non-canonical truthy spelling ({@code on}, {@code yes}, {@code 1}) would silently
+   * DISABLE this whole auto-config — the opposite of the operator's intent, and inconsistent with
+   * Quarkus ({@code ProjectionProducer}, routed through {@code RelaxedBoolean}) and Micronaut.
+   * Absent (or blank) defaults to enabled.
    */
   static final class AutoDiscoveryEnabledCondition implements Condition {
     @Override

@@ -518,7 +518,7 @@ public final class StreamRuneContext {
       // rejection, and it must not survive a rewrite — a truncated or scrubbed correlation id is a
       // DIFFERENT id, which would silently break the very correlation the id exists to provide and
       // orphan the replayed command from the events it already produced. That asymmetry is the
-      // whole reason the two halves of the baggage value policy now live in two places.
+      // whole reason the two halves of the baggage value policy live in two places.
       baggage = BaggageAllowlist.sanitize(baggage);
     }
 
@@ -532,15 +532,15 @@ public final class StreamRuneContext {
      * scopedTo} its charset arm, {@link IdConstraints#requireNoControlCharacters}.)
      *
      * <p><b>All three attacker-influenced values are bounded here, identity included.</b> {@code
-     * userId} was the one this door originally waved through, on the unstated assumption that an
-     * identity is trustworthy because it is authenticated. It is not the same thing: in
-     * header-identity mode ({@code X-User-Id} with no resolver wired, or {@code
-     * trust-user-id-header=true}) it is client-supplied outright, and in authenticated mode it is
-     * whatever the identity provider asserted — a JWT {@code sub}, a self-service signup username.
-     * "Authenticated" says who sent it, not that it is bounded or charset-safe. It then travels the
-     * identical path the other two bounds exist to protect ({@code EventMetadata.userId} into
-     * plaintext, immutable, unshreddable {@code event_stream.metadata}, and the command audit), and
-     * it is the field {@code Authorization.requireOwner} authorizes against.
+     * userId} is bounded too, although it is tempting to treat an identity as trustworthy because
+     * it is authenticated. That is not the same thing: in header-identity mode ({@code X-User-Id}
+     * with no resolver wired, or {@code trust-user-id-header=true}) it is client-supplied outright,
+     * and in authenticated mode it is whatever the identity provider asserted — a JWT {@code sub},
+     * a self-service signup username. "Authenticated" says who sent it, not that it is bounded or
+     * charset-safe. It then travels the identical path the other two bounds exist to protect
+     * ({@code EventMetadata.userId} into plaintext, immutable, unshreddable {@code
+     * event_stream.metadata}, and the command audit), and it is the field {@code
+     * Authorization.requireOwner} authorizes against.
      *
      * <p><b>Why rejected and not truncated.</b> Baggage is truncated on the constructor because it
      * is telemetry: a capped value loses information and breaks nothing. An identity is not

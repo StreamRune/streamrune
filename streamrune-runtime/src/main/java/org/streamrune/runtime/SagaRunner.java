@@ -2352,8 +2352,8 @@ public final class SagaRunner<S extends SagaState> {
      * without dispatching anything — exactly as the three out-of-band re-drivers already do on the
      * same durable {@code episode_claimed_at} anchor. The event path is the ONLY re-driver with no
      * leadership gate, so it runs on every replica and is the likeliest of the four to fire — which
-     * is exactly why the auto-configurations now arm it from the same property rather than leaving
-     * it to each application.
+     * is exactly why the auto-configurations arm it from the same property rather than leaving it
+     * to each application.
      */
     public Builder<S> inboxRetentionMaxAge(Duration inboxRetentionMaxAge) {
       this.inboxRetentionMaxAge = inboxRetentionMaxAge;

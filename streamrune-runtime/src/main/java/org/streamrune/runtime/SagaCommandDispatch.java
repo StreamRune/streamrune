@@ -104,12 +104,12 @@ final class SagaCommandDispatch {
    * evidence exists. That is exactly the reading the circuit breaker already gives it ("this
    * callback carries no evidence"), and exactly the reading given to the framework's OWN admission
    * gate, {@link CircuitBreakerOpenException} — a veto that happens to throw rather than return
-   * {@code false}. Binning a user veto as a permanent business rejection therefore contradicted
-   * both, and one maintenance window terminally FAILED every in-flight saga with its undo never
-   * run. Every consumer now abstains instead: the forward loop leaves the saga untouched and
-   * propagates for redelivery ({@link #isRetryLater}), and {@link #compensateAndClassify} keeps the
-   * episode {@code COMPENSATING} for the resume paths — never {@code COMPENSATED} (that protection
-   * is intact) and never terminal {@code FAILED}.
+   * {@code false}. Binning a user veto as a permanent business rejection would contradict both, and
+   * one maintenance window would terminally FAIL every in-flight saga with its undo never run.
+   * Every consumer abstains instead: the forward loop leaves the saga untouched and propagates for
+   * redelivery ({@link #isRetryLater}), and {@link #compensateAndClassify} keeps the episode {@code
+   * COMPENSATING} for the resume paths — never {@code COMPENSATED} (that protection holds) and
+   * never terminal {@code FAILED}.
    *
    * <p><b>The context built here is a RECONSTRUCTION, not an ingress.</b> The correlation id is
    * {@code origin.correlationId()} — the reserved prefix, then the saga type and the saga id

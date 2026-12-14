@@ -381,12 +381,11 @@ public final class OutboxPoller implements AutoCloseable {
    * has already been logged at ERROR by this relay. The violation is a property of the WIRING, not
    * of one entry, so the full explanation is logged once per relay: a post-hand-off outage
    * classifies the whole claimed batch {@code IN_FLIGHT} every cycle, and one ERROR per entry per
-   * cycle would be the exact log storm that was removed. The {@code
-   * streamrune.outbox.in_flight_horizon_violation} metric still fires per held entry, so the RATE
-   * stays observable after the one-time log. {@code volatile} because a {@code close()}/{@code
-   * start()} pair hands the poll body to a different thread. Normally mutated only by the thread
-   * running a cycle; on the self-close path two threads may both set it, which is harmless for a
-   * flag that is only ever set to {@code true}.
+   * cycle would be a log storm. The {@code streamrune.outbox.in_flight_horizon_violation} metric
+   * still fires per held entry, so the RATE stays observable after the one-time log. {@code
+   * volatile} because a {@code close()}/{@code start()} pair hands the poll body to a different
+   * thread. Normally mutated only by the thread running a cycle; on the self-close path two threads
+   * may both set it, which is harmless for a flag that is only ever set to {@code true}.
    */
   private volatile boolean zeroHorizonViolationLogged;
 
@@ -1486,10 +1485,10 @@ public final class OutboxPoller implements AutoCloseable {
    * exception to hand to {@link OutboxPublisher#classifyFailure} — so it is binned with the
    * unclassifiable default: non-counting {@code TRANSPORT}. It is deliberately NOT binned {@code
    * IN_FLIGHT}: holding the claim on a shape the wiring never declared would trip the zero-horizon
-   * violation guard by design, and nothing proves a hand-off happened. The old {@code ENTRY}
-   * binning walked the counting ladder to terminal {@code FAILED} for exactly the nack/timeout
-   * shapes now classified as non-counting — reproducing the mass-FAIL the TRANSPORT default
-   * removed, from any custom {@code publishBatch} that followed this method's own javadoc.
+   * violation guard by design, and nothing proves a hand-off happened. Binning it {@code ENTRY}
+   * would walk the counting ladder to terminal {@code FAILED} for exactly the nack/timeout shapes
+   * classified as non-counting — reproducing the mass-FAIL the TRANSPORT default avoids, from any
+   * custom {@code publishBatch} that followed this method's own javadoc.
    *
    * <p><b>Cadence vs ladder.</b> Only the TRANSPORT path adds a streak — the stronger of the
    * relay-wide {@link #transportStreak} and the entry's own {@link #entryTransportStreaks rung} —

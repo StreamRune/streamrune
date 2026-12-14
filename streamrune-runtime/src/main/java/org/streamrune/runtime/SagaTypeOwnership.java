@@ -214,7 +214,7 @@ public final class SagaTypeOwnership {
     for (String type : found.endedOnly()) {
       LOG.warn(
           "The saga store holds only ended sagas of the saga type {}, which no SagaRunner of this"
-              + " application drives: a saga type that was renamed or removed. They are kept;"
+              + " application drives: a saga type renamed or removed. They are kept;"
               + " retype or delete them as {} says.",
           type,
           RUNBOOK);

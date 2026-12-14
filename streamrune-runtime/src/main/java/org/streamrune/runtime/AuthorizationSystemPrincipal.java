@@ -17,10 +17,10 @@ import org.streamrune.core.types.LogSanitizer;
  * two authorization interceptors — {@link AnnotationAuthorizationInterceptor} (declarative
  * {@code @RequireRole}/{@code @RequirePermission}) and {@link AuthorizationCommandInterceptor} (a
  * programmatic {@code CommandAuthorizationPolicy}) — and both are auto-registered by all three
- * integrations. Only the first of them originally learned that a saga acts as the SYSTEM; the
- * second was left behind and kept asking its policy about an anonymous caller on every saga path.
- * Holding the marker test, the principal labels and the WARN-once-then-DEBUG recording in one place
- * is what stops the next fix from landing on one twin and not the other.
+ * integrations. Both must learn that a saga acts as the SYSTEM; otherwise one of them keeps asking
+ * its policy about an anonymous caller on every saga path. Holding the marker test, the principal
+ * labels and the WARN-once-then-DEBUG recording in one place keeps the two twins from drifting
+ * apart.
  *
  * <p>The recorded log line is the reason a skip is safe to have at all: the absence of such a
  * record means the per-user check ran, so "the system executed this" is always distinguishable from

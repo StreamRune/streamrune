@@ -22,13 +22,13 @@ public class StreamRuneFailureAnalyzer
     }
 
     if (beanType.contains("CryptoEngine")) {
-      // Name only knobs that actually exist. The old remedy named a single
-      // "provider" selector key that NOTHING reads (a pre-1.0 leftover) — each backend is enabled
-      // by its own streamrune.crypto.<backend>.enabled flag (@ConditionalOnProperty on the five
+      // Name only knobs that actually exist. There is no single "provider"
+      // selector key — each backend is enabled by its own streamrune.crypto.<backend>.enabled flag
+      // (@ConditionalOnProperty on the five
       // *CryptoEngineConfiguration classes) plus that backend's required companion settings. A
       // guard test asserts every streamrune.* key this class names is a real, bound-or-read
-      // property (StreamRuneFailureAnalyzerTest), so a renamed knob can never strand an operator
-      // in a boot-failure outage again.
+      // property (StreamRuneFailureAnalyzerTest), so a renamed knob cannot strand an operator
+      // in a boot-failure outage.
       return new FailureAnalysis(
           "StreamRune encryption is enabled but no CryptoEngine bean was found.",
           "Register a CryptoEngine bean, or enable exactly one built-in backend: "

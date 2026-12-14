@@ -13,11 +13,10 @@ import org.streamrune.core.Internal;
  * retention window is framework-built and therefore configured automatically — {@code
  * SagaCompensationRetrySweeper} by each integration's {@code SagaCompensationRetryLifecycle} — or
  * documented as the application's job on its own builder ({@code SagaTimeoutRunner}, {@code
- * SagaDeadLetterReplayer}). The event path had neither: a deployment that set the property got the
- * guard on the sweeper and nowhere near the event path, which is the one re-driver with <b>no
- * leadership gate</b> — it runs on every replica and is the likeliest of the four to fire. A fix
- * that does not reach the default wiring is not a fix, so the auto-configurations now push the
- * property in here.
+ * SagaDeadLetterReplayer}). The event path has neither: a deployment that sets the property would
+ * get the guard on the sweeper and nowhere near the event path, which is the one re-driver with
+ * <b>no leadership gate</b> — it runs on every replica and is the likeliest of the four to fire.
+ * The guard has to reach the default wiring, so the auto-configurations push the property in here.
  *
  * <p><b>The application still wins.</b> {@code applyDefault} only touches a runner whose builder
  * never named {@link SagaRunner.Builder#inboxRetentionMaxAge(Duration)}, so an explicit value —
