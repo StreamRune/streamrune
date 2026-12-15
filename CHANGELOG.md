@@ -14,7 +14,7 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
-## [1.0.0] — unreleased
+## [1.0.0] — 2026-12-15
 
 The first release of StreamRune, a CQRS / Event Sourcing framework for Java 25: PostgreSQL-native,
 multi-framework (Spring Boot, Quarkus, Micronaut), GDPR-ready. Explicit, readable code — no
