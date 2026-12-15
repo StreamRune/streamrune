@@ -48,6 +48,17 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
     return ((ReferenceApplication) application).configurationDefaults();
   }
 
+  /** The reference application models an integration without a Bean Validation provider. */
+  @Override
+  protected boolean logsThatCommandValidationHasNothingToCheck() {
+    return true;
+  }
+
+  @Override
+  protected boolean checksConstraintsOfAPlainCommand() {
+    return false;
+  }
+
   @Override
   protected Duration patience() {
     return Duration.ofSeconds(2);
@@ -179,6 +190,12 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
       case LEADERSHIP_READ_BY_THE_SAGA_TYPE_CHECK ->
           this::aSagaTypeWhoseLeaseAnotherProcessHoldsLiveStarts;
       case SAGA_TYPES_WATCHED -> this::theHealthCarriesTheWatchOverTheStoredSagaTypes;
+      case UNCHECKED_CONSTRAINTS_REFUSED ->
+          this::commandValidationRefusesACommandWhoseConstraintsWouldNotBeChecked;
+      case VALIDATION_SWITCH_READ ->
+          this::commandValidationSwitchedOffStartsWithAConstrainedCommand;
+      case NO_VALIDATION_WARNING_WITHOUT_CONSTRAINTS ->
+          this::commandValidationWithNothingToCheckStartsWithoutAWarning;
     };
   }
 

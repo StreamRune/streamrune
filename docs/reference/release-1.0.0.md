@@ -1525,7 +1525,14 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   `SagaRetentionValidator`, `SagaStateCryptoValidator`, `StreamRuneAuthorizationValidator`,
   `StreamRuneCommandNamesValidator` (the command names every command bus stores),
   `StreamRuneRequestIdentityValidator`, the `@Encrypted`-without-engine check, and the JVM check
-  (`GraalJitGuard`, see Operations; `streamrune.jvm.allow-graal-jit`). The validator the
+  (`GraalJitGuard`, see Operations; `streamrune.jvm.allow-graal-jit`).
+  `CommandValidationStartupCheck` refuses the start for the Jakarta constraints of a registered
+  command that nothing would check (no Bean Validation provider on Spring Boot and Quarkus, no bean
+  introspection on Micronaut), as far as it can read them: it inspects registered command types and
+  the permitted subtypes of sealed ones, on Spring Boot and Quarkus logs a `WARN` naming an
+  interface or abstract class that
+  is not sealed, whose subtypes it cannot see, and in a native image reads only the members
+  registered for reflection. The validator the
   integrations share, `SagaRetentionValidator`, and `GraalJitGuard` are
   `@Internal`: the names a refused startup prints, not API. The command bus and the event store take
   one `CommandInbox` bean, and the backend refuses an inbox it cannot write in the append

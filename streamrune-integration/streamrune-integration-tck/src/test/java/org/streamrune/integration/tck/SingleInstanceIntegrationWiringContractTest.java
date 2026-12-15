@@ -51,6 +51,16 @@ class SingleInstanceIntegrationWiringContractTest extends IntegrationWiringContr
   }
 
   @Override
+  protected boolean logsThatCommandValidationHasNothingToCheck() {
+    return true;
+  }
+
+  @Override
+  protected boolean checksConstraintsOfAPlainCommand() {
+    return false;
+  }
+
+  @Override
   protected Duration patience() {
     return Duration.ofSeconds(2);
   }

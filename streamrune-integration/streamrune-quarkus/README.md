@@ -483,6 +483,7 @@ which keeps the bus producer itself even in an application that injects no `Comm
 | `StreamRuneRequestIdentityValidator` | Startup observer: logs the request-identity mode once and refuses startup when a command bus authorizes against the request identity but requests can have no identity |
 | `ProjectionIndexDeclarer` (`@Internal`) | Startup observer: declares every `ProjectionIndex` bean on the application's `ProjectionRepository` bean (the default read-model store's repository or its own) before the projection runners start; a refused key or a failed creation fails startup |
 | `StreamRuneAuthorizationValidator` | Startup observer: refuses startup when a command bus registers `@RequireRole`/`@RequirePermission` commands without an `AnnotationAuthorizationInterceptor` in its chain |
+| `CommandValidationStartupCheck` | Startup observer: with command validation enabled and no Bean Validation provider, refuses startup when a command bus registers a command that declares Jakarta constraints; otherwise logs one `WARN` naming registered interfaces and abstract classes that are not sealed, or one `INFO` line that command validation has nothing to check |
 | `StreamRuneRequestContextHolder` | Request-scoped holder carrying the parsed `RequestContext`; `ofCurrentRequest()` answers it for the request the calling thread serves, the source the command and query buses dispatch as (see [Request context propagation](#request-context-propagation)) |
 
 ## Request context propagation
@@ -657,6 +658,11 @@ bus.
 - **Crypto engine selection is build-time** — `streamrune.crypto.filesystem.enabled` and the
   `postgres`, `vault` and `aws` switches are read by `@IfBuildProperty`; overriding one to `false` at
   runtime fails fast at startup.
+- **Command validation in a native image** — without `quarkus-hibernate-validator`,
+  `CommandValidationStartupCheck` reads a command type's constraints by reflection, which in a
+  native image sees only what the image registers: a command type whose fields are not registered
+  for reflection is treated as declaring no constraint, and the start goes on. Keep the extension,
+  or register the command types for reflection.
 - **Native image** — `StreamRuneReflectionConfig` registers the framework's own value types
   and records, and the module
   ships `META-INF/native-image/org.streamrune/streamrune-quarkus/reachability-metadata.json` with the

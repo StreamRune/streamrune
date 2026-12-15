@@ -134,6 +134,7 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
           StreamRuneConfigValidator.class,
           ProjectionKeysValidator.class,
           StreamRuneAuthorizationValidator.class,
+          CommandValidationStartupCheck.class,
           StreamRuneCommandNamesValidator.class,
           StreamRuneRequestIdentityValidator.class,
           ProjectionIndexDeclarer.class,
@@ -524,6 +525,21 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
         .withConverter(Duration.class, 100, new DurationConverter())
         .withSources(new PropertiesConfigSource(properties, "application.properties", 250))
         .build();
+  }
+
+  /** No Bean Validation provider is on this module's test class path. */
+  @Override
+  protected boolean logsThatCommandValidationHasNothingToCheck() {
+    return true;
+  }
+
+  /**
+   * No Bean Validation provider is on this module's test class path (an application adds
+   * quarkus-hibernate-validator for one).
+   */
+  @Override
+  protected boolean checksConstraintsOfAPlainCommand() {
+    return false;
   }
 
   @Override

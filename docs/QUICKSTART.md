@@ -716,9 +716,12 @@ and lists no component (`show-components: always` lists them without their detai
 [Health checks](guide/production.md#health-checks).
 
 The integration also registers a command-validation interceptor (`streamrune.validation-enabled`,
-default `true`). Without a Bean Validation provider on the classpath it logs a warning at startup
-that command validation is disabled: add `spring-boot-starter-validation` to validate commands
-annotated with Jakarta constraints, or set `streamrune.validation-enabled: false`.
+default `true`), which needs a Bean Validation provider: add `spring-boot-starter-validation` to
+validate commands annotated with Jakarta constraints. Without a provider, an application whose
+commands declare no constraint starts and logs one `INFO` line that command validation has nothing
+to check, as this one does. A registered command that declares a constraint refuses the start,
+naming the command and why no provider could be bootstrapped: add the provider, or set
+`streamrune.validation-enabled: false` to run it without its constraints checked.
 
 ---
 

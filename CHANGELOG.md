@@ -104,6 +104,14 @@ jars. In brief:
   integrations: a trusted gateway's `X-User-Id` header when
   `streamrune.security.trust-user-id-header=true`, otherwise the authenticated principal, otherwise
   anonymous. Startup is refused when command authorization is configured and the mode is anonymous.
+- **Command constraints are checked or the start is refused.** With `streamrune.validation-enabled`
+  (default `true`), a registered command type, or a permitted subtype of a sealed one, that declares
+  Jakarta constraints the integration cannot check refuses the start, naming the command: on Spring
+  Boot and Quarkus without a Bean Validation provider (the refusal carries the bootstrap failure), on
+  Micronaut without a bean introspection. On Spring Boot and Quarkus without a provider, a
+  registered interface or abstract class that is not sealed, whose subtypes the check cannot see, is
+  named in a `WARN`; with none, the start logs one `INFO` line that command validation has nothing
+  to check. In a native image the check reads only the members registered for reflection.
 - **A subscription that cannot read says so, and a failing page waits for its backoff.** A read of
   the event stream that fails — the store is unreachable, or an event of the page cannot be read
   (an unregistered type, a payload that does not bind, an upcaster that throws) — keeps a
@@ -1193,7 +1201,8 @@ calls, not API. The wiring helpers and startup checks that only the integrations
 `@Internal`: the backend selection (`BackendSelection`) and the saga connection budget
 (`SagaConnectionBudget`) of `streamrune-integration-api`, the pool-size reader `ConnectionPools` of
 `streamrune-postgres`, and the integrations' saga parallelism check
-(`SagaParallelismStartupCheck`), projection key check (`ProjectionKeysValidator`, Quarkus) and
+(`SagaParallelismStartupCheck`), command validation check (`CommandValidationStartupCheck`,
+Quarkus), projection key check (`ProjectionKeysValidator`, Quarkus) and
 projection index declaration (`ProjectionIndexDeclarer`, Quarkus and Micronaut). The integrations
 always register their startup checks and index declaration themselves: declaring a bean of such a
 type adds a bean and does not disable or replace them. The Spring
