@@ -517,7 +517,8 @@ otherwise.
 
 In an integration, encryption is three things and no code beyond them: the `@Encrypted`
 annotation on the personal data, the properties that switch an engine on, and a `SnapshotPurger`
-bean. The plain-Java builder of the quick start's
+bean. An event that carries encrypted data is registered in the `EventTypeRegistry` bean like any
+other event. The plain-Java builder of the quick start's
 [Encryption-at-Rest](../QUICKSTART.md#9-encryption-at-rest-crypto-engine) section does not apply;
 the engines and their options are listed there and in the [configuration reference](configuration.md).
 
