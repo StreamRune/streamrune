@@ -15,11 +15,12 @@ import java.util.stream.Collectors;
 
 /**
  * The faults a forwarding decorator injects into the calls it forwards, and the count of those
- * calls. Every {@code Forwarding*} store of the kit takes one ({@link FaultInjectingEventStore},
- * {@link FaultInjectingSagaStore}, {@link FaultInjectingSagaDeadLetterStore}, {@link
- * FaultInjectingDeadLetterQueue}, {@link FaultInjectingOffsetStore}, {@link
- * FaultInjectingProjectionDeadLetterStore}, {@link FaultInjectingOutboxStore}), and so does {@link
- * FaultInjectingCommandBus}; each consults it on every call, before and after the delegate runs:
+ * calls. Every {@code FaultInjecting*} store of the kit takes one ({@link
+ * FaultInjectingEventStore}, {@link FaultInjectingSagaStore}, {@link
+ * FaultInjectingSagaDeadLetterStore}, {@link FaultInjectingDeadLetterQueue}, {@link
+ * FaultInjectingOffsetStore}, {@link FaultInjectingProjectionDeadLetterStore}, {@link
+ * FaultInjectingOutboxStore}), and so does {@link FaultInjectingCommandBus}; each consults it on
+ * every call, before and after the delegate runs:
  *
  * <pre>{@code
  * var faults = FaultSchedule.none().crashAfter("saveOffset");
