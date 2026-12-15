@@ -107,15 +107,19 @@ quarkus.datasource.password=${DB_PASSWORD}
 validates with Quarkus' `Validator`, which knows the constraints of the classes in Quarkus' index
 only: the application's own classes, and those of a dependency that ships a Jandex index or a
 `META-INF/beans.xml`. Commands compiled in a module of their own (a `domain` jar) are outside the
-index until the application indexes that module:
+index until the application indexes that module, and so are the constraints a command inherits
+from a supertype compiled in an unindexed module:
 
 ```properties
 quarkus.index-dependency.domain.group-id=com.example
 quarkus.index-dependency.domain.artifact-id=domain
 ```
 
-A registered command that declares constraints the `Validator` does not know of refuses the start,
-naming the command and these remedies.
+A registered command that declares constraints the validator of the command validation
+interceptor does not know of refuses the start, naming the command and these remedies: index the
+module that compiles it and that of each supertype that declares its constraints. The check reads
+the validator of the interceptor that runs, the framework's or a `BeanValidationInterceptor` bean
+of the application.
 
 ### The beans the application supplies
 
@@ -523,9 +527,10 @@ constraints and has no introspection refuses the start, naming the command: anno
 `BeanValidationInterceptor` bean of your own over a validator that reads classes by reflection
 (Hibernate Validator), or set `streamrune.validation-enabled=false`. Micronaut's validator checks a
 constraint on a type argument (`List<@NotBlank String>`, `Map<String, @Min(1) Integer>`) and a
-cascade through one (`List<@Valid Line>`) only when `micronaut-validation-processor` compiled the
-command, as the build file above declares it; an introspected command with such a constraint
-compiled without the processor refuses the start, naming the processor. The Micronaut Gradle plugin
+cascade through one (`List<@Valid Line>`), and a constraint a command inherits from an interface,
+only when `micronaut-validation-processor` compiled the command, as the build file above declares
+it; an introspected command with such a constraint compiled without the processor refuses the
+start, naming the processor. The Micronaut Gradle plugin
 also adds the processor by itself when the build declares a dependency of the group
 `io.micronaut.validation`. A constraint on a field the introspection exposes as no property (a
 field without a getter, in a class that is not a record) refuses the start too. A command the

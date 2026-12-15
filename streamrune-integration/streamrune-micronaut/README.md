@@ -146,7 +146,7 @@ comes from — see [Request identity](#request-identity).
 | `StreamRuneRequestIdentityValidator` | Startup listener: logs the request-identity mode once and refuses startup when a command bus authorizes against the request identity but requests can have no identity |
 | `ProjectionIndexDeclarer` (`@Internal`) | Startup listener: declares every `ProjectionIndex` bean on the application's `ProjectionRepository` bean (the default read-model store's repository or its own) before the projection runners start; a refused key or a failed creation fails startup |
 | `StreamRuneAuthorizationValidator` | Startup listener: refuses startup when a command bus registers `@RequireRole`/`@RequirePermission` commands without an `AnnotationAuthorizationInterceptor` in its chain |
-| `CommandValidationStartupCheck` | Startup listener: refuses startup when a command bus validates through Micronaut's validator and registers a command whose Jakarta constraints that validator would not check: no bean introspection, a constraint or cascade on a type argument compiled without `micronaut-validation-processor`, or a constrained field the introspection exposes as no property |
+| `CommandValidationStartupCheck` | Startup listener: refuses startup when a command bus validates through Micronaut's validator and registers a command whose Jakarta constraints that validator would not check: no bean introspection, a constraint or cascade on a type argument, or one inherited from an interface, compiled without `micronaut-validation-processor`, or a constrained field the introspection exposes as no property |
 | `StreamRuneContextHelper` | The request context of the request the calling thread serves, where `StreamRuneContext.CURRENT` is not bound: the context the filter stored on the current request, and otherwise a ThreadLocal mirror kept in sync by Micronaut's `PropagatedContext` (see [Context Propagation](#context-propagation)) |
 | `UnboundRequestContextQueryBus` (`streamrune-runtime`) | The `QueryBus` bean's outer layer: a query dispatched where `StreamRuneContext.CURRENT` is not bound runs under the request's context (see [Context Propagation](#context-propagation)) |
 | `StreamRuneLifecycle` | Starts `MultiProjectionRunner`, `ScheduledProjectionRunner`, `OutboxPoller`, the outbox, inbox, saga dead-letter and command dead-letter retention sweepers, and `DeadLetterRetryRunner` on context startup and closes them on shutdown |
@@ -576,8 +576,8 @@ and has no introspection refuses the start, naming the command; annotate it, dec
 `streamrune.validation-enabled=false`.
 
 The validator descends into a type argument — a constraint such as `List<@NotBlank String>` or
-`Map<String, @Min(1) Integer>`, a cascade such as `List<@Valid Line>` — only when
-`micronaut-validation-processor` compiled the command:
+`Map<String, @Min(1) Integer>`, a cascade such as `List<@Valid Line>` — and sees a constraint a
+command inherits from an interface only when `micronaut-validation-processor` compiled the command:
 
 ```kotlin
 dependencies {
