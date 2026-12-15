@@ -725,11 +725,17 @@ a deployment switches an area without a rebuild.
   With `NOOP` nothing is traced, the keys do nothing, no event carries a
   span context, and the cost is one branch per traced call. Any other SDK makes StreamRune start
   its spans and write their span context into every event's metadata and every outbox row: one
-  without an exporter (`otel.traces.exporter=none`, `management.tracing.export.enabled=false`,
-  `quarkus.otel.traces.exporter=none`), whose span processors still receive the spans, and one
-  whose sampler drops every trace. An SDK whose tracer provider has no span processor at all
-  (OpenTelemetry SDK 1.67 or newer) hands out no-op spans, so no span context is written.
-  `streamrune.tracing.enabled=false` stops that whatever the SDK.
+  whose sampler drops every trace, and one without an exporter whose tracer provider still has a
+  span processor. Spring Boot's own SDK with `management.tracing.export.enabled=false` is one: Spring
+  Boot registers its batch span processor whatever the exporters. An SDK whose tracer provider has
+  no span processor at all hands out no-op spans from OpenTelemetry SDK 1.67 on, and StreamRune's
+  spans then have no span context to write. The OpenTelemetry SDK autoconfiguration builds such an
+  SDK from `otel.traces.exporter=none`: the OpenTelemetry Java agent's, and Micronaut's, which sets
+  `none` unless the application configures an exporter and adds a span processor only from a
+  `SpanProcessor` bean. `otel.traces.exporter=noop` (SDK 1.69 or newer) keeps a span processor that
+  exports nothing. Below SDK 1.67 — Quarkus 3.40 manages 1.62, Micronaut 5.2 1.64 — an SDK without
+  a span processor still starts spans with a span context, `quarkus.otel.traces.exporter=none`
+  included. `streamrune.tracing.enabled=false` stops the spans whatever the SDK.
 - **Tracing never fails the work it traces.** Every component guards the tracing it is given, and
   `OpenTelemetryTracing.of` returns its tracing already guarded. When the OpenTelemetry SDK throws
   underneath it — a sampler, a span processor's `onStart` or `onEnd`, a context storage — or a

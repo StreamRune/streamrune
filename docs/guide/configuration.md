@@ -227,13 +227,14 @@ is present but switched off counts as no OpenTelemetry when one of its own setti
 `otel.sdk.disabled=true` on every integration, `management.opentelemetry.enabled=false` on Spring Boot,
 `quarkus.otel.enabled=false`, `quarkus.otel.sdk.disabled=true` or
 `quarkus.otel.traces.enabled=false` on Quarkus. Any other SDK makes StreamRune start spans and
-write their span context into events and outbox rows: one without an exporter
-(`otel.traces.exporter=none`, `management.tracing.export.enabled=false`), whose span processors
-still receive the spans, and one whose sampler drops every trace. An SDK whose tracer provider has
-no span processor at all (OpenTelemetry SDK 1.67 or newer) hands out no-op spans, so no span
-context is written. `streamrune.tracing.enabled=false` is the switch that stops it whatever the
-SDK. See
-[Tracing](production.md#tracing).
+write their span context into events and outbox rows: one whose sampler drops every trace, and
+one without an exporter whose tracer provider still has a span processor, such as Spring Boot's
+own SDK with `management.tracing.export.enabled=false`. An SDK whose tracer provider has no span
+processor at all hands out no-op spans from OpenTelemetry SDK 1.67 on, so no span context is
+written: on that SDK, `otel.traces.exporter=none` gives the OpenTelemetry Java agent and
+Micronaut no span processor, and `otel.traces.exporter=noop` (SDK 1.69 or newer) keeps one that
+exports nothing. `streamrune.tracing.enabled=false` is the switch that stops it whatever the SDK.
+See [Tracing](production.md#tracing).
 
 | Property | Default | Meaning |
 |---|---|---|
