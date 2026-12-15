@@ -4,13 +4,12 @@ Event sourcing framework for Java.
 
 ## Status
 
-`1.0.0` will be the first release of StreamRune. `1.0.0` is not on Maven Central yet: the
-coordinates under [Installation](#installation) resolve once it is released, and until then the
-preview build is the way to try StreamRune (see [Preview builds](#preview-builds)). Releases are
-published to Maven Central, signed, with every module under the `org.streamrune` group at the
-release's version; the [releases page](https://github.com/StreamRune/streamrune/releases) and the
+`1.0.0` is the first release of StreamRune; the coordinates under [Installation](#installation)
+name it. Releases are published to Maven Central, signed, with every module under the
+`org.streamrune` group at the release's version; the
+[releases page](https://github.com/StreamRune/streamrune/releases) and the
 [CHANGELOG](CHANGELOG.md) say what each release contains. The unsigned preview of the next release
-is published from `main`.
+is published from `main` (see [Preview builds](#preview-builds)).
 
 ## Installation
 
@@ -46,7 +45,7 @@ The other modules in the [Modules](#modules) table use the same group and versio
 
 ## Preview builds
 
-`1.0.0-alpha-SNAPSHOT` is the unsigned preview of the next release, rebuilt from `main` each time
+`1.0.1-SNAPSHOT` is the unsigned preview of the next release, rebuilt from `main` each time
 the Build workflow passes on it. It is published only to the Maven Central snapshot repository, not
 to Maven Central itself, its artifacts are not signed, and it can change or break at any time. It is
 licensed under the Business Source License 1.1, like every StreamRune version (see
@@ -63,7 +62,7 @@ preview version: Maven and Gradle resolve a module that a build also reaches at 
 (through a starter, a BOM or a platform) to the higher of the two versions, which is the release
 whenever the preview version sorts below it.
 
-To try it, add the snapshot repository and depend on `org.streamrune:*:1.0.0-alpha-SNAPSHOT`.
+To try it, add the snapshot repository and depend on `org.streamrune:*:1.0.1-SNAPSHOT`.
 
 Gradle (Kotlin DSL):
 
@@ -77,9 +76,9 @@ repositories {
 }
 
 dependencies {
-    implementation("org.streamrune:streamrune-core:1.0.0-alpha-SNAPSHOT")
-    implementation("org.streamrune:streamrune-runtime:1.0.0-alpha-SNAPSHOT")
-    implementation("org.streamrune:streamrune-postgres:1.0.0-alpha-SNAPSHOT")
+    implementation("org.streamrune:streamrune-core:1.0.1-SNAPSHOT")
+    implementation("org.streamrune:streamrune-runtime:1.0.1-SNAPSHOT")
+    implementation("org.streamrune:streamrune-postgres:1.0.1-SNAPSHOT")
 }
 ```
 
@@ -99,7 +98,7 @@ Maven:
   <dependency>
     <groupId>org.streamrune</groupId>
     <artifactId>streamrune-core</artifactId>
-    <version>1.0.0-alpha-SNAPSHOT</version>
+    <version>1.0.1-SNAPSHOT</version>
   </dependency>
 </dependencies>
 ```

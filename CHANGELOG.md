@@ -14,7 +14,7 @@ migration; a migration that no release has shipped yet can still change between 
 database created by an earlier snapshot can fail Flyway's checksum validation: recreate it (with
 Docker Compose, `docker compose down -v`) when you move to a newer snapshot.
 
-## [1.0.0] — unreleased
+## [1.0.0] — 2026-12-15
 
 The first release of StreamRune, a CQRS / Event Sourcing framework for Java 25: PostgreSQL-native,
 multi-framework (Spring Boot, Quarkus, Micronaut), GDPR-ready. Explicit, readable code — no
@@ -172,26 +172,11 @@ the command bus and its inbox, aggregates, projections, queries, subscriptions, 
 GDPR, security and identity, audit, the framework integrations, observability, operations, the
 test kit — and the guarantees of the shipped code are described in detail in
 [docs/reference/release-1.0.0.md](docs/reference/release-1.0.0.md).
-The parts below list its modules, its API stability policy, requirements, known limitations and
-license.
+The sections Added, Changed, Removed, Fixed and Security below set the release against the
+`-SNAPSHOT` previews published from `main`; the sections after them list its modules, its API
+stability policy, requirements, known limitations and license.
 
-Unreleased fixes to authorization (Fixed):
-
-- **A system principal belongs to its own command, while its dispatch runs.** A dispatch that is a
-  dead-letter replay's command — the runner's instance, an equal copy, or a copy of its class under
-  the replay's key — claims the `dlq-replay` exemption for its run; a saga's principal belongs
-  likewise to the dispatch of the saga's command. A later dispatch of that command after one
-  returned — a decorator's retry after a transient failure — gets it again. A command dispatched
-  while such a dispatch runs (from an interceptor, an inline projection, a listener, `executeAsync`
-  or another bus), whatever it equals and whatever key it carries, and a decorator's own command of
-  another class under the key, is a dispatch like any other: authorized as the bound user, and
-  during a replay its failure is dead-lettered as an entry of its own. A request-scoped role
-  resolver, which cannot answer on the replay thread, denies such a command at once with an
-  `AuthorizationException`; on a saga's background thread, with no user bound, it is refused
-  (`Authentication required`), and on a step an operator drives from a request it is authorized as
-  the operator. Dispatch a follow-up that needs the system's authority from the saga itself.
-
-Unreleased changes to read-model storage:
+### Added
 
 - **Read-model stores.** A `ReadModelStore` (name, repository, checkpoints, processor, plus
   `checkpointTarget()`) is one read-model backend, and a projection's checkpoint is stored with its
@@ -203,12 +188,6 @@ Unreleased changes to read-model storage:
   `ReadModelStore` or a `CheckpointTarget`; `ProjectionRunner#run` and `#reset` take a
   `CheckpointTarget`. See the
   [read-model stores guide](docs/guide/read-model-stores.md).
-- **Live subscription factory.** `ContinuousProjectionRunner.SubscriptionFactory#create` takes a
-  fourth argument, `OffsetStore checkpoints`: the checkpoints of the run (its `CheckpointTarget`'s,
-  or the runner's own). A factory-built subscription must read and save through it, never through
-  an offset store the factory captured. `SubscriptionHealthContributor#register(name, subscription)`
-  keeps a checkpoint source the four-argument `register` gave the name, so a subscription that
-  registers itself leaves a routed projection's lag on that projection's own checkpoint.
 - **Checkpoint split.** The event-store checkpoint table is `subscription_checkpoint`, and
   `readmodel_checkpoint` (a separate Flyway series, `db/readmodel-migration`, history table
   `flyway_schema_history_readmodel`) holds the checkpoints of projections committed with their read
@@ -216,198 +195,34 @@ Unreleased changes to read-model storage:
 - **Processor capabilities.** `AtomicBatchProcessor` declares
   `transactional()` and `fencesCheckpoint()`; every registration under real leadership needs
   `fencesCheckpoint()`.
-- **Integrations.** The default store is named `postgres` (bean `streamRuneDefaultReadModelStore`)
-  and only a store named `postgres` replaces it; other stores are added. Duplicate store names or
-  identities fail startup. The property `streamrune.read-model.schema.auto-initialize` switches the
-  read-model migration. Health reports a `store` detail per projection, and lag is computed against
-  the projection's own checkpoint store. The one-processor-bean rule
-  (`ProjectionProcessorResolution`) and the factory's separate projection-repository method are
-  removed.
-
-Schema: the event-store checkpoint table is
-`subscription_checkpoint`, and `streamrune-postgres` ships a separate read-model migration series
-(`classpath:db/readmodel-migration`, its own Flyway history) that creates `readmodel_checkpoint`.
-The unique key of `saga_dead_letters` is `(saga_id, saga_type, event_offset)`, and
-`InMemorySagaDeadLetterStore` keys its entries the same way: two saga types that derive the same
-`SagaId` keep one dead-letter entry each at an offset, so a hold or a poison record of one type
-never replaces the other type's entry, and `SagaDeadLetterStore.publishShieldedIfAbsent` keeps only
-an entry at its full key. On PostgreSQL a `command_inbox` row keeps the number of events its command
-appended (`event_count`), `PostgresCommandInbox.find` reads their
-offsets from `event_stream`, and the class has no public `tryClaim` or `backfillOffsets`. The
-PostgreSQL event-store baseline creates the function `streamrune_raise(text, text, text)`, through
-which an append reports a failed check. `SchemaValidator` refuses a schema whose function is
-missing, not a `VOLATILE` function returning `boolean`, or not executable by the connected role; a
-runtime role needs `EXECUTE` on it where the default grant to `PUBLIC` was revoked.
-
-Unreleased changes to the PostgreSQL append:
-
-- **One flight.** An append, plain or keyed, is one multi-statement batch that ends with its own
-  `COMMIT`. The global write lane is taken after every check, and no client round trip happens
-  while it is held. The outbox and audit entries are written in the statement that writes the events. In a
-  local measurement (PostgreSQL 17 in Docker, a simulated round trip of about 0.35 ms, outbox and
-  audit on) one store commits about 3,100 to 3,400 single-event appends per second with 8 to 128
-  clients, against 450 to 480 with one round trip per statement; the disk's flush and the round trip
-  move the number. The SQLite backend keeps its write lock.
-- **Global write lane.** An append takes its offsets under a row lock: the baseline creates
-  `global_offset_lock`, one row that every append locks (`SELECT ... FOR UPDATE`) and none updates,
-  and the function `streamrune_take_offsets(integer)`, which takes the lock, reads
-  `max(event_stream.global_offset)` through `event_stream_pkey` after the grant and returns the last
-  offset of the append's block; both append modes call it once per flight, in the statement that
-  writes the events. The lane leaves no row version behind, so a snapshot another session holds
-  open does not slow appends. Offsets stay dense and commit-ordered, also with both modes on one
-  database. `initializeSchema()` freezes the lock row after the baseline created it and checks
-  that it is frozen; a start that could not freeze it logs a WARN and the next start tries again.
-  A role needs `SELECT` and `UPDATE` on `global_offset_lock` and `EXECUTE` on the function. A row
-  written by hand calls the function once, in a CTE, under READ COMMITTED; it refuses a count below
-  1 and any other isolation level (SQLState `SR415`), and offsets start at 1 whatever rows below 1
-  are stored. A collision on `event_stream_pkey`, which only a row written outside the function
-  can cause, is an `EventStoreException` that names its causes; the
-  same append sent again takes the offsets after that row. `SchemaValidator` refuses a schema whose
-  lock row is missing, whose role cannot lock it, whose function is missing, not `VOLATILE`
-  returning `bigint` with `SET enable_seqscan = off`, or not executable, and one whose
-  `subscription_checkpoint` (or a `readmodel_checkpoint` in the same schema) is above the highest
-  stored offset.
-- **Limit of concurrent appends.** `streamrune.event-store.max-concurrent-appends` (default `4`, at
-  least `1`; on Spring, Quarkus and Micronaut, `maxConcurrentAppends` on `EventStoreOptions`, the
-  factory and the builder) caps the appends of one event store in the database. Further appends wait
-  without a connection. Size the pool for at least this value plus one. New meters:
-  `streamrune.events.append.permit.wait` and `streamrune.events.append.retries`.
-- **Waits outside the database.** An append whose idempotency key or saga fence lock another
-  transaction holds is refused and sent again after a pause (1 ms doubling to 50 ms) that holds no
-  permit, connection or lock.
-- **Size of one append.** All values of an append's events, outbox and audit entries together must
-  stay below 1 GB, the server's limit of one `Bind` message; a larger append fails with SQLState
-  `22023` and stores nothing.
-- **Giving up.** All waits of one append share one deadline, the statement timeout. Past it the
-  append fails with a `StoreBusyException`, interrupted in a wait with a plain
-  `EventStoreException`; either names what it waited for (an append permit, its idempotency key, its
-  saga's fence lock) and is caused by an `SQLTimeoutException` with SQLState `57014`. Nothing is
-  stored, and a saga's forward command is retried, not compensated. A group-commit append past its
-  deadline fails the same way.
-- **Transaction bound.** `transaction_timeout`, one second above the statement timeout, bounds
-  an append transaction as a whole (SQLState `25P04`), so a silent client holds a saga's fence lock
-  at most that long. Keep the driver's `socketTimeout` above it: the event store logs a WARN at
-  startup when a borrowed connection's network timeout is 0 or not above the statement timeout
-  plus one second.
-- **Interrupts.** An interrupt does not cut a sent append off. On a virtual thread the flight is
-  executed by a helper virtual thread, where the caller's thread locals (`MDC`, the parent of a JDBC
-  span) are not visible.
-- **Server log.** A refused append is a server error (`SR409` to `SR414`), which PostgreSQL logs
-  with its statement text. `ALTER ROLE <app> SET log_min_error_statement = 'fatal'` keeps the text
-  out of the log; with `preferQueryMode=simple`, where the text holds the values, it is required.
-  The statement that waits for the lane carries the events' data as its parameters, so a server
-  that logs slow statements or runs `auto_explain` logs them too: set `log_parameter_max_length = 0`
-  and `auto_explain.log_parameter_max_length = 0` for the role, and leave
-  `log_parameter_max_length_on_error` at `0`. Two appends to one stream that pass the version check
-  together end in a `23505` for the later one, whose `DETAIL` line names the stream's key;
-  `log_error_verbosity = 'terse'` for the role leaves `DETAIL`, `HINT`, `QUERY` and `CONTEXT` out
-  of the log.
-- **Group commit (opt-in).** `streamrune.event-store.append-mode` (`single-flight`, the default, or
-  `group-commit`; `appendMode(AppendMode.GROUP_COMMIT)` on the factory, the builder and
-  `EventStoreOptions`) selects how a PostgreSQL event store sends its appends. In group-commit mode
-  one platform thread per store, `streamrune-append-batcher-<n>`, commits the appends that queued
-  while its previous batch ran as one transaction with one flush, at most 128 appends or 4,096
-  events per batch and without a timer; it holds one pool connection at a time, and
-  `max-concurrent-appends` does not apply (a value you set logs one WARN). Each append is decided on
-  its own and gets the outcome, offsets and exceptions of single flight. An append without a key
-  with the same stream and expected version as an append without a key in the batch follows it.
-  When a batch loses its session around the commit, every append of the batch fails with an
-  unknown outcome and the batch is not sent again: keyed appends replay from the recorded result,
-  unkeyed ones carry the risk of single flight for up to 128 appends at once. In a local measurement
-  with a 0.63 ms flush, one store committed 7,523 appends per second with 32 clients and 12,497 with
-  128, against about 1,240 with single flight, and 0.96 of single flight's rate with one client.
-  `PostgresEventStore` is `AutoCloseable`, and `PostgresEventStoreFactory.create()` returns it as
-  such; the integrations, the `StreamRune` facade and a `BackendStores` bundle close the stores they
-  create on shutdown. A closed store, a stopped batcher and a failure of the batcher's own fail an
-  append with an `EventStoreException` caused by an `SQLException` (`55000`, `XX000`), so a saga's
-  forward command is retried, not compensated. The SQLite backend
-  refuses `group-commit` at startup. New meters: `streamrune.events.append.batch.size`,
-  `streamrune.events.append.batch.deferred`, `streamrune.events.append.batch.redecided`,
-  `streamrune.events.append.batch.split` and `streamrune.events.append.outcome.unknown`. See
-  [Group commit](docs/guide/production.md#group-commit-opt-in).
-
-Unreleased changes to how the integrations open their stores (Changed):
-
-- **Storage backend.** The new property `streamrune.backend` (`postgres`, the default, or `sqlite`)
-  selects the backend every store is opened on; any other value fails the start.
-  With a `DataSource`, Spring, Quarkus and Micronaut open the stores through it once and expose them
-  as a `BackendStores` bean (`org.streamrune.core.backend`, beside `StreamRuneBackend`,
-  `BackendContext`, `EventStoreOptions`, `OutboxOptions` and `BackendOptionException`). The
-  framework's stores and crypto engines are built from the backend, and an application declares
-  its optional infrastructure from the bean: `stores.outboxStore(new OutboxOptions(...))`,
-  `stores.deadLetterQueue()`, `stores.snapshotPurger(...)`. See the
+- **Read-model stores in the integrations.** The default store is named `postgres` (bean
+  `streamRuneDefaultReadModelStore`) and only a store named `postgres` replaces it; other stores are
+  added. Duplicate store names or identities fail startup. The property
+  `streamrune.read-model.schema.auto-initialize` switches the read-model migration. Health reports a
+  `store` detail per projection, and lag is computed against the projection's own checkpoint store.
+- **Storage backend.** The property `streamrune.backend` (`postgres`, the default, or `sqlite`)
+  selects the backend every store is opened on; any other value fails the start. With a
+  `DataSource`, Spring, Quarkus and Micronaut open the stores through it once and expose them as a
+  `BackendStores` bean (`org.streamrune.core.backend`, beside `StreamRuneBackend`, `BackendContext`,
+  `EventStoreOptions`, `OutboxOptions` and `BackendOptionException`). The framework's stores and
+  crypto engines are built from the backend, and an application declares its optional infrastructure
+  from the bean: `stores.outboxStore(new OutboxOptions(...))`, `stores.deadLetterQueue()`,
+  `stores.snapshotPurger(...)`. See the
   [configuration reference](docs/guide/configuration.md#backend).
-- **Store beans declared with their interface types.** On all three integrations the framework's
-  command inbox (`CommandInbox`), saga dead-letter store (`SagaDeadLetterStore`), event audit store
-  and query (`EventAuditStore`, `EventAuditQuery`) and projection dead-letter store
-  (`ProjectionDeadLetterStore`) beans are declared with the interface, not the PostgreSQL class. On
-  Spring the default read-model store (`ReadModelStore`) and the offset store (`OffsetStore`) are
-  too (Quarkus and Micronaut declared them so already), and on Micronaut the event store factory
-  `postgresEventStoreFactory` is declared as `EventStoreFactory`, not `PostgresEventStoreFactory`. A
-  lookup, an injection point or a bean condition by the PostgreSQL class does not find them. On
-  Quarkus the inbox, the saga dead-letter store, the event audit store and query and the projection
-  dead-letter store are one instance each, shared by every injection point.
 - **`ReadModelStore.DEFAULT`.** The default read-model store is named after the backend
   (`postgres`). `@ProjectionConfig(readModelStore = ReadModelStore.DEFAULT)`, the text `default`,
-  routes a projection to it whatever that name is, and no store may be named `default`. There
-  is no constant `ProjectionStoreRouting.DEFAULT_STORE`: routing takes the default store's
-  name from the backend.
-- **A store the event store cannot write in its append fails the start.** The event store writes
-  the outbox, the command inbox and the event audit store in the transaction of its append, so an
-  `OutboxStore` paired with an `OutboxEventMapper`, a `CommandInbox` or an `EventAuditStore` bean
-  that is not the backend's own type fails when the framework's event store factory is built,
-  with an `IllegalArgumentException` ending in `build it from this backend's BackendStores`. The
-  three integrations refuse it the same way, and `streamrune-integration-api` has no
-  `CommandInboxWiringValidator`.
-- **The beans the event store takes are found by their interfaces.** The command bus and the event
-  store take the same `CommandInbox` bean, so an application's `CommandInbox` bean of the backend's
-  type is the event store's inbox too, whatever type its bean method declares. An application's
-  `EventAuditStore` bean is wired into the event store whether or not `streamrune.event-audit-enabled`
-  is set. On Spring and Quarkus an outbox store bean declared as `OutboxStore` reaches the event
-  store, not only one declared as `PostgresOutboxStore`.
-- **Retention sweepers follow the backend's stores.** The outbox retention sweeper runs for any
-  `OutboxStore` bean on all three integrations, so an outbox store built with
-  `stores.outboxStore(...)` and declared as `OutboxStore` is pruned, as is one declared as
-  `PostgresOutboxStore`. On Spring, as on Quarkus and Micronaut, the
-  inbox and saga dead-letter sweepers sweep an application bean declared as `PostgresCommandInbox`
-  / `PostgresSagaDeadLetterStore`, and otherwise the backend's own store from `BackendStores`
-  whenever a `DataSource` exists: an application bean that returns `stores.commandInbox()` keeps
-  its sweeper, and an application store of another type is never swept. On Quarkus the WARN that
-  no saga dead-letter sweeper exists fires only without a `DataSource`, and names that case.
-- **Two unqualified inboxes on Quarkus.** With two unqualified `CommandInbox` beans on
-  Quarkus, the event store gets no inbox, as the command bus gets none, and not the
-  framework's PostgreSQL inbox.
+  routes a projection to it whatever that name is, and no store may be named `default`.
 - **`CryptoBackend` bean.** With a crypto engine enabled, each integration declares a
   `CryptoBackend` bean (`org.streamrune.crypto`) that builds the engine's stores for the selected
   backend. An application bean of that type makes the injection ambiguous.
-- **Micronaut eager singletons.** With `eagerInitSingletons`, creating the default read-model store
-  bean opens the `BackendStores` bundle and creates the crypto engine; the store itself is still
-  created only when the stores are selected, and opening the bundle touches no table.
-- **Outbox warning.** With only one of an `OutboxEventMapper` and an `OutboxStore` bean, the `WARN`
-  asks for "an OutboxStore", and on Spring and Quarkus it
-  also fires for an outbox store of another type without a mapper.
-- **Crypto engine resolution.** Every framework store bean takes the `CryptoEngine` through the
-  `BackendStores` bean. Several `CryptoEngine` beans with none marked primary fail once, when the
-  bundle opens, with one message naming the event store, the saga store and the default read-model
-  store, and not one message per store; the failure can surface through whichever store bean is
-  created first, and on Quarkus through `StreamRuneConfigValidator`'s lookups at startup. On
-  Micronaut, two engines fail the start also when the application supplies its own event store
-  factory and command bus, because the retention sweepers open the bundle. An application
-  `CryptoEngine` bean that injects a framework store is a circular dependency.
-
-Unreleased changes for the SQLite backend:
-
-Added
-
 - **SQLite backend.** `streamrune.backend=sqlite` runs StreamRune on one SQLite database file, for a
-  small service that runs as one instance. The new module `streamrune-sqlite` implements every store
-  of `streamrune-postgres` (event store and snapshots, offsets, sagas and saga dead letters, outbox,
+  small service that runs as one instance. The module `streamrune-sqlite` implements every store of
+  `streamrune-postgres` (event store and snapshots, offsets, sagas and saga dead letters, outbox,
   command inbox, the command and projection dead-letter stores, audit stores and queries) and
   `SqliteReadModelStore`, the default read-model store named `sqlite`, whose queries return
   PostgreSQL's rows in PostgreSQL's order. Each store passes the contract suite of its interface.
-  `SqliteBackend` opens all of them on one `SqliteDatabase` handle, from an integration or with
-  `new SqliteBackend().open(context)` in plain Java. See the
-  [SQLite guide](docs/guide/sqlite.md).
+  `SqliteBackend` opens all of them on one `SqliteDatabase` handle, from an integration or with `new
+  SqliteBackend().open(context)` in plain Java. See the [SQLite guide](docs/guide/sqlite.md).
 - **Startup checks on SQLite.** The handle refuses, at startup and before anything is written, a
   `DataSource` that is not SQLite (naming the backend and the database), wrong connection settings
   (`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys`, a `busy_timeout`,
@@ -429,8 +244,8 @@ Added
   `SqliteGuardException`. A database file with more than one hard link is refused. Start the JVM with
   `--enable-native-access=ALL-UNNAMED`: the guard calls `flock(2)` through the Foreign Function and
   Memory API.
-- **SQLite crypto.** The new module `streamrune-sqlite-crypto` adds `SqliteCryptoEngine` (keys in
-  the SQLite file), `SqliteForgottenSubjectStore`, an in-process forget signal and
+- **SQLite crypto.** The module `streamrune-sqlite-crypto` adds `SqliteCryptoEngine` (keys in the
+  SQLite file), `SqliteForgottenSubjectStore`, an in-process forget signal and
   `SqliteCryptoBackend`; `streamrune.crypto.sqlite.enabled=true` switches the key-store engine on.
   The filesystem, Vault and AWS KMS engines run on SQLite too. On SQLite an erasure inside a
   projection batch is refused, and a key minted inside a batch commits or rolls back with it.
@@ -466,11 +281,269 @@ Added
   default; the SQLite bundle returns its write connection, and `SqliteDatabase.releaseWriteConnection()`
   does the same for a handle the application opened. The Quarkus integration calls it on shutdown,
   also after a refused start, because Arc may destroy the `DataSource` before the bundle.
+- **Limit of concurrent appends.** `streamrune.event-store.max-concurrent-appends` (default `4`, at
+  least `1`; on Spring, Quarkus and Micronaut, `maxConcurrentAppends` on `EventStoreOptions`, the
+  factory and the builder) caps the appends of one event store in the database. Further appends wait
+  without a connection. Size the pool for at least this value plus one. Meters:
+  `streamrune.events.append.permit.wait` and `streamrune.events.append.retries`.
+- **Group commit (opt-in).** `streamrune.event-store.append-mode` (`single-flight`, the default, or
+  `group-commit`; `appendMode(AppendMode.GROUP_COMMIT)` on the factory, the builder and
+  `EventStoreOptions`) selects how a PostgreSQL event store sends its appends. In group-commit mode
+  one platform thread per store, `streamrune-append-batcher-<n>`, commits the appends that queued
+  while its previous batch ran as one transaction with one flush, at most 128 appends or 4,096
+  events per batch and without a timer; it holds one pool connection at a time, and
+  `max-concurrent-appends` does not apply (a value you set logs one WARN). Each append is decided on
+  its own and gets the outcome, offsets and exceptions of single flight. An append without a key
+  with the same stream and expected version as an append without a key in the batch follows it. When
+  a batch loses its session around the commit, every append of the batch fails with an unknown
+  outcome and the batch is not sent again: keyed appends replay from the recorded result, unkeyed
+  ones carry the risk of single flight for up to 128 appends at once. In a local measurement with a
+  0.63 ms flush, one store committed 7,523 appends per second with 32 clients and 12,497 with 128,
+  against about 1,240 with single flight, and 0.96 of single flight's rate with one client.
+  `PostgresEventStore` is `AutoCloseable`, and `PostgresEventStoreFactory.create()` returns it as
+  such; the integrations, the `StreamRune` facade and a `BackendStores` bundle close the stores they
+  create on shutdown. A closed store, a stopped batcher and a failure of the batcher's own fail an
+  append with an `EventStoreException` caused by an `SQLException` (`55000`, `XX000`), so a saga's
+  forward command is retried, not compensated. The SQLite backend refuses `group-commit` at startup.
+  Meters: `streamrune.events.append.batch.size`, `streamrune.events.append.batch.deferred`,
+  `streamrune.events.append.batch.redecided`, `streamrune.events.append.batch.split` and
+  `streamrune.events.append.outcome.unknown`. See
+  [Group commit](docs/guide/production.md#group-commit-opt-in).
+- **`StoreBusyException`.** A subtype of `EventStoreException` in `streamrune-core` for an operation
+  whose lock or permit was not granted in time; nothing was stored and the same operation can
+  succeed later. It keeps the `SQLException` that reports the refusal as its cause, so every
+  consumer reads it as transient. SQLite throws it for a write lock not granted within
+  `busy_timeout` (`SQLITE_BUSY`, `SQLITE_BUSY_TIMEOUT`, `SQLITE_BUSY_RECOVERY`), PostgreSQL for an
+  append past its deadline (see Giving up above). `SQLITE_LOCKED` and an interrupted append wait
+  stay a plain `EventStoreException`. The `errorType` a dead-letter entry records for a busy failure
+  is `org.streamrune.core.StoreBusyException`.
+- **One canonical name per class, aliases for former names.** `SimpleEventTypeRegistry.Builder`
+  refuses a second canonical name for a class; `registerEventAlias(formerName, class)` registers a
+  name that is read and never written, and `build()` refuses an alias whose class has no canonical
+  name. Every name is checked when it is registered: non-blank, at most 255 code points, and no
+  control character. A rename ships in two releases: the new name as an alias first, then swapped
+  with the canonical one (production guide, "Rolling out an event-schema change").
+- **Sealed hierarchies.** `registerSealed(root)` registers every leaf of a sealed event hierarchy,
+  through every sealed level, under its simple name, and `registerSealed(root, naming)` under the
+  name a function gives each leaf, so two nested records with one simple name can be registered.
+- **The test kit names events through a registry.** `TestEventTypes.simpleNames()` is a registry
+  for a command bus in tests that names any class by its simple name and resolves the names it has
+  handed out. `InMemoryCommandBus.Builder` takes an optional `eventTypeRegistry(registry)` and
+  names every event through it, by its simple name (`TestEventTypes.simpleNames()`) without one;
+  an event the registry has no name for fails the command with `UnregisteredEventClassException`
+  before the store is called. `SagaEnvelopes` and `SagaFixture` name an event by its simple name
+  (`TestEventTypes.simpleName(type)`).
+- **`StoredNamesAssertion` and `CommandNamesContract` in the test kit.** The assertion compares a
+  bus's `commandTypes()` and an `EventTypeRegistry` with a names file the application commits, and
+  names the pin or alias line that fixes a mismatch.
+- **Sagas of a type nothing drives refuse the start.** `SagaStore.storedSagaTypes()` and
+  `SagaDeadLetterStore.storedSagaTypes()` (the sets of stored saga types, read on PostgreSQL and
+  SQLite one index probe per type; both baselines index `saga_dead_letters.saga_type` for it,
+  `idx_saga_dead_letters_type`) are optional, implemented by the PostgreSQL, SQLite and in-memory
+  stores and forwarded by the test kit's fault-injecting stores; the check counts the sagas of a type
+  nothing drives with `SagaStore.countByStatus`. `SagaTypeOwnership.requireNoUnclaimedRows`, run by
+  the Spring, Quarkus and Micronaut integrations at startup, refuses a start while a saga that is
+  not over, or a saga dead-letter entry, is stored under a type no `SagaRunner` of the application
+  drives — unless the property `streamrune.saga.other-service-types` lists it, or another process
+  holds its lease live (`SubscriptionLeadership.heldByAnother`, read by `LeaseBasedLeadership` on
+  the database clock; `NOOP` answers `false`). The refusal names each type with its sagas per status
+  that are not over and whether it has dead letters, says whether a lease was asked, and prints the
+  property line that lifts it; ended sagas alone are logged at `WARN`. The integrations run it after
+  the schema migration, and a store whose saga types cannot be read (an unreachable database, a
+  missing schema) refuses the start. It reads every saga store and saga dead-letter store of the
+  application, beans and the stores the runners were built with, each once, and checks a type a
+  runner drives in the stores no runner of it reads, refusing such rows as waiting "in a saga store
+  no SagaRunner of <type> reads". The refusal tells a rollback across a rename to restore the saga's
+  subscription name first (a rename renames the saga's subscription with the saga), and the return
+  of the new name's release to discard the collision entries the old release wrote rather than list
+  the old name. A type admitted on another process's live lease is stranded once that process stops:
+  the integrations register `SagaTypeOwnership.watchUnclaimedRows` as the health component
+  `saga-types` (`SagaTypeWatch`, `BackgroundRelayHealthContributor.registerSagaTypeWatch`), computed
+  when the health is read and at most once a minute. It reports a type once two reads in a row find
+  it stranded, so one read in a lease hand-over gap raises nothing: `DEGRADED`, the types in its
+  detail `strandedSagaTypes` (`BackgroundRelayHealthContributor.ComponentHealth.details()`), and an
+  `ERROR` naming them. `SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas` refuses a timeout
+  runner of another state class and logs a `SagaTimeoutRunner` bean of a type no `SagaRunner` bean
+  drives (it returns the `SagaType`s of those). `SagaDeadLetterReplayer.sagaType()` is public. The
+  guide page gives the drain-and-switch of a saga name change and the rules for adding and removing
+  a saga type, and procedure 2d of the production guide's rollout section repeats them.
+- **Contract suites.** `streamrune-test` adds contract suites for `DeadLetterQueue`,
+  `ProjectionDeadLetterStore`, `AuditStore`, `EventAuditStore`, `CommandAuditQuery`,
+  `EventAuditQuery`, `ComplianceReportQuery`, the crypto key store and `ForgottenSubjectStore`, and
+  extends `ProjectionRepositoryQueryContract` with the text semantics of numbers, booleans, `null`
+  and mixed types. Each runs on PostgreSQL, SQLite and the in-memory stores where they exist.
+  `EventStoreContract`, `CommandInboxContract`, `OffsetStoreContract`, `OutboxStoreContract`,
+  `SagaStoreContract`, `SagaDeadLetterStoreContract`, `DeadLetterQueueContract`,
+  `ProjectionDeadLetterStoreContract`, `ProjectionRepositoryQueryContract`, `AuditStoreContract` and
+  `EventAuditStoreContract` have storage-outage cases: a suite whose store overrides
+  `supportsStorageOutage()` and `storeWithFailingStorage(StorageFailure)` checks that every read and
+  write of a store whose data source fails, with an `SQLException` (`StorageFailure.CHECKED`) or an
+  unchecked exception (`StorageFailure.UNCHECKED`), throws `EventStoreException` with an
+  `SQLException` in its cause chain; the PostgreSQL and SQLite suites run them.
+  `AtomicBatchProcessorContract` checks that the updater's exception reaches the caller of
+  `executeAtomically` and `executeReplay` as the same instance, and that an after-commit action that
+  throws leaves the batch committed (`rethrowsAfterCommitFailures()`, `true` for
+  `InMemoryProjectionRepository`, which rethrows it so that a test sees it).
 - **`AtomicBatchProcessorContract.locksPerProjection()`.** A store whose write lock spans every
   projection returns `false`, which skips the one case that needs a lock per projection.
+- **`ForwardingCommandBus` in `streamrune-core`.** The base class of a production `CommandBus`
+  decorator: it forwards every method of the interface to the wrapped bus on the calling thread, the
+  `default` methods and the wiring probes (`supportsIdempotentExecution()`,
+  `sagaFenceStorageIdentity()`) included, and forwards a method added in a later release as well,
+  so `SagaRunner`, `SagaTimeoutRunner` and the dead-letter retry runner accept a decorator that
+  extends it wherever they accept the wrapped bus.
+- **Fault-injecting decorators in the test kit.** `FaultInjectingEventStore`,
+  `FaultInjectingSagaStore`, `FaultInjectingSagaDeadLetterStore`, `FaultInjectingDeadLetterQueue`,
+  `FaultInjectingOffsetStore`, `FaultInjectingProjectionDeadLetterStore`,
+  `FaultInjectingOutboxStore` and `FaultInjectingCommandBus` (built on `ForwardingCommandBus`)
+  forward every method of their port and inject the faults of a `FaultSchedule`.
+- **A startup check for command constraints.** With `streamrune.validation-enabled` (default
+  `true`), `CommandValidationStartupCheck` refuses the start when a registered command type, or a
+  permitted subtype of a sealed one, declares Jakarta constraints that nothing would check: on
+  Spring Boot and Quarkus without a Bean Validation provider (the refusal carries the bootstrap
+  failure); on Quarkus when the command validation interceptor's validator does not know the
+  command's constraints, as `quarkus-hibernate-validator` does not know those of a class outside
+  Quarkus' index (the refusal names the remedy for the command's module and its supertypes'); on
+  Micronaut without a bean introspection, with a constraint or cascade on a type argument, or one
+  inherited from an interface, compiled without `micronaut-validation-processor`, or with a
+  constrained field the introspection exposes as no property. A constraint of a subtype that is
+  neither registered nor permitted by a sealed registered type is not seen. On Spring Boot and
+  Quarkus without a provider, a registered interface or abstract class that is not sealed is named
+  in a `WARN`; with no constrained command, the start logs one `INFO` line. In a native image the
+  check reads only the members registered for reflection.
 
-Changed
+### Changed
 
+- **Live subscription factory.** `ContinuousProjectionRunner.SubscriptionFactory#create` takes a
+  fourth argument, `OffsetStore checkpoints`: the checkpoints of the run (its `CheckpointTarget`'s,
+  or the runner's own). A factory-built subscription must read and save through it, never through
+  an offset store the factory captured. `SubscriptionHealthContributor#register(name, subscription)`
+  keeps a checkpoint source the four-argument `register` gave the name, so a subscription that
+  registers itself leaves a routed projection's lag on that projection's own checkpoint.
+- **Saga dead letters keyed by saga type.** The unique key of `saga_dead_letters` is `(saga_id,
+  saga_type, event_offset)`, and `InMemorySagaDeadLetterStore` keys its entries the same way: two
+  saga types that derive the same `SagaId` keep one dead-letter entry each at an offset, so a hold
+  or a poison record of one type never replaces the other type's entry, and
+  `SagaDeadLetterStore.publishShieldedIfAbsent` keeps only an entry at its full key.
+- **One flight.** An append, plain or keyed, is one multi-statement batch that ends with its own
+  `COMMIT`. The global write lane is taken after every check, and no client round trip happens
+  while it is held. The outbox and audit entries are written in the statement that writes the events. In a
+  local measurement (PostgreSQL 17 in Docker, a simulated round trip of about 0.35 ms, outbox and
+  audit on) one store commits about 3,100 to 3,400 single-event appends per second with 8 to 128
+  clients, against 450 to 480 with one round trip per statement; the disk's flush and the round trip
+  move the number. The SQLite backend keeps its write lock.
+- **Global write lane.** An append takes its offsets under a row lock: the baseline creates
+  `global_offset_lock`, one row that every append locks (`SELECT ... FOR UPDATE`) and none updates,
+  and the function `streamrune_take_offsets(integer)`, which takes the lock, reads
+  `max(event_stream.global_offset)` through `event_stream_pkey` after the grant and returns the last
+  offset of the append's block; both append modes call it once per flight, in the statement that
+  writes the events. The lane leaves no row version behind, so a snapshot another session holds
+  open does not slow appends. Offsets stay dense and commit-ordered, also with both modes on one
+  database. `initializeSchema()` freezes the lock row after the baseline created it and checks
+  that it is frozen; a start that could not freeze it logs a WARN and the next start tries again.
+  A role needs `SELECT` and `UPDATE` on `global_offset_lock` and `EXECUTE` on the function. A row
+  written by hand calls the function once, in a CTE, under READ COMMITTED; it refuses a count below
+  1 and any other isolation level (SQLState `SR415`), and offsets start at 1 whatever rows below 1
+  are stored. A collision on `event_stream_pkey`, which only a row written outside the function
+  can cause, is an `EventStoreException` that names its causes; the
+  same append sent again takes the offsets after that row. `SchemaValidator` refuses a schema whose
+  lock row is missing, whose role cannot lock it, whose function is missing, not `VOLATILE`
+  returning `bigint` with `SET enable_seqscan = off`, or not executable, and one whose
+  `subscription_checkpoint` (or a `readmodel_checkpoint` in the same schema) is above the highest
+  stored offset.
+- **`streamrune_raise`.** The PostgreSQL event-store baseline creates the function
+  `streamrune_raise(text, text, text)`, through which an append reports a failed check.
+  `SchemaValidator` refuses a schema whose function is missing, not a `VOLATILE` function returning
+  `boolean`, or not executable by the connected role; a runtime role needs `EXECUTE` on it where the
+  default grant to `PUBLIC` was revoked.
+- **Command inbox offsets.** On PostgreSQL a `command_inbox` row keeps the number of events its
+  command appended (`event_count`), and `PostgresCommandInbox.find` reads their offsets from
+  `event_stream`.
+- **Waits outside the database.** An append whose idempotency key or saga fence lock another
+  transaction holds is refused and sent again after a pause (1 ms doubling to 50 ms) that holds no
+  permit, connection or lock.
+- **Size of one append.** All values of an append's events, outbox and audit entries together must
+  stay below 1 GB, the server's limit of one `Bind` message; a larger append fails with SQLState
+  `22023` and stores nothing.
+- **Giving up.** All waits of one append share one deadline, the statement timeout. Past it the
+  append fails with a `StoreBusyException`, interrupted in a wait with a plain
+  `EventStoreException`; either names what it waited for (an append permit, its idempotency key, its
+  saga's fence lock) and is caused by an `SQLTimeoutException` with SQLState `57014`. Nothing is
+  stored, and a saga's forward command is retried, not compensated. A group-commit append past its
+  deadline fails the same way.
+- **Transaction bound.** `transaction_timeout`, one second above the statement timeout, bounds
+  an append transaction as a whole (SQLState `25P04`), so a silent client holds a saga's fence lock
+  at most that long. Keep the driver's `socketTimeout` above it: the event store logs a WARN at
+  startup when a borrowed connection's network timeout is 0 or not above the statement timeout
+  plus one second.
+- **Interrupts.** An interrupt does not cut a sent append off. On a virtual thread the flight is
+  executed by a helper virtual thread, where the caller's thread locals (`MDC`, the parent of a JDBC
+  span) are not visible.
+- **Server log.** A refused append is a server error (`SR409` to `SR414`), which PostgreSQL logs
+  with its statement text. `ALTER ROLE <app> SET log_min_error_statement = 'fatal'` keeps the text
+  out of the log; with `preferQueryMode=simple`, where the text holds the values, it is required.
+  The statement that waits for the lane carries the events' data as its parameters, so a server
+  that logs slow statements or runs `auto_explain` logs them too: set `log_parameter_max_length = 0`
+  and `auto_explain.log_parameter_max_length = 0` for the role, and leave
+  `log_parameter_max_length_on_error` at `0`. Two appends to one stream that pass the version check
+  together end in a `23505` for the later one, whose `DETAIL` line names the stream's key;
+  `log_error_verbosity = 'terse'` for the role leaves `DETAIL`, `HINT`, `QUERY` and `CONTEXT` out
+  of the log.
+- **A null snapshot version is refused up front.** On PostgreSQL, `saveSnapshot` with a null
+  version fails with `NullPointerException("version is required")` before any serialization or
+  connection, as on SQLite, also when the state would have been refused later (an unregistered or
+  mismatched state class, an invalid type name, a serialization failure).
+- **A negative `global_offset` reads as a corrupt row.** On PostgreSQL, an otherwise readable
+  `event_stream` row with a negative `global_offset` (only reachable by hand-written SQL) reads
+  as `EventDeserializationException`, after event-type resolution, as on SQLite.
+- **Store beans declared with their interface types.** On all three integrations the framework's
+  command inbox (`CommandInbox`), saga dead-letter store (`SagaDeadLetterStore`), event audit store
+  and query (`EventAuditStore`, `EventAuditQuery`) and projection dead-letter store
+  (`ProjectionDeadLetterStore`) beans are declared with the interface, not the PostgreSQL class. On
+  Spring the default read-model store (`ReadModelStore`) and the offset store (`OffsetStore`) are
+  too, as on Quarkus and Micronaut, and on Micronaut the event store factory
+  `postgresEventStoreFactory` is declared as `EventStoreFactory`, not `PostgresEventStoreFactory`. A
+  lookup, an injection point or a bean condition by the PostgreSQL class does not find them. On
+  Quarkus the inbox, the saga dead-letter store, the event audit store and query and the projection
+  dead-letter store are one instance each, shared by every injection point.
+- **A store the event store cannot write in its append fails the start.** The event store writes the
+  outbox, the command inbox and the event audit store in the transaction of its append, so an
+  `OutboxStore` paired with an `OutboxEventMapper`, a `CommandInbox` or an `EventAuditStore` bean
+  that is not the backend's own type fails when the framework's event store factory is built, with
+  an `IllegalArgumentException` ending in `build it from this backend's BackendStores`. The three
+  integrations refuse it the same way.
+- **The beans the event store takes are found by their interfaces.** The command bus and the event
+  store take the same `CommandInbox` bean, so an application's `CommandInbox` bean of the backend's
+  type is the event store's inbox too, whatever type its bean method declares. An application's
+  `EventAuditStore` bean is wired into the event store whether or not `streamrune.event-audit-enabled`
+  is set. On Spring and Quarkus an outbox store bean declared as `OutboxStore` reaches the event
+  store, not only one declared as `PostgresOutboxStore`.
+- **Retention sweepers follow the backend's stores.** The outbox retention sweeper runs for any
+  `OutboxStore` bean on all three integrations, so an outbox store built with
+  `stores.outboxStore(...)` and declared as `OutboxStore` is pruned, as is one declared as
+  `PostgresOutboxStore`. On Spring, as on Quarkus and Micronaut, the
+  inbox and saga dead-letter sweepers sweep an application bean declared as `PostgresCommandInbox`
+  / `PostgresSagaDeadLetterStore`, and otherwise the backend's own store from `BackendStores`
+  whenever a `DataSource` exists: an application bean that returns `stores.commandInbox()` keeps
+  its sweeper, and an application store of another type is never swept. On Quarkus the WARN that
+  no saga dead-letter sweeper exists fires only without a `DataSource`, and names that case.
+- **Two unqualified inboxes on Quarkus.** With two unqualified `CommandInbox` beans on
+  Quarkus, the event store gets no inbox, as the command bus gets none, and not the
+  framework's PostgreSQL inbox.
+- **Micronaut eager singletons.** With `eagerInitSingletons`, creating the default read-model store
+  bean opens the `BackendStores` bundle and creates the crypto engine; the store itself is created
+  only when the stores are selected, and opening the bundle touches no table.
+- **Outbox warning.** With only one of an `OutboxEventMapper` and an `OutboxStore` bean, the `WARN`
+  asks for "an OutboxStore", and on Spring and Quarkus it
+  also fires for an outbox store of another type without a mapper.
+- **Crypto engine resolution.** Every framework store bean takes the `CryptoEngine` through the
+  `BackendStores` bean. Several `CryptoEngine` beans with none marked primary fail once, when the
+  bundle opens, with one message naming the event store, the saga store and the default read-model
+  store, and not one message per store; the failure can surface through whichever store bean is
+  created first, and on Quarkus through `StreamRuneConfigValidator`'s lookups at startup. On
+  Micronaut, two engines fail the start also when the application supplies its own event store
+  factory and command bus, because the retention sweepers open the bundle. An application
+  `CryptoEngine` bean that injects a framework store is a circular dependency.
 - **Retention sweepers wait for a sweep in flight on `close()`.** The outbox, inbox, command
   dead-letter and saga dead-letter retention sweepers interrupt their thread and wait up to 30
   seconds for a running sweep to return, on PostgreSQL too, so a store closed after its sweeper is
@@ -507,11 +580,12 @@ Changed
   subscription the application stops on either event keeps its lease and the command bus until its
   last batch ends, and a sweeper ends the re-drive in flight and starts no other before the
   subscription gives the lease up.
-- **Spring health reads the head through the `EventStore` bean.** `StreamRuneHealthIndicator` reports
-  `eventStore.lastGlobalOffset` from `EventStore.lastGlobalOffset()`, as the Quarkus and Micronaut
-  checks do, instead of querying `event_stream` itself, so the detail is the same on every backend.
-  The check reports no `eventStore.lastEventTimestamp` detail on any backend, and without an `EventStore`
-  bean the check reports no `eventStore.*` detail. The constructor takes the `EventStore` third and the relay contributor fourth.
+- **Spring health reads the head through the `EventStore` bean.** `StreamRuneHealthIndicator`
+  reports `eventStore.lastGlobalOffset` from `EventStore.lastGlobalOffset()`, as the Quarkus and
+  Micronaut checks do, so the detail is the same on every backend. The check reports no
+  `eventStore.lastEventTimestamp` detail on any backend, and without an `EventStore` bean the check
+  reports no `eventStore.*` detail. The constructor takes the `EventStore` third and the relay
+  contributor fourth.
 - **Backend-neutral messages.** The WARN of all three integrations when a cached crypto engine has
   no forget signal asks for "a DataSource on the selected backend's database"; the Quarkus failure
   to build the key-store engine names the backend ("Failed to build the postgres key-store
@@ -579,29 +653,6 @@ Changed
   initialize pool: Error opening connection", caused by `IllegalCallerException: Illegal native
   access from an unnamed module (…sqlite-jdbc…)`. Either way, start the JVM with
   `--enable-native-access=ALL-UNNAMED`.
-- **Contract suites.** `streamrune-test` adds contract suites for `DeadLetterQueue`,
-  `ProjectionDeadLetterStore`, `AuditStore`, `EventAuditStore`, `CommandAuditQuery`,
-  `EventAuditQuery`, `ComplianceReportQuery`, the crypto key store and `ForgottenSubjectStore`, and
-  extends `ProjectionRepositoryQueryContract` with the text semantics of numbers, booleans, `null`
-  and mixed types. Each runs on PostgreSQL, SQLite and the in-memory stores where they exist.
-  `EventStoreContract`, `CommandInboxContract`, `OffsetStoreContract`, `OutboxStoreContract`,
-  `SagaStoreContract`, `SagaDeadLetterStoreContract`, `DeadLetterQueueContract`,
-  `ProjectionDeadLetterStoreContract`, `ProjectionRepositoryQueryContract`, `AuditStoreContract` and
-  `EventAuditStoreContract` have storage-outage cases: a suite whose store overrides
-  `supportsStorageOutage()` and `storeWithFailingStorage(StorageFailure)` checks that every read and
-  write of a store whose data source fails, with an `SQLException` (`StorageFailure.CHECKED`) or an
-  unchecked exception (`StorageFailure.UNCHECKED`), throws `EventStoreException` with an
-  `SQLException` in its cause chain; the PostgreSQL and SQLite suites run them.
-  `AtomicBatchProcessorContract` checks that the updater's exception reaches the caller of
-  `executeAtomically` and `executeReplay` as the same instance, and that an after-commit action that
-  throws leaves the batch committed (`rethrowsAfterCommitFailures()`, `true` for
-  `InMemoryProjectionRepository`, which rethrows it so that a test sees it).
-- **Subscriptions are built through their builders.** `PollingEventSubscription`,
-  `StreamEventSubscription` and `HybridEventSubscription` have no public constructor; build each
-  with its `builder()`.
-
-Unreleased changes to crypto erasure on PostgreSQL (Changed):
-
 - **An erasure writes `forgotten_subjects.key_created_at`.** `PostgresCryptoEngine.deleteKey` and
   `JdbcForgottenSubjectStore.forget(subjectId)` insert the tombstone with the statement of
   `forget(subjectId, keyCreatedAt)`, binding `key_created_at` to NULL when there is no evidence of
@@ -609,69 +660,6 @@ Unreleased changes to crypto erasure on PostgreSQL (Changed):
   stored row is the same. A hand-made `forgotten_subjects` table without that column,
   used with `validateSchema(false)`, fails the erasure; the shipped crypto baseline and the DDL
   of the `streamrune-postgres-crypto` README have it.
-
-Unreleased fixes to the Quarkus integration (Fixed):
-
-- **Projection keys in a file or a system property.** `streamrune.projections.<name>.enabled`,
-  `streamrune.projections.<name>.error-strategy` and `streamrune.projections.auto-discovery.enabled`
-  are accepted in `application.properties` and as a `-D` system property, where SmallRye refused
-  them (`SRCFG00050 … does not map to any root`): the configuration mapping declares the keys under
-  `streamrune.projections.` (`StreamRuneQuarkusProperties#projections()`). A key there set anywhere
-  but the process environment or a `.env` file fails the start, naming it, unless it is
-  `auto-discovery.enabled`, or `<name>.enabled` or `<name>.error-strategy` for the name of a
-  `@ProjectionConfig` projection bean of the running application (`ProjectionKeysValidator`; no
-  name is checked while auto-discovery is off, and nothing with
-  `quarkus.config.mapping.validate-unknown=false`, like SmallRye's own refusal).
-- **Quarkus REST applications start.** An application with `quarkus-rest` passes its static
-  initialization, which failed with `SRCFG00027: Could not find a mapping for
-  StreamRuneQuarkusProperties`: Quarkus REST creates `StreamRuneRequestFilter` while the
-  application initializes statically, and the filter reads
-  `streamrune.metadata.baggage-allowlist`, the `RequestIdentityPolicy` and the `UserRoleResolver`
-  when the first request arrives, from the runtime configuration — in a native image too, where
-  `streamrune.security.trust-user-id-header` is the running application's setting, not the
-  build's. Its injecting constructor takes `Instance`s of the three.
-
-Unreleased changes to the PostgreSQL event store (Changed):
-
-- **A null snapshot version is refused up front.** On PostgreSQL, `saveSnapshot` with a null
-  version fails with `NullPointerException("version is required")` before any serialization or
-  connection, as on SQLite, also when the state would have been refused later (an unregistered or
-  mismatched state class, an invalid type name, a serialization failure).
-- **A negative `global_offset` reads as a corrupt row.** On PostgreSQL, an otherwise readable
-  `event_stream` row with a negative `global_offset` (only reachable by hand-written SQL) reads
-  as `EventDeserializationException`, after event-type resolution, as on SQLite.
-
-Unreleased fixes to the SQLite backend (Fixed):
-
-- **A begin the driver fails after it took effect is rolled back.** When sqlite-jdbc throws after
-  a store's `BEGIN IMMEDIATE` took effect (an out-of-memory error in its own code, a failed
-  statement close), the store rolls the transaction back before it releases the file's write mutex
-  and rethrows the failure unchanged; a failed rollback closes the physical connection. So the
-  connection is never left with the write transaction open, where it would hold SQLite's write lock
-  (every other writer failing with `SQLITE_BUSY`), refuse its next begin, and keep the writes of a
-  one-statement write on it from ever committing.
-  A begin refused the write lock (`SQLITE_BUSY`) opened nothing and is not followed by a rollback,
-  nor is one refused because the connection is in manual-commit mode or already has a transaction
-  open: that transaction is not the store's.
-
-- **Store writes and reads do not compete for the pool's connections.** A `SqliteDatabase` handle
-  borrows one connection from the application's pool on its first store write and holds it until
-  `close()`; every store write of the handle runs on it, one write of the file at a time, and
-  reads borrow the pool's other connections. A store writer that queues behind another write holds
-  no connection, so reads go on while a long projection batch holds the write lock and writers
-  queue behind it, and a batch's updater can borrow a connection; reads that hold every other
-  connection of the pool do not stop the store writes. The pool must allow at least two
-  connections, and HikariCP's `leakDetectionThreshold` reports the held connection once. A store
-  write made from inside a projection batch's updater on the batch's own file, without joining the
-  batch, is refused at once with the failure that names the thread's own batch. A broken write connection is returned and replaced on the next write;
-  `SqliteDatabase.close()` returns the write connection, waiting at most `busy_timeout` for a write
-  in flight, which returns it when it ends. A store built on a closed handle borrows a connection
-  for each write and returns it. The products of `SqliteCryptoBackend`, built on a handle it closes
-  at once, write their keys and tombstones on the write connection of the open handle on the same
-  `DataSource` (the bundle's), and borrow per write when none is open.
-
-Unreleased changes to store failure reporting (Changed):
-
 - **One rule for what a store wraps.** The PostgreSQL and SQLite stores (event store, outbox, saga
   store, dead-letter queues, audit stores and queries, checkpoints, command inbox, read-model
   repositories) report a failure of the storage (borrowing a connection, a statement, binding or
@@ -702,14 +690,6 @@ Unreleased changes to store failure reporting (Changed):
   whose stored version the types refuse is not used: the load replays every event. An append whose
   SQLite offset counter cannot be decoded stores nothing. A caller's audit instant the store cannot
   keep is refused with `IllegalArgumentException` before any I/O.
-- **`StoreBusyException`.** A new subtype of `EventStoreException` in `streamrune-core` for an
-  operation whose lock or permit was not granted in time; nothing was stored and the same operation
-  can succeed later. It keeps the `SQLException` that reports the refusal as its cause, so every
-  consumer reads it as transient. SQLite throws it for a write lock not granted within
-  `busy_timeout` (`SQLITE_BUSY`, `SQLITE_BUSY_TIMEOUT`, `SQLITE_BUSY_RECOVERY`), PostgreSQL for an
-  append past its deadline (see Giving up above). `SQLITE_LOCKED` and an interrupted append wait
-  stay a plain `EventStoreException`. The `errorType` a dead-letter entry records for a busy failure
-  is `org.streamrune.core.StoreBusyException`.
 - **A SQLite write from inside the thread's own projection batch is a misuse.** A store write made
   from a projection batch's updater on the batch's own file, without joining the batch, throws
   `IllegalStateException` naming the thread's own batch, with no `SQLException` in its chain (the
@@ -733,9 +713,278 @@ Unreleased changes to store failure reporting (Changed):
   `SqliteWriter` reports one the driver or a connection wrapper raises as `EventStoreException`, as
   the probed reads do, so the saga dead-letter replayer does not read it as a store that lacks
   `clearShieldIfDrained`.
+- **The registry decides the stored names.** `EventTypeRegistry` names events and snapshot states on
+  write as well as on read: `eventTypeOf(Class)` and `stateTypeOf(Class)` return the canonical name
+  a class is stored under, beside `resolveEventType` and `resolveStateType`. Their defaults throw
+  `UnsupportedOperationException`, so a registry that only resolves names fails loudly when asked to
+  name a class. A class without a canonical name is refused with `UnregisteredEventClassException`,
+  an `EventStoreException` that a command bus dead-letters and does not count toward its circuit
+  breaker. `registerEvent(Class)` and `registerState(Class)` register a class under its simple name.
+- **The command bus and the facade take a registry.** `VirtualThreadCommandBus.Builder` requires
+  `eventTypeRegistry(registry)` and names every event a decider returns through it; an event class
+  the registry has no name for fails the command before the append, so nothing is written and no
+  idempotency key is claimed. Built with a decider, the bus refuses a registry that only resolves
+  names (its `eventTypeOf` throws `UnsupportedOperationException`) with an `IllegalStateException`,
+  so such an application does not start. `StreamRune.Builder` hands one registry to the store it
+  creates and to the bus: the one given to `eventTypeRegistry(registry)` (required with a pre-built
+  store or a plain `EventStoreFactory`) or the one `registerEventType` / `registerStateType`
+  accumulate. Its `build()` refuses both together, and a decider when neither is configured.
+- **An application with deciders declares its registry.** The Spring Boot, Quarkus and Micronaut
+  integrations declare no `EventTypeRegistry` bean of their own: the event store and the command
+  bus take the application's. An application that declares a `DeciderRegistration` bean and no
+  `EventTypeRegistry` bean does not start, with the same message on all three; one without deciders
+  runs on an empty registry.
+- **The stores refuse a name they would not read back.** `PostgresEventStore` (single flight and
+  group commit), `SqliteEventStore` and the test kit's `InMemoryEventStore` refuse an append in
+  which an envelope carries a name their registry does not resolve to a class the event is an
+  instance of: `UnknownEventTypeException` for a name the registry does not know,
+  `UnregisteredEventClassException` for a name of another class. Every name is checked before the
+  first event is serialized, on the caller's thread, so a refused append writes nothing, claims no
+  idempotency key and fails no other append of a group-commit batch. A name under an alias of the
+  event's class is accepted. A snapshot is stored under `stateTypeOf` of its state class, and a
+  state class the registry has no name for is refused with `UnregisteredEventClassException`.
+  `EventStoreContract` checks both for every store.
+- **An event class the registry cannot name is an unnamed event.** `VirtualThreadCommandBus` and
+  the test kit's `InMemoryCommandBus` raise an `UnsupportedOperationException` from `eventTypeOf`
+  as `UnregisteredEventClassException` with the registry's exception as its cause, so the command
+  is dead-lettered and not counted by the circuit breaker, and a saga quarantines it. A registry
+  builds the refusal of a class it has no name for with `UnregisteredEventClassException.forEvent`
+  or `forState`; the constructors take the class, a message and optionally a cause. The guide page
+  [Event, command and saga names](docs/guide/advanced/type-names.md) lists the verdicts and the
+  remedies.
+- **A command is stored under its registered name.** `VirtualThreadCommandBus` names every command
+  once, at dispatch, through a `CommandTypeRegistry`: the one given to
+  `Builder.commandTypeRegistry(...)` (refused at build when it does not name a command the bus
+  routes), or the one it derives from its decider registrations (`DerivedCommandTypes`) — every
+  concrete class of a sealed command root and every concrete root under its simple name, with the
+  `CommandNames` given to `Builder.commandNames(...)` applied (pins, naming functions of sealed
+  roots, aliases). The two builder methods exclude each other; `StreamRune.Builder` passes both
+  through, and `commandTypes()` on the bus and the facade answers the registry in use. The bus logs
+  the names in use once at `INFO`. That one name is what the command inbox and the dead-letter queue
+  store, what `CommandContext.commandType()` carries (so the audit row, the `command/<name>` span
+  and the `command.type` metric tag), and what an async command's thread is named after; a class
+  moved to another package keeps its name. A command whose class has no name (an implementation of
+  a non-sealed root, a subclass of a non-final class, without a `CommandNames.name`) is refused with
+  `UnregisteredCommandClassException` before anything is written. A keyed re-send whose row was
+  recorded under an alias of its class is answered from the inbox, also when the store's
+  claim-loser branch raised the conflict; any other mismatch is an
+  `IdempotencyKeyConflictException` (an `IllegalArgumentException`) stamped `KNOWN` or `UNKNOWN`.
+  The bus walks the sealed command roots at every build, so a native image must register them for
+  reflection whether or not it runs the authorization interceptor or a dead-letter runner.
+- **What a bus refuses at build.** Two command classes the derivation gives one name (two classes
+  with one simple name, or a naming function's name equal to another class's default) are refused
+  with a message naming the class to give `CommandNames.name`; so is a class whose simple name
+  starts with `GDPR_` in any letter case or breaks the other name rules, a `CommandNames` entry
+  (`name`, `alias` or `naming`) that no decider registration covers, an alias of a class without a
+  name, and a name an explicit `CommandTypeRegistry` gives that breaks the rules (a custom registry
+  is held to them at dispatch as well). A registration whose interface or abstract root no named
+  class implements is logged at `WARN`: every command through it is refused. The test kit's
+  `InMemoryCommandBus` derives the same names and takes `commandNames(...)`, so the same refusals
+  meet a test bus. A custom store's contract suites meet two new requirements:
+  `DeadLetterQueueContract` checks `storedCommandTypes()`, and `EventStoreContract` the type of the
+  key conflict (`IdempotencyKeyConflictException`).
+- **`CommandContext.commandType()` is the registered name.** An interceptor reads the name the
+  command is stored under — the simple class name unless the application names the command
+  otherwise — not a name derived from the class on its own.
+- **The integrations take the application's command names.** Spring, Quarkus and Micronaut hand a
+  `CommandNames` bean, or an explicit `CommandTypeRegistry` bean, to the command bus they build; the
+  dead-letter runner reads with the bus's registry. A start-up validator in each
+  (`StreamRuneCommandNamesValidator`) refuses two `CommandNames` beans, two `CommandTypeRegistry`
+  beans, one of each, a bean that a `VirtualThreadCommandBus` bean was not built with (a bus the
+  application builds itself takes the integration's place, so the bean would be unused), a bus built
+  with another instance of the bean (beans are compared by instance: a bean that is not a singleton,
+  or a copy given to the builder), a `CommandNames` bean without any command bus, and two buses that
+  name one command class differently or give one name to two classes; every bus is checked whatever
+  its qualifiers. Over a decorator bus the runner reads with the `CommandTypeRegistry` bean, else
+  the one `VirtualThreadCommandBus` bean's registry, and the start is refused when there is neither
+  or several buses; on Quarkus, two `@Default` command buses refuse the runner's start.
+  `DeadLetterRetryRunner.commandTypes()` returns the registry a runner reads with. The integration
+  TCK states these rules.
+- **The dead-letter runner reads the bus's registry.** The runner takes the registry of the
+  `VirtualThreadCommandBus` or `StreamRune` it replays on, and needs `commandTypeRegistry(...)` for
+  any other `CommandBus` (refused when it disagrees with the bus's). An entry whose stored name no
+  registered command answers to executes nothing and counts no attempt
+  (`RetryOutcome.UNKNOWN_COMMAND_TYPE`, metric `streamrune.dlq.unknown_command_type`, one `WARN` per
+  poll); at start the runner names such stored names at `ERROR`
+  (`DeadLetterQueue.storedCommandTypes()`). A replay whose command targets another stream than its
+  entry is refused before anything runs. The `command.type` tag of the dead-letter metrics is the
+  stored name.
+- **An entry of another command bus counts no attempt.** An entry whose name the runner's bus
+  resolves and whose command it does not route (`NoDeciderException` or
+  `UnregisteredCommandClassException` for the replayed command's class) — an entry another bus of
+  the application dead-lettered, with one `CommandTypeRegistry` naming the commands of every bus —
+  executes nothing and counts no attempt (`RetryOutcome.NOT_ROUTED`, one `WARN` per poll), on the
+  schedule and on an operator's `retry`, so it is never exhausted nor discarded under
+  `discardAfterMaxRetries`. On a `VirtualThreadCommandBus` or a `StreamRune` the runner reads the
+  bus's deciders and answers before the dispatch, so the bus counts no failed command for it. The
+  same outcome answers a command whose decider the release does not register, and a decorator
+  runner's registry naming a class the bus behind it does not. A `DeadLetterRetryRunner` on the bus
+  that routes it, built with the application's `SubscriptionLeadership`, replays it. The
+  start-up `ERROR` of unanswered names says that another bus may route them, and tells a pin (in
+  the release that renames) from an alias (once a release stored the new name).
+- **A saga declares its name.** `SagaOrchestrator.sagaType()` and `SagaDecider.sagaType()` are
+  abstract: a saga returns a constant `SagaType`, and its rows, its saga dead-letter entries, the
+  origin of the events its commands produce (`EventMetadata.sagaOrigin().sagaType()`), its lease
+  (`saga:<sagaType>`), its metric tag and its health components carry that name. Renaming or moving
+  the state class changes nothing stored. Each runner reads `sagaType()` once, when it is built,
+  refuses a saga that returns `null` or throws, and a timeout runner claims the sagas its decider
+  names (`sagaRunner(...)` of another name or another state class is refused).
+  `SagaRunner.sagaType()`, `SagaTimeoutRunner.sagaType()` and
+  `SagaCompensationRetrySweeper.sagaType()` are public. A saga name matches
+  `^[a-z][a-z0-9._-]{0,99}$` (`SagaType.SYNTAX`, `SagaType.MAX_LENGTH` = 100), applied by the
+  `SagaType` constructor at every door (a declaration, an origin read from event metadata, a row
+  read from a store); the PostgreSQL baseline declares `saga_state.saga_type` and
+  `saga_dead_letters.saga_type` as `VARCHAR(100)`, the SQLite baseline as `TEXT` with the length in
+  the constraint, both with the `CHECK` constraints `saga_state_saga_type_syntax` and
+  `saga_dead_letters_saga_type_syntax` (on SQLite also refusing an embedded NUL), and both schema
+  validators require them with that definition. `SagaTypeOwnership.requireOneRunnerPerSagaType` also
+  refuses two runners that declare one name over two state classes, and
+  `SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas` a timeout runner that declares a saga
+  runner's or another timeout runner's name over another state class. A saga name is unique per
+  database. The test kit's `SagaEnvelopes` takes the saga's `SagaType`, `SagaFixture` reads it from
+  the runner, `InMemorySagaStore.load` refuses a state that is not of the class asked for (as the
+  JSON binding of the database stores does), and `StoredNamesAssertion.sagas(orchestrators)` and
+  `StoredNamesAssertion.sagaDeciders(deciders)` compare the saga names with the names file (`saga
+  <name>`), taking the orchestrator and the decider of one saga as one name.
+- **The saga name is in the saga's idempotency keys.** Forward commands are keyed
+  `saga:<sagaType>:<sagaId>:<offset>:<index>` and compensation commands
+  `saga:<sagaType>:<sagaId>:episode:<version>:comp:<index>`, so two saga types that derive one saga
+  id never share a key in the command inbox.
+- **The saga name is in the saga's reserved correlation id.** The reserved correlation id of a
+  saga's work is `streamrune:saga:<sagaType>:<sagaId>`, so a log line, an audit row, and an outbox
+  message whose mapper copies the event's correlation id name the saga and its type.
+- **A naming mistake in a saga step quarantines the saga.** A saga's forward command that fails
+  with `UnregisteredEventClassException` (an event class without a name) or
+  `UnknownEventTypeException` (a stored name of the command's aggregate this release does not
+  resolve, or a name the event store's registry does not know on the append) takes the poison path:
+  the triggering event becomes a saga dead-letter entry, the saga is `FAULTED`, its later events are
+  held, and nothing is compensated; the other sagas of the type go on. A naming refusal anywhere in
+  the failure's cause chain decides it. `SagaDeadLetterReplayer.replayAll` after the fix runs the
+  step again under the same forward keys, so the commands that ran before the refusal answer from
+  the command inbox. The entry of a poison raised after forward commands of its event may have been
+  stored — this quarantine, a fence refusal the step cannot route, a state-conversion failure of the
+  event write or of the compensation claim — carries the earlier of the event's timestamp and the
+  instant of publication as its first-replay anchor, so the replay's key-age guard counts the inbox
+  window from it. A
+  compensation command that fails with either exception is re-driven and counted toward the
+  give-up horizon, logged at `ERROR` with the remedy.
+- **A saga quarantines a lost command name.** A forward command refused with
+  `UnregisteredCommandClassException`, `NoDeciderException`, or an `IdempotencyKeyConflictException`
+  on its own stream stamped `UNKNOWN` (a command class renamed without keeping its stored name)
+  quarantines the saga as an event naming mistake does; a compensation command is re-driven and
+  counted. A key conflict on another stream, or `KNOWN`, still compensates.
+- **A start event over another saga type's row is quarantined.** A start whose saga id is held by a
+  row of another saga type (a saga that ended under a former name and was not retyped, or two types
+  that derive one id) is quarantined as a null-saga dead-letter entry of its type, the saga id as
+  its target, logged at `ERROR`, and the subscription goes on instead of meeting the store's
+  `SagaTypeCollisionException` on every delivery. The target keeps the entry from retention and
+  counts it in the faulted backlog gauge; a redelivery finds the entry and writes no second row. A
+  replay before the repair answers `STILL_POISON` and writes no other entry: a null-saga entry that
+  records the collision is kept as it is, one of another cause (a router's poison) and a named
+  entry are given the collision as their cause; after the
+  retype it discards the entry as moot. A poison start over such a row keeps its entry and stays
+  row-less, logged at `ERROR`.
+- **The stored error types of the saga holds are pinned.** The entries of a held event and of an
+  event skipped while its saga is `FAULTED` store `org.streamrune.runtime.SagaEventHeldException`
+  and `org.streamrune.runtime.SagaSkippedWhileFaultedException` as constants, and the entry of a
+  start that met another saga type's row `org.streamrune.core.saga.SagaTypeCollisionException`, so
+  moving any of the three classes changes nothing stored.
+- **A replay restarts a saga's forward deadline.** `saga_state.deadline_from` (both baselines,
+  checked by the schema validators; `LoadedSaga.deadlineFrom()`) is set by every create and reset
+  by the write that takes a row from `FAULTED` back to `STARTED` or `RUNNING`. `findTimedOut`
+  measures the forward deadline from it on every store (index `idx_saga_state_deadline_timeout`), so
+  time spent `FAULTED` does not count toward `timeout()`.
 
-Unreleased fixes to failure reporting (Fixed):
+- **Dependency scopes of the integrations.** `streamrune-quarkus` brings the Quarkus Security API
+  (`io.quarkus.security:quarkus-security`) at `compile` scope and `quarkus-vertx` at `runtime`
+  scope; `streamrune-micronaut` brings `micronaut-json-core` at `compile` scope and
+  `micronaut-serde-jackson` at `runtime` scope. `verifyApiSurface` holds each module to a fixed list
+  of optional dependencies its public signatures may name, and fails on one outside the list and on
+  a listed one no signature names. `verifyQuarkusManagedVersions` fails when a version
+  `streamrune-quarkus` publishes, the OpenTelemetry API's included, is above the one the Quarkus BOM
+  manages; the modules publish the OpenTelemetry API floor, 1.47.0.
+- **The integrations always register their startup checks.** Spring registers
+  `SagaParallelismStartupCheck` whatever beans the application declares, as Quarkus and Micronaut do
+  with their checks: a bean of such a type adds a bean and does not disable or replace the check.
+- **Compatibility rules for 1.x.** The API stability section states how records, public enums,
+  sealed hierarchies and the interfaces only StreamRune implements may grow in a minor release;
+  `CommandBus.ShortCircuitReason`, `SortDirection` and `SpanKind` are closed.
 
+### Removed
+
+- **`ProjectionProcessorResolution`.** The one-processor-bean rule and the factory's separate
+  projection-repository method: a projection's processor comes from the read-model store it is
+  routed to.
+- **`ProjectionStoreRouting.DEFAULT_STORE`.** Routing takes the default store's name from the
+  backend, and `ReadModelStore.DEFAULT` routes to it.
+- **`CommandInboxWiringValidator`** in `streamrune-integration-api`: the event store factory refuses
+  an inbox it cannot write in its append.
+- **`PostgresCommandInbox.tryClaim` and `PostgresCommandInbox.backfillOffsets`** as public methods.
+- **Public constructors of the subscriptions.** `PollingEventSubscription`,
+  `StreamEventSubscription` and `HybridEventSubscription` have no public constructor; build each
+  with its `builder()`.
+- **A factory of `EventType` from a class.** A stored event name comes from the `EventTypeRegistry`
+  (`eventTypeOf`), or explicitly from `EventType.of(name)`.
+- **`DeadLetterRetryRunner.Builder.registerCommand`.** The runner reads the registry of the bus it
+  replays on.
+- **`SagaType.fromClass`, `SagaTimeoutRunner.Builder.sagaType` and `sagaTypeName()` on the saga
+  runners.** A saga declares its name (`sagaType()`); use `sagaType().value()` for the text.
+- **The one-argument constructor of `BaseProjection`.** No constructor derives the name of the read
+  models from the class name: every projection passes its name to `BaseProjection(repository,
+  projectionName)`, so renaming a projection class leaves its read models where they are.
+- **The `Forwarding*` decorators of `streamrune-test`** (`ForwardingEventStore`,
+  `ForwardingSagaStore`, `ForwardingSagaDeadLetterStore`, `ForwardingDeadLetterQueue`,
+  `ForwardingOffsetStore`, `ForwardingProjectionDeadLetterStore`, `ForwardingOutboxStore`,
+  `ForwardingCommandBus`). The test kit's fault-injecting decorators are the `FaultInjecting*`
+  classes, and `ForwardingCommandBus` is the production base class in `streamrune-core`.
+
+### Fixed
+
+- **A back-dated span ends on its own clock.** A span the tracing starts at a given instant (a
+  read, a lock wait) ends on the same wall clock, on success and on failure, so it never records
+  a negative duration under an OpenTelemetry SDK that ends a span on its parent's clock.
+- **Projection keys in a file or a system property.** `streamrune.projections.<name>.enabled`,
+  `streamrune.projections.<name>.error-strategy` and `streamrune.projections.auto-discovery.enabled`
+  are accepted in `application.properties` and as a `-D` system property, without SmallRye's
+  `SRCFG00050 … does not map to any root`: the configuration mapping declares the keys under
+  `streamrune.projections.` (`StreamRuneQuarkusProperties#projections()`). A key there set anywhere
+  but the process environment or a `.env` file fails the start, naming it, unless it is
+  `auto-discovery.enabled`, or `<name>.enabled` or `<name>.error-strategy` for the name of a
+  `@ProjectionConfig` projection bean of the running application (`ProjectionKeysValidator`; no name
+  is checked while auto-discovery is off, and nothing with
+  `quarkus.config.mapping.validate-unknown=false`, like SmallRye's own refusal).
+- **Quarkus REST applications start.** An application with `quarkus-rest` passes its static
+  initialization without `SRCFG00027: Could not find a mapping for StreamRuneQuarkusProperties`:
+  Quarkus REST creates `StreamRuneRequestFilter` while the application initializes statically, and
+  the filter reads `streamrune.metadata.baggage-allowlist`, the `RequestIdentityPolicy` and the
+  `UserRoleResolver` when the first request arrives, from the runtime configuration — in a native
+  image too, where `streamrune.security.trust-user-id-header` is the running application's setting,
+  not the build's. Its injecting constructor takes `Instance`s of the three.
+- **A begin the driver fails after it took effect is rolled back.** When sqlite-jdbc throws after
+  a store's `BEGIN IMMEDIATE` took effect (an out-of-memory error in its own code, a failed
+  statement close), the store rolls the transaction back before it releases the file's write mutex
+  and rethrows the failure unchanged; a failed rollback closes the physical connection. So the
+  connection is never left with the write transaction open, where it would hold SQLite's write lock
+  (every other writer failing with `SQLITE_BUSY`), refuse its next begin, and keep the writes of a
+  one-statement write on it from ever committing.
+  A begin refused the write lock (`SQLITE_BUSY`) opened nothing and is not followed by a rollback,
+  nor is one refused because the connection is in manual-commit mode or already has a transaction
+  open: that transaction is not the store's.
+- **Store writes and reads do not compete for the pool's connections.** A `SqliteDatabase` handle
+  borrows one connection from the application's pool on its first store write and holds it until
+  `close()`; every store write of the handle runs on it, one write of the file at a time, and
+  reads borrow the pool's other connections. A store writer that queues behind another write holds
+  no connection, so reads go on while a long projection batch holds the write lock and writers
+  queue behind it, and a batch's updater can borrow a connection; reads that hold every other
+  connection of the pool do not stop the store writes. The pool must allow at least two
+  connections, and HikariCP's `leakDetectionThreshold` reports the held connection once. A store
+  write made from inside a projection batch's updater on the batch's own file, without joining the
+  batch, is refused at once with the failure that names the thread's own batch. A broken write connection is returned and replaced on the next write;
+  `SqliteDatabase.close()` returns the write connection, waiting at most `busy_timeout` for a write
+  in flight, which returns it when it ends. A store built on a closed handle borrows a connection
+  for each write and returns it. The products of `SqliteCryptoBackend`, built on a handle it closes
+  at once, write their keys and tombstones on the write connection of the open handle on the same
+  `DataSource` (the bundle's), and borrow per write when none is open.
 - **A store write whose COMMIT returned succeeds.** On PostgreSQL and SQLite, once a store
   write's COMMIT returned (on a connection in autocommit, once its statement returned), a
   `SQLException` or `RuntimeException` from closing the connection or restoring its autoCommit
@@ -799,9 +1048,9 @@ Unreleased fixes to failure reporting (Fixed):
   there still gives `GuardedTracing`.
 - **A plaintext cache that cannot evict is not served from.** When the eviction a peer's forget
   requires throws, `CachedCryptoEngine` evicts its whole cache; when that throws too, or the
-  eviction of everything when its forget channel starts listening throws, the engine stops using
-  its cache for the rest of its life: every decrypt goes to the key store, nothing is read from or
-  stored in the cache, `CachedCryptoEngine.isCacheDisabled()` is `true` and the new
+  eviction of everything when its forget channel starts listening throws, the engine stops using its
+  cache for the rest of its life: every decrypt goes to the key store, nothing is read from or
+  stored in the cache, `CachedCryptoEngine.isCacheDisabled()` is `true` and the
   `crypto-plaintext-cache` health component (`RelayComponentNames.CRYPTO_PLAINTEXT_CACHE`,
   registered by `BackgroundRelayHealthContributor.registerCryptoEngine`) reads `DOWN` until the
   replica is restarted. The eviction's failure is thrown to the channel afterwards.
@@ -837,37 +1086,24 @@ Unreleased fixes to failure reporting (Fixed):
   commit, and the append's own failure propagates. When `OpenTelemetryTracing` cannot hand a
   started span's scope to the caller, a failure to close that scope or end the span is suppressed
   on the original failure, and the span ends although the scope fails to close.
-
-Unreleased fixes to GDPR erasure (Fixed):
-
 - **An erased key is overwritten in the SQLite file.** The SQLite backend requires
   `secure_delete=ON` on its connections (`secure_delete=true` in the JDBC URL), checked at startup
   with the other connection settings, so SQLite overwrites with zeros what it deletes and the pages
   a delete frees: an erased key, a purged read-model row. `SqliteCryptoEngine.deleteKey` reads the
-  setting back on the connection that deletes and names it in the failure when it is off. The new
+  setting back on the connection that deletes and names it in the failure when it is off.
   `CryptoEngine.afterErasure`, which `ForgetSubjectService.forget` calls after the purgers and the
   query-cache eviction, truncates the `-wal` file on the SQLite key store (`PRAGMA
-  wal_checkpoint(TRUNCATE)`), removing the earlier page images of the key and of the purged rows.
-  It is best effort: it waits about 200 ms for readers, holds the write lock for that wait plus the
+  wal_checkpoint(TRUNCATE)`), removing the earlier page images of the key and of the purged rows. It
+  is best effort: it waits about 200 ms for readers, holds the write lock for that wait plus the
   checkpoint's copy, and never fails the forget: when a read keeps the file in use, it logs a WARN,
-  and the next forget truncates it. The cost of `secure_delete`, measured:
-  none for appends, +1.9 % written bytes for batched deletes, +36 % for updates of 10 KB rows.
+  and the next forget truncates it. The cost of `secure_delete`, measured: none for appends, +1.9 %
+  written bytes for batched deletes, +36 % for updates of 10 KB rows.
 - **The GDPR guide states what an erasure leaves behind, per backend.** On PostgreSQL a deleted key
   stays in the key table's pages until `VACUUM FULL encryption_keys` (or `pg_repack`) rewrites the
   table, in the WAL, the WAL archive and on replicas until recycled, and in base backups taken
   meanwhile; on the filesystem the freed blocks stay on the device; Vault deletes the transit key; on
   AWS KMS the erasure is a tombstone the engine enforces, which `reinstate` lifts, while the shared
   key can still decrypt for a holder of `kms:Decrypt`.
-- **A failed purge, cache eviction or export collector is recorded by type, not by message.** The
-  GDPR audit row and the WARN line name the exception's type and, when a `SQLException` caused it,
-  that exception's type and SQLState, for example `purge of read model 'customer-view' failed:
-  org.streamrune.core.EventStoreException caused by org.postgresql.util.PSQLException (SQLState
-  23503)`. A message can quote the subject's data — a JDBC driver quotes the key a foreign key still
-  references — and the audit log is outside every erasure. The caller gets the message through
-  `ForgetResult.PurgeOutcome.detail()` and the cause of `GdprExportException`.
-
-Unreleased fixes to the startup line (Fixed):
-
 - **`Projections: <n> active` counts the projections the integration runs.** On Spring, Quarkus and
   Micronaut it counts `@ProjectionConfig` projections, leaving out one that
   `streamrune.projections.<name>.enabled=false` disables, all of them while projection
@@ -876,15 +1112,12 @@ Unreleased fixes to the startup line (Fixed):
   `streamrune.runner-lifecycle-enabled=false`. A `Projection` bean without `@ProjectionConfig` is not
   counted. `StreamRuneStartupLogger`'s public constructor on Quarkus also takes the `Config` and the
   `BeanManager`.
-
-Unreleased fixes to projection discovery (Fixed):
-
 - **An `INLINE` projection that needs the command bus refuses the start.** The command bus is built
-  from its inline projections, so an `INLINE` projection bean that injects `CommandBus`, directly
-  or through another bean, can be built neither before nor after the bus. On Spring the context
-  started without it, so the projection never ran; on Quarkus (a `@Singleton` or `@Dependent`
-  projection) and on Micronaut the creation recursed until a `StackOverflowError`. All three refuse
-  the start with a message that names the projection and how to resolve the bus when the projection
+  from its inline projections, so an `INLINE` projection bean that injects `CommandBus`, directly or
+  through another bean, can be built neither before nor after the bus. Spring, Quarkus (a
+  `@Singleton` or `@Dependent` projection) and Micronaut refuse the start, rather than start a
+  Spring context without the projection or recurse into a `StackOverflowError` on Quarkus and
+  Micronaut, with a message that names the projection and how to resolve the bus when the projection
   uses it: `ObjectProvider<CommandBus>` or a `@Lazy CommandBus` on Spring, an `@ApplicationScoped`
   projection or `Instance<CommandBus>` on Quarkus, `Provider<CommandBus>` or
   `BeanProvider<CommandBus>` on Micronaut. On Spring a `CONTINUOUS` or `SCHEDULED` projection that
@@ -901,261 +1134,42 @@ Unreleased fixes to projection discovery (Fixed):
   elements, and `@Order` or `Ordered` orders them. Its factory method,
   `ProjectionFactory.inlineProjectionInterceptor`, takes the `ApplicationContext`, not the
   list of projection beans.
+- **The documented query for the GDPR audit rows escapes its underscore.** In a `LIKE` pattern an
+  unescaped `_` matches any character, so the javadoc of `GdprAuditWriter` and the audit guide give
+  `LIKE 'GDPR\_%' ESCAPE '\'`.
 
-Unreleased changes to event, command and saga names (Changed):
+### Security
 
-- **The registry decides the stored names.** `EventTypeRegistry` names events and snapshot states
-  on write as well as on read: `eventTypeOf(Class)` and `stateTypeOf(Class)` return the canonical
-  name a class is stored under, beside `resolveEventType` and `resolveStateType`. Their defaults
-  throw `UnsupportedOperationException`, so a registry that only resolves names fails loudly when
-  asked to name a class. A class without a canonical name is refused with
-  `UnregisteredEventClassException`, an `EventStoreException` that a command bus dead-letters and
-  does not count toward its circuit breaker. `registerEvent(Class)` and `registerState(Class)`
-  keep the simple name, so existing registrations keep their stored names.
-- **The command bus and the facade take a registry.** `VirtualThreadCommandBus.Builder` requires
-  `eventTypeRegistry(registry)` and names every event a decider returns through it; an event class
-  the registry has no name for fails the command before the append, so nothing is written and no
-  idempotency key is claimed. Built with a decider, the bus refuses a registry that only resolves
-  names (its `eventTypeOf` throws `UnsupportedOperationException`) with an `IllegalStateException`,
-  so such an application does not start. `StreamRune.Builder` hands one registry to the store it
-  creates and to the bus: the one given to `eventTypeRegistry(registry)` (required with a pre-built
-  store or a plain `EventStoreFactory`) or the one `registerEventType` / `registerStateType`
-  accumulate. Its `build()` refuses both together, and a decider when neither is configured.
-- **An application with deciders declares its registry.** The Spring Boot, Quarkus and Micronaut
-  integrations declare no `EventTypeRegistry` bean of their own: the event store and the command
-  bus take the application's. An application that declares a `DeciderRegistration` bean and no
-  `EventTypeRegistry` bean does not start, with the same message on all three; one without deciders
-  runs on an empty registry.
-- **One canonical name per class, aliases for former names.** `SimpleEventTypeRegistry.Builder`
-  refuses a second canonical name for a class; `registerEventAlias(formerName, class)` registers a
-  name that is read and never written, and `build()` refuses an alias whose class has no canonical
-  name. Every name is checked when it is registered: non-blank, at most 255 code points, and no
-  control character. A rename ships in two releases: the new name as an alias first, then swapped
-  with the canonical one (production guide, "Rolling out an event-schema change").
-- **Sealed hierarchies.** `registerSealed(root)` registers every leaf of a sealed event hierarchy,
-  through every sealed level, under its simple name, and `registerSealed(root, naming)` under the
-  name a function gives each leaf, so two nested records with one simple name can be registered.
-- **The stores refuse a name they would not read back.** `PostgresEventStore` (single flight and
-  group commit), `SqliteEventStore` and the test kit's `InMemoryEventStore` refuse an append in
-  which an envelope carries a name their registry does not resolve to a class the event is an
-  instance of: `UnknownEventTypeException` for a name the registry does not know,
-  `UnregisteredEventClassException` for a name of another class. Every name is checked before the
-  first event is serialized, on the caller's thread, so a refused append writes nothing, claims no
-  idempotency key and fails no other append of a group-commit batch. A name under an alias of the
-  event's class is accepted. A snapshot is stored under `stateTypeOf` of its state class, and a
-  state class the registry has no name for is refused with `UnregisteredEventClassException`.
-  `EventStoreContract` checks both for every store.
-- **The test kit names events through a registry.** `TestEventTypes.simpleNames()` is a registry
-  for a command bus in tests that names any class by its simple name and resolves the names it has
-  handed out. `InMemoryCommandBus.Builder` takes an optional `eventTypeRegistry(registry)` and
-  names every event through it, by its simple name (`TestEventTypes.simpleNames()`) without one;
-  an event the registry has no name for fails the command with `UnregisteredEventClassException`
-  before the store is called. `SagaEnvelopes` and `SagaFixture` name an event by its simple name
-  (`TestEventTypes.simpleName(type)`).
-- **`EventType` has no factory from a class.** A stored event name comes from the
-  `EventTypeRegistry` (`eventTypeOf`), or explicitly from `EventType.of(name)`.
-- **A naming mistake in a saga step quarantines the saga.** A saga's forward command that fails
-  with `UnregisteredEventClassException` (an event class without a name) or
-  `UnknownEventTypeException` (a stored name of the command's aggregate this release does not
-  resolve, or a name the event store's registry does not know on the append) takes the poison path:
-  the triggering event becomes a saga dead-letter entry, the saga is `FAULTED`, its later events are
-  held, and nothing is compensated; the other sagas of the type go on. A naming refusal anywhere in
-  the failure's cause chain decides it. `SagaDeadLetterReplayer.replayAll` after the fix runs the
-  step again under the same forward keys, so the commands that ran before the refusal answer from
-  the command inbox. The entry of a poison raised after forward commands of its event may have been
-  stored — this quarantine, a fence refusal the step cannot route, a state-conversion failure of the
-  event write or of the compensation claim — carries the earlier of the event's timestamp and the
-  instant of publication as its first-replay anchor, so the replay's key-age guard counts the inbox
-  window from it. A
-  compensation command that fails with either exception is re-driven and counted toward the
-  give-up horizon, logged at `ERROR` with the remedy.
-- **A replay restarts a saga's forward deadline.** `saga_state.deadline_from` (both baselines,
-  checked by the schema validators; `LoadedSaga.deadlineFrom()`) is set by every create and reset
-  by the write that takes a row from `FAULTED` back to `STARTED` or `RUNNING`. `findTimedOut`
-  measures the forward deadline from it on every store (index `idx_saga_state_deadline_timeout`), so
-  time spent `FAULTED` does not count toward `timeout()`.
-- **An event class the registry cannot name is an unnamed event.** `VirtualThreadCommandBus` and
-  the test kit's `InMemoryCommandBus` raise an `UnsupportedOperationException` from `eventTypeOf`
-  as `UnregisteredEventClassException` with the registry's exception as its cause, so the command
-  is dead-lettered and not counted by the circuit breaker, and a saga quarantines it. A registry
-  builds the refusal of a class it has no name for with `UnregisteredEventClassException.forEvent`
-  or `forState`; the constructors take the class, a message and optionally a cause. The guide page
-  [Event, command and saga names](docs/guide/advanced/type-names.md) lists the verdicts and the
-  remedies.
-- **A command is stored under its registered name.** `VirtualThreadCommandBus` names every command
-  once, at dispatch, through a `CommandTypeRegistry`: the one given to
-  `Builder.commandTypeRegistry(...)` (refused at build when it does not name a command the bus
-  routes), or the one it derives from its decider registrations (`DerivedCommandTypes`) — every
-  concrete class of a sealed command root and every concrete root under its simple name, with the
-  `CommandNames` given to `Builder.commandNames(...)` applied (pins, naming functions of sealed
-  roots, aliases). The two builder methods exclude each other; `StreamRune.Builder` passes both
-  through, and `commandTypes()` on the bus and the facade answers the registry in use. The bus logs
-  the names in use once at `INFO`. That one name is what the command inbox and the dead-letter queue
-  store, what `CommandContext.commandType()` carries (so the audit row, the `command/<name>` span
-  and the `command.type` metric tag), and what an async command's thread is named after; a class
-  moved to another package keeps its name. A command whose class has no name (an implementation of
-  a non-sealed root, a subclass of a non-final class, without a `CommandNames.name`) is refused with
-  `UnregisteredCommandClassException` before anything is written. A keyed re-send whose row was
-  recorded under an alias of its class is answered from the inbox, also when the store's
-  claim-loser branch raised the conflict; any other mismatch is an
-  `IdempotencyKeyConflictException` (an `IllegalArgumentException`) stamped `KNOWN` or `UNKNOWN`.
-  The bus walks the sealed command roots at every build, so a native image must register them for
-  reflection whether or not it runs the authorization interceptor or a dead-letter runner.
-- **What a bus refuses at build.** Two command classes the derivation gives one name (two classes
-  with one simple name, or a naming function's name equal to another class's default) are refused
-  with a message naming the class to give `CommandNames.name`; so is a class whose simple name
-  starts with `GDPR_` in any letter case or breaks the other name rules, a `CommandNames` entry
-  (`name`, `alias` or `naming`) that no decider registration covers, an alias of a class without a
-  name, and a name an explicit `CommandTypeRegistry` gives that breaks the rules (a custom registry
-  is held to them at dispatch as well). A registration whose interface or abstract root no named
-  class implements is logged at `WARN`: every command through it is refused. The test kit's
-  `InMemoryCommandBus` derives the same names and takes `commandNames(...)`, so the same refusals
-  meet a test bus. A custom store's contract suites meet two new requirements:
-  `DeadLetterQueueContract` checks `storedCommandTypes()`, and `EventStoreContract` the type of the
-  key conflict (`IdempotencyKeyConflictException`).
-- **A saga quarantines a lost command name.** A forward command refused with
-  `UnregisteredCommandClassException`, `NoDeciderException`, or an `IdempotencyKeyConflictException`
-  on its own stream stamped `UNKNOWN` (a command class renamed without keeping its stored name)
-  quarantines the saga as an event naming mistake does; a compensation command is re-driven and
-  counted. A key conflict on another stream, or `KNOWN`, still compensates.
-- **The dead-letter runner reads the bus's registry.** `DeadLetterRetryRunner.Builder` has no
-  `registerCommand`: the runner takes the registry of the `VirtualThreadCommandBus` or `StreamRune` it
-  replays on, and needs `commandTypeRegistry(...)` for any other `CommandBus` (refused when it
-  disagrees with the bus's). An entry whose stored name no registered command answers to executes
-  nothing and counts no attempt (`RetryOutcome.UNKNOWN_COMMAND_TYPE`, metric
-  `streamrune.dlq.unknown_command_type`, one `WARN` per poll); at start the runner names such stored
-  names at `ERROR` (`DeadLetterQueue.storedCommandTypes()`). A replay whose command targets another
-  stream than its entry is refused before anything runs. The `command.type` tag of the dead-letter
-  metrics is the stored name.
-- **An entry of another command bus counts no attempt.** An entry whose name the runner's bus
-  resolves and whose command it does not route (`NoDeciderException` or
-  `UnregisteredCommandClassException` for the replayed command's class) — an entry another bus of
-  the application dead-lettered, with one `CommandTypeRegistry` naming the commands of every bus —
-  executes nothing and counts no attempt (`RetryOutcome.NOT_ROUTED`, one `WARN` per poll), on the
-  schedule and on an operator's `retry`, so it is never exhausted nor discarded under
-  `discardAfterMaxRetries`. On a `VirtualThreadCommandBus` or a `StreamRune` the runner reads the
-  bus's deciders and answers before the dispatch, so the bus counts no failed command for it. The
-  same outcome answers a command whose decider the release does not register, and a decorator
-  runner's registry naming a class the bus behind it does not. A `DeadLetterRetryRunner` on the bus
-  that routes it, built with the application's `SubscriptionLeadership`, replays it. The
-  start-up `ERROR` of unanswered names says that another bus may route them, and tells a pin (in
-  the release that renames) from an alias (once a release stored the new name).
+- **A system principal belongs to its own command, while its dispatch runs.** A dispatch that is a
+  dead-letter replay's command — the runner's instance, an equal copy, or a copy of its class under
+  the replay's key — claims the `dlq-replay` exemption for its run; a saga's principal belongs
+  likewise to the dispatch of the saga's command. A later dispatch of that command after one
+  returned — a decorator's retry after a transient failure — gets it again.
+- **A command dispatched inside a dead-letter replay or a saga step is authorized like any other.**
+  A command dispatched while a replay's or a saga's dispatch runs (from an interceptor, an inline
+  projection, a listener, `executeAsync` or another bus), whatever it equals and whatever key it
+  carries, and a decorator's own command of another class under the key, is authorized as the bound
+  user, like any other dispatch, and during a replay its failure is dead-lettered as an entry of its
+  own. A request-scoped role resolver, which cannot answer on the replay thread, denies such a
+  command at once with an `AuthorizationException`; on a saga's background thread, with no user
+  bound, it is refused (`Authentication required`), and on a step an operator drives from a request
+  it is authorized as the operator. Dispatch a follow-up that needs the system's authority from the
+  saga itself.
 - **The framework's key prefixes are reserved.** `IdempotencyKey.of` and `IdempotencyKey.scopedTo`
   refuse a value (a scope) that starts with `saga:` or `dlq-replay:`
   (`IdempotencyKey.RESERVED_PREFIXES`), the prefixes of the keys the framework derives for a saga's
   commands and a dead-letter replay, so a client cannot record such a key for a command of its
   own. The framework derives its keys through the canonical constructor.
-- **`StoredNamesAssertion` and `CommandNamesContract` in the test kit.** The assertion compares a
-  bus's `commandTypes()` and an `EventTypeRegistry` with a names file the application commits, and
-  names the pin or alias line that fixes a mismatch.
-- **`CommandContext.commandType()` is the registered name.** An interceptor reads the name the
-  command is stored under — the simple class name unless the application names the command
-  otherwise — not a name derived from the class on its own.
-- **The integrations take the application's command names.** Spring, Quarkus and Micronaut hand a
-  `CommandNames` bean, or an explicit `CommandTypeRegistry` bean, to the command bus they build; the
-  dead-letter runner reads with the bus's registry. A start-up validator in each
-  (`StreamRuneCommandNamesValidator`) refuses two `CommandNames` beans, two `CommandTypeRegistry`
-  beans, one of each, a bean that a `VirtualThreadCommandBus` bean was not built with (a bus the
-  application builds itself takes the integration's place, so the bean would be unused), a bus built
-  with another instance of the bean (beans are compared by instance: a bean that is not a singleton,
-  or a copy given to the builder), a `CommandNames` bean without any command bus, and two buses that
-  name one command class differently or give one name to two classes; every bus is checked whatever
-  its qualifiers. Over a decorator bus the runner reads with the `CommandTypeRegistry` bean, else
-  the one `VirtualThreadCommandBus` bean's registry, and the start is refused when there is neither
-  or several buses; on Quarkus, two `@Default` command buses refuse the runner's start.
-  `DeadLetterRetryRunner.commandTypes()` returns the registry a runner reads with. The integration
-  TCK states these rules.
 - **The Quarkus authorization and request-identity validators check qualified buses.** They read
   every `VirtualThreadCommandBus` bean whatever its qualifiers, so a second bus the application
   qualifies is checked like the default one.
-- **A saga declares its name.** `SagaOrchestrator.sagaType()` and `SagaDecider.sagaType()` are
-  abstract: a saga returns a constant `SagaType`, and its rows, its saga dead-letter entries, the
-  origin of the events its commands produce (`EventMetadata.sagaOrigin().sagaType()`), its lease
-  (`saga:<sagaType>`), its metric tag and its health components carry that name. Renaming or moving
-  the state class changes nothing stored. There is no `SagaType.fromClass` and no
-  `SagaTimeoutRunner.Builder.sagaType`; each runner reads `sagaType()` once, when it is
-  built, refuses a saga that returns `null` or throws, and a timeout runner claims the sagas its
-  decider names (`sagaRunner(...)` of another name or another state class is refused).
-  `SagaRunner.sagaType()`, `SagaTimeoutRunner.sagaType()` and
-  `SagaCompensationRetrySweeper.sagaType()` are public; there is no
-  `sagaTypeName()` on either (use `sagaType().value()`).
-  A saga name matches `^[a-z][a-z0-9._-]{0,99}$` (`SagaType.SYNTAX`, `SagaType.MAX_LENGTH` = 100),
-  applied by the `SagaType` constructor at every door (a declaration, an origin read from event
-  metadata, a row read from a store); the PostgreSQL baseline declares `saga_state.saga_type` and
-  `saga_dead_letters.saga_type` as `VARCHAR(100)`, the SQLite baseline as `TEXT` with the length in
-  the constraint, both with the `CHECK` constraints `saga_state_saga_type_syntax` and
-  `saga_dead_letters_saga_type_syntax` (on SQLite also refusing an embedded NUL), and both schema
-  validators require them with that definition. `SagaTypeOwnership.requireOneRunnerPerSagaType`
-  also refuses two runners that declare one name over two state classes, and
-  `SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas` a timeout runner that declares a saga
-  runner's or another timeout runner's name over another state class. A saga name is unique per
-  database. The test kit's `SagaEnvelopes` takes the saga's `SagaType`, `SagaFixture` reads it from
-  the runner, `InMemorySagaStore.load` refuses a state that is not of the class asked for (as the
-  JSON binding of the database stores does), and `StoredNamesAssertion.sagas(orchestrators)` and
-  `StoredNamesAssertion.sagaDeciders(deciders)` compare the saga names with the names file
-  (`saga <name>`), taking the orchestrator and the decider of one saga as one name.
-- **The saga name is in the saga's idempotency keys.** Forward commands are keyed
-  `saga:<sagaType>:<sagaId>:<offset>:<index>` and compensation commands
-  `saga:<sagaType>:<sagaId>:episode:<version>:comp:<index>`, so two saga types that derive one saga
-  id never share a key in the command inbox.
-- **The saga name is in the saga's reserved correlation id.** The reserved correlation id of a
-  saga's work is `streamrune:saga:<sagaType>:<sagaId>`, so a log line, an audit row, and an outbox
-  message whose mapper copies the event's correlation id name the saga and its type.
-- **Sagas of a type nothing drives refuse the start.** `SagaStore.storedSagaTypes()` and
-  `SagaDeadLetterStore.storedSagaTypes()` (the sets of stored saga types, read on PostgreSQL and
-  SQLite one index probe per type; both baselines index `saga_dead_letters.saga_type` for it,
-  `idx_saga_dead_letters_type`) are optional, implemented
-  by the PostgreSQL, SQLite and in-memory stores and forwarded by the test kit's forwarding stores;
-  the check counts the sagas of a type nothing drives with `SagaStore.countByStatus`.
-  `SagaTypeOwnership.requireNoUnclaimedRows`, run by the Spring, Quarkus and Micronaut
-  integrations at startup, refuses a start while a saga that is not over, or a saga dead-letter
-  entry, is stored under a type no `SagaRunner` of the application drives — unless the new property
-  `streamrune.saga.other-service-types` lists it, or another process holds its lease live
-  (`SubscriptionLeadership.heldByAnother`, read by `LeaseBasedLeadership` on the database clock;
-  `NOOP` answers `false`). The refusal names each type with its sagas per status that are not over
-  and whether it has dead letters, says whether a lease was asked, and prints the property line that lifts it;
-  ended sagas alone are logged at `WARN`. The integrations run it after the schema migration, and a
-  store whose saga types cannot be read (an unreachable database, a missing schema) refuses the
-  start. It reads every saga store and saga dead-letter store of the application, beans and the
-  stores the runners were built with, each once, and checks a type a runner drives in the stores no
-  runner of it reads, refusing such rows as waiting "in a saga store no SagaRunner of <type> reads".
-  The refusal tells a rollback across a rename to restore the saga's subscription name first (a
-  rename renames the saga's subscription with the saga), and the return of the new name's release
-  to discard the collision entries the old release wrote rather than list the old name. A type admitted on another process's live lease
-  is stranded once that process stops: the integrations register
-  `SagaTypeOwnership.watchUnclaimedRows` as the health component `saga-types` (`SagaTypeWatch`,
-  `BackgroundRelayHealthContributor.registerSagaTypeWatch`), computed when the health is read and
-  at most once a minute. It reports a type once two reads in a row find it stranded, so one read in
-  a lease hand-over gap raises nothing: `DEGRADED`, the types in its detail `strandedSagaTypes`
-  (`BackgroundRelayHealthContributor.ComponentHealth.details()`), and an `ERROR` naming them.
-  `SagaTypeOwnership.requireTimeoutRunnersMatchTheirSagas` refuses a timeout runner of another
-  state class and logs a `SagaTimeoutRunner` bean of a type no `SagaRunner` bean drives (it returns
-  the `SagaType`s of those). `SagaDeadLetterReplayer.sagaType()` is public. The guide page gives the drain-and-switch of a saga name change
-  and the rules for adding and removing a saga type, and procedure 2d of the production guide's
-  rollout section repeats them.
-- **A start event over another saga type's row is quarantined.** A start whose saga id is held by a
-  row of another saga type (a saga that ended under a former name and was not retyped, or two types
-  that derive one id) is quarantined as a null-saga dead-letter entry of its type, the saga id as
-  its target, logged at `ERROR`, and the subscription goes on instead of meeting the store's
-  `SagaTypeCollisionException` on every delivery. The target keeps the entry from retention and
-  counts it in the faulted backlog gauge; a redelivery finds the entry and writes no second row. A
-  replay before the repair answers `STILL_POISON` and writes no other entry: a null-saga entry that
-  records the collision is kept as it is, one of another cause (a router's poison) and a named
-  entry are given the collision as their cause; after the
-  retype it discards the entry as moot. A poison start over such a row keeps its entry and stays
-  row-less, logged at `ERROR`.
-- **The stored error types of the saga holds are pinned.** The entries of a held event and of an
-  event skipped while its saga is `FAULTED` store `org.streamrune.runtime.SagaEventHeldException`
-  and `org.streamrune.runtime.SagaSkippedWhileFaultedException` as constants, and the entry of a
-  start that met another saga type's row `org.streamrune.core.saga.SagaTypeCollisionException`, so
-  moving any of the three classes changes nothing stored.
-- **`BaseProjection` takes its name.** There is no one-argument constructor that derives the name of the
-  read models from the class name: every projection passes its name to
-  `BaseProjection(repository, projectionName)`, so renaming a projection class leaves its read
-  models where they are.
-- **The documented query for the GDPR audit rows escapes its underscore.** In a `LIKE` pattern an
-  unescaped `_` matches any character, so the javadoc of `GdprAuditWriter` and the audit guide give
-  `LIKE 'GDPR\_%' ESCAPE '\'`.
+- **A failed purge, cache eviction or export collector is recorded by type, not by message.** The
+  GDPR audit row and the WARN line name the exception's type and, when a `SQLException` caused it,
+  that exception's type and SQLState, for example `purge of read model 'customer-view' failed:
+  org.streamrune.core.EventStoreException caused by org.postgresql.util.PSQLException (SQLState
+  23503)`. A message can quote the subject's data — a JDBC driver quotes the key a foreign key still
+  references — and the audit log is outside every erasure. The caller gets the message through
+  `ForgetResult.PurgeOutcome.detail()` and the cause of `GdprExportException`.
 
 ### Modules
 
@@ -1273,7 +1287,7 @@ interface it decorates to the interface's default. See [API stability](README.md
   `CronExpression`) and Jackson's `jackson-datatype-jsr310`; and, as `api` dependencies (Maven
   `compile` scope), the Jakarta Validation API 3.0.2 (`BeanValidationInterceptor` and
   `ValidatingProjectionDecorator` take a `jakarta.validation.Validator`, and validate only with a
-  provider the application adds) and Caffeine 3.2 (`CachingQueryBusBuilder.ticker` takes a Caffeine
+  provider the application adds) and Caffeine 3.3 (`CachingQueryBusBuilder.ticker` takes a Caffeine
   `Ticker`).
 - **Dependency scopes.** Every type a public signature of a published module names is the JDK's, the
   module's own, or comes from a dependency the POM lists at `compile` scope (an `api` dependency of
@@ -1329,9 +1343,9 @@ interface it decorates to the interface's default. See [API stability](README.md
   `sqlite-jdbc.version`, `kafka.version`, `caffeine.version`, `jackson-2-bom.version`).
 - Outbox brokers: Kafka clients 3.9 (`streamrune-kafka-outbox`), RabbitMQ `amqp-client` 5.25
   (`streamrune-rabbitmq-outbox`), each an `api` dependency (Maven `compile` scope): the publisher's
-  builder takes the application's `KafkaProducer` or `Channel`. Crypto backends: AWS SDK v2 KMS 2.57.3 (`streamrune-aws-kms-crypto`);
+  builder takes the application's `KafkaProducer` or `Channel`. Crypto backends: AWS SDK v2 KMS 2.60.4 (`streamrune-aws-kms-crypto`);
   HashiCorp Vault with the transit engine enabled, over its HTTP API (`streamrune-vault-crypto`).
-  `streamrune-crypto-api` brings Caffeine 3.2.
+  `streamrune-crypto-api` brings Caffeine 3.3.
 - GraalVM native image: GraalVM CE 25.0.1.
 - `streamrune-test` runs on JUnit Jupiter 5.12.2 or newer, 6.x included: it requires
   `junit-jupiter-api` at 5.12.2 (an `api` dependency) and brings no JUnit BOM of its own, so an
@@ -1351,8 +1365,8 @@ interface it decorates to the interface's default. See [API stability](README.md
   environment's, not a capacity envelope. Scale by partitioning into separate event stores; there is
   no global order across partitions.
 - **SQLite serves one instance.** The SQLite backend has no subscription leadership, no statement
-  timeout and no push subscription, and one write lock serializes every write to the file. Its
-  native-image registration has not been verified with a native image of a whole application.
+  timeout and no push subscription, and one write lock serializes every write to the file. Of the
+  native images of a whole application on SQLite, only a Quarkus one has been built and run.
 - **Single writable primary.** No multi-master; use primary/standby failover. No backup/restore drill
   against a production deployment has been performed and no RPO/RTO figures are published.
 - **PostgreSQL needs a running server.** `streamrune-postgres` needs a running PostgreSQL 17+; the

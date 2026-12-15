@@ -12,8 +12,8 @@ Step-by-step guide to building your first event-sourced application with StreamR
   `tasks.withType<Test>().configureEach { jvmArgs("-XX:+UnlockExperimentalVMOptions", "-XX:-UseJVMCICompiler") }`,
   and the same for `JavaExec` tasks such as `bootRun` and `run`
 - **Gradle 9.1 or newer** — the first Gradle release that runs on Java 25. StreamRune itself is
-  built and tested with Gradle 9.9.3 (its wrapper). A new project gets a wrapper with
-  `gradle wrapper --gradle-version 9.9.3`, run once its `settings.gradle.kts` exists (section 2);
+  built and tested with Gradle 9.9.4 (its wrapper). A new project gets a wrapper with
+  `gradle wrapper --gradle-version 9.9.4`, run once its `settings.gradle.kts` exists (section 2);
   then build with `./gradlew`
 - **PostgreSQL 17 or newer** (only if using `streamrune-postgres`; the test module works without it) —
   tested on 17 and 18; an older server is refused at startup. A small single-instance service can
@@ -32,9 +32,9 @@ Step-by-step guide to building your first event-sourced application with StreamR
 StreamRune's modules all share the `org.streamrune` group and one version, and a release resolves
 from `mavenCentral()` — there is no local build step, and each module pulls in the rest of the
 framework it needs transitively. The next section shows a complete `build.gradle.kts` for `1.0.0`, the
-first release (the [CHANGELOG](https://github.com/StreamRune/streamrune/blob/main/CHANGELOG.md) says what it contains). `1.0.0` is not on Maven
-Central yet: until it is, use the unsigned preview of the next release instead — its version and the
-Maven Central snapshot repository it needs are in [Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds).
+first release (the [CHANGELOG](https://github.com/StreamRune/streamrune/blob/main/CHANGELOG.md) says what it contains). The unsigned
+preview of the next release, its version and the Maven Central snapshot repository it needs are in
+[Preview builds](https://github.com/StreamRune/streamrune/blob/main/README.md#preview-builds).
 
 ---
 

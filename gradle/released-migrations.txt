@@ -6,3 +6,9 @@
 # checksum, and, once the newest entry of CHANGELOG.md is dated, when a migration is not listed. The
 # pull request that dates an entry lists the migrations that release ships (the header of
 # .github/workflows/release.yml lists the steps of a release).
+4b67e78cb9a4732c324b38127212ffc40e7a4231ad3f4ea9166ce8c8103b551b  streamrune-crypto/streamrune-postgres-crypto/src/main/resources/db/crypto-migration/V001__crypto_baseline.sql
+04cde30a379742af99f5370a77359f006209c064b3c1f81535779b9cc773c2a8  streamrune-crypto/streamrune-sqlite-crypto/src/main/resources/db/sqlite-crypto-migration/V001__crypto.sql
+fe8f5bf9b8d6465796e753e04f48366f7e7d6411ef6a0e69945a66514fb06a1b  streamrune-postgres/src/main/resources/db/readmodel-migration/V001__readmodel_baseline.sql
+1e109e76b90a0dcf3535e9b3c9ab9adcb80ba6b7d49c84d70828d30673d57335  streamrune-postgres/src/main/resources/db/streamrune-migration/V001__streamrune_baseline.sql
+3b5ec0a12e1d1096ae290d93d233b31188ff28fd725b68b6a7e9e450681dfbcb  streamrune-sqlite/src/main/resources/db/sqlite-migration/V001__baseline.sql
+1c3dc25546fba2d5726ae61ae5b879817fbe7aaa5494e0f9209826747d002fdf  streamrune-sqlite/src/main/resources/db/sqlite-readmodel-migration/V001__readmodel_baseline.sql

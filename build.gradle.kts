@@ -646,7 +646,7 @@ subprojects {
     // "Preview builds" names (ReleaseStatusTest holds the two equal and the default above a dated
     // release; Publish Snapshot refuses a version below a tagged release); the header of
     // .github/workflows/release.yml lists the steps.
-    version = (project.findProperty("releaseVersion") as String?) ?: "1.0.0-alpha-SNAPSHOT"
+    version = (project.findProperty("releaseVersion") as String?) ?: "1.0.1-SNAPSHOT"
 
     java {
         toolchain {

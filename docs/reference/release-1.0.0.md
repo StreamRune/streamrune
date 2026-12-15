@@ -132,7 +132,11 @@ license.
   row or that the role cannot lock, a checkpoint above `max(global_offset)`, or a schema-history
   version behind the one this build ships is a `SchemaValidationException` and the application does
   not start. A version ahead of this build or a missing history table only logs a warning.
-  Missing-column messages carry the exact `ALTER TABLE`. Schema auto-initialization works in a
+  Missing-column messages carry the exact `ALTER TABLE`. The Flyway runs of the event-store, crypto
+  and read-model series use READ COMMITTED whatever the default isolation of the pool or the
+  database, and give each connection back with its own isolation, so replicas that start together
+  on a new database under a default of SERIALIZABLE or REPEATABLE READ all start and apply each
+  series once. Schema auto-initialization works in a
   GraalVM native image; a missing migration script fails startup and names it. Flyway logs through
   SLF4J: the factory names the back end instead of leaving Flyway to probe the class path for one.
 - **PostgreSQL 17 or newer is enforced.** `PostgresEventStoreFactory.create()`, `initializeSchema()`
@@ -755,8 +759,9 @@ license.
   changed name is a drain-and-switch; the integrations refuse a start while sagas that are not over,
   or saga dead letters, are stored under a type no `SagaRunner` drives, unless
   `streamrune.saga.other-service-types` lists it or another process holds its lease live
-  (`SagaTypeOwnership.requireNoUnclaimedRows`). A start event over a row of another saga type is
-  quarantined as a null-saga entry.
+  (`SagaTypeOwnership.requireNoUnclaimedRows`). A type admitted on another process's live lease is
+  watched by the health component `saga-types`, which reads `DEGRADED` once two reads in a row find
+  it stranded. A start event over a row of another saga type is quarantined as a null-saga entry.
   `SagaCommand.of(command, aggregateId)` names each dispatch's target. Domain code recognises a saga
   dispatch through `StreamRuneContext.isSagaDispatch()` (`StreamRuneContext.SAGA_OWNED`).
 - Saga routing: a start event names its saga through `extractSagaId`. The reply to a command a saga
@@ -1527,8 +1532,13 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   `StreamRuneRequestIdentityValidator`, the `@Encrypted`-without-engine check, and the JVM check
   (`GraalJitGuard`, see Operations; `streamrune.jvm.allow-graal-jit`).
   `CommandValidationStartupCheck` refuses the start for the Jakarta constraints of a registered
-  command that nothing would check (no Bean Validation provider on Spring Boot and Quarkus, no bean
-  introspection on Micronaut), as far as it can read them: it inspects registered command types and
+  command that nothing would check, as far as it can read them: no Bean Validation provider on
+  Spring Boot and Quarkus; on Quarkus, constraints the command validation interceptor's validator
+  does not know (`quarkus-hibernate-validator` knows only the classes in Quarkus' index, and the
+  refusal names the remedy for the command's module and its supertypes'); on Micronaut, no bean
+  introspection, a constraint or cascade on a type argument, or one inherited from an interface,
+  compiled without `micronaut-validation-processor`, or a constrained field the introspection
+  exposes as no property. It inspects registered command types and
   the permitted subtypes of sealed ones, on Spring Boot and Quarkus logs a `WARN` naming an
   interface or abstract class that
   is not sealed, whose subtypes it cannot see, and in a native image reads only the members
@@ -1565,7 +1575,14 @@ suffix, naming the key to set, and Quarkus every name its mapping does not decla
   and SSE/query-cache selection are build-time properties (`@IfBuildProperty`). Every normal-scoped
   bean class of the module has a constructor Arc can proxy (a non-private no-argument one beside
   the `@Inject` one, and no final method), and every bean class has public observer and disposer
-  methods. The crypto cache expiries
+  methods. Quarkus REST creates the request filter during static initialization; the filter reads
+  `streamrune.metadata.baggage-allowlist`, the `RequestIdentityPolicy` and the `UserRoleResolver`
+  from the runtime configuration when the first request arrives, so in a native image
+  `streamrune.security.trust-user-id-header` is the running application's setting, not the build's.
+  The configuration mapping declares the `streamrune.projections.` keys, so they are accepted in
+  `application.properties` and as system properties; while auto-discovery is on, a
+  `<name>.enabled` or `<name>.error-strategy` key whose name no `@ProjectionConfig` projection of the
+  running application has fails the start. The crypto cache expiries
   `streamrune.crypto.cache.expire-after-write` and
   `streamrune.crypto.aws.data-key-cache.expire-after-write` bind as `Duration`s with a default of
   `PT5M`, and `streamrune.crypto.cache.expire-after-access` as an optional one; an empty

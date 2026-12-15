@@ -58,6 +58,15 @@ name: Release
 #     gradle/released-migrations.txt (`shasum -a 256 <file>`); a released migration never changes.
 # ReleaseStatusTest and ReleasedMigrationsTest fail until the pull request does all of it.
 #
+# Once that pull request is merged, and before the run, the native images of the demo application
+# must pass against the commit that is released: the four jobs of the Native Image Smoke Tests
+# workflow of StreamRune/streamrune-ecommerce-demo (Spring Boot, Quarkus, Micronaut and the
+# notifications service) build the demo against this repository's main as it is when the run starts,
+# so start that workflow by hand (Run workflow, on the demo's main) with the commit to release at
+# the head of main, check in the run's log that it checked out that commit, and start the release
+# only when all four jobs succeeded. Nothing in this workflow checks it, and no workflow of this
+# repository builds a native image.
+#
 # Two steps stay manual, on purpose:
 #   - The upload is a user-managed deployment: Maven Central serves nothing until Publish is pressed
 #     on the validated deployment at https://central.sonatype.com/publishing/deployments. That makes
@@ -260,6 +269,13 @@ jobs:
               for (i = first; i <= last; i++) print lines[i]
             }' CHANGELOG.md > "$RUNNER_TEMP/section.md"
           [ -s "$RUNNER_TEMP/section.md" ] || fail "The CHANGELOG section of $VERSION is empty."
+          # A relative link, ](README.md#…) or ](docs/…), resolves in GitHub's file view but not on a
+          # release page: every one is pointed at its file at the tag, and a link the rewrite cannot
+          # read refuses the run (.github/scripts/release-notes-links.sh). Anchors and absolute links
+          # stay as written. The rewrite lengthens the section, so it runs before the section is
+          # measured.
+          bash .github/scripts/release-notes-links.sh "$RUNNER_TEMP/section.md" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tag" \
+            || fail "The release notes of $VERSION have a link a release page cannot resolve (listed above)."
 
           # The release notes are that section. A GitHub release holds at most 125,000 characters, so
           # a longer section is given as its lead (the text before its first ### heading) followed by
@@ -278,12 +294,6 @@ jobs:
               "$VERSION" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$tag" >> "$notes"
             echo "Release notes: the lead of the CHANGELOG section of $VERSION and a link to the whole section, which exceeds $limit characters."
           fi
-          # A relative link, ](README.md#…) or ](docs/…), resolves in GitHub's file view but not on a
-          # release page: every one is pointed at its file at the tag, and a link the rewrite cannot
-          # read refuses the run (.github/scripts/release-notes-links.sh). Anchors and absolute links
-          # stay as written.
-          bash .github/scripts/release-notes-links.sh "$notes" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tag" \
-            || fail "The release notes of $VERSION have a link a release page cannot resolve (listed above)."
           [ "$(wc -m < "$notes")" -le "$limit" ] || fail "The release notes exceed $limit characters."
           echo "Releasing $VERSION from $GITHUB_SHA as $tag."
 
