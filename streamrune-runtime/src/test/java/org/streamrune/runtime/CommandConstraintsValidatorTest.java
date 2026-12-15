@@ -84,6 +84,9 @@ class CommandConstraintsValidatorTest {
 
   record TypeUseOnlyArgument(List<@TypeUseOnly String> ids) {}
 
+  /** Constraints on array component types only, which the provider does not read either. */
+  record ComponentOnly(@TypeUseOnly String[] codes, List<@NotBlank String>[] batches) {}
+
   sealed interface Orders permits PlaceOrder, CancelOrder {}
 
   record PlaceOrder(@NotBlank String id) implements Orders {}
@@ -108,7 +111,8 @@ class CommandConstraintsValidatorTest {
           InheritsConstraint.class,
           Unconstrained.class,
           TopLevelTypeUse.class,
-          TypeUseOnlyArgument.class);
+          TypeUseOnlyArgument.class,
+          ComponentOnly.class);
 
   private static ValidatorFactory reflecting;
 
@@ -143,14 +147,50 @@ class CommandConstraintsValidatorTest {
   }
 
   @Test
-  void whatTheClassFindsIsWhatHibernateValidatorValidates() {
+  void whatTheClassFindsAsHibernateValidatorReadsItIsWhatHibernateValidatorValidates() {
     Validator validator = reflecting.getValidator();
     for (Class<?> shape : SHAPES) {
       assertEquals(
           validator.getConstraintsForClass(shape).isBeanConstrained(),
-          CommandConstraints.declaresConstraints(shape),
+          CommandConstraints.declaresConstraintsAsHibernateValidatorReadsThem(shape),
           shape.getSimpleName());
     }
+  }
+
+  /**
+   * Type-use constraints on a member's own type and on array components count for the checks that
+   * refuse a start without a provider and Micronaut's, whose validator applies them.
+   */
+  @Test
+  void typeUseOnAMembersOwnTypeAndOnArrayComponentsIsDeclared() {
+    assertTrue(CommandConstraints.declaresConstraints(TopLevelTypeUse.class));
+    assertTrue(CommandConstraints.declaresConstraints(ComponentOnly.class));
+  }
+
+  @Test
+  void anIndexedCommandWhoseConstraintsHibernateValidatorDoesNotReadIsNotUnknown() {
+    assertEquals(
+        List.of(),
+        CommandConstraints.constrainedTypesUnknownTo(
+            reflecting.getValidator(), List.of(TopLevelTypeUse.class, ComponentOnly.class)));
+  }
+
+  @Test
+  void theValidatorAnInterceptorHoldsIsAsked() {
+    assertEquals(
+        List.of(TypeArgumentConstraint.class),
+        CommandConstraints.constrainedTypesUnknownTo(
+            new BeanValidationInterceptor(predefined.getValidator()),
+            List.of(ComponentConstraint.class, TypeArgumentConstraint.class)));
+    assertEquals(
+        List.of(),
+        CommandConstraints.constrainedTypesUnknownTo(
+            new BeanValidationInterceptor(null), List.of(TypeArgumentConstraint.class)));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            CommandConstraints.constrainedTypesUnknownTo(
+                (BeanValidationInterceptor) null, List.of()));
   }
 
   @Test
@@ -189,6 +229,8 @@ class CommandConstraintsValidatorTest {
   void aMissingValidatorIsRefused() {
     assertThrows(
         IllegalArgumentException.class,
-        () -> CommandConstraints.constrainedTypesUnknownTo(null, List.of()));
+        () ->
+            CommandConstraints.constrainedTypesUnknownTo(
+                (jakarta.validation.Validator) null, List.of()));
   }
 }
