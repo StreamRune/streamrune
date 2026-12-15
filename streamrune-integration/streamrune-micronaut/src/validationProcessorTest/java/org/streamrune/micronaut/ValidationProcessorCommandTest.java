@@ -39,12 +39,32 @@ class ValidationProcessorCommandTest {
   @Introspected
   record AddLines(List<@Valid Line> lines) implements Command {}
 
+  interface Named {
+    @NotBlank
+    String getName();
+  }
+
+  @Introspected
+  static final class RenameNamed implements Named, Command {
+    private final String name;
+
+    public RenameNamed(String name) {
+      this.name = name;
+    }
+
+    @Override
+    public String getName() {
+      return name;
+    }
+  }
+
   private final IntrospectionSafeValidator validator =
       new IntrospectionSafeValidator(io.micronaut.validation.validator.Validator.getInstance());
 
   @Test
   void theStartupCheckLetsCommandsCompiledWithTheProcessorStart() {
-    Set<Class<?>> commands = Set.of(AddSkus.class, SetCodes.class, AddLines.class);
+    Set<Class<?>> commands =
+        Set.of(AddSkus.class, SetCodes.class, AddLines.class, RenameNamed.class);
     VirtualThreadCommandBus bus = mock(VirtualThreadCommandBus.class);
     when(bus.interceptors())
         .thenReturn(List.of(new IntrospectingBeanValidationInterceptor(validator)));
@@ -65,6 +85,7 @@ class ValidationProcessorCommandTest {
     assertViolation(new AddSkus("o-1", List.of("")), "skus");
     assertViolation(new SetCodes(Map.of("a", List.of("toolong"))), "codes");
     assertViolation(new AddLines(List.of(new Line(""))), "lines");
+    assertViolation(new RenameNamed(""), "name");
   }
 
   private void assertViolation(Object command, String property) {

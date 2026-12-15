@@ -44,6 +44,47 @@ class CommandValidationStartupCheckTest {
     }
   }
 
+  interface Named {
+    @jakarta.validation.constraints.NotBlank
+    String getName();
+  }
+
+  /**
+   * Inherits its only constraint from an interface's getter, which an introspection compiled
+   * without {@code micronaut-validation-processor} does not hold.
+   */
+  @io.micronaut.core.annotation.Introspected
+  static final class RenameNamed implements Named {
+    private final String name;
+
+    public RenameNamed(String name) {
+      this.name = name;
+    }
+
+    @Override
+    public String getName() {
+      return name;
+    }
+  }
+
+  /** A constraint that applies to type uses only. */
+  @jakarta.validation.Constraint(validatedBy = {})
+  @java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE_USE)
+  @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+  @interface TypeUseOnly {
+    String message() default "invalid";
+
+    Class<?>[] groups() default {};
+
+    Class<? extends jakarta.validation.Payload>[] payload() default {};
+  }
+
+  /**
+   * Its constraint is a type-use annotation on the component's own type, and it has no
+   * introspection.
+   */
+  record TypeUseCommand(@TypeUseOnly String name) {}
+
   @io.micronaut.core.annotation.Introspected
   record IntrospectedCommand(@jakarta.validation.constraints.NotBlank String id) {}
 
@@ -102,6 +143,31 @@ class CommandValidationStartupCheckTest {
         message);
     assertTrue(message.contains("streamrune.validation-enabled=false"), message);
     assertFalse(message.contains("@Introspected"), message);
+  }
+
+  @Test
+  void aConstraintInheritedFromAnInterfaceWithoutTheValidationProcessorRefusesTheStart() {
+    var check = check(bus(List.of(micronautValidation()), Set.of(RenameNamed.class)));
+
+    var refused =
+        assertThrows(
+            IllegalStateException.class, () -> check.onApplicationEvent(mock(StartupEvent.class)));
+
+    String message = refused.getMessage();
+    assertTrue(message.contains(RenameNamed.class.getName()), message);
+    assertTrue(message.contains("micronaut-validation-processor"), message);
+  }
+
+  @Test
+  void aTypeUseConstraintWithoutAnIntrospectionRefusesTheStart() {
+    var check = check(bus(List.of(micronautValidation()), Set.of(TypeUseCommand.class)));
+
+    var refused =
+        assertThrows(
+            IllegalStateException.class, () -> check.onApplicationEvent(mock(StartupEvent.class)));
+
+    assertTrue(refused.getMessage().contains(TypeUseCommand.class.getName()), refused.getMessage());
+    assertTrue(refused.getMessage().contains("@Introspected"), refused.getMessage());
   }
 
   @Test

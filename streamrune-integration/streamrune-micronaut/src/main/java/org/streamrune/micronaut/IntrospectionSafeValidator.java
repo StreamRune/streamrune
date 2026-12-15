@@ -130,11 +130,19 @@ final class IntrospectionSafeValidator implements Validator {
 
   /**
    * Returns the introspected command types among {@code registeredCommandTypes}, and the permitted
-   * subclasses of the sealed ones, whose introspection holds a constraint or a cascade on a type
-   * argument ({@code List<@NotBlank String>}, {@code List<@Valid Line>}) that Micronaut's validator
-   * will not reach: it descends into a property's type arguments only when the property carries the
-   * {@code ValidatedElement} marker, which {@code micronaut-validation-processor} writes when it
-   * compiles the command. None when the delegate reads classes by reflection.
+   * subclasses of the sealed ones, with a constraint Micronaut's validator will not reach without
+   * {@code micronaut-validation-processor}:
+   *
+   * <ul>
+   *   <li>a constraint or a cascade on a type argument ({@code List<@NotBlank String>}, {@code
+   *       List<@Valid Line>}): the validator descends into a property's type arguments only when
+   *       the property carries the {@code ValidatedElement} marker the processor writes;
+   *   <li>a constrained property whose introspection holds none of its constraints, such as one
+   *       inherited from an interface's getter, which only the processor copies into the
+   *       introspection.
+   * </ul>
+   *
+   * <p>None when the delegate reads classes by reflection.
    *
    * @param registeredCommandTypes the command types registered with a command bus
    * @return those types, in registration order
@@ -145,9 +153,15 @@ final class IntrospectionSafeValidator implements Validator {
     }
     return introspectedConstrainedTypes(registeredCommandTypes).stream()
         .filter(
-            type ->
-                BeanIntrospector.SHARED.getIntrospection(type).getBeanProperties().stream()
-                    .anyMatch(property -> unmarkedConstrainedContainer(property.asArgument())))
+            type -> {
+              Set<String> constrained = CommandConstraints.constrainedPropertyNames(type);
+              return BeanIntrospector.SHARED.getIntrospection(type).getBeanProperties().stream()
+                  .anyMatch(
+                      property ->
+                          unmarkedConstrainedContainer(property.asArgument())
+                              || (constrained.contains(property.getName())
+                                  && !constrainedWithin(property.asArgument())));
+            })
         .toList();
   }
 
