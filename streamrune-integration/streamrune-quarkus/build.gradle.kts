@@ -197,6 +197,8 @@ tasks.named("check") {
 // Quarkus-managed one in a Gradle-built Quarkus application.
 // - Micrometer: at most the managed version. The Quarkus Micrometer extension's native-image
 //   configuration is written for the managed version, and the image fails to build with a newer one.
+// - The OpenTelemetry API (an api dependency): at most the managed version. A higher one would run
+//   beside the older OpenTelemetry SDK the Quarkus OpenTelemetry extension brings.
 // - The Quarkus Security API (io.quarkus.security:quarkus-security, an api dependency) and Agroal
 //   (compileOnly): exactly the managed version, the one the application's Quarkus runs.
 // The configuration below resolves each with only the Quarkus BOM deciding the version.
@@ -208,8 +210,74 @@ val quarkusManaged: Configuration = configurations.create("quarkusManaged") {
 dependencies {
     quarkusManaged(platform(libs.quarkus.bom))
     quarkusManaged("io.micrometer:micrometer-core")
+    quarkusManaged("io.opentelemetry:opentelemetry-api")
     quarkusManaged("io.quarkus.security:quarkus-security")
     quarkusManaged("io.agroal:agroal-api")
+}
+
+/** The rule of verifyQuarkusManagedVersions, with the cases verifyQuarkusManagedVersionsRule holds it to. */
+private object QuarkusManagedVersions {
+
+    /** Why a module may be declared at most at the managed version, by module. */
+    val atMost =
+        mapOf(
+            "io.micrometer:micrometer-core" to
+                "a higher version replaces the Quarkus-managed one in Gradle-built Quarkus " +
+                "applications and breaks their native image",
+            "io.opentelemetry:opentelemetry-api" to
+                "a higher version replaces the Quarkus-managed one in Gradle-built Quarkus " +
+                "applications, beside the older OpenTelemetry SDK of the Quarkus extension",
+        )
+
+    /** Whether `declared` is a higher version than `managed`, number by number. */
+    fun exceeds(declared: String, managed: String): Boolean {
+        fun parts(version: String) = version.split('.', '-').mapNotNull { it.toIntOrNull() }
+        return parts(declared).zip(parts(managed))
+            .firstOrNull { (d, m) -> d != m }
+            ?.let { (d, m) -> d > m } ?: false
+    }
+
+    /** The declared versions out of step with the managed ones; empty when every one is in step. */
+    fun problems(declared: Map<String, String>, managed: Map<String, String>): List<String> =
+        declared.mapNotNull { (module, version) ->
+            val bom = managed[module]
+            val reason = atMost[module]
+            when {
+                bom == null -> "$module $version, but the Quarkus BOM does not manage $module."
+                reason != null && exceeds(version, bom) ->
+                    "$module $version, but the Quarkus BOM manages $bom. Declare at most $bom: $reason."
+                reason == null && version != bom ->
+                    "$module $version, but the Quarkus BOM manages $bom. Declare $bom, the " +
+                        "version the application's Quarkus runs."
+                else -> null
+            }
+        }
+
+    /** The cases the rule must decide as written above; returns the cases it decides otherwise. */
+    fun selfCheck(): List<String> {
+        val micrometer = "io.micrometer:micrometer-core"
+        val otel = "io.opentelemetry:opentelemetry-api"
+        val security = "io.quarkus.security:quarkus-security"
+        data class Case(val name: String, val module: String, val declared: String, val managed: String?, val pass: Boolean)
+        val cases =
+            listOf(
+                Case("an at-most module at the managed version", otel, "1.62.0", "1.62.0", true),
+                Case("an at-most module below the managed version", otel, "1.47.0", "1.62.0", true),
+                Case("an at-most module a patch above", otel, "1.62.1", "1.62.0", false),
+                Case("an at-most module a minor above, lower patch", micrometer, "1.17.0", "1.16.5", false),
+                Case("versions compare by number, not text", micrometer, "1.9.0", "1.10.0", true),
+                Case("a two-digit minor above a one-digit one", otel, "1.69.0", "1.9.0", false),
+                Case("an exact module at the managed version", security, "2.3.2", "2.3.2", true),
+                Case("an exact module below the managed version", security, "2.3.1", "2.3.2", false),
+                Case("an exact module above the managed version", security, "2.3.3", "2.3.2", false),
+                Case("a module the BOM does not manage", otel, "1.47.0", null, false),
+            )
+        return cases.mapNotNull { case ->
+            val managed = if (case.managed == null) emptyMap() else mapOf(case.module to case.managed)
+            val passes = problems(mapOf(case.module to case.declared), managed).isEmpty()
+            if (passes == case.pass) null else case.name
+        }
+    }
 }
 
 val verifyQuarkusManagedVersions = tasks.register("verifyQuarkusManagedVersions") {
@@ -219,6 +287,7 @@ val verifyQuarkusManagedVersions = tasks.register("verifyQuarkusManagedVersions"
     val declared =
         mapOf(
             "io.micrometer:micrometer-core" to libs.versions.micrometer.get(),
+            "io.opentelemetry:opentelemetry-api" to libs.versions.opentelemetry.api.get(),
             "io.quarkus.security:quarkus-security" to libs.versions.quarkus.security.api.get(),
             "io.agroal:agroal-api" to libs.versions.agroal.get(),
         )
@@ -231,26 +300,7 @@ val verifyQuarkusManagedVersions = tasks.register("verifyQuarkusManagedVersions"
     inputs.property("declared", declared)
     inputs.property("managed", managed)
     doLast {
-        val managedVersions = managed.get()
-        fun parts(version: String) = version.split('.', '-').mapNotNull { it.toIntOrNull() }
-        val problems = mutableListOf<String>()
-        declared.forEach { (module, version) ->
-            val bom = managedVersions[module]
-                ?: throw GradleException("The Quarkus BOM does not manage $module.")
-            if (module == "io.micrometer:micrometer-core") {
-                val exceeds = parts(version).zip(parts(bom))
-                    .firstOrNull { (d, m) -> d != m }
-                    ?.let { (d, m) -> d > m } ?: false
-                if (exceeds) {
-                    problems += "Micrometer $version, but the Quarkus BOM manages $bom. Declare at " +
-                        "most $bom: a higher version replaces the Quarkus-managed one in Gradle-built " +
-                        "Quarkus applications and breaks their native image."
-                }
-            } else if (version != bom) {
-                problems += "$module $version, but the Quarkus BOM manages $bom. Declare $bom, the " +
-                    "version the application's Quarkus runs."
-            }
-        }
+        val problems = QuarkusManagedVersions.problems(declared, managed.get())
         if (problems.isNotEmpty()) {
             throw GradleException(
                 "gradle/libs.versions.toml declares " + problems.joinToString("\n  and "),
@@ -259,8 +309,24 @@ val verifyQuarkusManagedVersions = tasks.register("verifyQuarkusManagedVersions"
     }
 }
 
+// The rule above decides its cases as its comment says, held to them in every `check` without
+// resolving the Quarkus BOM.
+val verifyQuarkusManagedVersionsRule = tasks.register("verifyQuarkusManagedVersionsRule") {
+    description = "Holds the rule of verifyQuarkusManagedVersions to its cases."
+    group = "verification"
+    doLast {
+        val wrong = QuarkusManagedVersions.selfCheck()
+        if (wrong.isNotEmpty()) {
+            throw GradleException(
+                "verifyQuarkusManagedVersions decides these cases wrongly: " + wrong.joinToString("; "),
+            )
+        }
+        logger.lifecycle("The rule of verifyQuarkusManagedVersions decides its cases as documented.")
+    }
+}
+
 tasks.named("check") {
-    dependsOn(verifyQuarkusManagedVersions, sqliteCryptoAbsentTest)
+    dependsOn(verifyQuarkusManagedVersions, verifyQuarkusManagedVersionsRule, sqliteCryptoAbsentTest)
 }
 
 // ConfigurationDocLintTest reads the guides, this module's README, the pages listed in

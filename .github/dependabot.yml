@@ -15,6 +15,9 @@ updates:
       - dependency-name: "com.fasterxml.jackson.core:*"
       - dependency-name: "com.fasterxml.jackson.datatype:*"
       - dependency-name: "io.micrometer:micrometer-core"
+      # The OpenTelemetry API floor stays at or below the version the Quarkus BOM manages
+      # (verifyQuarkusManagedVersions checks it); the SDK the tests run is bumped as usual.
+      - dependency-name: "io.opentelemetry:opentelemetry-api"
       # Agroal follows the version Quarkus ships: streamrune-quarkus compiles against its API only
       # and runs on the application's Quarkus. Raise it by hand with the Quarkus version.
       - dependency-name: "io.agroal:*"
