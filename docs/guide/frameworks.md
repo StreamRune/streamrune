@@ -605,11 +605,18 @@ data is in the quick start's [Auto-Configuration](../QUICKSTART.md#auto-configur
 - **A Bean Validation provider, or `streamrune.validation-enabled=false`, once a command declares
   constraints.** The integrations register a command-validation interceptor by default. On Spring
   Boot and Quarkus without a provider on the classpath (`spring-boot-starter-validation`,
-  `quarkus-hibernate-validator`), an application whose commands declare no Jakarta constraint starts
-  and logs one `INFO` line that command validation has nothing to check. A registered command that
-  declares a constraint, or `@Valid`, refuses the start: the refusal names the command types (the
-  first three, and how many more). Add a provider, or set the property to `false` to run those
-  commands without their constraints checked. On Micronaut see *Command validation* above.
+  `quarkus-hibernate-validator`), a registered command type that declares a constraint, or
+  `@Valid`, refuses the start: the refusal names the command types (the first three, and how many
+  more) and why the provider could not be bootstrapped. Add a provider, or set the property to
+  `false` to run those commands without their constraints checked. The check inspects each
+  registered command type and the permitted subtypes of a sealed one; the subtypes of an interface
+  or abstract class that is not sealed cannot be listed, so a start that registers one logs a `WARN`
+  naming it: seal it, or add a provider. Otherwise an application whose commands declare no
+  constraint starts and logs one `INFO` line that command validation has nothing to check. In a
+  native image the check reads only what the image registers for reflection: a command type whose
+  fields are not registered is treated as declaring no constraint, so keep a provider there
+  (`quarkus-hibernate-validator` registers what it reads), or register the command types for
+  reflection. On Micronaut see *Command validation* above.
 - **Reads that may trail writes.** Projections apply events after the command has committed; see
   [Reading your own write](../QUICKSTART.md#reading-your-own-write).
 

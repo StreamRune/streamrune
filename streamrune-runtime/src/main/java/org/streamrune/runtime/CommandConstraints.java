@@ -28,10 +28,10 @@ import org.streamrune.core.SealedHierarchy;
  * be checked; with no such command, nothing would be validated anyway and the start goes on.
  *
  * <p>A type declares constraints when the type itself, one of its superclasses or interfaces, a
- * field that is not static, a JavaBeans getter ({@code getId()}, {@code isActive()}) or a record
- * component carries a constraint, or carries one on a type argument or an array component type of
- * its declared type ({@code List<@NotBlank String>}). A constraint is an annotation whose type is
- * meta-annotated with {@link Constraint}, the container of a repeated constraint
+ * field that is not static, a JavaBeans getter ({@code getId()}, {@code boolean isActive()}) or a
+ * record component carries a constraint, or carries one on a type argument or an array component
+ * type of its declared type ({@code List<@NotBlank String>}). A constraint is an annotation whose
+ * type is meta-annotated with {@link Constraint}, the container of a repeated constraint
  * ({@code @Size.List}) or {@link Valid}, which cascades validation into the value. Types of the
  * {@code java.} packages are not read.
  *
@@ -50,11 +50,12 @@ public final class CommandConstraints {
 
   /**
    * The INFO line of a start whose command validation is enabled, cannot be carried out for want of
-   * a Bean Validation provider, and has nothing to check.
+   * a Bean Validation provider, and has nothing to check: no registered command type declares a
+   * constraint, and none has subtypes the check cannot see ({@link #uninspectedCommandTypes}).
    */
   public static final String NOTHING_TO_VALIDATE =
-      "StreamRune: no registered command declares a Jakarta constraint, so command validation has"
-          + " nothing to check; no Bean Validation provider is on the classpath to check one.";
+      "StreamRune: no registered command type declares a Jakarta constraint, so command validation"
+          + " has nothing to check; no Bean Validation provider is on the classpath to check one.";
 
   private CommandConstraints() {}
 
@@ -86,24 +87,69 @@ public final class CommandConstraints {
   }
 
   /**
+   * Returns the command types among {@code registeredCommandTypes}, and the permitted subclasses of
+   * the sealed ones, whose subtypes this check cannot see: interfaces and abstract classes that are
+   * not sealed. The command bus routes an instance of any subtype of a registered type, so a
+   * constraint such a subtype declares is found by neither {@link #constrainedCommandTypes} nor
+   * anything else at startup.
+   *
+   * @param registeredCommandTypes the command types registered with a command bus
+   * @return those types, each once, in registration order
+   * @throws IllegalArgumentException if {@code registeredCommandTypes} is null
+   * @throws IllegalStateException if a sealed type's permitted subclasses cannot be read
+   */
+  public static List<Class<?>> uninspectedCommandTypes(
+      Collection<Class<?>> registeredCommandTypes) {
+    if (registeredCommandTypes == null) {
+      throw new IllegalArgumentException("registeredCommandTypes is required");
+    }
+    Set<Class<?>> candidates = new LinkedHashSet<>();
+    for (Class<?> commandType : registeredCommandTypes) {
+      collectSealedHierarchy(commandType, candidates);
+    }
+    List<Class<?>> uninspected = new ArrayList<>();
+    for (Class<?> candidate : candidates) {
+      if (!candidate.isSealed()
+          && (candidate.isInterface() || Modifier.isAbstract(candidate.getModifiers()))) {
+        uninspected.add(candidate);
+      }
+    }
+    return List.copyOf(uninspected);
+  }
+
+  /**
    * Whether {@code type}, or one of its supertypes, declares a constraint or a cascade.
    *
    * @param type the type to inspect
    * @return {@code true} when a Bean Validation provider would find something to check on it
    * @throws IllegalArgumentException if {@code type} is null
+   * @throws IllegalStateException naming the type, when the JVM cannot read its members: a type
+   *     they name is missing from the class path, or a generic signature is malformed
    */
   public static boolean declaresConstraints(Class<?> type) {
     if (type == null) {
       throw new IllegalArgumentException("type is required");
     }
     Set<Class<?>> hierarchy = new LinkedHashSet<>();
-    collectSupertypes(type, hierarchy);
-    for (Class<?> declaring : hierarchy) {
-      if (declaresOwnConstraints(declaring)) {
-        return true;
+    try {
+      collectSupertypes(type, hierarchy);
+      for (Class<?> declaring : hierarchy) {
+        if (declaresOwnConstraints(declaring)) {
+          return true;
+        }
       }
+      return false;
+    } catch (LinkageError
+        | TypeNotPresentException
+        | java.lang.reflect.MalformedParameterizedTypeException
+        | java.lang.annotation.AnnotationFormatError unreadable) {
+      throw new IllegalStateException(
+          "StreamRune: cannot read the constraints of command type "
+              + type.getName()
+              + ": "
+              + unreadable,
+          unreadable);
     }
-    return false;
   }
 
   /**
@@ -112,9 +158,11 @@ public final class CommandConstraints {
    *
    * @param constrained the command types that declare constraints, at least one
    * @param providers the providers the application can add, as the integration's users name them
+   * @param cause the message of the bootstrap failure, or {@code null} when none is known
    * @return the message
    */
-  public static String noProviderRefusal(List<Class<?>> constrained, String providers) {
+  public static String noProviderRefusal(
+      List<Class<?>> constrained, String providers, String cause) {
     return "StreamRune: "
         + declare(constrained.size())
         + " Jakarta constraints that would not be checked: "
@@ -123,7 +171,30 @@ public final class CommandConstraints {
         + " provider could be bootstrapped. Add one ("
         + providers
         + "), or set streamrune.validation-enabled=false to run these commands without their"
-        + " constraints checked.";
+        + " constraints checked."
+        + (cause == null ? "" : " Cause: " + cause);
+  }
+
+  /**
+   * The WARN of a start whose command validation is enabled while no Bean Validation provider can
+   * be bootstrapped, and some registered command types have subtypes the check cannot see ({@link
+   * #uninspectedCommandTypes}).
+   *
+   * @param uninspected those command types, at least one
+   * @param providers the providers the application can add, as the integration's users name them
+   * @return the message
+   */
+  public static String uninspectedSubtypesWarning(List<Class<?>> uninspected, String providers) {
+    return "StreamRune: no Bean Validation provider could be bootstrapped, and the subtypes of "
+        + (uninspected.size() == 1
+            ? "1 registered command type are"
+            : uninspected.size() + " registered command types are")
+        + " not inspected for Jakarta constraints: "
+        + names(uninspected.stream().map(Class::getName).toList())
+        + ". A constraint such a subtype declares is not checked. Add a provider ("
+        + providers
+        + "), seal the type so that its subtypes are inspected, or set"
+        + " streamrune.validation-enabled=false.";
   }
 
   /**
@@ -202,16 +273,20 @@ public final class CommandConstraints {
   }
 
   /**
-   * A JavaBeans getter, the only methods whose constraints {@code Validator#validate} checks: no
-   * parameters, a value returned, a name of {@code get}, {@code is} or {@code has} and more.
+   * A JavaBeans getter, the only methods whose constraints {@code Validator#validate} checks, as
+   * Hibernate Validator selects them: no parameters, and either a name of {@code get} and more
+   * returning a value, or a name of {@code is} or {@code has} and more returning a primitive {@code
+   * boolean}.
    */
   private static boolean isGetter(Method method) {
     String name = method.getName();
+    Class<?> returned = method.getReturnType();
     return method.getParameterCount() == 0
-        && method.getReturnType() != void.class
+        && returned != void.class
         && ((name.startsWith("get") && name.length() > 3)
-            || (name.startsWith("is") && name.length() > 2)
-            || (name.startsWith("has") && name.length() > 3))
+            || (returned == boolean.class
+                && ((name.startsWith("is") && name.length() > 2)
+                    || (name.startsWith("has") && name.length() > 3))))
         && !Modifier.isStatic(method.getModifiers())
         && !method.isSynthetic()
         && !method.isBridge();

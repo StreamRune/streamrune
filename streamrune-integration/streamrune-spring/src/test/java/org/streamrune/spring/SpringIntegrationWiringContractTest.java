@@ -274,6 +274,11 @@ class SpringIntegrationWiringContractTest extends IntegrationWiringContract {
    * whether a provider bootstraps here.
    */
   @Override
+  protected boolean logsThatCommandValidationHasNothingToCheck() {
+    return !checksConstraintsOfAPlainCommand();
+  }
+
+  @Override
   protected boolean checksConstraintsOfAPlainCommand() {
     try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
       return factory.getValidator() != null;

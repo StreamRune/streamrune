@@ -321,7 +321,8 @@ final class ReferenceApplication implements Application {
         CommandConstraints.constrainedCommandTypes(commandBus.registeredCommandTypes());
     if (!constrained.isEmpty() && keeps(Rule.UNCHECKED_CONSTRAINTS_REFUSED)) {
       throw new IllegalStateException(
-          CommandConstraints.noProviderRefusal(constrained, "a Bean Validation provider"));
+          CommandConstraints.noProviderRefusal(
+              constrained, "a Bean Validation provider", "no provider in the reference"));
     }
     if (keeps(Rule.NO_VALIDATION_WARNING_WITHOUT_CONSTRAINTS)) {
       logLines.add(

@@ -1,5 +1,6 @@
 package org.streamrune.integration.tck;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -112,6 +113,7 @@ import org.streamrune.integration.tck.ContractBeans.SagaWithBuilderParallelism;
 import org.streamrune.integration.tck.ContractBeans.SagaWithSubscription;
 import org.streamrune.integration.tck.ContractBeans.SecondLeadership;
 import org.streamrune.integration.tck.ContractBeans.UngatedSagaRunner;
+import org.streamrune.runtime.CommandConstraints;
 import org.streamrune.runtime.DeadLetterRetryRunner;
 import org.streamrune.runtime.GraalJitGuard;
 import org.streamrune.runtime.MultiProjectionRunner;
@@ -241,6 +243,17 @@ public abstract class IntegrationWiringContract {
    * @return {@code true} when the command's constraints are checked on dispatch
    */
   protected abstract boolean checksConstraintsOfAPlainCommand();
+
+  /**
+   * Whether the integration, as this test JVM runs it, has no Bean Validation provider to build its
+   * command validation interceptor with, and therefore logs, on a start whose commands declare no
+   * constraint, the INFO line {@code CommandConstraints.NOTHING_TO_VALIDATE}. A test JVM can only
+   * show the side of the rule its class path allows: one with a provider shows a constrained
+   * command checked, one without shows it refused.
+   *
+   * @return {@code true} on Spring Boot and Quarkus without a provider
+   */
+  protected abstract boolean logsThatCommandValidationHasNothingToCheck();
 
   /**
    * How long a test waits for a running application to reach the state it asserts: its projection
@@ -1068,14 +1081,32 @@ public abstract class IntegrationWiringContract {
     try (Application application =
         start(null, Map.of(), Set.of(ContractCommandRegistration.class))) {
       assertStarted(application);
+      List<String> lines = application.startupLogLines();
       List<String> warnings =
-          application.startupLogLines().stream()
+          lines.stream()
               .filter(line -> line.startsWith("WARN") || line.startsWith("ERROR"))
               .filter(line -> line.toLowerCase(Locale.ROOT).contains("validation"))
               .toList();
       assertTrue(
           warnings.isEmpty(),
           () -> "the start must log no warning about validation; it logged:\n  " + warnings);
+      if (logsThatCommandValidationHasNothingToCheck()) {
+        assertTrue(
+            lines.stream()
+                .anyMatch(
+                    line ->
+                        line.startsWith("INFO")
+                            && line.contains(CommandConstraints.NOTHING_TO_VALIDATE)),
+            () ->
+                "the start must log \""
+                    + CommandConstraints.NOTHING_TO_VALIDATE
+                    + "\"; it logged:\n  "
+                    + String.join("\n  ", lines));
+      }
+      VirtualThreadCommandBus bus = application.bean(VirtualThreadCommandBus.class);
+      assertDoesNotThrow(
+          () -> bus.execute(new ContractBeans.ContractCommand("unchecked")),
+          "a command without constraints must run");
     }
   }
 

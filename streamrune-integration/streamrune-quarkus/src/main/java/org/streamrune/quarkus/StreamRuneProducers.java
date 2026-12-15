@@ -765,17 +765,15 @@ public class StreamRuneProducers {
   /**
    * Produces a {@link BeanValidationInterceptor} when validation is enabled. Dependent-scoped
    * optional bean: returns {@code null} when validation is disabled, and when no Validator bean
-   * exists and no validation provider (e.g. Hibernate Validator) is on the classpath. In that last
-   * case it reports the missing provider to {@link CommandValidationStartupCheck}, which refuses
-   * the start when a registered command declares constraints nothing would check, and lets it go on
-   * otherwise.
+   * exists and no validation provider (e.g. Hibernate Validator) can be bootstrapped. In that last
+   * case {@link CommandValidationStartupCheck} refuses the start when a registered command declares
+   * constraints nothing would check, and lets it go on otherwise.
    */
   @Produces
   @DefaultBean
   public BeanValidationInterceptor beanValidationInterceptor(
       StreamRuneQuarkusProperties properties,
-      Instance<jakarta.validation.Validator> validatorInstance,
-      Instance<CommandValidationStartupCheck> commandValidationStartupCheck) {
+      Instance<jakarta.validation.Validator> validatorInstance) {
     if (!properties.validationEnabled()) {
       return null;
     }
@@ -789,9 +787,6 @@ public class StreamRuneProducers {
       // No provider on the classpath (NoProviderFoundException extends ValidationException).
       LOG.debug(
           "StreamRune: no Bean Validation provider could be bootstrapped: {}", e.getMessage());
-      if (commandValidationStartupCheck.isResolvable()) {
-        commandValidationStartupCheck.get().providerMissing();
-      }
       return null;
     }
   }

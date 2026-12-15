@@ -720,8 +720,8 @@ default `true`), which needs a Bean Validation provider: add `spring-boot-starte
 validate commands annotated with Jakarta constraints. Without a provider, an application whose
 commands declare no constraint starts and logs one `INFO` line that command validation has nothing
 to check, as this one does. A registered command that declares a constraint refuses the start,
-naming the command: add the provider, or set `streamrune.validation-enabled: false` to run it
-without its constraints checked.
+naming the command and why no provider could be bootstrapped: add the provider, or set
+`streamrune.validation-enabled: false` to run it without its constraints checked.
 
 ---
 

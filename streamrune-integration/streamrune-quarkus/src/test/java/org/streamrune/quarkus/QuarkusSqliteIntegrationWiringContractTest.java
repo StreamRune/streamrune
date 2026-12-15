@@ -56,6 +56,11 @@ class QuarkusSqliteIntegrationWiringContractTest extends IntegrationWiringContra
   }
 
   @Override
+  protected boolean logsThatCommandValidationHasNothingToCheck() {
+    return contract.logsThatCommandValidationHasNothingToCheck();
+  }
+
+  @Override
   protected boolean checksConstraintsOfAPlainCommand() {
     return contract.checksConstraintsOfAPlainCommand();
   }

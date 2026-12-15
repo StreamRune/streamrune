@@ -556,6 +556,12 @@ class MicronautIntegrationWiringContractTest extends IntegrationWiringContract {
     }
   }
 
+  /** Micronaut's validator is always there: micronaut-validation is a dependency of the module. */
+  @Override
+  protected boolean logsThatCommandValidationHasNothingToCheck() {
+    return false;
+  }
+
   /**
    * The integration validates through Micronaut's validator, which reads only classes with a bean
    * introspection, and the contract's command has none.

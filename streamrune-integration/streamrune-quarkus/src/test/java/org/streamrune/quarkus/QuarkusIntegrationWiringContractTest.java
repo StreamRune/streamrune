@@ -527,6 +527,12 @@ class QuarkusIntegrationWiringContractTest extends IntegrationWiringContract {
         .build();
   }
 
+  /** No Bean Validation provider is on this module's test class path. */
+  @Override
+  protected boolean logsThatCommandValidationHasNothingToCheck() {
+    return true;
+  }
+
   /**
    * No Bean Validation provider is on this module's test class path (an application adds
    * quarkus-hibernate-validator for one).

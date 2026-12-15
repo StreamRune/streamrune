@@ -50,6 +50,11 @@ class IntegrationWiringContractTest extends IntegrationWiringContract {
 
   /** The reference application models an integration without a Bean Validation provider. */
   @Override
+  protected boolean logsThatCommandValidationHasNothingToCheck() {
+    return true;
+  }
+
+  @Override
   protected boolean checksConstraintsOfAPlainCommand() {
     return false;
   }

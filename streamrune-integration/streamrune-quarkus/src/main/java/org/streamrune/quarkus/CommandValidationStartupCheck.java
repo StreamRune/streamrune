@@ -11,39 +11,57 @@ import java.util.ArrayList;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.streamrune.core.Internal;
+import org.streamrune.runtime.BeanValidationInterceptor;
 import org.streamrune.runtime.CommandConstraints;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 
 /**
  * With {@code streamrune.validation-enabled} on and no Bean Validation provider to build the
  * command validation interceptor with: refuses the start when a registered command declares Jakarta
- * constraints, which nothing would check, and otherwise logs one INFO line that command validation
- * has nothing to check.
+ * constraints, which nothing would check, and names the provider's bootstrap failure. Without such
+ * a command it logs one WARN naming the registered interfaces and abstract classes that are not
+ * sealed, whose subtypes the check cannot see ({@link CommandConstraints#uninspectedCommandTypes}),
+ * or, when there is none, one INFO line that command validation has nothing to check.
  *
- * <p>The interceptor's producer reports the missing provider through {@link #providerMissing()}. A
- * {@code BeanValidationInterceptor} or {@code Validator} bean of the application takes the
- * provider's place, so this check then has nothing to do. The command types are those registered
- * with every {@link VirtualThreadCommandBus} bean, read through {@link CommandConstraints}. The bus
- * is a lazily created singleton, so resolving it here builds it, and with it the interceptor,
- * before the flag is read.
+ * <p>The provider is missing when no {@code Validator} bean exists and the default provider does
+ * not bootstrap, which is when {@link StreamRuneProducers#beanValidationInterceptor} produces no
+ * interceptor. A {@code BeanValidationInterceptor} bean of the application takes the producer's
+ * place, so this check then has nothing to do. The command types are those registered with every
+ * {@link VirtualThreadCommandBus} bean, read through {@link CommandConstraints}.
+ *
+ * @hidden
  */
+@Internal
 @ApplicationScoped
 public class CommandValidationStartupCheck {
 
   private static final Logger logger = LoggerFactory.getLogger(CommandValidationStartupCheck.class);
 
   /** The providers a Quarkus application adds, as the refusal names them. */
-  static final String PROVIDERS = "quarkus-hibernate-validator, or hibernate-validator";
+  static final String PROVIDERS = "quarkus-hibernate-validator";
 
   private final Instance<VirtualThreadCommandBus> commandBuses;
-  private volatile boolean providerMissing;
+  private final StreamRuneQuarkusProperties properties;
+  private final Instance<jakarta.validation.Validator> validators;
+  private final Instance<BeanValidationInterceptor> interceptors;
 
   /**
    * @param commandBuses every command bus of the application, whatever its qualifiers
+   * @param properties the StreamRune configuration
+   * @param validators the application's {@code Validator} bean, if any
+   * @param interceptors the command validation interceptor: the producer's, or the application's
    */
   @jakarta.inject.Inject
-  public CommandValidationStartupCheck(@Any Instance<VirtualThreadCommandBus> commandBuses) {
+  public CommandValidationStartupCheck(
+      @Any Instance<VirtualThreadCommandBus> commandBuses,
+      StreamRuneQuarkusProperties properties,
+      Instance<jakarta.validation.Validator> validators,
+      Instance<BeanValidationInterceptor> interceptors) {
     this.commandBuses = commandBuses;
+    this.properties = properties;
+    this.validators = validators;
+    this.interceptors = interceptors;
   }
 
   /**
@@ -52,11 +70,9 @@ public class CommandValidationStartupCheck {
    */
   protected CommandValidationStartupCheck() {
     this.commandBuses = null;
-  }
-
-  /** Records that the command validation interceptor could not be built for want of a provider. */
-  public void providerMissing() {
-    providerMissing = true;
+    this.properties = null;
+    this.validators = null;
+    this.interceptors = null;
   }
 
   /**
@@ -73,13 +89,45 @@ public class CommandValidationStartupCheck {
     for (VirtualThreadCommandBus bus : commandBuses) {
       registered.addAll(bus.registeredCommandTypes());
     }
-    if (!providerMissing) {
+    if (!properties.validationEnabled() || !validators.isUnsatisfied()) {
+      return;
+    }
+    String cause = bootstrapFailure();
+    if (cause == null || applicationInterceptor()) {
       return;
     }
     List<Class<?>> constrained = CommandConstraints.constrainedCommandTypes(registered);
     if (!constrained.isEmpty()) {
-      throw new IllegalStateException(CommandConstraints.noProviderRefusal(constrained, PROVIDERS));
+      throw new IllegalStateException(
+          CommandConstraints.noProviderRefusal(constrained, PROVIDERS, cause));
+    }
+    List<Class<?>> uninspected = CommandConstraints.uninspectedCommandTypes(registered);
+    if (!uninspected.isEmpty()) {
+      logger.warn(CommandConstraints.uninspectedSubtypesWarning(uninspected, PROVIDERS));
+      return;
     }
     logger.info(CommandConstraints.NOTHING_TO_VALIDATE);
+  }
+
+  /** The default provider's bootstrap failure, or {@code null} when it bootstraps. */
+  private static String bootstrapFailure() {
+    try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+      return null;
+    } catch (jakarta.validation.ValidationException e) {
+      return e.getMessage();
+    }
+  }
+
+  /** Whether a {@code BeanValidationInterceptor} of the application replaces the producer's. */
+  private boolean applicationInterceptor() {
+    if (!interceptors.isResolvable()) {
+      return false;
+    }
+    Instance.Handle<BeanValidationInterceptor> handle = interceptors.getHandle();
+    try {
+      return handle.get() != null;
+    } finally {
+      handle.destroy();
+    }
   }
 }

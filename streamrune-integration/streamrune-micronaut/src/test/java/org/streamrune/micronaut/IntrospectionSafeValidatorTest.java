@@ -68,6 +68,36 @@ class IntrospectionSafeValidatorTest {
   }
 
   @Test
+  void aSkippedTypeWhoseMembersCannotBeReadLogsAWarningAndValidatesNothing() throws Exception {
+    var validator =
+        new IntrospectionSafeValidator(mock(io.micronaut.validation.validator.Validator.class));
+    Class<?> unreadable = classWithAFieldOfAMissingType();
+
+    List<String> logged =
+        warnings(() -> assertTrue(validator.validateValue(unreadable, "missing", null).isEmpty()));
+
+    assertEquals(1, logged.size(), logged.toString());
+    assertTrue(logged.getFirst().contains("cannot read the constraints"), logged.toString());
+  }
+
+  /** A class with a field whose type is not on the class path: reading its fields fails. */
+  private static Class<?> classWithAFieldOfAMissingType() throws IllegalAccessException {
+    String name = IntrospectionSafeValidatorTest.class.getPackageName() + ".FieldOfAMissingType";
+    byte[] bytes =
+        java.lang.classfile.ClassFile.of()
+            .build(
+                java.lang.constant.ClassDesc.of(name),
+                cb ->
+                    cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC)
+                        .withSuperclass(java.lang.constant.ConstantDescs.CD_Object)
+                        .withField(
+                            "missing",
+                            java.lang.constant.ClassDesc.of("org.streamrune.absent.Missing"),
+                            java.lang.classfile.ClassFile.ACC_PRIVATE));
+    return java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+  }
+
+  @Test
   void theUncheckedTypesAreTheConstrainedOnesWithoutAnIntrospection() {
     var validator =
         new IntrospectionSafeValidator(mock(io.micronaut.validation.validator.Validator.class));

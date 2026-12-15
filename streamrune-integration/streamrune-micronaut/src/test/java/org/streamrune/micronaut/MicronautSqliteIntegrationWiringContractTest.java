@@ -55,6 +55,11 @@ class MicronautSqliteIntegrationWiringContractTest extends IntegrationWiringCont
   }
 
   @Override
+  protected boolean logsThatCommandValidationHasNothingToCheck() {
+    return contract.logsThatCommandValidationHasNothingToCheck();
+  }
+
+  @Override
   protected boolean checksConstraintsOfAPlainCommand() {
     return contract.checksConstraintsOfAPlainCommand();
   }

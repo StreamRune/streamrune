@@ -1,11 +1,5 @@
 # The public API of :streamrune-integration:streamrune-quarkus. verifyApiSurface (part of check) compares the build with this file;
 # after a deliberate change to the public API, ./gradlew apiDump rewrites it.
-public class org.streamrune.quarkus.CommandValidationStartupCheck
-  protected <init>()
-  public <init>(jakarta.enterprise.inject.Instance<org.streamrune.runtime.VirtualThreadCommandBus>)
-  public void providerMissing()
-  public void validate(io.quarkus.runtime.StartupEvent)
-
 public class org.streamrune.quarkus.CryptoForgetListenHealthRegistrar
   protected <init>()
   public <init>(jakarta.enterprise.inject.Instance<org.streamrune.core.crypto.CryptoEngine>, jakarta.enterprise.inject.Instance<org.streamrune.runtime.BackgroundRelayHealthContributor>)
@@ -191,7 +185,7 @@ public class org.streamrune.quarkus.StreamRuneProducers
   public org.streamrune.runtime.AuditCommandInterceptor auditCommandInterceptor(jakarta.enterprise.inject.Instance<org.streamrune.core.audit.AuditStore>)
   public org.streamrune.runtime.AuthorizationCommandInterceptor authorizationCommandInterceptor(jakarta.enterprise.inject.Instance<org.streamrune.core.CommandAuthorizationPolicy>)
   public org.streamrune.runtime.BackgroundRelayHealthContributor backgroundRelayHealthContributor()
-  public org.streamrune.runtime.BeanValidationInterceptor beanValidationInterceptor(org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<jakarta.validation.Validator>, jakarta.enterprise.inject.Instance<org.streamrune.quarkus.CommandValidationStartupCheck>)
+  public org.streamrune.runtime.BeanValidationInterceptor beanValidationInterceptor(org.streamrune.quarkus.StreamRuneQuarkusProperties, jakarta.enterprise.inject.Instance<jakarta.validation.Validator>)
   public org.streamrune.runtime.CacheInvalidator cacheInvalidator(org.streamrune.runtime.CachingQueryBus)
   public org.streamrune.runtime.CachingQueryBus cachingQueryBus(org.streamrune.runtime.SimpleQueryBus, jakarta.enterprise.inject.Instance<org.streamrune.core.StreamRuneMetrics>, jakarta.enterprise.inject.Instance<org.streamrune.core.QueryAuthorizer>)
   public org.streamrune.runtime.CircuitBreakerCommandInterceptor circuitBreakerCommandInterceptor(org.streamrune.quarkus.StreamRuneQuarkusProperties)

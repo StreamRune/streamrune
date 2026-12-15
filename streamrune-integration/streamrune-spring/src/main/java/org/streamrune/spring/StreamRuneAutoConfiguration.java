@@ -1244,12 +1244,12 @@ public class StreamRuneAutoConfiguration {
         // ValidationException).
         LOG.debug(
             "StreamRune: no Bean Validation provider could be bootstrapped: {}", e.getMessage());
-        commandValidationStartupCheck.providerMissing();
+        commandValidationStartupCheck.providerMissing(e.getMessage());
         return null;
       }
       if (!hasProvider(validator)) {
         LOG.debug("StreamRune: the Validator bean has no Bean Validation provider behind it");
-        commandValidationStartupCheck.providerMissing();
+        commandValidationStartupCheck.providerMissing(bootstrapFailure());
         return null;
       }
       return new BeanValidationInterceptor(validator);
@@ -1262,14 +1262,31 @@ public class StreamRuneAutoConfiguration {
      * IllegalStateException} ("No target Validator set"). Once the bean exists, Spring matches it
      * as a {@code jakarta.validation.Validator}, so whether the interceptor finds it depends on the
      * order the beans are created in. A command dispatched through an interceptor over it would
-     * fail, so it counts as no provider.
+     * fail, so it counts as no provider. Only Spring's own {@code LocalValidatorFactoryBean} family
+     * is probed: any other validator, the application's own included, is taken as it is.
      */
     static boolean hasProvider(jakarta.validation.Validator validator) {
+      if (!(validator
+          instanceof org.springframework.validation.beanvalidation.LocalValidatorFactoryBean)) {
+        return true;
+      }
       try {
         validator.getConstraintsForClass(Object.class);
         return true;
       } catch (IllegalStateException noTargetValidator) {
         return false;
+      }
+    }
+
+    /**
+     * Why the default provider cannot be bootstrapped, for the refusal of {@link
+     * CommandValidationStartupCheck}: the provider's own message.
+     */
+    static String bootstrapFailure() {
+      try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+        return "the application's Validator bean has no Bean Validation provider behind it";
+      } catch (jakarta.validation.ValidationException e) {
+        return e.getMessage();
       }
     }
 

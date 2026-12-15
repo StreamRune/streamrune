@@ -129,12 +129,25 @@ final class IntrospectionSafeValidator implements Validator {
   }
 
   private void warnOnce(Class<?> type) {
-    if (skippedTypes.add(type) && CommandConstraints.declaresConstraints(type)) {
+    if (skippedTypes.add(type) && declaresConstraints(type)) {
       logger.warn(
           "Skipping validation for {}: it declares Jakarta constraints but has no Micronaut bean"
               + " introspection. Annotate the class with @Introspected (or register it via"
               + " @Introspected(classes = ...)) to enable constraint validation.",
           type.getName());
+    }
+  }
+
+  /**
+   * Whether a skipped type declares constraints. A type whose members the JVM cannot read is
+   * reported at WARN and counted as declaring none, so that the dispatch it runs in goes on.
+   */
+  private static boolean declaresConstraints(Class<?> type) {
+    try {
+      return CommandConstraints.declaresConstraints(type);
+    } catch (IllegalStateException unreadable) {
+      logger.warn("Skipping validation for {}: {}", type.getName(), unreadable.getMessage());
+      return false;
     }
   }
 }

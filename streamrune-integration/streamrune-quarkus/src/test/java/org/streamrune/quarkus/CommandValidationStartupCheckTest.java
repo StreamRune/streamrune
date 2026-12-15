@@ -1,6 +1,7 @@
 package org.streamrune.quarkus;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -14,81 +15,177 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.streamrune.runtime.BeanValidationInterceptor;
+import org.streamrune.runtime.CommandConstraints;
 import org.streamrune.runtime.VirtualThreadCommandBus;
 
+/** This module's test class path carries the Bean Validation API and no provider. */
 class CommandValidationStartupCheckTest {
 
   record ConstrainedCommand(@jakarta.validation.constraints.NotBlank String id) {}
 
   record PlainCommand(String id) {}
 
+  interface OpenCommands {}
+
   @SuppressWarnings("unchecked")
-  private static CommandValidationStartupCheck check(Class<?>... commandTypes) {
+  private static <T> Instance<T> none() {
+    Instance<T> instance = mock(Instance.class);
+    when(instance.isUnsatisfied()).thenReturn(true);
+    when(instance.isResolvable()).thenReturn(false);
+    return instance;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T> Instance<T> producing(T value) {
+    Instance<T> instance = mock(Instance.class);
+    Instance.Handle<T> handle = mock(Instance.Handle.class);
+    when(handle.get()).thenReturn(value);
+    when(instance.isUnsatisfied()).thenReturn(false);
+    when(instance.isResolvable()).thenReturn(true);
+    when(instance.getHandle()).thenReturn(handle);
+    return instance;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static CommandValidationStartupCheck check(
+      Map<String, String> properties,
+      Instance<jakarta.validation.Validator> validators,
+      Instance<BeanValidationInterceptor> interceptors,
+      Class<?>... commandTypes) {
     VirtualThreadCommandBus bus = mock(VirtualThreadCommandBus.class);
     when(bus.registeredCommandTypes()).thenReturn(Set.of(commandTypes));
     Instance<VirtualThreadCommandBus> buses = mock(Instance.class);
     when(buses.iterator()).thenAnswer(invocation -> List.of(bus).iterator());
-    return new CommandValidationStartupCheck(buses);
+    return new CommandValidationStartupCheck(
+        buses, TestProperties.of(properties), validators, interceptors);
+  }
+
+  private static CommandValidationStartupCheck withoutProvider(Class<?>... commandTypes) {
+    return check(Map.of(), none(), producing(null), commandTypes);
+  }
+
+  /** The records the check's logger writes while {@code action} runs (SLF4J reaches JUL here). */
+  private static List<java.util.logging.LogRecord> logged(Runnable action) {
+    java.util.logging.Logger logger =
+        java.util.logging.Logger.getLogger(CommandValidationStartupCheck.class.getName());
+    List<java.util.logging.LogRecord> records = new java.util.concurrent.CopyOnWriteArrayList<>();
+    java.util.logging.Handler handler =
+        new java.util.logging.Handler() {
+          @Override
+          public void publish(java.util.logging.LogRecord logRecord) {
+            records.add(logRecord);
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    java.util.logging.Level level = logger.getLevel();
+    logger.addHandler(handler);
+    logger.setLevel(java.util.logging.Level.INFO);
+    try {
+      action.run();
+    } finally {
+      logger.removeHandler(handler);
+      logger.setLevel(level);
+    }
+    return records;
+  }
+
+  private static String text(java.util.logging.LogRecord logRecord) {
+    return new java.util.logging.SimpleFormatter().formatMessage(logRecord);
   }
 
   @Test
-  void withAProviderAConstrainedCommandStarts() {
-    var check = check(ConstrainedCommand.class);
-
-    assertDoesNotThrow(() -> check.validate(new StartupEvent()));
-  }
-
-  @Test
-  void withoutAProviderAConstrainedCommandRefusesTheStart() {
-    var check = check(PlainCommand.class, ConstrainedCommand.class);
-    check.providerMissing();
+  void aConstrainedCommandRefusesTheStartNamingTheBootstrapFailure() {
+    var check = withoutProvider(PlainCommand.class, ConstrainedCommand.class);
 
     var refused =
         assertThrows(IllegalStateException.class, () -> check.validate(new StartupEvent()));
 
-    assertTrue(
-        refused.getMessage().contains(ConstrainedCommand.class.getName()), refused.getMessage());
-    assertTrue(
-        refused.getMessage().contains(CommandValidationStartupCheck.PROVIDERS),
-        refused.getMessage());
+    String message = refused.getMessage();
+    assertTrue(message.contains(ConstrainedCommand.class.getName()), message);
+    assertTrue(message.contains(CommandValidationStartupCheck.PROVIDERS), message);
+    assertTrue(message.contains("Cause: "), message);
   }
 
   @Test
-  void withoutAProviderCommandsWithoutConstraintsStart() {
-    var check = check(PlainCommand.class);
-    check.providerMissing();
+  void commandsWithoutConstraintsStartWithTheInfoLine() {
+    var check = withoutProvider(PlainCommand.class);
+
+    var events = logged(() -> check.validate(new StartupEvent()));
+
+    assertEquals(1, events.size(), events.toString());
+    assertEquals(java.util.logging.Level.INFO, events.getFirst().getLevel());
+    assertEquals(CommandConstraints.NOTHING_TO_VALIDATE, text(events.getFirst()));
+  }
+
+  @Test
+  void anOpenCommandTypeIsNamedInAWarning() {
+    var check = withoutProvider(PlainCommand.class, OpenCommands.class);
+
+    var events = logged(() -> check.validate(new StartupEvent()));
+
+    assertEquals(1, events.size(), events.toString());
+    assertEquals(java.util.logging.Level.WARNING, events.getFirst().getLevel());
+    assertTrue(
+        text(events.getFirst()).contains(OpenCommands.class.getName()), text(events.getFirst()));
+  }
+
+  @Test
+  void aValidatorBeanLeavesNothingToCheck() {
+    var check =
+        check(
+            Map.of(),
+            producing(mock(jakarta.validation.Validator.class)),
+            producing(null),
+            ConstrainedCommand.class);
 
     assertDoesNotThrow(() -> check.validate(new StartupEvent()));
   }
 
   @Test
-  @SuppressWarnings("unchecked")
-  void theProducerReportsTheMissingProviderToTheCheck() {
-    // This module's test class path carries the Bean Validation API and no provider.
-    Instance<jakarta.validation.Validator> noValidator = mock(Instance.class);
-    when(noValidator.isUnsatisfied()).thenReturn(true);
-    CommandValidationStartupCheck check = mock(CommandValidationStartupCheck.class);
-    Instance<CommandValidationStartupCheck> checks = mock(Instance.class);
-    when(checks.isResolvable()).thenReturn(true);
-    when(checks.get()).thenReturn(check);
+  void theApplicationsInterceptorLeavesNothingToCheck() {
+    var check =
+        check(
+            Map.of(),
+            none(),
+            producing(new BeanValidationInterceptor(null)),
+            ConstrainedCommand.class);
 
-    var interceptor =
-        new StreamRuneProducers()
-            .beanValidationInterceptor(TestProperties.of(Map.of()), noValidator, checks);
+    assertDoesNotThrow(() -> check.validate(new StartupEvent()));
+  }
 
-    assertNull(interceptor);
-    verify(check).providerMissing();
+  @Test
+  void validationSwitchedOffLeavesNothingToCheck() {
+    var check =
+        check(
+            Map.of("streamrune.validation-enabled", "false"),
+            none(),
+            none(),
+            ConstrainedCommand.class);
+
+    assertDoesNotThrow(() -> check.validate(new StartupEvent()));
+  }
+
+  @Test
+  void anUnresolvableInterceptorCountsAsTheProducersAbsentOne() {
+    var check = check(Map.of(), none(), none(), ConstrainedCommand.class);
+
+    assertThrows(IllegalStateException.class, () -> check.validate(new StartupEvent()));
   }
 
   @Test
   @SuppressWarnings("unchecked")
-  void withoutTheCheckTheProducerStillReturnsNoInterceptor() {
-    Instance<jakarta.validation.Validator> noValidator = mock(Instance.class);
-    when(noValidator.isUnsatisfied()).thenReturn(true);
-    Instance<CommandValidationStartupCheck> noCheck = mock(Instance.class);
+  void theProducerReturnsNoInterceptorWithoutAProvider() {
+    Instance<jakarta.validation.Validator> noValidator = none();
 
     assertNull(
         new StreamRuneProducers()
-            .beanValidationInterceptor(TestProperties.of(Map.of()), noValidator, noCheck));
+            .beanValidationInterceptor(TestProperties.of(Map.of()), noValidator));
+    verify(noValidator).isUnsatisfied();
   }
 }
