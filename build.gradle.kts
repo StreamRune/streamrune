@@ -1611,6 +1611,15 @@ subprojects {
             dependsOn(tasks.withType<Javadoc>())
         }
 
+        // The JDK javadoc tool copies its DejaVu web fonts into every module's output: about 4 MB
+        // compressed per javadoc jar, against tens of KB for the HTML, scripts and search index of a
+        // small module. `--no-fonts` leaves them out; the stylesheet's font stacks then fall back to
+        // the reader's system sans-serif, serif and monospace fonts. It is a doclet option only, so
+        // doclint, the documented API and the search index are untouched.
+        tasks.withType<Javadoc>().configureEach {
+            (options as StandardJavadocDocletOptions).addBooleanOption("-no-fonts", true)
+        }
+
         configure<com.vanniktech.maven.publish.MavenPublishBaseExtension> {
             publishToMavenCentral()
             signAllPublications()
