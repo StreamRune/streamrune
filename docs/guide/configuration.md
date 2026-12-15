@@ -231,8 +231,10 @@ write their span context into events and outbox rows: one whose sampler drops ev
 one without an exporter whose tracer provider still has a span processor, such as Spring Boot's
 own SDK with `management.tracing.export.enabled=false`. An SDK whose tracer provider has no span
 processor at all hands out no-op spans from OpenTelemetry SDK 1.67 on, so no span context is
-written: on that SDK, `otel.traces.exporter=none` gives the OpenTelemetry Java agent and
-Micronaut no span processor, and `otel.traces.exporter=noop` (SDK 1.69 or newer) keeps one that
+written: on that SDK, `otel.traces.exporter=none` gives Micronaut no span processor unless the
+application defines a `SpanProcessor` bean, and gives the OpenTelemetry Java agent none only when
+`otel.javaagent.add-thread-details=false` is set as well (the agent otherwise keeps its
+thread-details span processor); `otel.traces.exporter=noop` (SDK 1.69 or newer) keeps one that
 exports nothing. `streamrune.tracing.enabled=false` is the switch that stops it whatever the SDK.
 See [Tracing](production.md#tracing).
 
