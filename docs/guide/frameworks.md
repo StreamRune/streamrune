@@ -103,6 +103,20 @@ quarkus.datasource.username=orders
 quarkus.datasource.password=${DB_PASSWORD}
 ```
 
+**Command validation.** With `quarkus-hibernate-validator`, the Bean Validation interceptor
+validates with Quarkus' `Validator`, which knows the constraints of the classes in Quarkus' index
+only: the application's own classes, and those of a dependency that ships a Jandex index or a
+`META-INF/beans.xml`. Commands compiled in a module of their own (a `domain` jar) are outside the
+index until the application indexes that module:
+
+```properties
+quarkus.index-dependency.domain.group-id=com.example
+quarkus.index-dependency.domain.artifact-id=domain
+```
+
+A registered command that declares constraints the `Validator` does not know of refuses the start,
+naming the command and these remedies.
+
 ### The beans the application supplies
 
 A CDI producer class supplies the registry and the decider registration, exactly as the Spring
@@ -315,6 +329,9 @@ micronaut {
 }
 
 dependencies {
+    // Writes what Micronaut's validator needs to check constraints on type arguments of commands
+    // (List<@NotBlank String>); see Command validation below.
+    annotationProcessor("io.micronaut.validation:micronaut-validation-processor")
     implementation("org.streamrune:streamrune-micronaut:1.0.0")
     implementation("io.micronaut:micronaut-http-server-netty")
     implementation("io.micronaut.serde:micronaut-serde-jackson")   // JSON bodies
@@ -499,13 +516,21 @@ public class DomainExceptionHandler
 ```
 
 **Command validation.** On Micronaut the Bean Validation interceptor validates a command only if
-its class has a bean introspection (`@Introspected`, or `@Serdeable`, which implies it). A command
-without one and without Jakarta constraints has nothing to check: it runs, and nothing is logged. A
-registered command that declares constraints and has no introspection refuses the start, naming the
-command: annotate it, declare a `BeanValidationInterceptor` bean of your own over a validator that
-reads classes by reflection (Hibernate Validator), or set `streamrune.validation-enabled=false`. A
-command the startup check cannot see, a subtype of a registered command type that is not sealed,
-is logged at `WARN` once per type instead when its constraints are skipped.
+its class has a bean introspection (`@Introspected`, or `@Serdeable`, which implies it), and checks
+the properties that introspection exposes. A command without one and without Jakarta constraints
+has nothing to check: it runs, and nothing is logged. A registered command that declares
+constraints and has no introspection refuses the start, naming the command: annotate it, declare a
+`BeanValidationInterceptor` bean of your own over a validator that reads classes by reflection
+(Hibernate Validator), or set `streamrune.validation-enabled=false`. Micronaut's validator checks a
+constraint on a type argument (`List<@NotBlank String>`, `Map<String, @Min(1) Integer>`) and a
+cascade through one (`List<@Valid Line>`) only when `micronaut-validation-processor` compiled the
+command, as the build file above declares it; an introspected command with such a constraint
+compiled without the processor refuses the start, naming the processor. The Micronaut Gradle plugin
+also adds the processor by itself when the build declares a dependency of the group
+`io.micronaut.validation`. A constraint on a field the introspection exposes as no property (a
+field without a getter, in a class that is not a record) refuses the start too. A command the
+startup check cannot see, a subtype of a registered command type that is not sealed, is logged at
+`WARN` once per type instead when its constraints are skipped.
 
 ### Run it
 
@@ -616,7 +641,10 @@ data is in the quick start's [Auto-Configuration](../QUICKSTART.md#auto-configur
   native image the check reads only what the image registers for reflection: a command type whose
   fields are not registered is treated as declaring no constraint, so keep a provider there
   (`quarkus-hibernate-validator` registers what it reads), or register the command types for
-  reflection. On Micronaut see *Command validation* above.
+  reflection. With a provider, the check holds each command that declares constraints against the
+  `Validator` the interceptor uses: on Quarkus, a command outside Quarkus' index is unknown to it and
+  refuses the start (see *Command validation* in the Quarkus section). On Micronaut see *Command
+  validation* above.
 - **Reads that may trail writes.** Projections apply events after the command has committed; see
   [Reading your own write](../QUICKSTART.md#reading-your-own-write).
 

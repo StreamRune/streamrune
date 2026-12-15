@@ -107,8 +107,13 @@ jars. In brief:
 - **Command constraints are checked or the start is refused.** With `streamrune.validation-enabled`
   (default `true`), a registered command type, or a permitted subtype of a sealed one, that declares
   Jakarta constraints the integration cannot check refuses the start, naming the command: on Spring
-  Boot and Quarkus without a Bean Validation provider (the refusal carries the bootstrap failure), on
-  Micronaut without a bean introspection. On Spring Boot and Quarkus without a provider, a
+  Boot and Quarkus without a Bean Validation provider (the refusal carries the bootstrap failure);
+  on Quarkus when the application's `Validator` does not know the command's constraints, as
+  `quarkus-hibernate-validator` does not know those of a class outside Quarkus' index; on Micronaut
+  without a bean introspection, with a constraint or cascade on a type argument compiled without
+  `micronaut-validation-processor`, or with a constrained field the introspection exposes as no
+  property. The check reads the registered command types and the permitted subtypes of sealed
+  ones; a constraint of another subtype is not seen. On Spring Boot and Quarkus without a provider, a
   registered interface or abstract class that is not sealed, whose subtypes the check cannot see, is
   named in a `WARN`; with none, the start logs one `INFO` line that command validation has nothing
   to check. In a native image the check reads only the members registered for reflection.

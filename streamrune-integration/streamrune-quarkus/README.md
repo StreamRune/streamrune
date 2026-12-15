@@ -483,7 +483,7 @@ which keeps the bus producer itself even in an application that injects no `Comm
 | `StreamRuneRequestIdentityValidator` | Startup observer: logs the request-identity mode once and refuses startup when a command bus authorizes against the request identity but requests can have no identity |
 | `ProjectionIndexDeclarer` (`@Internal`) | Startup observer: declares every `ProjectionIndex` bean on the application's `ProjectionRepository` bean (the default read-model store's repository or its own) before the projection runners start; a refused key or a failed creation fails startup |
 | `StreamRuneAuthorizationValidator` | Startup observer: refuses startup when a command bus registers `@RequireRole`/`@RequirePermission` commands without an `AnnotationAuthorizationInterceptor` in its chain |
-| `CommandValidationStartupCheck` | Startup observer: with command validation enabled and no Bean Validation provider, refuses startup when a command bus registers a command that declares Jakarta constraints; otherwise logs one `WARN` naming registered interfaces and abstract classes that are not sealed, or one `INFO` line that command validation has nothing to check |
+| `CommandValidationStartupCheck` | Startup observer: with command validation enabled and no Bean Validation provider, refuses startup when a command bus registers a command that declares Jakarta constraints; otherwise logs one `WARN` naming registered interfaces and abstract classes that are not sealed, or one `INFO` line that command validation has nothing to check. With a `Validator` bean, refuses startup when a registered command declares constraints that validator does not know of, as `quarkus-hibernate-validator` does not know those of a class outside Quarkus' index |
 | `StreamRuneRequestContextHolder` | Request-scoped holder carrying the parsed `RequestContext`; `ofCurrentRequest()` answers it for the request the calling thread serves, the source the command and query buses dispatch as (see [Request context propagation](#request-context-propagation)) |
 
 ## Request context propagation
@@ -658,6 +658,12 @@ bus.
 - **Crypto engine selection is build-time** — `streamrune.crypto.filesystem.enabled` and the
   `postgres`, `vault` and `aws` switches are read by `@IfBuildProperty`; overriding one to `false` at
   runtime fails fast at startup.
+- **Commands in another module need Quarkus' index** — `quarkus-hibernate-validator` knows the
+  constraints of the classes in Quarkus' index only: the application's own, and those of a
+  dependency with a Jandex index or a `META-INF/beans.xml`. Index the module that compiles the
+  commands (`quarkus.index-dependency.domain.group-id=com.example`,
+  `quarkus.index-dependency.domain.artifact-id=domain`); a registered command whose constraints the
+  validator does not know of refuses the start, naming the command.
 - **Command validation in a native image** — without `quarkus-hibernate-validator`,
   `CommandValidationStartupCheck` reads a command type's constraints by reflection, which in a
   native image sees only what the image registers: a command type whose fields are not registered

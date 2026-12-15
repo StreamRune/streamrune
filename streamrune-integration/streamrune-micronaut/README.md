@@ -146,7 +146,7 @@ comes from — see [Request identity](#request-identity).
 | `StreamRuneRequestIdentityValidator` | Startup listener: logs the request-identity mode once and refuses startup when a command bus authorizes against the request identity but requests can have no identity |
 | `ProjectionIndexDeclarer` (`@Internal`) | Startup listener: declares every `ProjectionIndex` bean on the application's `ProjectionRepository` bean (the default read-model store's repository or its own) before the projection runners start; a refused key or a failed creation fails startup |
 | `StreamRuneAuthorizationValidator` | Startup listener: refuses startup when a command bus registers `@RequireRole`/`@RequirePermission` commands without an `AnnotationAuthorizationInterceptor` in its chain |
-| `CommandValidationStartupCheck` | Startup listener: refuses startup when a command bus validates through Micronaut's validator and registers a command that declares Jakarta constraints without a bean introspection |
+| `CommandValidationStartupCheck` | Startup listener: refuses startup when a command bus validates through Micronaut's validator and registers a command whose Jakarta constraints that validator would not check: no bean introspection, a constraint or cascade on a type argument compiled without `micronaut-validation-processor`, or a constrained field the introspection exposes as no property |
 | `StreamRuneContextHelper` | The request context of the request the calling thread serves, where `StreamRuneContext.CURRENT` is not bound: the context the filter stored on the current request, and otherwise a ThreadLocal mirror kept in sync by Micronaut's `PropagatedContext` (see [Context Propagation](#context-propagation)) |
 | `UnboundRequestContextQueryBus` (`streamrune-runtime`) | The `QueryBus` bean's outer layer: a query dispatched where `StreamRuneContext.CURRENT` is not bound runs under the request's context (see [Context Propagation](#context-propagation)) |
 | `StreamRuneLifecycle` | Starts `MultiProjectionRunner`, `ScheduledProjectionRunner`, `OutboxPoller`, the outbox, inbox, saga dead-letter and command dead-letter retention sweepers, and `DeadLetterRetryRunner` on context startup and closes them on shutdown |
@@ -574,6 +574,23 @@ is not validated, silently: it has nothing to check. A registered command that d
 and has no introspection refuses the start, naming the command; annotate it, declare a
 `BeanValidationInterceptor` bean over Hibernate Validator, or set
 `streamrune.validation-enabled=false`.
+
+The validator descends into a type argument — a constraint such as `List<@NotBlank String>` or
+`Map<String, @Min(1) Integer>`, a cascade such as `List<@Valid Line>` — only when
+`micronaut-validation-processor` compiled the command:
+
+```kotlin
+dependencies {
+    annotationProcessor("io.micronaut.validation:micronaut-validation-processor")
+}
+```
+
+The Micronaut Gradle plugin adds it by itself when the build declares a dependency of the group
+`io.micronaut.validation`; `streamrune-micronaut` brings `micronaut-validation` at runtime scope,
+which does not count. An introspected command with such a constraint compiled without the processor
+refuses the start, naming the processor. The validator checks the properties of the introspection
+only, so a constrained field without a getter, in a class that is not a record, refuses the start
+too; give it a getter or make the command a record.
 
 ## Native image
 
