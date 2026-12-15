@@ -1,5 +1,6 @@
 package example.quickstart;
 
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -31,5 +32,16 @@ public class OrderController {
   public String placeOrder(@RequestBody PlaceOrder command) {
     CommandBus.CommandResult result = commandBus.execute(command);
     return result.streamId().toString();
+  }
+
+  /**
+   * Confirms an order.
+   *
+   * @param id the order's id
+   * @return the order's stream id
+   */
+  @PostMapping("/{id}/confirm")
+  public String confirmOrder(@PathVariable String id) {
+    return commandBus.execute(new ConfirmOrder(id)).streamId().toString();
   }
 }

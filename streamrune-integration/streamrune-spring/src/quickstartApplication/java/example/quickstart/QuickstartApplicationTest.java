@@ -19,7 +19,8 @@ import org.streamrune.testsupport.PostgresTestImage;
 /**
  * Starts the application of {@code docs/QUICKSTART.md}, section 8, on the class path its
  * dependencies give a consumer, against PostgreSQL, places an order over HTTP, reads its summary
- * back from the read model and finds the StreamRune component in the health response.
+ * back from the read model, confirms it, sees a second confirm answered {@code 409} and finds the
+ * StreamRune component UP in the health response.
  *
  * <p>The class path is the one the module publishes for its consumers: the module's jar and its
  * {@code api} and {@code implementation} dependencies, never a {@code compileOnly} one or a test
@@ -92,6 +93,26 @@ class QuickstartApplicationTest {
             .contains("\"orderId\":\"o-1\"")
             .contains("\"status\":\"PLACED\"");
 
+        // Confirming updates the row in place; a second confirm is rejected with 409.
+        HttpRequest confirm =
+            HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/orders/o-1/confirm"))
+                .timeout(Duration.ofSeconds(10))
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build();
+        assertThat(client.send(confirm, HttpResponse.BodyHandlers.ofString()).statusCode())
+            .isEqualTo(200);
+        summary = client.send(read, HttpResponse.BodyHandlers.ofString());
+        deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!summary.body().contains("\"status\":\"CONFIRMED\"")
+            && System.nanoTime() < deadline) {
+          Thread.sleep(100);
+          summary = client.send(read, HttpResponse.BodyHandlers.ofString());
+        }
+        assertThat(summary.body()).contains("\"status\":\"CONFIRMED\"");
+        HttpResponse<String> again = client.send(confirm, HttpResponse.BodyHandlers.ofString());
+        assertThat(again.statusCode()).isEqualTo(409);
+        assertThat(again.body()).contains("already confirmed");
+
         HttpResponse<String> health =
             client.send(
                 HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/actuator/health"))
@@ -99,7 +120,7 @@ class QuickstartApplicationTest {
                     .GET()
                     .build(),
                 HttpResponse.BodyHandlers.ofString());
-        assertThat(health.body()).contains("\"streamRune\"");
+        assertThat(health.body()).containsPattern("\"streamRune\":\\{[^}]*\"status\":\"UP\"");
       }
     }
   }
