@@ -11,6 +11,13 @@ JUnit BOM of its own, so a JUnit at or above 5.12.2 that your build or framework
 your tests run on. With Maven, manage JUnit through `org.junit:junit-bom` in
 `<dependencyManagement>` (Spring Boot and Quarkus do).
 
+The examples use a variant of the quick start's order aggregate: its records are nested in the
+sealed interfaces (`OrderCommand.CreateOrder`, `OrderEvent.OrderCreated`) and its state carries an
+`OrderStatus`. The tests have the same shape for the quick start's `OrderDecider`. A test of a
+Spring Boot, Quarkus or Micronaut application starts the application with the framework's own test
+support (`@SpringBootTest`, `@QuarkusTest`, `@MicronautTest`) against the PostgreSQL container of
+[Integration Testing with TestContainers](#integration-testing-with-testcontainers).
+
 ---
 
 ## Unit Testing Deciders
@@ -137,6 +144,16 @@ class OrderDeciderFixtureTest {
         .expectFailedWith(DomainException.class, "Cannot confirm");
   }
 }
+```
+
+A command on a fresh aggregate starts from no events: call `given()` with no arguments (the fixture
+has no `when` of its own, so the `given` step is always there):
+
+```java
+DeciderFixture.of(new OrderDecider())
+    .given()
+    .when(new OrderCommand.CreateOrder("ord-1", "cust-42"))
+    .expectEvents(new OrderEvent.OrderCreated("ord-1", "cust-42"));
 ```
 
 The other assertions are `expectNoEvents()`, `expectException(type)`, `expectStateMatches(expected)`
@@ -390,16 +407,32 @@ testImplementation("org.postgresql:postgresql:42.7.10")
 ### Test class skeleton
 
 ```java
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.streamrune.core.EventTypeRegistry;
+import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.AggregateType;
+import org.streamrune.core.types.StreamId;
+import org.streamrune.postgres.PostgresEventStore;
+import org.streamrune.postgres.PostgresEventStoreFactory;
+import org.streamrune.runtime.StreamRune;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @Testcontainers
 class OrderPostgresIntegrationTest {
+
+  static final AggregateType ORDER = AggregateType.of("order");
+
+  static final EventTypeRegistry TYPES =
+      SimpleEventTypeRegistry.builder().registerSealed(OrderEvent.class).build();
 
   @Container
   static final PostgreSQLContainer PG =
@@ -408,35 +441,52 @@ class OrderPostgresIntegrationTest {
 
   static PGSimpleDataSource dataSource;
 
+  PostgresEventStore eventStore;
+  StreamRune streamRune;
+
   @BeforeAll
-  static void initSchema() throws Exception {
+  static void dataSource() {
     dataSource = new PGSimpleDataSource();
     dataSource.setUrl(PG.getJdbcUrl());
     dataSource.setUser(PG.getUsername());
     dataSource.setPassword(PG.getPassword());
-
-    // StreamRune ships Flyway migrations in streamrune-postgres.
-    // Use PostgresEventStoreFactory which runs migrations automatically.
-    // Or run them manually as the existing test suite does.
   }
 
   @BeforeEach
   void setUp() {
-    // Construct PostgresEventStore from dataSource, then wire StreamRune.builder()
-    // exactly as shown in the getting-started guide, swapping InMemoryEventStore
-    // for the Postgres implementation.
+    // create() applies the StreamRune schema (Flyway, on a history table of its own) and
+    // validates it, so the empty container database needs no other setup.
+    eventStore = new PostgresEventStoreFactory(dataSource, TYPES).create();
+    streamRune = StreamRune.builder()
+        .eventStore(eventStore)
+        .eventTypeRegistry(TYPES)
+        .register(ORDER, OrderCommand.class, cmd -> AggregateId.of(cmd.orderId()), new OrderDecider())
+        .build();
+  }
+
+  @AfterEach
+  void tearDown() {
+    streamRune.close();
+    eventStore.close();
   }
 
   @Test
   void createAndConfirm_persistAcrossRestarts() {
-    // assertions here use the real Postgres store
+    streamRune.execute(new OrderCommand.CreateOrder("ord-1", "cust-42"));
+    streamRune.execute(new OrderCommand.ConfirmOrder("ord-1"));
+
+    // A second store over the same database reads what the first one wrote.
+    try (PostgresEventStore restarted = new PostgresEventStoreFactory(dataSource, TYPES).create()) {
+      var history = restarted.load(StreamId.of(ORDER, AggregateId.of("ord-1")));
+      assertEquals(2, history.events().size());
+    }
   }
 }
 ```
 
-See the existing tests in
-`streamrune-postgres/src/test/java/org/streamrune/postgres/`
-for the full pattern including Flyway migration setup.
+The container's database lives as long as the test class, so tests of one class see each other's
+streams: give each test its own aggregate ids. `registerSealed(OrderEvent.class)` names every event
+the sealed root permits by its simple class name, as `registerEvent(...)` would one at a time.
 
 ---
 

@@ -129,7 +129,7 @@ The connection settings, the instance guard and everything else that differs are
 | `streamrune.max-in-flight-async-commands` | `10000` | `executeAsync` commands admitted and not yet complete beyond which the next one is refused. |
 | `streamrune.circuit-breaker-failure-threshold` | `5` | Consecutive command failures that open the circuit breaker. |
 | `streamrune.circuit-breaker-cooldown` | `30s` | How long an open circuit waits before it lets a probe through. |
-| `streamrune.validation-enabled` | `true` | Whether the Bean Validation command interceptor is registered. |
+| `streamrune.validation-enabled` | `true` | Whether the Bean Validation command interceptor is registered. On Spring and Quarkus, with no Bean Validation provider on the classpath (`spring-boot-starter-validation`, `quarkus-hibernate-validator`), the integration logs a warning at startup that command validation is disabled; on Micronaut a command without a bean introspection (`@Introspected`) is not validated, with a warning once per command type. |
 | `streamrune.security.trust-user-id-header` | `false` | `true` takes the identity from `X-User-Id`: only behind a gateway that authenticates every caller and sets it. |
 | `streamrune.metadata.baggage-allowlist` | — | OpenTelemetry baggage keys a request may carry into event metadata; none by default. |
 

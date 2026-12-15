@@ -473,8 +473,10 @@ the projection on its own pair.
 `postgres` (a `PostgresReadModelStore` on the primary `DataSource`, which applies the read-model
 series under `streamrune.read-model.schema.auto-initialize`), and the injectable
 `ProjectionRepository` bean is its repository. Annotate
-`@ProjectionConfig(name = "orders", deliveryMode = TRANSACTIONAL_LOCAL)` and construct the
-projection over that bean (any bean scope — identity survives proxies): routing sends it to the
+`@ProjectionConfig(name = "orders", deliveryMode = TRANSACTIONAL_LOCAL)` (`org.streamrune.core.ProjectionConfig`)
+and construct the projection over that bean (identity survives proxies; on Quarkus a projection
+that extends `BaseProjection` is `@Singleton`, because a normal-scoped bean needs a no-argument
+constructor to be proxied and `BaseProjection` has none): routing sends it to the
 store whose repository it writes to, and its checkpoint lives in that store's `readmodel_checkpoint`.
 An `AT_LEAST_ONCE_IDEMPOTENT` projection that writes elsewhere checkpoints in the event store's
 `subscription_checkpoint`. Startup refuses anything else. The routing rules, several stores in

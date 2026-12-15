@@ -117,6 +117,9 @@ A `JdbcProjectionRepository` pairs only with `PostgresReadModelCheckpoints`, nev
 Routing runs once per registration at startup. The first rule that matches wins; a registration no
 rule accepts is a startup error naming the projection and the stores it could have used.
 
+`@ProjectionConfig` is `org.streamrune.core.ProjectionConfig`; `BaseProjection`, `Projection`,
+`ProjectionDeliveryMode` and `ProjectionRepository` are in `org.streamrune.core.projection`.
+
 **1. An explicit declaration.** `@ProjectionConfig(readModelStore = "search")` names the store.
 An unknown name is an error, and so is a declaration that contradicts the projection's own
 `writeTarget()`.
@@ -292,7 +295,7 @@ class SearchStoreProducer {
   }
 }
 
-@ApplicationScoped
+@Singleton
 @ProjectionConfig(name = "product_search",
     deliveryMode = ProjectionDeliveryMode.TRANSACTIONAL_LOCAL, readModelStore = "search")
 class ProductSearchProjection extends BaseProjection {
@@ -312,6 +315,12 @@ quarkus.datasource."search".password=${SEARCH_DB_PASSWORD}
 
 The producer is `@Named("search")` so the projection can inject this store by name beside the
 default one.
+
+The projection is `@Singleton`, not `@ApplicationScoped`: Quarkus reaches a normal-scoped bean
+through a client proxy, and it can only proxy a class with a no-argument constructor, which
+`BaseProjection` does not have. An `@ApplicationScoped` subclass of `BaseProjection` fails the build
+with "It's not possible to automatically add a synthetic no-args constructor to an unproxyable bean
+class".
 
 **Micronaut**
 

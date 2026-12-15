@@ -411,7 +411,8 @@ class QuickstartSamplesTest {
   record CustomerRegistered(String customerId, @Encrypted(subjectId = "customerId") String email)
       implements DomainEvent {}
 
-  record RegisterCustomer(String customerId, String email) implements Command {}
+  record RegisterCustomer(String customerId, @Encrypted(subjectId = "customerId") String email)
+      implements Command {}
 
   record CustomerState(String customerId) implements AggregateState {}
 
